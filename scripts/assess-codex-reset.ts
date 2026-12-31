@@ -61,7 +61,12 @@ async function localRead(
   };
 }
 
-export function privateInputs(source: PrivateSource = liveSource()): ResetInputs {
+/** The scheduled entry stays on the original encoding through reader rollout.
+ * Select the newer writer here only once every deployed reader accepts it. */
+export function privateInputs(
+  source: PrivateSource = liveSource(),
+  encoding: "original" | "current-period" = "original"
+): ResetInputs {
   const { cache, now, owner, client, readPlan, passive, host } = source;
   return {
     now,
@@ -87,7 +92,16 @@ export function privateInputs(source: PrivateSource = liveSource()): ResetInputs
     passive,
     match: matchResetInterval,
     host,
-    save: (record) => writePrivateReset("pace", record, parseResetJournal, cache),
+    save: (record) => {
+      if (encoding === "current-period")
+        return writePrivateReset("pace", record, parseResetJournal, cache);
+      // Older readers reject the entire decision if they see any new key.
+      const compatible = parseResetJournal(record);
+      delete compatible.periodCandidate;
+      delete compatible.currentPeriod;
+      delete compatible.previousPeriod;
+      return writePrivateReset("pace", compatible, parseResetJournal, cache);
+    },
     reports: {
       limit: RESET_CACHE_LIMIT,
       book: () => readPrivateReset("reports", parseReportBook, cache),

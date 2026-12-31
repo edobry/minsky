@@ -7,16 +7,21 @@ passes here has to pass after the port, and a test that fails or is skipped here
 
 ## The record
 
-|              |                                                                                                                                           |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Commit       | `12c2d65abf4f2b8df927d3bda6dfb4544b8bb064` (`evals/` is identical at `73709cc28`, where a first run gave the same outcome for every test) |
-| Python       | 3.13.18, from `uv run --locked` in `evals/`                                                                                               |
-| Platform     | macOS (darwin, arm64)                                                                                                                     |
-| Test modules | 89                                                                                                                                        |
-| Passed       | 2,060                                                                                                                                     |
-| Skipped      | 19                                                                                                                                        |
-| Failed       | 10                                                                                                                                        |
-| Errors       | 13                                                                                                                                        |
+|              |                                             |
+| ------------ | ------------------------------------------- |
+| Commit       | `948f0b8eba68a5f0e7b79ca14f925ad1451df7e4`  |
+| Python       | 3.13.18, from `uv run --locked` in `evals/` |
+| Platform     | macOS (darwin, arm64)                       |
+| Test modules | 90                                          |
+| Passed       | 2,181                                       |
+| Skipped      | 19                                          |
+| Failed       | 10                                          |
+| Errors       | 13                                          |
+
+The first record was taken at `12c2d65ab` on 2026-12-29, with 2,060 passes in 89 modules. Since then
+work on main added 122 tests, all of which pass, and removed one
+(`agent.comparison.test_batch`, about a number of sessions that cannot hold the wordings equally).
+No other test of the first record changed its outcome.
 
 `python-tests.json` holds, per module: the test file and its SHA-256, the outcome of every test,
 the text of each skip, failure and error, how many times the module reached for each blocked
@@ -71,11 +76,13 @@ conditions, and they are part of what it says.
 - **No model, no container.** `claude`, `codex`, `docker` and `minsky` on `PATH` are stubs that log
   the call and exit 127. Each module gets stubs of its own, and the path of the log is written
   into them, so a test that starts the program with an environment of its own is counted too.
-  Five modules reached for one: `agent.test_accounting` (`docker` twice, `claude` once),
+  Five modules reached for one: `agent.test_accounting` (`claude` once),
   `agent.test_matrix` (`docker` once), `feasibility.generic.test_generic` (`claude` twice, `codex`
   once), `feasibility.opensandbox.test_probe` (`claude` four times, `codex` twice) and
   `feasibility.native.test_native` (`codex`, not counted). The first two pass anyway; their
-  results are results under the stub.
+  results are results under the stub. In the first record `agent.test_accounting` also reached for
+  `docker` twice. Neither the test nor `pilot/matrix.py` changed in between; why the number of calls
+  differs was not looked into.
 - **What the counts leave out.** `feasibility.native.test_native` starts `codex` inside a sandbox
   where the stub could not write to the log. The record lists it under `blockedUnlogged` because
   the stub's file was read during the run; how often is not known. A count is therefore a lower

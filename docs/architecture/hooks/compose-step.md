@@ -75,6 +75,9 @@ A turn is checked once, with one exception. This hook never sends the agent back
 that is a new closing message and is checked again; its line carries `afterSendBack: true`. For such
 a turn the last `closing` line is the one that counts.
 
+In a cloud session a prompt that begins with `minsky-cloud-start` or `minsky-cloud-join` starts no
+turn: it is a message for the machine, which another hook blocks.
+
 ## Why it is not in the guard dispatcher
 
 The count needs every tool call. The `PreToolUse` dispatcher starts only for the tools some guard is

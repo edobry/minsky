@@ -4,19 +4,20 @@ import { generateKeyPairSync } from "node:crypto";
 import {
   createExchangeId,
   createHandoverKeyPair,
-  createOneTimeCode,
+  deviceSuffix,
+  enrollBranch,
   fingerprint,
   groupHex,
   type HandoverRefusal,
   HandoverRefusedError,
-  type HandoverResult,
   MAX_SECRET_BYTES,
   openSecret,
-  readRequest,
-  readResult,
+  parseEnrollBranch,
+  readEnrollAnswer,
+  readEnrollRequest,
   sealSecret,
-  writeRequest,
-  writeResult,
+  writeEnrollAnswer,
+  writeEnrollRequest,
 } from "./key-handover";
 
 const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
@@ -24,8 +25,8 @@ const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
 // Making an RSA key is slow, so the tests share two. None of them changes a pair.
 const pair = createHandoverKeyPair();
 const otherPair = createHandoverKeyPair();
-const exchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
-const otherExchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
+const exchange = { exchangeId: createExchangeId() };
+const otherExchange = { exchangeId: createExchangeId() };
 
 /** The named reason of a refusal, after checking that nothing in the error holds the secret. */
 function refusal(action: () => unknown): HandoverRefusal | "accepted" {
@@ -117,77 +118,115 @@ describe("seal and open", () => {
   });
 });
 
-describe("request", () => {
-  const request = writeRequest(exchange, pair.publicKey);
+/** One case per way a message can be wrong: the text and the reason it is refused. */
+const reasonOf = (read: (text: string) => unknown, text: string) => refusal(() => read(text));
 
-  test("gives the public key back, also with a line break at the end as Git adds it", () => {
-    expect(readRequest(`${request}\n`, exchange)).toBe(pair.publicKey);
-  });
+describe("enrolment request", () => {
+  const fields = {
+    exchangeId: exchange.exchangeId,
+    suffix: "ab12cd34",
+    sessionId: "session_01Hh2QNWtH5ZwwrBhULbpGxW",
+    publicKey: pair.publicKey,
+    createdAt: "2026-12-30T04:00:00.000Z",
+  };
+  const message = writeEnrollRequest(fields);
+  const read = (text: string) => readEnrollRequest(text, exchange.exchangeId);
 
-  test("holds neither the one-time code nor the private key", () => {
-    expect(request).not.toContain(exchange.code);
-    expect(request).not.toContain("PRIVATE");
-  });
-
-  test("a wrong fingerprint is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "sha256", changed), exchange))).toBe(
-      "fingerprint"
-    );
-  });
-
-  test("a wrong authentication code is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "hmac", changed), exchange))).toBe(
-      "authentication"
-    );
-  });
-
-  test("a key offered by someone without the one-time code is refused", () => {
-    const forged = writeRequest({ ...exchange, code: otherExchange.code }, otherPair.publicKey);
-
-    expect(refusal(() => readRequest(forged, exchange))).toBe("authentication");
-  });
-
-  test("a request for another exchange is refused, also when it names this one", () => {
-    const stale = writeRequest({ ...otherExchange, code: exchange.code }, pair.publicKey);
-    const renamed = withField(stale, "exchangeId", () => exchange.exchangeId);
-
-    expect(refusal(() => readRequest(stale, exchange))).toBe("exchange");
-    expect(refusal(() => readRequest(renamed, exchange))).toBe("authentication");
+  test("is one line, and the reader gives the fields back, with and without a session id", () => {
+    expect(message).not.toContain("\n");
+    expect(read(`${message}\n`)).toEqual(fields);
+    const { sessionId: _sessionId, ...without } = fields;
+    const text = writeEnrollRequest(without);
+    expect(text).not.toContain("sessionId");
+    expect(read(text)).toEqual(without);
   });
 
   test.each([
-    ["no JSON", "hello"],
-    ["another version", withField(request, "version", () => 2)],
-    ["an extra field", withField(request, "extra", () => "x")],
-    ["a public key that is no hex", withField(request, "publicKey", () => "zz")],
-  ])("%s is refused", (_name, text) => {
-    expect(refusal(() => readRequest(text, exchange))).toBe("format");
+    ["no JSON", "hello", "format"],
+    ["one more field", withField(message, "extra", () => "x"), "format"],
+    ["another kind", withField(message, "kind", () => "enroll-answer"), "format"],
+    ["another version", withField(message, "version", () => 2), "format"],
+    ["a short exchange id", withField(message, "exchangeId", (id) => id.slice(1)), "format"],
+    ["a long suffix", withField(message, "suffix", (suffix) => `${suffix}0`), "format"],
+    ["a short public key", withField(message, "publicKey", () => "abcd"), "format"],
+    ["a short fingerprint", withField(message, "sha256", (hash) => hash.slice(2)), "format"],
+    ["a time that is none", withField(message, "createdAt", () => "yesterday"), "format"],
+    ["a fingerprint of another key", withField(message, "sha256", changed), "fingerprint"],
+    ["a changed public key", withField(message, "publicKey", changed), "fingerprint"],
+  ] as const)("with %s is refused", (_name, text, reason) => {
+    expect(reasonOf(read, text)).toBe(reason);
+  });
+
+  test("for another exchange than the expected one is refused", () => {
+    expect(refusal(() => readEnrollRequest(message, otherExchange.exchangeId))).toBe("exchange");
+  });
+
+  test("an answer in its place is refused", () => {
+    const answer = writeEnrollAnswer({
+      exchangeId: exchange.exchangeId,
+      ...sealSecret(SECRET, pair.publicKey, exchange.exchangeId),
+      createdAt: fields.createdAt,
+    });
+    expect(reasonOf(read, answer)).toBe("format");
   });
 });
 
-describe("result", () => {
-  const failed: HandoverResult = {
-    status: "failed",
-    steps: ["key", "daemon"],
-    failedStep: "join",
-    message: "Tailscale refused the key",
+describe("enrolment answer", () => {
+  const fields = {
+    exchangeId: exchange.exchangeId,
+    ...sealSecret(SECRET, pair.publicKey, exchange.exchangeId),
+    createdAt: "2026-12-30T04:00:05.000Z",
   };
+  const message = writeEnrollAnswer(fields);
+  const read = (text: string) => readEnrollAnswer(text, exchange.exchangeId);
 
-  test("comes back as it was written, with and without a failed step", () => {
-    const ready: HandoverResult = { status: "ready", steps: ["join"], message: "Joined" };
-
-    expect(readResult(writeResult(exchange, failed), exchange)).toEqual(failed);
-    expect(readResult(writeResult(exchange, ready), exchange)).toEqual(ready);
+  test("is one line, holds no secret, and gives the fields back", () => {
+    expect(message).not.toContain("\n");
+    expect(message).not.toContain(SECRET);
+    expect(read(`${message}\n`)).toEqual(fields);
+    expect(openSecret(read(message), pair.privateKey, exchange.exchangeId)).toBe(SECRET);
   });
 
-  test("a changed field, another exchange and a request in its place are refused", () => {
-    const text = writeResult(exchange, failed);
-    const edited = withField(text, "failedStep", () => "minsky");
-
-    expect(refusal(() => readResult(edited, exchange))).toBe("authentication");
-    expect(refusal(() => readResult(text, otherExchange))).toBe("exchange");
-    expect(refusal(() => readResult(writeRequest(exchange, pair.publicKey), exchange))).toBe(
-      "format"
-    );
+  test.each([
+    ["one more field", withField(message, "extra", () => "x"), "format"],
+    ["another kind", withField(message, "kind", () => "enroll-request"), "format"],
+    ["another version", withField(message, "version", () => 2), "format"],
+    ["a short block", withField(message, "block", (block) => block.slice(2)), "format"],
+    ["a short SHA-256", withField(message, "sha256", (hash) => hash.slice(2)), "format"],
+    ["a wrong SHA-256", withField(message, "sha256", changed), "checksum"],
+    ["a changed block", withField(message, "block", changed), "checksum"],
+  ] as const)("with %s is refused", (_name, text, reason) => {
+    expect(reasonOf(read, text)).toBe(reason);
   });
+
+  test("for another exchange than the expected one is refused", () => {
+    expect(refusal(() => readEnrollAnswer(message, otherExchange.exchangeId))).toBe("exchange");
+  });
+});
+
+describe("enrolment branch names", () => {
+  const exchangeId = exchange.exchangeId;
+
+  test("are built and parsed by one pair", () => {
+    for (const kind of ["request", "answer"] as const) {
+      const name = enrollBranch({ suffix: "ab12cd34", exchangeId, kind });
+      expect(name).toBe(`claude/enroll-ab12cd34-${exchangeId}-${kind}`);
+      expect(parseEnrollBranch(name)).toEqual({ suffix: "ab12cd34", exchangeId, kind });
+    }
+  });
+
+  test.each([
+    "claude/tailnet-ab12cd34-request-0",
+    `claude/enroll-ab12cd34-${"0".repeat(31)}-request`,
+    `claude/enroll-ab12cd3-${"0".repeat(32)}-request`,
+    `claude/enroll-ab12cd34-${"0".repeat(32)}-result`,
+    `claude/enroll-ab12cd34-${"0".repeat(32)}-answer/x`,
+  ])("%s is no enrolment branch", (name) => {
+    expect(parseEnrollBranch(name)).toBeNull();
+  });
+});
+
+test("the device suffix is the start of the session id's SHA-256", () => {
+  expect(deviceSuffix("session_01Hh2QNWtH5ZwwrBhULbpGxW")).toMatch(/^[0-9a-f]{8}$/);
+  expect(deviceSuffix("abc")).toBe("ba7816bf");
 });

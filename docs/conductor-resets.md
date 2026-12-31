@@ -7,7 +7,7 @@ previous rollout and announce the next one.
 ## Check a notice
 
 From the checkout, run `bun --no-env-file scripts/check-codex-reset.ts --preview`.
-This reads two public endpoints without consulting or changing your stored notices. It
+This reads three public endpoints without consulting or changing your stored notices. It
 prints a status and UTC times in milliseconds. `scheduled` is an attributed promise.
 `agreed` means two trackers interpreted the same post and deadline the same way.
 A late, missing or conflicting report leaves the timing uncertain.
@@ -15,7 +15,7 @@ A late, missing or conflicting report leaves the timing uncertain.
 On a Mac already enrolled in local Conductor, Ops runs the check even when Cockpit
 is closed. The job is separate from private allowance collection. It has no database
 connection, provider credentials or model calls. It cannot use a saved credit or change
-a plan. It sends a fixed anonymous GET to each tracker. As with any web request the
+a plan. Every request uses a fixed anonymous GET. As with any web request the
 tracker receives the host's network address. It receives no account or usage fields.
 
 ## How Conductor checks sources
@@ -55,8 +55,12 @@ Ops checks the due time each minute. Most reads are five minutes apart. While bo
 trackers agree on a future announcement, the service aims to refresh one minute and
 fifteen seconds before the earliest expiry. That allows a scheduling tick and the full
 child budget. It never extends the evidence or requests a new copy more than once per
-minute. Network requests run together with an eight-second
-budget each, a 64 KiB response limit and no redirects. The child has fifteen seconds.
+minute. The primary feed and forecast run together. When an announcement is active or
+there is no saved record, a due evidence request starts with them. If an expired record
+is replaced by a new announcement, the service checks for replies on that same tick.
+That request uses the time left in the fifteen-second child budget, reserving one second
+to validate and save the result. Each request has at most eight seconds, a 64 KiB
+response limit and no redirects.
 A failed request increases the wait up to an hour. One overdue check suffices after sleep.
 
 The private Conductor directory holds `codex-reset-notice.json` with up to 64 historical
@@ -64,6 +68,107 @@ entries, the active notice, source cursor, check times and retry state. The read
 unsafe ownership or permissions. Failure remains visible without advancing the last
 successful source read. Publication, public confirmation and local recovery are separate
 times. A stale public response cannot prove that a reset took place.
+
+## How the coordinator receives reset updates
+
+While a dated announcement is open, the minute check also reads the
+[20 most recent public captures](https://resetbeacon.com/api/v1/evidence?limit=20).
+It reads this page even if the forecast is unchanged and the two schedules agree.
+The evidence request has its own due time and backoff. Its result cannot refresh a schedule.
+A different post in the forecast gives no opinion about the original. A different deadline
+for the same post is a conflict. The coordinator can use the dated announcement for
+planning. Account coverage and permission to accelerate require separate checks.
+An attributed withdrawal has its own notice with no competing deadline. Edits follow
+the source version sequence, even when the earlier version reached us after the edit.
+
+When a minute check puts a schedule on hold, the service records a warning without
+renewing the older schedule. A running reader can pick it up immediately. Losing
+the original while two clocks already disagree adds a separate warning and keeps
+both times. A stale edit sets the source order.
+It can take effect once if the source later verifies that exact version as unchanged.
+Each saved capture includes a SHA-256 fingerprint of its text with whitespace
+trimmed and runs of whitespace collapsed to a single space. A recheck can refresh
+that capture only if the fingerprint matches. A conflicting copy or an older record
+without a fingerprint cannot cancel the reset. After a text conflict, the watcher
+remembers when the conflict was checked. If the copy has no recheck time, the
+watcher uses the time it first saw that conflicting text. Replaying the same copy
+after a restart leaves that time unchanged. A different conflicting body or a newer
+dated contradiction advances the cutoff. Only a later check matching the saved
+text can verify that capture. A new version can supply new text.
+
+The watcher sets aside resolved copies, then compares the remaining copies of each post.
+If two copies disagree, it rejects the whole group for that post. A dispute about
+the current announcement suspends the offer even if no earlier capture survives.
+A dispute about a reply blocks that reply alone. A cached check at or before the
+conflict cannot clear it. A newer matching capture can clear the conflict, and
+the two fresh schedules still have to agree before restoring the offer.
+
+The marker remembers up to 32 disputed copies by fingerprint and time. Each
+fingerprint covers the normalized copy, including its version, check and removal
+times. The cutoff is the latest check or removal time, or the first sighting of
+an undated copy. A cached subset, repeated rows and a different order leave it
+unchanged.
+
+The watcher keeps up to 32 post versions. It protects the current announcement and
+its conflict cutoff even when unrelated posts fill the page. A correction can take
+its place, so the watcher also keeps the incoming version. It drops an older
+uncontested follow-up first, then the oldest follow-up if all are disputed.
+
+The marker keeps up to 32 fingerprints for undated conflicts. A new conflict always
+enters the history. If several fingerprints belong to the same post, the watcher
+drops an older one first so a busy post cannot displace the only evidence for a
+linked reply. A newer verification clears the pending dispute. The marker keeps
+up to 32 resolved fingerprints separately, shared by disputed pages and individual
+copies. The watcher drops these resolved observations before comparing rows, so an old
+contradiction on the same page cannot discredit a fresh matching recheck. A replay
+after restart cannot suspend the offer again or clear a newer hold.
+An unseen copy, a newly dated contradiction or an evicted fingerprint
+can trigger another hold. The marker stores hashes, never the text of a dispute.
+
+A check that says the body changed puts the old text in doubt. A replay of an older
+check cannot make it current. The service records a restoration only after both
+schedules agree and a fresh matching capture clears the hold.
+
+“By” and “before” are upper bounds. “At” states a time. The parser accepts a short
+follow-up sentence giving the time for an unambiguous next reset. It keeps a prior
+completion separate. A new estimate in minutes is measured from publication.
+An author match can prompt a recheck. Only a clear reference connects an update to
+a specific announcement. A reply to someone else stays separate. A copy, correction
+or retraction cannot add allowance.
+
+The public cache keeps up to 32 recent changes, with a sequence number, post reference,
+association, reason, and times for publication, upstream capture when available and
+local detection. No raw post, account identifier or model request is needed.
+A delay before upstream publication can consume the entire warning period.
+
+Only the active Conductor Coordinator handles these batches. Follow the supervisor
+register instructions in `/move-supervisors` to verify the `conductor` holder’s app,
+conversation ID and `since` before reading and again before acknowledging.
+After a transfer, leave pending items for the new holder. The implementation chat
+maintains the code. Keep one foreground reader in the active coordinator chat.
+
+```sh
+bun --no-env-file scripts/codex-reset-delivery.ts --wait 300
+```
+
+It subscribes before reading and checks once more at timeout. A pending batch returns
+immediately. With an active conversation, check for outstanding changes on entry and
+after any interruption with `bun --no-env-file scripts/codex-reset-delivery.ts --pending`.
+Inspect the source and reason, compare the private account readings and record the
+pacing decision or continued hold before acknowledging the batch.
+
+```sh
+bun --no-env-file scripts/codex-reset-delivery.ts --received "$receipt" --execute
+```
+
+Use the exact non-null batch reference from the handled output. The private
+`codex-reset-delivered.json` records the handled sequence and receipt time.
+The receipt alone cannot identify who acted or which decision they made.
+An acknowledgment cannot consume a newer event. A gap means older changes fell out
+of the retained history. Reconcile the current schedule and account before proceeding.
+A read error or a failed listener exits with an error. An empty batch means no new
+items. If the conversation has no listener, delivery waits for its next read.
+The service cannot launch a conversation, resume a stopped chat or grant work.
 
 ## How the Conductor service advises the supervisor
 
@@ -155,6 +260,59 @@ Use the existing private capacity recommendation with Codex enabled. The optiona
 `expiresAt`, compare the recent and target percentage points per hour, and use the
 stated deadline. Missing or expired advice gives no reason to add work. Leave
 ordinary work and its existing safeguards in place.
+
+When a verified announcement has a time, `resetOutlook.bound` distinguishes an
+instant (`at`) from a deadline (`by`). For a deadline, the comparison assumes
+the refill occurs at that latest stated time. An earlier refill could shorten
+a gap. The forecast cannot establish when the account will actually change.
+
+For a measured comparison, `paceBasis` names the direct weekly observation, the
+first sample in its 30–60 minute interval, the weekly renewal and the range of
+rates consistent with the rounded readings. The rate is in weekly percentage
+points per hour. `conditionalCoverage.windows` uses the passive observations
+shown in Cockpit. Their timestamps may differ. The balances and renewal times
+must agree. Ignore each comparison at its `expiresAt` or when its evidence changes.
+
+The saved decision keeps a rate without its original start time. The same
+four points per hour could come from four points in an hour or two points in
+half an hour. Rounding gives ranges of 3–5 and 2–6 respectively. Only show the
+basis and comparison if the retained start is the earliest possible instant
+in the hour or week, or if even starting at zero one millisecond earlier could
+never have yielded that rate. The supervisor also needs a known live reset
+credit count matching the assessment. When the interval or credit evidence
+is missing, the ordinary balance and recommendation stand on their own.
+
+The `before` interval ends at the first ordinary constraint or the stated time.
+The `after` interval assumes one full replacement week at the measured rate,
+with no carryover. It lasts at most seven days. A shorter limit can stop either
+interval, and its renewal calls for reassessment. All timestamps are epoch
+milliseconds. An interval includes its start and excludes its end.
+
+With 20 points left at four points an hour, a refill six hours away leaves an
+estimated one-hour gap. A full replacement would then last 25 hours if no
+shorter limit intervenes. A missing interval, or a null one with
+`unavailableReason`, cannot establish uninterrupted coverage. A confirmed empty
+week can still have a conditional interval after the refill. Keep the reported
+balance and ordinary recommendation separate from this example.
+
+The private recommendation can also carry `resetOutlook.currentPeriod`.
+It reports the current week when two consecutive fresh readings from both
+account sources agree, even if the time of the change is unclear. The scheduled
+check keeps writing the earlier record format until all readers support the
+extra fields. During that rollout the observation can be absent.
+
+Use `observedAt` for the reading time and `usedPercent` for weekly use.
+`resetAt` is the current week's reported end. `confirmedAt` marks the first
+corroboration of this week. It cannot date the refill. All four times, including
+the observation's own `expiresAt`, use epoch milliseconds. Discard the observation
+at expiry or sooner if the account sources disagree. A missing observation
+leaves the transition unverified.
+
+`timing` distinguishes an overlap from other uncertainty. `timingReason`
+explains the unresolved evidence even after the announcement deadline.
+This observation cannot confirm a cause, show that a credit was spent or
+release work. Check `exhausted` and every shorter limit. A spent short window
+still blocks work even with an entire week left.
 
 The Conductor supervisor decides whether to change pace. A recommendation alone
 cannot show that anyone applied it. The check starts no new agent, sends no Desktop

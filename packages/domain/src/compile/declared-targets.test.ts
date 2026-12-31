@@ -243,13 +243,10 @@ describe("this repository, with its generated outputs removed", () => {
   ];
   const OUTPUT_ROOTS = [...UNTRACKED_OUTPUT_ROOTS, ...TRACKED_OUTPUT_ROOTS];
   /** Under an output root, and written by no compile. */
-  const NOT_COMPILED = [
-    ".claude/settings.json",
-    ".cursor/mcp.json",
-    ".cursor/rules/README.md",
-    ".claude/skills/analyze-adjacent-product/references/case-studies-2026-05.md",
-    ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
-  ];
+  // Updating expectation per mt#4514: the two reference files under
+  // `.claude/skills/{analyze-adjacent-product,marketing-site-design}/references/`
+  // now compile from `.minsky/skills/` and are no longer excluded here.
+  const NOT_COMPILED = [".claude/settings.json", ".cursor/mcp.json", ".cursor/rules/README.md"];
 
   const source = ".minsky/hooks/example.ts";
   const claudeHook = ".claude/hooks/example.ts";
@@ -330,6 +327,9 @@ describe("this repository, with its generated outputs removed", () => {
     return [...pairs, ...unstagedHookOutputs(files)];
   }
 
+  // Updating expectation per mt#4514: all 62 skills (including the 14 vendored
+  // skills) now have `.minsky/skills/<name>/` sources, so no `.claude/skills/`
+  // exemption filter is needed here.
   const tracked = (roots = TRACKED_OUTPUT_ROOTS) =>
     execFileSync("git", ["ls-files", "-z", "--", ...roots], {
       cwd: REPO,
@@ -338,11 +338,6 @@ describe("this repository, with its generated outputs removed", () => {
       .split("\0")
       .filter(Boolean)
       .filter((file) => !NOT_COMPILED.includes(file))
-      .filter((file) => {
-        // A vendored skill has no source under .minsky/skills.
-        const skill = /^\.claude\/skills\/([^/]+)\//.exec(file)?.[1];
-        return skill === undefined || existsSync(join(REPO, ".minsky", "skills", skill));
-      })
       .sort();
 
   /**

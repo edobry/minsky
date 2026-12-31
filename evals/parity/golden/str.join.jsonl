@@ -1,0 +1,118 @@
+{"schema":2,"target":{"module":"builtins","fn":"str.join"},"source":null,"python":"3.13.18","inputs":"17 hand-picked, then 100 generated (fast-check, seed 1973135516)","coverage":null}
+{"args":["; ",["a","b"]],"outcome":{"ok":true,"value":"a; b"}}
+{"args":["; ",{"s":["a"]}],"outcome":{"ok":true,"value":"a"}}
+{"args":["; ",{"s":[]}],"outcome":{"ok":true,"value":""}}
+{"args":["; ",[]],"outcome":{"ok":true,"value":""}}
+{"args":["",["a","b"]],"outcome":{"ok":true,"value":"ab"}}
+{"args":[", ","a\ud83d\ude00b"],"outcome":{"ok":true,"value":"a, \ud83d\ude00, b"}}
+{"args":[", ","\ud83d"],"outcome":{"ok":true,"value":"\ud83d"}}
+{"args":["; ",{"t":["x"]}],"outcome":{"ok":true,"value":"x"}}
+{"args":["; ",{"d":[["k",{"i":"1"}]]}],"outcome":{"ok":true,"value":"k"}}
+{"args":["; ",["a",null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 1: expected str instance, NoneType found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, list found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",{"f":"1.5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",true],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",{"b":"61"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["?\\`}W",["\ud927\udc4a\ud996\udec4"]],"outcome":{"ok":true,"value":"\ud927\udc4a\ud996\udec4"}}
+{"args":["",[]],"outcome":{"ok":true,"value":""}}
+{"args":["; ",["call","1.0"]],"outcome":{"ok":true,"value":"call; 1.0"}}
+{"args":["",["\u2028"]],"outcome":{"ok":true,"value":"\u2028"}}
+{"args":[", ",[{"i":"-276"},{"f":"-1.0399245303218236e-99"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud834\udd57\ud834\udd65#\ud834\uddb9\ud834\udd65\ud834\udd6f",["("]],"outcome":{"ok":true,"value":"("}}
+{"args":[", ","\udb6b\udfe4\udb44\udd2f\udb78\ude7c"],"outcome":{"ok":true,"value":"\udb6b\udfe4, \udb44\udd2f, \udb78\ude7c"}}
+{"args":[", ",["\ue582\uda02\udc65",""]],"outcome":{"ok":true,"value":"\ue582\uda02\udc65, "}}
+{"args":["\udbaf\uddb0\u0005",["\ubd35\ud8bb\udfce\udae4\udf4f",""]],"outcome":{"ok":true,"value":"\ubd35\ud8bb\udfce\udae4\udf4f\udbaf\uddb0\u0005"}}
+{"args":["\"",[null,"-I)xr{",{"f":"-2.596460234966896e+88"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, NoneType found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["(\u2012",["\ud90f\udfc2","ap:K3bM","\udb9a\uddae\u5a5a"]],"outcome":{"ok":true,"value":"\ud90f\udfc2(\u2012ap:K3bM(\u2012\udb9a\uddae\u5a5a"}}
+{"args":["; ","bS5Tt"],"outcome":{"ok":true,"value":"b; S; 5; T; t"}}
+{"args":["\ud83d\ude00",["&","\udbde\udf01","ZEl","A","\ud800\udf80\u2db5\u30e7\ud81a\udd74"]],"outcome":{"ok":true,"value":"&\ud83d\ude00\udbde\udf01\ud83d\ude00ZEl\ud83d\ude00A\ud83d\ude00\ud800\udf80\u2db5\u30e7\ud81a\udd74"}}
+{"args":["; ",["v;dQz*A","\ud87b\udf4b\ud8ad\udfdf\ud87d\udd07","O;/,"]],"outcome":{"ok":true,"value":"v;dQz*A; \ud87b\udf4b\ud8ad\udfdf\ud87d\udd07; O;/,"}}
+{"args":[", ",["\ud81a\udc0f\uf976\ufc78","\ud87e\udd41\u2227","~WSS"]],"outcome":{"ok":true,"value":"\ud81a\udc0f\uf976\ufc78, \ud87e\udd41\u2227, ~WSS"}}
+{"args":["call",["^jAk4*","x+<F/-zt"]],"outcome":{"ok":true,"value":"^jAk4*callx+<F/-zt"}}
+{"args":["~QYu",[false]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, bool found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",[false,{"f":"345.4580078125"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, bool found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[", ","\u0000"],"outcome":{"ok":true,"value":"\u0000"}}
+{"args":["; ","Q"],"outcome":{"ok":true,"value":"Q"}}
+{"args":[", ",{"f":"-2.1589780536719424e-267"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"can only join an iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",["\u0130","\udac6\udfbf\ud8ad\udf39\ud8fb\udcc8\udb0e\udd6e\udac9\udc6f","\ud9ef\udc80\uda2d\udc3d\ud999\udd2c","P"]],"outcome":{"ok":true,"value":"\u0130\udac6\udfbf\ud8ad\udf39\ud8fb\udcc8\udb0e\udd6e\udac9\udc6f\ud9ef\udc80\uda2d\udc3d\ud999\udd2cP"}}
+{"args":["; ",["","q/","\u15fa\u02b7\ud83e\udd38\ufbd4"]],"outcome":{"ok":true,"value":"; q/; \u15fa\u02b7\ud83e\udd38\ufbd4"}}
+{"args":[" ",{"t":[{"d":[]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, dict found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["bT-Q~%q",["\uda79\udead\udac5\udf9f\udbe5\udf37","\ud9d1\udcc8\udab9\uded7\uda5d\udd83","ca\uda57\udcb3","\f","\ud80c\udd22\ud822\udc64\ud809\udca2"]],"outcome":{"ok":true,"value":"\uda79\udead\udac5\udf9f\udbe5\udf37bT-Q~%q\ud9d1\udcc8\udab9\uded7\uda5d\udd83bT-Q~%qca\uda57\udcb3bT-Q~%q\fbT-Q~%q\ud80c\udd22\ud822\udc64\ud809\udca2"}}
+{"args":["7I(g",["Lqi6","\uda25\ude5c","G","\ud804\udcbb\ud95c\udf32\udabc\udc0f"]],"outcome":{"ok":true,"value":"Lqi67I(g\uda25\ude5c7I(gG7I(g\ud804\udcbb\ud95c\udf32\udabc\udc0f"}}
+{"args":[", ",["\uda61\udd27\udbc7\udeba\udbb8\udc19\udbfe\ude1b\u626e\ud8c4\ude5c","","\udbb7\udd63\udb2a\ude0f\uda3b\ude55\udbc6\udd59","\u1bb5\ud83e\udf9e","\u4699\udbee\udefa\ud87e\uddef"]],"outcome":{"ok":true,"value":"\uda61\udd27\udbc7\udeba\udbb8\udc19\udbfe\ude1b\u626e\ud8c4\ude5c, , \udbb7\udd63\udb2a\ude0f\uda3b\ude55\udbc6\udd59, \u1bb5\ud83e\udf9e, \u4699\udbee\udefa\ud87e\uddef"}}
+{"args":[", ",{"t":[{"t":[[],{"z":[{"f":"-54323"},{"f":"-8.944531146646013e-73"}]},[]]},{"d":[["\udabb\udfea\ud915\udfe7",{"z":[{"f":"5087.125"},{"t":[">",null]}]}],[null,{"t":[{"s":[]}]}]]},{"t":["\u65e5\u672c\u8a9e",{"f":"436.8740234375"},[]]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, tuple found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud801\udd7a\u0c10",[]],"outcome":{"ok":true,"value":""}}
+{"args":["X,]",["","","A49zKgk"]],"outcome":{"ok":true,"value":"X,]X,]A49zKgk"}}
+{"args":["0",{"t":[{"d":[[{"i":"-484"},{"i":"9223372036854775809"}],[{"f":"-28022.5625"},{"z":[]}]]},{"t":[]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, dict found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",["O/","\ud8fa\udc09\uda66\udc4a\ud838\uded6\udaa2\udcf6\u1c1f\ud9a9\udcac"]],"outcome":{"ok":true,"value":"O/\ud8fa\udc09\uda66\udc4a\ud838\uded6\udaa2\udcf6\u1c1f\ud9a9\udcac"}}
+{"args":["\ud83e\udc6f",[{"d":[[{"f":"0.1"},{"z":["2,",{"b":"57"}]}],[{"i":"-9007199254740990"},{"d":[]}],[{"i":"-457991542273675263367596819617654646537"},{"d":[]}],[{"f":"-5.483381594142497e+49"},[]]]},[{"s":[{"i":"-43"}]}],{"d":[[{"t":[true,null]},{"i":"9223372036854775809"}],[{"f":"-2.687086477924161e-10"},{"b":"247f04bc"}]]},{"t":[[false,null],{"t":[]}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, dict found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",[false]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, bool found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["alL",""],"outcome":{"ok":true,"value":""}}
+{"args":["; ",[{"i":"-78704923644"},"\ud93d\ude3c\ud819\udcaf\ud812\ude64\udb90\udf9f\ud8b2\udf91\ud802\udce5","",true]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\u0130",[{"i":"1568041176140728684007418725688299543447"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",["A","9","\u0085","\ud9db\udde5\ud975\uded8\udb20\udee7\ud911\udd6b\udafd\udd77","Rdi*HBA."]],"outcome":{"ok":true,"value":"A; 9; \u0085; \ud9db\udde5\ud975\uded8\udb20\udee7\ud911\udd6b\udafd\udd77; Rdi*HBA."}}
+{"args":["; ",[{"i":"-3480971603643715663321999767805641166470"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",["\ud9c9\udd3d\ud8dc\udc89\udb0e\ude7f\ud84f\udc70\ud9de\ude9b\u5de6"]],"outcome":{"ok":true,"value":"\ud9c9\udd3d\ud8dc\udc89\udb0e\ude7f\ud84f\udc70\ud9de\ude9b\u5de6"}}
+{"args":[", ",["0","Jz&"]],"outcome":{"ok":true,"value":"0, Jz&"}}
+{"args":["",["\u00df",null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 1: expected str instance, NoneType found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[", ",["\"","\udb0e\udd78\udbba\udf7c",":,F7wAI"]],"outcome":{"ok":true,"value":"\", \udb0e\udd78\udbba\udf7c, :,F7wAI"}}
+{"args":["\ud806\udc12\u1750\ufba4\u03b1\u0300",["{Ciy8r","\uda8f\udf38\udbca\udf34\ud8c6\udebb\ud859\udce1\ud923\ude16"]],"outcome":{"ok":true,"value":"{Ciy8r\ud806\udc12\u1750\ufba4\u03b1\u0300\uda8f\udf38\udbca\udf34\ud8c6\udebb\ud859\udce1\ud923\ude16"}}
+{"args":["\u0085","\u2028"],"outcome":{"ok":true,"value":"\u2028"}}
+{"args":[", ",[""]],"outcome":{"ok":true,"value":""}}
+{"args":["\ud806\ude7b",["\ufeff","","\u7850\udbe2\udf35\udb6d\udd65\ud99a\ude19","","\udabc\ude38\udb9d\ude50\ud9c8\ude68\ud926\udeae\udb5b\udff2"]],"outcome":{"ok":true,"value":"\ufeff\ud806\ude7b\ud806\ude7b\u7850\udbe2\udf35\udb6d\udd65\ud99a\ude19\ud806\ude7b\ud806\ude7b\udabc\ude38\udb9d\ude50\ud9c8\ude68\ud926\udeae\udb5b\udff2"}}
+{"args":[", ",[""]],"outcome":{"ok":true,"value":""}}
+{"args":[" ",["\udb04\udc79","\u007f"]],"outcome":{"ok":true,"value":"\udb04\udc79 \u007f"}}
+{"args":["; ",[]],"outcome":{"ok":true,"value":""}}
+{"args":["\ud9f4\udc72",["&","fbcH)"]],"outcome":{"ok":true,"value":"&\ud9f4\udc72fbcH)"}}
+{"args":["; ",["\uda01\udd9d\udba7\ude66\udabb\udd51\udb72\udf86\udb0a\udfea"]],"outcome":{"ok":true,"value":"\uda01\udd9d\udba7\ude66\udabb\udd51\udb72\udf86\udb0a\udfea"}}
+{"args":["\udb2e\udd84",["\ud81a\udc8e\u1079\u2a7f\ud83c\udf64","_EL{",""]],"outcome":{"ok":true,"value":"\ud81a\udc8e\u1079\u2a7f\ud83c\udf64\udb2e\udd84_EL{\udb2e\udd84"}}
+{"args":["\"\ud83d\ud83d",["\"","q:Xpc"]],"outcome":{"ok":true,"value":"\"\"\ud83d\ud83dq:Xpc"}}
+{"args":["",["A","ujI![R","r","\ud822\uddd0\u2a70\u26e4\ud83a\udc24","\ud9ce\ude45\uda5e\uded6\ud838\udc3d"]],"outcome":{"ok":true,"value":"AujI![Rr\ud822\uddd0\u2a70\u26e4\ud83a\udc24\ud9ce\ude45\uda5e\uded6\ud838\udc3d"}}
+{"args":["\u0085",[{"i":"-2643618475230791026718838221926649522616"},"\u00df",false]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\udb78\uded5\udbff\udff2\ud90f\udc70\udbff\udffb\u0004",{"t":[{"d":[[null,""],[true,"\uda4f\udd3b\uda87\udc16\uda8b\udfd7\udbe7\ude26\udb77\ude09"],[{"f":"-67244.25"},null]]},{"t":[]},{"t":[]},"3l.\\"]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, dict found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[", ","\udaba\udd53"],"outcome":{"ok":true,"value":"\udaba\udd53"}}
+{"args":["",["key"]],"outcome":{"ok":true,"value":"key"}}
+{"args":["",["","ref\ud808\udc69"]],"outcome":{"ok":true,"value":"ref\ud808\udc69"}}
+{"args":["",["\uda70\udc8d",""]],"outcome":{"ok":true,"value":"\uda70\udc8d"}}
+{"args":["; ",["\ufeff","","\u0085","[}n<O80u"]],"outcome":{"ok":true,"value":"\ufeff; ; \u0085; [}n<O80u"}}
+{"args":["-GG\\u:$]",["\udb44\udf9f\udad0\udd79\ud9c6\udd6a\ud9a7\udc73\ud839\ude8a","","\ud999\ude72\ud814\ude71\ud84f\ude2f\u405c","SX","\u0540\u098a\u27ed\ud804\uddd3"]],"outcome":{"ok":true,"value":"\udb44\udf9f\udad0\udd79\ud9c6\udd6a\ud9a7\udc73\ud839\ude8a-GG\\u:$]-GG\\u:$]\ud999\ude72\ud814\ude71\ud84f\ude2f\u405c-GG\\u:$]SX-GG\\u:$]\u0540\u098a\u27ed\ud804\uddd3"}}
+{"args":["\uffff",["e\u0301","\u04d7\ud80c\ude48\ud811\uddaa\u2b7e"]],"outcome":{"ok":true,"value":"e\u0301\uffff\u04d7\ud80c\ude48\ud811\uddaa\u2b7e"}}
+{"args":["\u1e4d\u10a1",["\\^Bl`4","\\","!P,!\"a~","\ud813\udc43\udb5a\ude32\u7ad3\uda48\udc17\udb2c\udc9e"]],"outcome":{"ok":true,"value":"\\^Bl`4\u1e4d\u10a1\\\u1e4d\u10a1!P,!\"a~\u1e4d\u10a1\ud813\udc43\udb5a\ude32\u7ad3\uda48\udc17\udb2c\udc9e"}}
+{"args":["; ",{"t":[null,[{"i":"43"},{"z":[true,{"i":"68051910682"}]},{"i":"975229501499"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, NoneType found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["10\\0",[]],"outcome":{"ok":true,"value":""}}
+{"args":["",["\"","l5Z\\\"Q>","\udbff\udff0\ud842\udf8c\u0013","\ud8f4\udd00\udbff\udff9\udae1\udd5f"]],"outcome":{"ok":true,"value":"\"l5Z\\\"Q>\udbff\udff0\ud842\udf8c\u0013\ud8f4\udd00\udbff\udff9\udae1\udd5f"}}
+{"args":["/u-@",[]],"outcome":{"ok":true,"value":""}}
+{"args":["caller",[true]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, bool found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",["\uffff","\ude00","\udb8e\udfaa\ud9f5\ude9f\ud9a8\udee3\ud96d\udf9a","5E9"]],"outcome":{"ok":true,"value":"\uffff\ude00\udb8e\udfaa\ud9f5\ude9f\ud9a8\udee3\ud96d\udf9a5E9"}}
+{"args":["; ",{"t":[]}],"outcome":{"ok":true,"value":""}}
+{"args":["E[S{YU","sU"],"outcome":{"ok":true,"value":"sE[S{YUU"}}
+{"args":["0",{"d":[]}],"outcome":{"ok":true,"value":""}}
+{"args":["]s|5-V",[]],"outcome":{"ok":true,"value":""}}
+{"args":["\ud9ea\udea9\ud811\udf8f\ud920\udf17\ud8a8\udcb2",[false,false,true,true]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, bool found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["None",[{"i":"-9007199254740992"},true,{"f":"1139.0703125"},{"i":"16"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, int found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["",{"d":[]}],"outcome":{"ok":true,"value":""}}
+{"args":["",{"t":[]}],"outcome":{"ok":true,"value":""}}
+{"args":["",["NkGV@"]],"outcome":{"ok":true,"value":"NkGV@"}}
+{"args":[", ",["\u078d\uaadc\u0e21"]],"outcome":{"ok":true,"value":"\u078d\uaadc\u0e21"}}
+{"args":[", ","\ud834\udd98\ud838\udc45\ud800\udc84r\u0301"],"outcome":{"ok":true,"value":"\ud834\udd98, \ud838\udc45, \ud800\udc84, r, \u0301"}}
+{"args":["; ",["\u0085","5W"]],"outcome":{"ok":true,"value":"\u0085; 5W"}}
+{"args":["",["\udae5\udf5d\udb58\udd19\uda68\udd9a\udada\udd81\udaf2\udf47\ud819\ude89","\ua9d8\ud807\udc07","\udbdb\udd26\ud99e\udd7a\udb84\udfcd\ud8d2\udc03\udbaa\uddee\ud84a\udedc",""]],"outcome":{"ok":true,"value":"\udae5\udf5d\udb58\udd19\uda68\udd9a\udada\udd81\udaf2\udf47\ud819\ude89\ua9d8\ud807\udc07\udbdb\udd26\ud99e\udd7a\udb84\udfcd\ud8d2\udc03\udbaa\uddee\ud84a\udedc"}}
+{"args":["",[[],{"d":[[null,{"s":[null,{"i":"614"},{"t":[{"f":"0.00001"},null]}]}]]},{"t":[]},{"d":[[{"b":"74e5a1eb75f363b4"},[]],[{"i":"88"},{"s":["cWU9C2",{"t":[]}]}],[{"f":"0.03409307"},[]],["\u00e9\t\n\r",{"t":[]}]]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, list found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["; ",["\ud803\udc99\ud806\ude82"]],"outcome":{"ok":true,"value":"\ud803\udc99\ud806\ude82"}}
+{"args":["\u0dea\u03a5\u0304","6ZD{~g"],"outcome":{"ok":true,"value":"6\u0dea\u03a5\u0304Z\u0dea\u03a5\u0304D\u0dea\u03a5\u0304{\u0dea\u03a5\u0304~\u0dea\u03a5\u0304g"}}
+{"args":["\ua1ea",[{"f":"0.05031983"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, float found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[", ",["\ud856\udd93\udac0\udcef\ud999\udd5f\ud89d\udc2a\u1a79","","","\ud83d\ude00","<"]],"outcome":{"ok":true,"value":"\ud856\udd93\udac0\udcef\ud999\udd5f\ud89d\udc2a\u1a79, , , \ud83d\ude00, <"}}
+{"args":[", ",["kW?g]S","\ud87e\udcc7\ud801\udfa3\ua18f","\udb41\udf79","i:a!cYE"]],"outcome":{"ok":true,"value":"kW?g]S, \ud87e\udcc7\ud801\udfa3\ua18f, \udb41\udf79, i:a!cYE"}}
+{"args":["\ud9f4\udca9",[{"z":[false]},[{"d":[[{"b":"c6"},false],[null,{"s":[]}]]},{"s":[false]}],[{"d":[[{"f":"4.560102885221117e-295"},{"f":"-9.647732335024317e-9"}],[{"b":"498cb16d3815d6b0"},{"b":"0f4f91b0b4eae4"}]]},null]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"sequence item 0: expected str instance, frozenset found","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[", ","\ud90c\udfd7\ud895\udc38\ud9af\ude1a\ud9f3\udc3e"],"outcome":{"ok":true,"value":"\ud90c\udfd7, \ud895\udc38, \ud9af\ude1a, \ud9f3\udc3e"}}
+{"args":[", ",["0\u00a0\ud83d\ude00","0","0{v9?n"]],"outcome":{"ok":true,"value":"0\u00a0\ud83d\ude00, 0, 0{v9?n"}}
+{"args":["",[]],"outcome":{"ok":true,"value":""}}
+{"args":["; ",["\ud8bd\udc80\uda67\udfec\ud8a1\ude1f\udb8d\udf68","tUbnaY","","DY/T"]],"outcome":{"ok":true,"value":"\ud8bd\udc80\uda67\udfec\ud8a1\ude1f\udb8d\udf68; tUbnaY; ; DY/T"}}
+{"args":["; ",["1.0","\udbd2\udefc\ud859\uddc7\uecde\ud81a\udd32","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67","\ud811\uddcd","\ud805\uddaa"]],"outcome":{"ok":true,"value":"1.0; \udbd2\udefc\ud859\uddc7\uecde\ud81a\udd32; \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67; \ud811\uddcd; \ud805\uddaa"}}
+{"args":[", ",[]],"outcome":{"ok":true,"value":""}}
+{"args":["; ",[]],"outcome":{"ok":true,"value":""}}
+{"args":[", ",["","","\ud86b\udc10\udbf4\udf43\uda51\ude38","I<Y6","\u00e9"]],"outcome":{"ok":true,"value":", , \ud86b\udc10\udbf4\udf43\uda51\ude38, I<Y6, \u00e9"}}

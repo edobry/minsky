@@ -509,18 +509,48 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-Start with the headline. It names the options with confirmed room or says
-how many there are. When several can take work, Conductor recommends one for
-compatible jobs. It gives preference to the longest supported interval among
-measured options. It does not switch jobs. Switching can change the pace, and
-two subscriptions can be in use at once. Adding their percentages or their
-estimated hours would overstate what is available.
+The opening comparison answers how long Minsky can keep its current pace.
+The headline gives the first sustained shortfall when the service can
+estimate it. An earlier limit on one provider may leave enough capacity
+elsewhere. Check again at renewal. A possible refill stays conditional
+until the readings confirm it.
 
-**Capacity left** compares Claude, Codex, Gemini on Antigravity, Other
-models on Antigravity and Grok Build in that order. All bars use the same
-0–100% scale. A full bar means the entire allowance for that window remains.
-Week and 5h are separate limits. Either can stop work. The two model groups
-on Antigravity also have separate limits.
+When the service can compare the same work across providers, the chart
+uses reference jobs per hour for that mix of work. **Available** shows the
+rates each provider could sustain independently. **Feasible** shows how
+much can run together after shared limits and commitments. **Pace set**
+is the setting applied across Minsky. **Observed** is the measured rate
+during the stated past interval. Exempt work still uses capacity. A recorded
+plan by itself cannot establish the applied setting.
+
+For example, suppose 10 jobs per hour are available, 8 can run together,
+the setting is 6 and recent use was 5.5. A drop in the ceiling to 7 still
+covers the setting. If it then falls to 4, the shortfall starts at that
+second change. Four jobs per hour can continue.
+
+If the service can convert only some providers to common work, the chart
+names them and shows their subtotal separately. Without a combined forecast,
+the opening comparison uses each provider’s own pace on one clock. A
+recommendation for compatible work does not move a job.
+
+Compare Claude, Codex, Gemini on Antigravity, Other models on Antigravity
+and Grok Build in that order. An allowance is the quota for one period.
+The weekly and five-hour percentages each show how much of that limit
+remains. Either limit can stop work. A provider at its five-hour limit may
+still have most of its week left. The two Antigravity groups have separate
+limits. The percentages cannot be added across providers or periods.
+
+Claude’s weekly reading remains useful without an hourly target. For
+example, with 99.7% left and 5 points reserved, 94.7 points remain before
+the worker limit. That alone gives no duration. A dated reading can also
+show an estimate if recent rates still apply to that same period and plan.
+The range shows what those rates imply. It carries no probability and
+cannot authorize more work.
+
+### History and planning
+
+Open **History and planning** to inspect the underlying readings, plan
+and alternative scenarios. **Back to capacity** returns to the comparison.
 
 **Forecast across providers** normally opens with the next 24 hours.
 When a Codex reset has been announced, the chart opens on **7 days** if
@@ -552,17 +582,25 @@ lack estimates. The chart assumes each keeps its own recent workload. For
 example, if two allowances last two and eight hours, they support two hours
 together, followed by six hours on the second one. It assumes no job moves.
 
-When the service supplies a matching projection, **If Codex resets** shows
-what would change if a full Codex week replaced the current week at the
-announced time. The dashed forecast uses the same recent pace. It keeps
-any interruption before the announcement, and a five-hour limit can still
-stop work. The regular weekly renewal belongs to the ordinary forecast
-only. Actual readings supersede this scenario.
+**If Codex resets** shows what would change if a full week replaced the
+current week at the announced time. The dashed line uses the same recent
+pace. **Scheduled for** gives a specific time. **Due by** gives a deadline.
+The reset could happen earlier, so a gap before the deadline is possible.
+Gaps shorter than a minute show as **<1 min**.
+
+If the five-hour limit renews first, check it again at the time shown.
+A new reading is needed to tell whether Codex can keep going through the
+deadline. There is no dashed extension in this case. When a comparison
+expires, the extension disappears. If the ordinary end time stays the same,
+the overview keeps its time scale so the solid bar does not grow. The
+ordinary forecast still uses the regular weekly renewal. New readings
+supersede the comparison.
 
 **Pace and decisions** shows recorded history on the left of Now. Choose an
 allowance and switch between **Pace**, in percentage points of that allowance
-per hour, and **Balance**, the percentage left. Gaps can mean there is too
-little evidence. Dated markers include changes to targets, budget choices,
+per hour, and **Balance**, the percentage left. A dashed target can appear
+even when there is no measured pace history in the selected range. A recent
+measurement in the reset estimate can still be available. Dated markers include changes to targets, budget choices,
 recommendations, issued instructions, planned resets and observed refills.
 Select a marker to inspect the evidence. If it contains several changes,
 select it again to cycle through them, or open **All changes** for the list.

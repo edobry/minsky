@@ -9,6 +9,7 @@ import { describe, it, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { makeClaudeAgentsTarget, buildAgentMd } from "./claude-agents";
+import { runMinskyCompile } from "../compile";
 import { parseFrontMatter } from "../../text/front-matter";
 import type { MinskyCompileFsDeps } from "../types";
 import type { AgentDefinition } from "../../definitions/types";
@@ -475,7 +476,7 @@ describe("claudeAgentsTarget.compile (normal)", () => {
     expect(files[retiredOut]).toBeDefined();
   });
 
-  it("aborts obsolete-profile retirement when .minsky/agents readdir fails (non-ENOENT)", async () => {
+  it("fails closed on .minsky/agents readdir error across compile, check, and leftover scan", async () => {
     const existingOut = `${WORKSPACE}/.claude/agents/active-agent.md`;
     const files: FileMap = {
       [existingOut]: buildAgentMd({ ...sampleAgent, name: "active-agent" }),
@@ -497,14 +498,21 @@ describe("claudeAgentsTarget.compile (normal)", () => {
     };
     const target = makeClaudeAgentsTarget(makeImportStub({}));
 
-    expect(await target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).toEqual([]);
-    const result = await target.compile({}, WORKSPACE, fakeFs);
+    await expect(target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).rejects.toThrow("EACCES");
+    await expect(target.compile({}, WORKSPACE, fakeFs)).rejects.toThrow("EACCES");
+    await expect(
+      runMinskyCompile({
+        workspacePath: WORKSPACE,
+        target: "claude-agents",
+        check: true,
+        fsDeps: fakeFs,
+      })
+    ).rejects.toThrow("EACCES");
     expect(unlinked).toEqual([]);
     expect(files[existingOut]).toBeDefined();
-    expect(result.skipReasons?.some((r) => r.includes("EACCES"))).toBe(true);
   });
 
-  it("aborts obsolete-profile retirement when an individual agent.ts access fails (non-ENOENT)", async () => {
+  it("fails closed on individual agent.ts access error across compile, check, and leftover scan", async () => {
     const activeOut = `${WORKSPACE}/.claude/agents/active-agent.md`;
     const blockedSource = agentSourcePath("active-agent");
     const files: FileMap = {
@@ -528,11 +536,18 @@ describe("claudeAgentsTarget.compile (normal)", () => {
     };
     const target = makeClaudeAgentsTarget(makeImportStub({}));
 
-    expect(await target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).toEqual([]);
-    const result = await target.compile({}, WORKSPACE, fakeFs);
+    await expect(target.listLeftoverFiles?.([], {}, WORKSPACE, fakeFs)).rejects.toThrow("EACCES");
+    await expect(target.compile({}, WORKSPACE, fakeFs)).rejects.toThrow("EACCES");
+    await expect(
+      runMinskyCompile({
+        workspacePath: WORKSPACE,
+        target: "claude-agents",
+        check: true,
+        fsDeps: fakeFs,
+      })
+    ).rejects.toThrow("EACCES");
     expect(unlinked).toEqual([]);
     expect(files[activeOut]).toBeDefined();
-    expect(result.skipReasons?.some((r) => r.includes("EACCES"))).toBe(true);
   });
 });
 

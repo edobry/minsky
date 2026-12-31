@@ -255,6 +255,8 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
     run.refuse_unsafe(folder)
     rows = plan(seed, numbers, per_arm)
     pinned, pins_sha256 = run.pins.load(manifest)
+    client.invalid(run.pins.kind_of(pinned) == 'claude', 'this batch plans sessions of both texts and prices them for Claude; a Codex '
+                   'run has the short text only: start its sessions one by one with run.py')
     try:
         run.arms.require_counted(pinned.get('short_text'))  # before the folder: a refused run leaves nothing
     except client.HarnessInvalid as e:

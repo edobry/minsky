@@ -10,8 +10,17 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { PyValue } from "../py/values";
 import type { CoverageReport, OracleTarget } from "./oracle";
-import { asciiJson, canonical, normalizeWire, type Wire, type WireOutcome } from "./wire";
+import {
+  asciiJson,
+  canonical,
+  decodeWire,
+  encodeWire,
+  normalizeWire,
+  type Wire,
+  type WireOutcome,
+} from "./wire";
 
 const EVALS = resolve(import.meta.dir, "..", "..");
 const GOLDEN = join(EVALS, "parity", "golden");
@@ -44,6 +53,12 @@ export interface GoldenHeader {
    * function of Python itself (`round`, `json.dumps`): its reference is the `python` version.
    */
   source: { path: string; sha256: string } | null;
+  /**
+   * Set when the target is an adapter: a function in another file under `evals/` that builds
+   * what the wire cannot carry (a tree of files, say) and then calls into `source`. That file,
+   * its SHA-256 then, and the function of `source` the cases had to enter.
+   */
+  adapter?: { path: string; sha256: string; enters: string };
   python: string;
   /** How the inputs were chosen, for a reader: generator name, seed, count, or "hand-written". */
   inputs: string;
@@ -133,6 +148,20 @@ export function neverEntered(source: string): {
   return { recordings, functions };
 }
 
+/** The start of a path into the temporary or home folder of the machine a text was made on. */
+const MACHINE_PATH =
+  /(?<=^|["'\s=:(,[]|\\[nt])(?:(?:\/private)?\/var\/folders\/|\/Users\/|\/home\/)[^/"'\\\s]+/;
+
+/** A path in the text that names one machine, or null. Such an answer is true there only. */
+export function machinePath(text: string): string | null {
+  return MACHINE_PATH.exec(text)?.[0] ?? null;
+}
+
+/** The first path in a recording that names one machine, or null. */
+export function machinePathIn(name: string): string | null {
+  return machinePath(readFileSync(pathOf(name), "utf8"));
+}
+
 export function writeGolden(name: string, golden: Golden): void {
   const path = pathOf(name);
   mkdirSync(dirname(path), { recursive: true });
@@ -145,7 +174,12 @@ export function writeGolden(name: string, golden: Golden): void {
     };
   });
   const lines = [asciiJson(golden.header), ...cases.map((entry) => asciiJson(entry))];
-  writeFileSync(path, `${lines.join("\n")}\n`);
+  const text = `${lines.join("\n")}\n`;
+  const named = machinePath(text);
+  if (named !== null) {
+    throw new Error(`${name} would hold a path of this machine (${named}) and is not recorded`);
+  }
+  writeFileSync(path, text);
 }
 
 /** SHA-256 of a file under `evals/` as it is now, or null when it no longer exists. */
@@ -161,17 +195,21 @@ export function currentSha256(path: string): string | null {
  */
 export function sourceDrift(header: GoldenHeader): string | null {
   if (header.source === null) return null;
-  const now = currentSha256(header.source.path);
-  if (now === header.source.sha256) return null;
+  return fileDrift(header.source) ?? (header.adapter ? fileDrift(header.adapter) : null);
+}
+
+function fileDrift(recorded: { path: string; sha256: string }): string | null {
+  const now = currentSha256(recorded.path);
+  if (now === recorded.sha256) return null;
   if (now === null) {
     return (
-      `${header.source.path} no longer exists. Once a module's Python is deleted its golden ` +
+      `${recorded.path} no longer exists. Once a module's Python is deleted its golden ` +
       `files are the only reference: record that in the header before removing the source.`
     );
   }
   return (
-    `${header.source.path} changed since these answers were recorded ` +
-    `(${header.source.sha256.slice(0, 12)} then, ${now.slice(0, 12)} now). ` +
+    `${recorded.path} changed since these answers were recorded ` +
+    `(${recorded.sha256.slice(0, 12)} then, ${now.slice(0, 12)} now). ` +
     `Change the TypeScript port to match, then record again with PARITY_RECORD=1.`
   );
 }
@@ -207,4 +245,23 @@ export function summarizeCoverage(report: CoverageReport): GoldenCoverage {
     uncoveredLines: [...uncovered].sort((a, b) => a - b),
     unenteredFunctions: unentered,
   };
+}
+
+/** What Python did in one recorded call: the value it returned, or the class it raised. */
+export type RecordedAnswer = { returned: PyValue } | { raised: string };
+
+/**
+ * Python's recorded answer to a call with exactly these arguments and no keywords. Throws when
+ * the recording of that name holds no such case, so a test that reads an answer fails when the
+ * example it rests on is taken away.
+ */
+export function recordedAnswer(name: string, args: PyValue[]): RecordedAnswer {
+  const wanted = canonical(args.map(encodeWire));
+  const found = readGolden(name).cases.find(
+    (entry) => entry.kwargs === undefined && canonical(entry.args) === wanted
+  );
+  if (found === undefined) throw new Error(`${name} has no recorded case with these arguments`);
+  return found.outcome.ok
+    ? { returned: decodeWire(found.outcome.value) }
+    : { raised: found.outcome.error.type };
 }

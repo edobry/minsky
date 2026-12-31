@@ -435,6 +435,34 @@ describe("runCompileCheck", () => {
       expect(result.message).toContain(CONFIG);
       expect(commands).toEqual([]);
     });
+
+    test("fails closed in pre-commit when agent source discovery throws an EACCES error", async () => {
+      untrackRulesOutputs();
+      write(
+        CONFIG,
+        'compile:\n  targets: ["cursor-rules-ts", "claude.md", "agents.md", "claude-rules", "claude-agents"]\n'
+      );
+      write(".minsky/agents/demo/agent.ts", "export default {};\n");
+      git("add", CONFIG, ".minsky/agents/demo/agent.ts");
+
+      const failingExec = (async (command: string): Promise<ExecResult> => {
+        if (command.includes("claude-agents")) {
+          throw Object.assign(new Error("Command failed"), {
+            stdout: "",
+            stderr: "Failed to read agent source directory .minsky/agents: EACCES",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const hook = new PreCommitHook(root, failingExec) as unknown as {
+        runCompileCheck: () => Promise<HookResult>;
+      };
+
+      const result = await hook.runCompileCheck();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("claude-agents");
+    });
   });
 });
 

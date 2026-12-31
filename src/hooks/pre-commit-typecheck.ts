@@ -106,7 +106,7 @@ export const OWN_FOLDERS: Record<string, string[]> = {
     "drizzle.pg.config.ts",
   ],
   "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
-  "tsconfig.evals.json": ["evals/parity/"],
+  "tsconfig.evals.json": ["evals/parity/", "evals/agent/"],
   "packages/domain/tsconfig.json": ["packages/domain/"],
   "packages/shared/tsconfig.json": ["packages/shared/"],
 };
