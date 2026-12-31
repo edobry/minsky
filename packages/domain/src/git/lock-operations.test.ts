@@ -54,6 +54,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { exec, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 import {
   detectIndexLock,
@@ -341,7 +342,7 @@ describe("repairIndexLock TOCTOU guard (PR #1986 R1)", () => {
           if (command.startsWith("git -C ") && command.endsWith(" rev-parse --absolute-git-dir")) {
             return await realExec(command);
           }
-          if (command.startsWith("lsof -t -- ") && command.includes("index.lock")) {
+          if (command === `lsof -t -- ${safeShellQuote(lockPath)}`) {
             // The initial holder check follows stat. Change the real file here so a
             // failed host process lookup cannot skip the competing owner's action.
             if (interventionCount === 0) {
