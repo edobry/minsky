@@ -307,6 +307,51 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("constraint validation cannot run a writing predicate without approval", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`INSERT INTO t (a) VALUES (1), (2)`;
+      await db.sql`CREATE TABLE audit_log (n int)`;
+      await db.sql`CREATE FUNCTION record_check(n int) RETURNS boolean
+        LANGUAGE plpgsql VOLATILE AS $$
+        BEGIN
+          INSERT INTO audit_log VALUES (n);
+          RETURN true;
+        END;
+        $$`;
+      await db.sql`ALTER TABLE t ADD CONSTRAINT prior_check CHECK (record_check(a)) NOT VALID`;
+      const tag = "0001_check";
+      const first = "ALTER TABLE t ADD CONSTRAINT audit CHECK (record_check(a));";
+      const checks = [
+        first,
+        "ALTER TABLE t ADD COLUMN c int DEFAULT 7 CHECK (record_check(c));",
+        "ALTER TABLE t VALIDATE CONSTRAINT prior_check;",
+      ];
+      for (const sql of checks) {
+        const tree = folderOf(BASE, { tag, sql });
+        const preview = await runPostgresSchemaMigrations(db.url, {
+          dryRun: true,
+          migrationsFolder: tree,
+        });
+        expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+        await expect(db.run(tree)).rejects.toThrow(NEEDS_YES);
+        expect(await db.ledger()).toBe(1);
+        expect(await db.columns()).toEqual(["a", "b"]);
+        expect(await db.sql`SELECT n FROM audit_log`).toHaveLength(0);
+      }
+      // Prove the predicate really writes once for each existing row when approved.
+      const approved = folderOf(BASE, { tag, sql: first });
+      await db.ask(approved, tag);
+      expect((await db.run(approved)).applied).toEqual([tag]);
+      expect((await db.sql`SELECT n FROM audit_log ORDER BY n`).map((row) => row.n)).toEqual([
+        1, 2,
+      ]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("an unqualified DROP cannot borrow the proof for a different schema's ordinary index", async () => {
     const db = await newDatabase(1);
     try {

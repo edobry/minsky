@@ -19,7 +19,7 @@ export type StatementKind =
   /** New tables, views, types, enum values, ordinary indexes, columns that rewrite nothing. */
   | "adds"
   /**
-   * Adds or validates a constraint, sets NOT NULL, changes a default,
+   * Adds a constraint with no unproved CHECK, sets NOT NULL, changes a default,
    * renames an index or removes a known ordinary index.
    */
   | "changes-limit"
@@ -258,6 +258,26 @@ function isConstantDefault(expr: unknown, catalogFirst: boolean): boolean {
   return false;
 }
 
+// Postgres validates a CHECK against existing rows. Operators and casts can
+// call user-defined functions just as an explicit function call can.
+function isPlainNullCheck(expr: unknown): boolean {
+  const [type, body] = typed(expr);
+  if (type === "BoolExpr") {
+    const args = arr(body.args);
+    return args.length > 0 && args.every(isPlainNullCheck);
+  }
+  if (type !== "NullTest") return false;
+  const [argType, arg] = typed(body.arg);
+  const fields = arr(arg.fields);
+  return argType === "ColumnRef" && fields.length === 1 && typed(fields[0])[0] === "String";
+}
+
+function needsCheckReview(constraint: Node): boolean {
+  return constraint.contype === "CONSTR_CHECK" && !isPlainNullCheck(constraint.raw_expr);
+}
+
+const UNPROVED_CHECK = "adds a CHECK whose validation could write to stored rows";
+
 function addColumn(def: Node, catalogFirst: boolean): Finding {
   const column = obj(def.ColumnDef);
   const typeName = arr(obj(column.typeName).names).map((name) => str(typed(name)[1].sval));
@@ -266,6 +286,7 @@ function addColumn(def: Node, catalogFirst: boolean): Finding {
   }
   for (const entry of arr(column.constraints)) {
     const constraint = obj(obj(entry).Constraint);
+    if (needsCheckReview(constraint)) return ["unknown", UNPROVED_CHECK];
     const contype = str(constraint.contype);
     if (contype === "CONSTR_GENERATED" || contype === "CONSTR_IDENTITY") {
       return ["touches-data", "adds a generated or identity column, which rewrites the table"];
@@ -300,6 +321,7 @@ function alterTable(node: Node, context: FileContext): Finding[] {
         return ["touches-data", `changes the type of the column ${name}`];
       case "AT_AddConstraint":
         if (changesRelatedRows(command)) return ["weakens-protection", CHANGES_RELATED_ROWS];
+        if (needsCheckReview(obj(obj(command.def).Constraint))) return ["unknown", UNPROVED_CHECK];
         return context.newTables.has(tableKey(node.relation))
           ? ["adds", "adds a constraint on a new table"]
           : ["changes-limit", "adds a constraint"];
@@ -313,7 +335,7 @@ function alterTable(node: Node, context: FileContext): Finding[] {
       case "AT_ColumnDefault":
         return ["changes-limit", `changes the default for the column ${name}`];
       case "AT_ValidateConstraint":
-        return ["changes-limit", `validates the constraint ${name}`];
+        return ["unknown", `validates ${name} without showing its predicate`];
       default:
         return [
           "unknown",

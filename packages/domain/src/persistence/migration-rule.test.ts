@@ -155,6 +155,29 @@ test("concurrent tree and file reads keep unknown statements subject to approval
 });
 
 describe("facts per statement", () => {
+  test("CHECK validation cannot call an unproved function without approval", async () => {
+    for (const sql of [
+      "ALTER TABLE t ADD CONSTRAINT audit CHECK (record_check(a));",
+      "ALTER TABLE t ADD COLUMN c int CHECK (record_check(c));",
+      "ALTER TABLE t ADD CHECK (a IS NOT NULL AND record_check(a));",
+      "ALTER TABLE t ADD CHECK (record_check(a) IS NOT NULL);",
+      "ALTER TABLE t ADD CHECK (a::custom_domain IS NOT NULL);",
+      "ALTER TABLE t ADD CHECK (a OPERATOR(custom.>) 0);",
+      "ALTER TABLE t VALIDATE CONSTRAINT prior_check;",
+    ]) {
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true);
+      expect(facts.map((fact) => fact.kind)).toEqual(["unknown"]);
+      expect(judgeMigration(facts).needsApproval).toBe(true);
+    }
+  });
+
+  test("simple null checks need no function or operator lookup", async () => {
+    const table = "ALTER TABLE t ADD CHECK (a IS NOT NULL OR b IS NULL);";
+    const column = "ALTER TABLE t ADD COLUMN c int CHECK (c IS NULL);";
+    expect(await kindsOf(table)).toEqual(["changes-limit"]);
+    expect(await kindsOf(column)).toEqual(["adds"]);
+  });
+
   test.each([
     ["CREATE TABLE t (id int);", ["adds"]],
     [ADD_COLUMN, ["adds"]],
@@ -175,14 +198,16 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ADD COLUMN a int DEFAULT 1::bounded;", ["touches-data"]],
     ["CREATE INDEX i ON t USING btree (a);", ["adds"]],
     ["ALTER TYPE e ADD VALUE 'x';", ["adds"]],
-    ["ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0);", ["changes-limit"]],
+    // Operators can invoke overloaded functions, and VALIDATE hides its predicate.
+    ["ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0);", ["unknown"]],
+    ["ALTER TABLE t ADD CONSTRAINT c CHECK (a IS NOT NULL);", ["changes-limit"]],
     ["ALTER TABLE t ALTER COLUMN a SET NOT NULL;", ["changes-limit"]],
     ["ALTER TABLE t ALTER COLUMN a SET DEFAULT 1;", ["changes-limit"]],
     ["ALTER TABLE t DROP CONSTRAINT c;", [WEAKENS]],
     // Existing values survive, but a future write could store NULL.
     ["ALTER TABLE t ALTER COLUMN a DROP NOT NULL;", [WEAKENS]],
     ["ALTER TABLE t ALTER COLUMN a DROP DEFAULT;", ["changes-limit"]],
-    ["ALTER TABLE t VALIDATE CONSTRAINT c;", ["changes-limit"]],
+    ["ALTER TABLE t VALIDATE CONSTRAINT c;", ["unknown"]],
     ["ALTER INDEX u RENAME TO v;", ["changes-limit"]],
     ["CREATE VIEW v AS SELECT a FROM t;", ["adds"]],
     ["CREATE OR REPLACE VIEW v AS SELECT * FROM t;", [WEAKENS]],
@@ -261,31 +286,36 @@ describe("facts per statement", () => {
     ]);
   });
 
-  test("what is done to a table that the same file creates adds", async () => {
+  test("a new table permits an index but does not prove CHECK predicates safe", async () => {
     const sql =
       "CREATE TABLE public.t (id int, v vector(3));--> statement-breakpoint\n" +
       "CREATE INDEX i ON public.t USING hnsw (v vector_cosine_ops);--> statement-breakpoint\n" +
       "ALTER TABLE public.t ADD CONSTRAINT c CHECK (id > 0);";
-    expect(await kindsOf(sql)).toEqual(["adds", "adds", "adds"]);
+    expect(await kindsOf(sql)).toEqual(["adds", "adds", "unknown"]);
+    expect(await kindsOf(sql.replace("id > 0", "id IS NOT NULL"))).toEqual([
+      "adds",
+      "adds",
+      "adds",
+    ]);
   });
 
   test("the name of a replacement does not prove what the old constraint protected", async () => {
     const sql =
       "ALTER TABLE t DROP CONSTRAINT c;--> statement-breakpoint\n" +
       "ALTER TABLE t ADD CONSTRAINT c CHECK (a IN ('x', 'y'));";
-    expect(await kindsOf(sql)).toEqual([WEAKENS, "changes-limit"]);
+    expect(await kindsOf(sql)).toEqual([WEAKENS, "unknown"]);
   });
 
   test("a constraint is not replaced by one on another table, an earlier one, or another kind", async () => {
     const otherTable =
       "ALTER TABLE a DROP CONSTRAINT c;--> statement-breakpoint\n" +
       "ALTER TABLE b ADD CONSTRAINT c CHECK (x > 0);";
-    expect(await kindsOf(otherTable)).toEqual([WEAKENS, "changes-limit"]);
+    expect(await kindsOf(otherTable)).toEqual([WEAKENS, "unknown"]);
 
     const earlier =
       "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0);--> statement-breakpoint\n" +
       "ALTER TABLE t DROP CONSTRAINT c;";
-    expect(await kindsOf(earlier)).toEqual(["changes-limit", WEAKENS]);
+    expect(await kindsOf(earlier)).toEqual(["unknown", WEAKENS]);
 
     const otherKind =
       "ALTER TABLE t DROP CONSTRAINT c;--> statement-breakpoint\n" +
@@ -295,19 +325,21 @@ describe("facts per statement", () => {
       "CREATE TABLE t (x int, CONSTRAINT c UNIQUE (x));",
     ]) {
       const tree = await readTreeFacts([before, otherKind]);
-      expect(await kindsOf(otherKind, tree)).toEqual([WEAKENS, "changes-limit"]);
+      expect(await kindsOf(otherKind, tree)).toEqual([WEAKENS, "unknown"]);
     }
     const sameKind = await readTreeFacts([
       "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 1);",
       otherKind,
     ]);
     // The new CHECK accepts values that the previous one refused.
-    expect(await kindsOf(otherKind, sameKind)).toEqual([WEAKENS, "changes-limit"]);
+    expect(await kindsOf(otherKind, sameKind)).toEqual([WEAKENS, "unknown"]);
 
     const oneStatement = "ALTER TABLE t DROP CONSTRAINT c, ADD CONSTRAINT c CHECK (x > 0);";
-    expect(await kindsOf(oneStatement)).toEqual([WEAKENS, "changes-limit"]);
+    expect(await kindsOf(oneStatement)).toEqual([WEAKENS, "unknown"]);
+    const safeAdd = oneStatement.replace("x > 0", "x IS NOT NULL");
+    expect(await kindsOf(safeAdd)).toEqual([WEAKENS, "changes-limit"]);
     const reversed = "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0), DROP CONSTRAINT c;";
-    expect(await kindsOf(reversed)).toEqual(["changes-limit", WEAKENS]);
+    expect(await kindsOf(reversed)).toEqual(["unknown", WEAKENS]);
   });
 
   test("an index that is created first and removed afterwards is not replaced", async () => {
@@ -337,7 +369,14 @@ describe("facts per statement", () => {
       "CREATE TABLE public.u (id int);--> statement-breakpoint\n" +
       "ALTER TABLE public.u ADD CONSTRAINT c CHECK (id > 0);";
     // A DROP is judged even on a table created here; its name alone never exempts an action.
-    expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "touches-data", "adds", "adds"]);
+    expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "touches-data", "adds", "unknown"]);
+    expect(await kindsOf(sql.replace("id > 0", "id IS NOT NULL"))).toEqual([
+      "adds",
+      "touches-data",
+      "touches-data",
+      "adds",
+      "adds",
+    ]);
   });
 
   // mt#6455: search_path can bind a bare name to a different schema on each run.

@@ -55,7 +55,7 @@ check. A new nullable column and an ordinary index are common examples. A single
 | Kind                 | Examples                                                                                                                                      | Needs approval |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
 | adds                 | New table, view, type or enum value, ordinary index, empty or constant-default column of a recognized built-in type                           | No             |
-| changes a limit      | Add or validate a constraint, set `NOT NULL`, change a default, rename an index, remove a known non-unique index                              | No             |
+| changes a limit      | Add a simple null check, set `NOT NULL`, change a default, rename an index, remove a known non-unique index                                   | No             |
 | weakens a protection | Drop a constraint, `NOT NULL`, a view or a potentially unique index, replace a view, add a foreign key that can change or delete related rows | Yes            |
 | slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                                  | Yes            |
 | touches stored data  | Drop a table or column, change its type, rename it, rewrite rows, insert, update, delete or truncate                                          | Yes            |
@@ -71,6 +71,13 @@ index without approval, both the table in `CREATE INDEX` and the index in `DROP 
 must name their schema. An unqualified name can resolve to a different object on
 another connection. For the same reason, the new-table exception for a slow index
 requires the same explicit schema and table name at creation and indexing.
+
+Postgres can run functions while checking existing rows, including through an
+operator or a cast. When adding a table or column constraint with `ALTER TABLE`,
+the command recognizes `IS NULL` and `IS NOT NULL` on bare column names and their
+Boolean combinations. Other `CHECK` expressions require approval. So does
+`VALIDATE CONSTRAINT`, since the statement names the constraint without showing
+its expression.
 
 A column of a custom type may rewrite existing rows even with a literal default or no
 explicit default. A source comparison alone cannot prove what an unqualified name
