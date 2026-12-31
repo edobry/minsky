@@ -56,19 +56,22 @@ const list = z.object({
   repository: z.object({
     nameWithOwner: z.string(),
     pullRequests: z.object({
-      pageInfo: z.object({ hasNextPage: z.boolean() }),
+      pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }),
       nodes: z.array(z.unknown()),
     }),
   }),
 });
 
-// One bounded page per repository. Never infer an empty queue or a standing decision from
-// a clipped connection. Request the original review body solely to validate its head marker.
-const openPulls = `query ReviewerQueue($owner: String!, $repo: String!) {
+// Never infer an empty queue or a standing decision from a clipped connection. Request the
+// original review body solely to validate its head marker. Creation order keeps the cursor
+// stable: a PR updated between two pages would move ahead of an update-time cursor.
+const openPulls = `query ReviewerQueue($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
     nameWithOwner
-    pullRequests(states: [OPEN], first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      pageInfo { hasNextPage }
+    pullRequests(
+      states: [OPEN], first: 50, after: $after, orderBy: {field: CREATED_AT, direction: DESC}
+    ) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title headRefName headRefOid isDraft createdAt updatedAt
         reviews(last: 20) {
@@ -244,15 +247,15 @@ function standing(key: Head, raw: unknown) {
   };
 }
 
-export async function readOpen(repo: ChangesetRepoRef, request: RequestGraph) {
-  const { repository } = list.parse(await request(openPulls, { ...repo }));
+function parsePage(repo: ChangesetRepoRef, raw: unknown) {
+  const { repository } = list.parse(raw);
   // Match the registered project first, then keep the spelling GitHub uses in webhooks.
   const canonical = repoRefFromProjectSlug(repository.nameWithOwner);
   if (!canonical || !repoMatches(repo, repository.nameWithOwner))
     throw new Error("Repository mismatch");
   const { nodes, pageInfo } = repository.pullRequests;
   const ids = new Set<number>();
-  let partial = pageInfo.hasNextPage;
+  let partial = pageInfo.hasNextPage && !pageInfo.endCursor;
   const pulls = nodes.flatMap((node) => {
     const parsed = pull.safeParse(node);
     if (!parsed.success) {
@@ -275,7 +278,35 @@ export async function readOpen(repo: ChangesetRepoRef, request: RequestGraph) {
       },
     ];
   });
-  return { pulls, partial };
+  return { pulls, partial, next: pageInfo.hasNextPage ? pageInfo.endCursor : null };
+}
+
+// Repositories read in parallel draw their further pages from the same budget.
+export async function readOpen(
+  repo: ChangesetRepoRef,
+  request: RequestGraph,
+  budget: { furtherPages: number }
+) {
+  const { pulls, ...first } = parsePage(repo, await request(openPulls, { ...repo }));
+  const ids = new Set(pulls.map((item) => item.pr));
+  let { partial, next } = first;
+  while (next && budget.furtherPages > 0) {
+    budget.furtherPages--;
+    try {
+      const page = parsePage(repo, await request(openPulls, { ...repo, after: next }));
+      for (const item of page.pulls) {
+        if (ids.has(item.pr)) continue;
+        ids.add(item.pr);
+        pulls.push(item);
+      }
+      partial ||= page.partial;
+      next = page.next;
+    } catch {
+      // intentional-swallow: keep the pages already read. The remaining cursor marks the list partial.
+      break;
+    }
+  }
+  return { pulls, partial: partial || Boolean(next) };
 }
 
 export type QueuePull = Awaited<ReturnType<typeof readOpen>>["pulls"][number];
