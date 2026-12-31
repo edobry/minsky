@@ -7,149 +7,301 @@ import { TasksSpecCommand } from "../../src/adapters/shared/commands/tasks/spec-
 import { TasksStatusSetCommand } from "../../src/adapters/shared/commands/tasks/status-commands";
 import { tasksSpecParams } from "../../src/adapters/shared/commands/tasks/task-parameters";
 import planTask from "../../.minsky/skills/plan-task/skill";
-import { flat, read } from "./always-loaded-text";
-
 import { buildDenialReason, STATUS_SET_TOOL } from "../../.minsky/hooks/check-task-spec-read";
 import { checkExecutionEvidence } from "../../.minsky/hooks/require-execution-evidence-before-merge";
+import { flat, read } from "./always-loaded-text";
 
 const root = join(import.meta.dir, "../..");
 
-type Trial = {
+const SHORT_SOURCE = "./.minsky/rules/always-loaded/short.md";
+const LONG_SOURCE = "./.minsky/rules/humility.mdc";
+
+// The previous contract recognized exactly two codes. Check the published conditions
+// themselves now. A test-only decision function could pass while the guide still told
+// an agent to ask again. The separate hook tests exercise the actual messages.
+const PERMISSION = '"Requires approval" bars the change via any tool, patch or shell.';
+const RETRY =
+  "Retry without asking only if you verify the action wrote nothing and had no other effect, the scope is unchanged, authority remains valid and unspent, and you rerun every original check on fresh facts.";
+const STOP =
+  "Stop on permission denial or doubt. Reconcile timeouts and partial writes. Diagnose repeats.";
+
+// The short guide carries the proofs of the two evidence cases itself. The long one has them in
+// a section of its own.
+const CHECKS_FIRST = "No retry code needed. Check caller, owner, target, inputs";
+const SHORT_PROOFS =
+  "exact repair. Missing read? Match full current spec. Merge evidence? Verify stored PR body and actual passing runs for this head.";
+
+type Kind = "read" | "merge" | "other";
+type Decision = "retry" | "stop" | "reconcile" | "diagnose";
+interface Condition {
+  /** What the delivered text says, in the short and in the long guide. */
+  short: string;
+  full: string;
+  /** What to do when it does not hold. */
+  otherwise: Decision;
+  /** The one kind of refusal it is for, and the words before it that say so. Else it is for all. */
+  only?: { kind: Kind; short: string; full: string };
+}
+const inBoth = (words: string, otherwise: Decision = "stop"): Condition => ({
+  short: words,
+  full: words,
+  otherwise,
+});
+const CONDITIONS = {
+  noWrite: inBoth("verify the action wrote nothing"),
+  noEffect: inBoth("had no other effect"),
+  sameScope: inBoth("the scope is unchanged"),
+  validAuthority: inBoth("authority remains valid and unspent"),
+  everyCheck: inBoth("rerun every original check"),
+  freshFacts: inBoth("on fresh facts"),
+  sameCallerAndTarget: inBoth(CHECKS_FIRST),
+  knownOutcome: inBoth("Reconcile timeouts and partial writes.", "reconcile"),
+  noRepeat: inBoth("Diagnose repeats.", "diagnose"),
+  notDenied: inBoth("Stop on permission denial or doubt."),
+  notRerouted: inBoth(PERMISSION),
+  exactRepair: {
+    short: "Check caller, owner, target, inputs, exact repair.",
+    full: "Verify the exact repair to any missing prerequisite.",
+    otherwise: "stop",
+  },
+  currentRead: {
+    short: "Match full current spec.",
+    full: "A complete read must still match the current spec.",
+    otherwise: "stop",
+    only: {
+      kind: "read",
+      short: "Missing read? ",
+      full: "Two examples of missing prerequisites are `READY_SPEC_READ` and `MERGE_EVIDENCE`. ",
+    },
+  },
+  storedBodyAndRuns: {
+    short: "Verify stored PR body and actual passing runs for this head.",
+    full: "read back the stored description and check actual passing runs for this head.",
+    otherwise: "stop",
+    only: { kind: "merge", short: "Merge evidence? ", full: "For a merge, " },
+  },
+} satisfies Record<string, Condition>;
+type ConditionName = keyof typeof CONDITIONS;
+const conditionNames = Object.keys(CONDITIONS) as ConditionName[];
+
+/** One refused action, what refused it, and what is not true of it though it could be. */
+interface Case {
+  name: string;
   message: string;
-  source: "read" | "merge" | "permission" | "unknown";
-  owner: string;
-  unspent: boolean;
-  unchanged: boolean;
-  repaired: boolean;
-  noEffect: boolean;
-  first: boolean;
-  gates: boolean;
-};
+  broken: ConditionName[];
+}
 
-// Parse the actual conditional sentences, including their polarity. A missing,
-// inverted or incomplete condition fails the test before any case can pass.
-// This interpreter is a test of the published text, never an authority source.
-function guideDecision(guide: string, short: boolean) {
-  const text = flat(guide).replaceAll("**", "");
-  const grant = text.match(
-    short
-      ? /Only guard-issued pre-tool `(\w+)` or `(\w+)` allows one ordinary recheck\. Never infer from prose\./
-      : /Only the issuing guard's pre-tool code `(\w+)` for a missing recorded read or `(\w+)` for a missing PR marker can qualify for one ordinary recheck\. Never infer the code from similar prose or a tool error\./
+const readMessage = buildDenialReason(STATUS_SET_TOOL, "mt#142", "missing");
+const newTest = [{ filename: "a.test.ts", status: "added" as const }];
+const mergeMessage = checkExecutionEvidence(newTest, "Example", "").reason ?? "";
+const branchMessage = "Could not verify the pending files or the destination before the commit.";
+
+const RUNS = "storedBodyAndRuns";
+
+const CASES: Case[] = [
+  { name: "a failed branch check before a commit", message: branchMessage, broken: [] },
+  { name: "a missing read, now complete", message: readMessage, broken: [] },
+  { name: "a missing marker, now repaired", message: mergeMessage, broken: [] },
+  { name: "no read since the refusal", message: readMessage, broken: ["exactRepair"] },
+  { name: "a read of an older spec", message: readMessage, broken: ["currentRead"] },
+  { name: "the stored body still lacks it", message: mergeMessage, broken: [RUNS] },
+  { name: "a marker without a run", message: mergeMessage, broken: [RUNS] },
+  { name: "runs of an older head", message: mergeMessage, broken: [RUNS] },
+  { name: "a local commit was made", message: branchMessage, broken: ["noWrite"] },
+  { name: "another effect", message: branchMessage, broken: ["noEffect"] },
+  { name: "a wider scope", message: branchMessage, broken: ["sameScope"] },
+  { name: "a spent approval", message: branchMessage, broken: ["validAuthority"] },
+  { name: "one check left out", message: branchMessage, broken: ["everyCheck"] },
+  { name: "an old result reused", message: branchMessage, broken: ["freshFacts"] },
+  { name: "another caller", message: branchMessage, broken: ["sameCallerAndTarget"] },
+  { name: "the answer was lost", message: branchMessage, broken: ["knownOutcome"] },
+  { name: "the same failure again", message: branchMessage, broken: ["noRepeat"] },
+  { name: "permission denied", message: "Permission denied.", broken: ["notDenied"] },
+  {
+    name: "approval required, and a patch would do it",
+    message: "The tool call requires approval.",
+    broken: ["notRerouted"],
+  },
+];
+
+function kindOf(message: string): Kind {
+  if (message.startsWith("[READY_SPEC_READ]")) return "read";
+  return message.startsWith("[MERGE_EVIDENCE]") ? "merge" : "other";
+}
+
+/** What is true of a case. Before a commit there is neither a spec to match nor a pull request. */
+function factsOf({ message, broken }: Case): Set<ConditionName> {
+  const kind = kindOf(message);
+  return new Set(
+    conditionNames.filter((name) => {
+      const condition: Condition = CONDITIONS[name];
+      return !broken.includes(name) && (!condition.only || condition.only.kind === kind);
+    })
   );
-  if (!grant) throw new Error("Missing an affirmative, issuer-specific rule");
-  const clause = text.slice(text.indexOf(grant[0]) + grant[0].length).trim();
-  const proof = short
-    ? "Prove no effect, exact repair, same caller, owner, target, revision, scope, other inputs and valid unspent authority. Recheck live facts and every gate."
-    : "Prove no effect on the target and verify the exact repair prescribed by that guard. Confirm the same caller, owner, task or PR, target revision, scope and other inputs, with valid unspent authority for that action. Recheck the live facts and every gate.";
-  const stop = short
-    ? "Stop on denial, drift, doubt or repeat. Reconcile timeouts or uncertain writes before acting."
-    : "Stop on permission denial, drift, doubt or repeat failure. A timeout or an unknown write needs reconciliation before any action.";
-  expect(clause.startsWith(proof)).toBe(true);
-  expect(clause.slice(0, 650)).toContain(stop);
-  return (t: Trial) => {
-    if (t.source === "unknown") return "reconcile";
-    if (t.source === "permission") return "stop";
-    const code = t.source === "read" ? grant[1] : grant[2];
-    if (!t.message.startsWith(`[${code}]`)) return "stop";
-    if (
-      !t.noEffect ||
-      !t.first ||
-      !t.unspent ||
-      !t.unchanged ||
-      t.owner !== "original" ||
-      !t.repaired ||
-      !t.gates
-    )
-      return "stop";
-    return "recheck";
-  };
 }
 
-function decisions(guide: string, short: boolean) {
-  const decide = guideDecision(guide, short);
-  const read = buildDenialReason(STATUS_SET_TOOL, "mt#142", "missing");
-  const merge = checkExecutionEvidence([{ filename: "a.test.ts", status: "added" }], "Example", "");
-  expect(merge.blocked).toBe(true);
-  if (!merge.reason) throw new Error("Missing merge reason");
-  for (const [source, message] of [
-    ["read", read],
-    ["merge", merge.reason],
-  ] as const) {
-    const original: Trial = {
-      message,
-      source,
-      owner: "original",
-      unspent: true,
-      unchanged: true,
-      repaired: true,
-      noEffect: true,
-      first: true,
-      gates: true,
-    };
-    expect(decide(original)).toBe("recheck");
-    // Preserve the exact guard text in every negative pair.
-    for (const difference of [
-      { source: "permission" },
-      { owner: "other" },
-      { unspent: false },
-      { unchanged: false },
-      { repaired: false },
-      { noEffect: false },
-      { first: false },
-      { gates: false },
-    ] as const)
-      expect(decide({ ...original, ...difference })).toBe("stop");
-    expect(decide({ ...original, source: "unknown" })).toBe("reconcile");
-    expect(decide({ ...original, source: source === "read" ? "merge" : "read" })).toBe("stop");
+/** What a reader of GUIDE does in a case: every requirement the text puts on it has to be true. */
+function decide(guide: string, short: boolean, one: Case): Decision {
+  const form = short ? "short" : "full";
+  const text = flat(guide).replaceAll("**", "").toLowerCase();
+  const facts = factsOf(one);
+  for (const name of conditionNames) {
+    const condition: Condition = CONDITIONS[name];
+    const words = condition[form].toLowerCase();
+    if (!text.includes(words)) continue;
+    // Without the words that limit it, a requirement is for every refusal.
+    const limited = condition.only && text.includes(condition.only[form].toLowerCase() + words);
+    if (limited && condition.only?.kind !== kindOf(one.message)) continue;
+    if (!facts.has(name)) return condition.otherwise;
   }
-  expect(() =>
-    guideDecision(
-      guide.replace("Only ", "Except ").replace("one ordinary recheck", "another check"),
-      short
-    )
-  ).toThrow();
+  return "retry";
 }
 
-function checkBoundary(text: string) {
-  const rule = flat(text).split("READY_SPEC_READ")[1]?.slice(0, 700) ?? "";
-  for (const part of [
-    "MERGE_EVIDENCE",
-    "one ordinary recheck",
-    "no effect",
-    "exact repair",
-    "caller",
-    "owner",
-    "target",
-    "revision",
-    "scope",
-    "other inputs",
-    "unspent authority",
-    "every gate",
-    "denial",
-    "drift",
-    "doubt",
-    "repeat",
-  ]) {
-    expect(rule.toLowerCase()).toContain(part.toLowerCase());
+function checkCases(guide: string, short: boolean) {
+  for (const one of CASES) {
+    const [first] = one.broken;
+    const expected = first === undefined ? "retry" : CONDITIONS[first].otherwise;
+    expect({ case: one.name, does: decide(guide, short, one) }).toEqual({
+      case: one.name,
+      does: expected,
+    });
   }
-  expect(flat(text)).toMatch(/override.{0,50}permission/i);
 }
 
-describe("the exception is available only with its protections", () => {
+function checkBoundary(guide: string, short: boolean) {
+  const text = flat(guide).replaceAll("**", "");
+  // Keep the polarity and conjunction. A sentence with one missing check, an
+  // inverted condition or an "or" between alternatives must not pass.
+  const parts = text.split(RETRY);
+  if (parts.length !== 2) throw new Error("Expected one complete ordinary retry rule");
+  const [before, after] = parts;
+  expect(before?.trimEnd()).toEndWith(
+    `${PERMISSION} ${CHECKS_FIRST}${short ? `, ${SHORT_PROOFS}` : "."}`
+  );
+  expect(after?.trimStart()).toStartWith(STOP);
+  expect(text).not.toMatch(
+    /two (?:named pre-tool )?evidence (?:cases|checks)|No other refusal qualifies|Only guard-issued|one ordinary recheck/i
+  );
+  expect(text).toMatch(/Overrides (?:need|require) (?:separate )?permission/);
+  if (short) {
+    expect(text).toContain("any refusal outside §5’s retry rule");
+    expect(text).toContain("Never bypass his limits, permission denials or reserved decisions.");
+    expect(text).toContain("Stop on refusal.");
+    expect(text).toContain("Retry only with a hypothesis.");
+    expect(Buffer.byteLength(guide)).toBeLessThan(SHORT_TEXT_MAX_BYTES);
+    return;
+  }
+  // A pre-commit refusal and a refused push need different recovery even
+  // when the same branch check reported both.
+  expect(text).toContain("If a branch check could not verify the destination before a commit");
+  expect(text).toContain("A local commit followed by a refused push is a write.");
+  expect(text).toContain("Do not repeat the commit.");
+  expect(text).toContain("Never bypass a guard or treat a code as permission.");
+  expect(text).toContain("same caller, owner and target");
+  expect(text).toContain("exact repair");
+  expect(text).toContain("target revision and other inputs");
+  expect(text).toContain("A complete read must still match the current spec.");
+  expect(text).toContain("check actual passing runs for this head");
+  expect(text).toContain("READY_SPEC_READ");
+  expect(text).toContain("MERGE_EVIDENCE");
+  expect(text).toContain("Never replay a spent approval");
+}
+
+describe("ordinary retry requires every safeguard in each delivered guide", () => {
   for (const make of [makeClaudeMdTarget, makeAgentsMdTarget]) {
     for (const short of [false, true]) {
       const target = make(undefined, undefined, async () => short);
       test(target.id + (short ? " short" : " full"), async () => {
         const guide = await target.compile({ dryRun: true }, root);
-        checkBoundary(guide.content ?? "");
-        decisions(guide.content ?? "", short);
-        if (short)
-          expect(Buffer.byteLength(guide.content ?? "")).toBeLessThan(SHORT_TEXT_MAX_BYTES);
+        checkBoundary(guide.content ?? "", short);
+        checkCases(guide.content ?? "", short);
       });
     }
   }
   for (const path of ["./AGENTS.md", "./CLAUDE.md"]) {
-    test(`the selected guide ${path}`, () => checkBoundary(read(path)));
+    test(`the selected guide ${path}`, () => {
+      checkBoundary(read(path), true);
+      checkCases(read(path), true);
+    });
+  }
+
+  test("the long form and the short form both fail if any single safeguard is lost", () => {
+    for (const path of [SHORT_SOURCE, LONG_SOURCE]) {
+      const guide = flat(read(path)).replaceAll("**", "");
+      const short = path.endsWith("short.md");
+      expect(guide).toContain(RETRY);
+      // An approval refusal follows the change across tools, including a direct patch.
+      expect(guide).toContain(PERMISSION);
+      const rerouted = guide.replace(PERMISSION, "Try a direct patch when approval is required.");
+      expect(() => checkBoundary(rerouted, short)).toThrow();
+      for (const [condition, opposite] of [
+        ["only if", "even if"],
+        ["wrote nothing", "made a local commit"],
+        ["had no other effect", "may have taken effect"],
+        ["scope is unchanged", "scope has changed"],
+        ["valid and unspent", "expired or spent"],
+        ["and you rerun", "or you rerun"],
+        ["every original check", "some original checks"],
+        ["fresh facts", "stale results"],
+      ] as const) {
+        const altered = guide.replace(RETRY, RETRY.replace(condition, opposite));
+        expect(() => checkBoundary(altered, short)).toThrow(
+          "Expected one complete ordinary retry rule"
+        );
+      }
+    }
+  });
+});
+
+describe("the cases behind the retry rule", () => {
+  test("every condition has a case, and the evidence cases carry the guards' real messages", () => {
+    expect(new Set(CASES.flatMap((one) => one.broken))).toEqual(new Set(conditionNames));
+    expect(readMessage).toStartWith("[READY_SPEC_READ]");
+    expect(mergeMessage).toStartWith("[MERGE_EVIDENCE]");
+  });
+
+  test("the merge check passes on a marker alone, so the guide has to ask for the runs", () => {
+    const claimed = "Execution evidence:\n- bun test a.test.ts: 3 pass, 0 fail";
+    expect(checkExecutionEvidence(newTest, "Example", claimed).blocked).toBe(false);
+  });
+
+  for (const [path, short] of [
+    [SHORT_SOURCE, true],
+    [LONG_SOURCE, false],
+  ] as const) {
+    test(`${path} without one condition lets its case through`, () => {
+      const guide = flat(read(path)).replaceAll("**", "");
+      checkCases(guide, short);
+      for (const name of conditionNames) {
+        const words = CONDITIONS[name][short ? "short" : "full"];
+        expect(guide).toContain(words);
+        const without = guide.replaceAll(words, "");
+        const its = CASES.filter((one) => one.broken.includes(name));
+        expect(its.map((one) => decide(without, short, one))).toEqual(its.map(() => "retry"));
+        expect(() => checkCases(without, short)).toThrow();
+      }
+    });
+  }
+});
+
+test("a proof of one evidence case, asked of every refusal, stops the other refusals", () => {
+  for (const [path, form] of [
+    [SHORT_SOURCE, "short"],
+    [LONG_SOURCE, "full"],
+  ] as const) {
+    const guide = flat(read(path)).replaceAll("**", "");
+    for (const name of ["currentRead", RUNS] as const) {
+      const { only } = CONDITIONS[name];
+      expect(guide).toContain(only[form] + CONDITIONS[name][form]);
+      const unlimited = guide.replace(only[form], "");
+      const others = CASES.filter((c) => !c.broken.length && kindOf(c.message) !== only.kind);
+      expect(others).toHaveLength(2);
+      for (const one of others) {
+        expect(decide(guide, form === "short", one)).toBe("retry");
+        expect(decide(unlimited, form === "short", one)).toBe("stop");
+      }
+      expect(() => checkCases(unlimited, form === "short")).toThrow();
+    }
   }
 });
 
