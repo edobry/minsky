@@ -14,8 +14,8 @@
  *
  * Reject missing types, non-JSON values, unsafe integers, duplicate members in
  * JSON lines and numeric tokens that cannot round-trip as JS numbers.
- * Already parsed objects cannot reveal prior rounding or discarded members. Unrecognized fields,
- * malformed call entries and non-string identifiers are omitted from projection.
+ * Already parsed objects cannot reveal prior rounding or discarded members. Unrecognized fields go
+ * to `fields`. Malformed call entries are counted, non-string identifiers left out.
  * Times and argument strings are opaque. No redaction or storage happens here.
  */
 import { createHash } from "node:crypto";
@@ -69,6 +69,8 @@ export interface AntigravityStep {
   outcome?: unknown;
   model?: unknown;
   tokens?: unknown;
+  /** Fields of the record that no other member holds, under their own names. */
+  fields?: Fields;
   calls: AntigravityCall[];
   /** Entries of `tool_calls` that could not be read. Absent when there are none. */
   unreadCalls?: number;
@@ -209,6 +211,11 @@ function originOf(row: Fields, role: Role): Origin {
 
 const RESULT_KEYS = ["call_id", "tool_call_id"];
 const CALL_KEYS = ["id", ...RESULT_KEYS];
+/** Fields that have a member of their own on the step. */
+const READ_KEYS: ReadonlySet<string> = new Set([
+  ...["type", "step_index", "step_id", "created_at", "source", "status", "content", "tool_calls"],
+  ...["model", "tokens", "outcome", "origin", "provenance", ...CALL_KEYS],
+]);
 
 /** Count every candidate, even on an unusable call, to avoid spurious uniqueness. */
 function identifiers(row: Fields, keys: string[], counts: Map<string, number>) {
@@ -260,7 +267,6 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
   const seen = new Set<string>();
   const steps: AntigravityStep[] = [];
-  // Keep usage off the steps. Ingestion spreads step metadata into immutable transcript lines.
   const usage: AntigravityUsage[] = [];
   const diagnostics = { malformed: 0, replayed: 0 };
   const callCounts = new Map<string, number>();
@@ -289,6 +295,7 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       });
     }
     const role = roleOf(type);
+    const others = Object.entries(row).filter(([name]) => !READ_KEYS.has(name));
     const calls: AntigravityCall[] = [];
     let unreadCalls = 0;
     if (Array.isArray(row.tool_calls)) {
@@ -337,6 +344,7 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       ...optional(row, "model"),
       ...optional(row, "tokens"),
       ...optional(row, "outcome"),
+      ...(others.length > 0 ? { fields: Object.fromEntries(others) } : {}),
     };
     if (role === "tool") {
       const { id, ...rest } = identifiers(row, RESULT_KEYS, resultCounts);

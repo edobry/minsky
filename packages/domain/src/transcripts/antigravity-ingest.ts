@@ -5,13 +5,12 @@
  * every call; a record cannot authorize its own attribution. The same raw history
  * and annotations must project to the same immutable prefix.
  *
- * Only string user and planner prose enters turn search. Structured content,
- * system messages and GENERIC results remain on captured and transcript lines.
- * A result links by explicit ID and step key only, never by adjacency. Keep it
- * out of ordinary tool_result blocks, where a missing error can imply success.
- * The name index covers planner calls; supplied IDs and outcomes live on the
- * blocks and result lines, not in that index. Missing or invalid times, unsafe
- * keys and malformed batches fail before storage. PostgreSQL NULs are replaced.
+ * Only string user and planner prose enters turn search. Calls have Claude Code's names and
+ * fields, so that one search finds a tool in both. A result whose step number names its call
+ * becomes an ordinary tool_result with a stated outcome, or none while the call runs. Any other
+ * result stays a line of its own, where nothing can read a missing error as success. Every field
+ * of a step is on its line. Missing or invalid times, unsafe keys and malformed batches fail
+ * before storage. PostgreSQL NULs are replaced.
  */
 import { and, eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -20,9 +19,16 @@ import type { ConversationId } from "../ids";
 import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import { agentTranscriptsTable as chats } from "../storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable as captured } from "../storage/schemas/transcript-lines-schema";
-import { readAntigravitySteps, type AntigravityStep } from "./antigravity-steps";
+import {
+  callsOfResults,
+  readAntigravitySteps,
+  type AntigravityCall,
+  type AntigravityStep,
+} from "./antigravity-steps";
+import { recordedCall, recordedPrompt, recordedResult } from "./antigravity-tools";
 import { scrubText } from "./credential-scrubber";
 import { lockChat, referencesForAppend } from "./stored-transcript";
+import { readField } from "./transcript-line-fields";
 import { writeCapturedLines } from "./transcript-line-capture";
 import {
   ANTIGRAVITY_HARNESS,
@@ -56,8 +62,36 @@ function scrubFields(value: unknown, field = ""): unknown {
   );
 }
 
+/** Stands in for the ID that the files do not have. */
+const callId = (step: string, index: number) => `${step.slice(0, 16)}_${index}`;
+
+/** The call in Claude Code's names. What the translation left out stands beside it. */
+function toolUse(step: AntigravityStep, call: AntigravityCall, index: number) {
+  const { name, input: args, ...rest } = call;
+  const known = recordedCall(name, args);
+  const block = { type: "tool_use", id: callId(step.key, index), ...rest };
+  const isObject = args !== null && typeof args === "object" && !Array.isArray(args);
+  // Arguments of another form are stored as they came.
+  if (!isObject)
+    return { ...block, name, ...(Object.hasOwn(call, "input") ? { input: args } : {}) };
+  if (known.name === name) return { ...block, ...known };
+  const kept = Object.values(known.input);
+  const left = Object.entries(args).filter(
+    ([, value]) =>
+      !kept.some((other) => Bun.deepEquals(other, value)) && !isSame(value, known.input)
+  );
+  return { ...block, ...known, antigravity: { name, args: Object.fromEntries(left) } };
+}
+const isSame = (a: unknown, b: unknown) => Bun.deepEquals(a, b);
+
+interface AnsweredCall {
+  id: string;
+  name?: string;
+}
+
 function lineOf(
   step: AntigravityStep,
+  answers?: AnsweredCall,
   trustedHumanKeys?: ReadonlySet<string>
 ): RawTurnLine & { timestamp: string } {
   const { key, createdAt, origin, role, calls, content, ...metadata } = step;
@@ -67,37 +101,62 @@ function lineOf(
     !Number.isFinite(Date.parse(createdAt))
   )
     throw new Error("Invalid Antigravity timestamp");
-  const kind = origin === "human" && !trustedHumanKeys?.has(key) ? "unknown" : origin;
-  const text = typeof content === "string" ? [{ type: "text", text: content }] : [];
-  const raw = role !== "assistant" && role !== "user";
+  // A record cannot name its own author. The caller's keys can, unless it names another one.
+  const isOpen = origin === "human" || origin === "unknown";
+  const kind =
+    isOpen && role === "user" ? (trustedHumanKeys?.has(key) ? "human" : "unknown") : origin;
+  const isText = typeof content === "string";
+  const isAnswer = role === "tool" && answers !== undefined && isText;
+  const hasMessage = role === "assistant" || role === "user" || isAnswer;
+
+  const { prompt, around } = role === "user" && isText ? recordedPrompt(content) : NO_PROMPT;
+  const { result, times, failed } = isAnswer
+    ? recordedResult(content, step.status, answers.name)
+    : NO_RESULT;
+  const message =
+    role === "user"
+      ? { content: isText ? [{ type: "text", text: prompt }] : [] }
+      : role === "assistant"
+        ? {
+            // A reader key preserves adjacent planner boundaries. It is not a tool ID.
+            id: key,
+            content: [
+              ...(isText ? [{ type: "text", text: content }] : []),
+              ...calls.map((call, index) => toolUse(step, call, index)),
+            ],
+          }
+        : {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: answers?.id,
+                content: result,
+                // A call that still runs has no outcome yet, and a missing one must not look good.
+                ...(step.status === "RUNNING" ? {} : { is_error: failed }),
+              },
+            ],
+          };
   const line = {
-    type: role === "tool" ? "antigravity_result" : role,
+    type: isAnswer ? "user" : role === "tool" ? "antigravity_result" : role,
     timestamp: createdAt,
     uuid: key,
     harness: ANTIGRAVITY_HARNESS,
     origin: { kind },
     antigravity: {
       ...metadata,
-      ...(raw || typeof content !== "string" ? { content } : {}),
+      ...(hasMessage && isText ? {} : { content }),
+      ...(around ? { around } : {}),
+      ...(times ? { times } : {}),
       ...(role !== "assistant" && calls.length ? { calls } : {}),
     },
-    ...(raw
-      ? {}
-      : {
-          message:
-            role === "user"
-              ? { content: text }
-              : {
-                  // A reader key preserves adjacent planner boundaries. It is not a tool ID.
-                  id: key,
-                  content: [...text, ...calls.map((call) => ({ type: "tool_use", ...call }))],
-                },
-        }),
+    ...(hasMessage ? { message } : {}),
   };
   const { value } = sanitizeForPostgresDeep(scrubFields(line));
   // Drop undefined fields exactly as JSONB does before comparing a replay.
   return JSON.parse(JSON.stringify(value));
 }
+const NO_PROMPT = { prompt: "", around: "" };
+const NO_RESULT = { result: "", times: "", failed: false };
 
 export function projectAntigravityConversation(
   conversationId: string,
@@ -113,16 +172,45 @@ export function projectAntigravityConversation(
     throw new Error("Invalid Antigravity conversation identity");
   const { steps, diagnostics } = readAntigravitySteps(conversationId, records);
   if (diagnostics.malformed) throw new Error("Antigravity batch contains malformed records");
-  return steps.map((step) => lineOf(step, trustedHumanKeys));
+  const byKey = new Map(steps.map((step) => [step.key, step]));
+  const ties = callsOfResults(steps);
+  return steps.map((step) => {
+    const tie = ties.get(step.key);
+    const call = tie && byKey.get(tie.callStep)?.calls[tie.callIndex];
+    const answers = tie && {
+      id: call?.id ?? callId(tie.callStep, tie.callIndex),
+      name: call?.name,
+    };
+    return lineOf(step, answers, trustedHumanKeys);
+  });
+}
+
+function modelOf(line: RawTurnLine): string | undefined {
+  const model = readField(line["antigravity"], "model");
+  return typeof model === "string" ? model : undefined;
+}
+
+/** What is known about a chat beside its steps. Fills in what is stored empty, changes nothing. */
+export interface StoredChatFacts {
+  cwd?: string;
+  title?: string;
+  projectId?: string;
 }
 
 export async function ingestAntigravityConversation(
   db: PostgresJsDatabase,
   conversationId: ConversationId,
   records: Iterable<unknown>,
-  trustedHumanKeys?: ReadonlySet<string>
+  trustedHumanKeys?: ReadonlySet<string>,
+  facts: StoredChatFacts = {}
 ) {
   const lines = projectAntigravityConversation(conversationId, records, trustedHumanKeys);
+  const model = lines.map((line) => modelOf(line)).findLast((name) => name !== undefined);
+  const known = {
+    ...facts,
+    ...(facts.title ? { title: scrubText(facts.title).text } : {}),
+    ...(model ? { model } : {}),
+  };
   return db.transaction(async (tx) => {
     await lockChat(tx, conversationId);
     const chat = eq(chats.agentSessionId, conversationId);
@@ -168,14 +256,27 @@ export async function ingestAntigravityConversation(
       // Refuse to overwrite a concurrent change by a writer outside the lock.
       const updated = await tx
         .update(chats)
-        .set(fields)
+        .set({
+          ...fields,
+          ...(known.cwd ? { cwd: sql`COALESCE(${chats.cwd}, ${known.cwd})` } : {}),
+          ...(known.title ? { title: sql`COALESCE(${chats.title}, ${known.title})` } : {}),
+          ...(known.projectId
+            ? { projectId: sql`COALESCE(${chats.projectId}, ${known.projectId}::uuid)` }
+            : {}),
+          ...(known.model ? { model: known.model } : {}),
+        })
         .where(and(chat, eq(chats.harness, ANTIGRAVITY_HARNESS), eq(version, prior.version)))
         .returning({ id: chats.agentSessionId });
       if (!updated.length) throw new Error("Concurrent Antigravity transcript change");
     } else {
       const inserted = await tx
         .insert(chats)
-        .values({ agentSessionId: conversationId, harness: ANTIGRAVITY_HARNESS, ...fields })
+        .values({
+          agentSessionId: conversationId,
+          harness: ANTIGRAVITY_HARNESS,
+          ...fields,
+          ...known,
+        })
         .onConflictDoNothing({ target: chats.agentSessionId })
         .returning({ id: chats.agentSessionId });
       if (!inserted.length) throw new ConversationHarnessConflict();

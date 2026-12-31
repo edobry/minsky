@@ -11,6 +11,7 @@ const message = {
   created_at: TIME,
   source: "USER_EXPLICIT",
 };
+const PLANNER = "PLANNER_RESPONSE";
 const claim = { ...message, origin: { kind: "human" }, trusted: true };
 const project = (records: unknown[], trusted?: ReadonlySet<string>) =>
   projectAntigravityConversation(ID, records, trusted);
@@ -18,7 +19,7 @@ const project = (records: unknown[], trusted?: ReadonlySet<string>) =>
 describe("supplied Antigravity projection", () => {
   test("keep the stored line and replay identity when raw steps include native usage", () => {
     const record = {
-      type: "PLANNER_RESPONSE",
+      type: PLANNER,
       step_index: 1,
       created_at: TIME,
       status: "DONE",
@@ -46,6 +47,9 @@ describe("supplied Antigravity projection", () => {
           status: record.status,
           model: record.model,
           tokens: 4,
+          // Until 31 December 2026 these were left out of the line. No Antigravity chat was stored
+          // by then, and the database has to answer without the file.
+          fields: { input_tokens: 10, cache_read_tokens: 80, output_tokens: 7 },
         },
         message: { id: key, content: [] },
       },
@@ -104,7 +108,7 @@ describe("supplied Antigravity projection", () => {
     const lines = project([
       { ...message, content: token },
       {
-        type: "PLANNER_RESPONSE",
+        type: PLANNER,
         created_at: TIME,
         tool_calls: [{ name: "lookup", args: { nested: [token] }, outcome: { payload: token } }],
       },
@@ -114,5 +118,106 @@ describe("supplied Antigravity projection", () => {
     expect(JSON.stringify(lines).includes(token)).toBe(false);
     expect(JSON.stringify(lines).includes("\\u0000")).toBe(false);
     expect(lines).toHaveLength(4);
+  });
+
+  describe("steps as Antigravity writes them", () => {
+    const TIMES = "Created At: 2026-01-01T00:00:01Z\nCompleted At: 2026-01-01T00:00:02Z";
+    const answer = {
+      type: PLANNER,
+      step_index: 1,
+      created_at: TIME,
+      status: "DONE",
+      thinking: "First look.",
+      content: "Looking.",
+      tool_calls: [
+        { name: "run_command", args: { CommandLine: "ls", WaitMsBeforeAsync: 500 } },
+        {
+          name: "call_mcp_tool",
+          args: { ServerName: "minsky", ToolName: "tasks_get", Arguments: { taskId: "mt#1" } },
+        },
+      ],
+    };
+    const result = (step_index: number, content: string, over = {}) => ({
+      type: "GENERIC",
+      step_index,
+      created_at: TIME,
+      status: "DONE",
+      content: `${TIMES}\n${content}`,
+      ...over,
+    });
+    const content = (line?: { message?: unknown }) =>
+      (line?.message as { content: Record<string, unknown>[] } | undefined)?.content;
+
+    test("calls carry Claude Code's names and fields, with the rest beside them", () => {
+      const [line] = project([answer]);
+      expect(line?.antigravity).toMatchObject({ fields: { thinking: "First look." } });
+      expect(content(line)).toEqual([
+        { type: "text", text: "Looking." },
+        {
+          type: "tool_use",
+          id: expect.any(String),
+          name: "Bash",
+          input: { command: "ls" },
+          antigravity: { name: "run_command", args: { WaitMsBeforeAsync: 500 } },
+        },
+        {
+          type: "tool_use",
+          id: expect.any(String),
+          name: "mcp__minsky__tasks_get",
+          input: { taskId: "mt#1" },
+          antigravity: {
+            name: "call_mcp_tool",
+            args: { ServerName: "minsky", ToolName: "tasks_get" },
+          },
+        },
+      ]);
+    });
+
+    test("a result answers its call, says whether it failed, and keeps its times", () => {
+      const failed = "Command exited with code 2.\n\nCommand output:\nno";
+      const [line, first, second] = project([
+        answer,
+        result(2, failed, { exit_code: 2 }),
+        result(3, '{"success":true}'),
+      ]);
+      const ids = content(line)?.flatMap((block) => block.id ?? []);
+      expect(first).toMatchObject({
+        type: "user",
+        origin: { kind: "tool" },
+        antigravity: { status: "DONE", times: TIMES, fields: { exit_code: 2 } },
+      });
+      expect([...(content(first) ?? []), ...(content(second) ?? [])]).toEqual([
+        { type: "tool_result", tool_use_id: ids?.[0], content: failed, is_error: true },
+        {
+          type: "tool_result",
+          tool_use_id: ids?.[1],
+          content: '{"success":true}',
+          is_error: false,
+        },
+      ]);
+    });
+
+    test("a call that still runs has a result without an outcome", () => {
+      const [, running] = project([answer, result(2, "Tool is running", { status: "RUNNING" })]);
+      expect(content(running)?.[0]).not.toHaveProperty("is_error");
+    });
+
+    test("a prompt is stored as it was typed, and what stood around it beside it", () => {
+      const around =
+        "<ADDITIONAL_METADATA>\nThe current local time is noon.\n</ADDITIONAL_METADATA>";
+      const typed = `<USER_REQUEST>\nFix the parser\n</USER_REQUEST>\n${around}`;
+      const [line] = project([{ ...message, content: typed }]);
+      expect(content(line)).toEqual([{ type: "text", text: "Fix the parser" }]);
+      expect(line?.antigravity).toMatchObject({ around });
+    });
+
+    test("fields nobody knows yet are kept and filtered", () => {
+      const token = `ghp_${"e".repeat(36)}`;
+      const [line] = project([{ ...message, brand_new: { note: token } }]);
+      expect(line?.antigravity).toMatchObject({
+        fields: { brand_new: { note: expect.any(String) } },
+      });
+      expect(JSON.stringify(line)).not.toContain(token);
+    });
   });
 });

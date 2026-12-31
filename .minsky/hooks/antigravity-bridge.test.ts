@@ -15,7 +15,6 @@ import { dirname, join } from "node:path";
 import {
   checksFor,
   claudePayload,
-  claudeTool,
   handleEvent,
   readVerdict,
   type AntigravityEvent,
@@ -25,6 +24,7 @@ import {
   type Ending,
   type NoteStore,
 } from "./antigravity-bridge";
+import { claudeTool } from "../../packages/domain/src/transcripts/antigravity-tools";
 
 const PROJECT = "/work/project";
 const PRE = "PreToolUse";
@@ -399,8 +399,15 @@ describe("the programs Antigravity starts", () => {
     mkdirSync(join(root, HOOKS), { recursive: true });
     cpSync(join(HERE, "antigravity-hook.sh"), join(root, ".agents/minsky-hook.sh"));
     cpSync(join(HERE, "antigravity-bridge.ts"), join(root, BRIDGE));
+    installSource("antigravity-tools.ts");
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function installSource(...names: string[]): void {
+    const folder = "packages/domain/src/transcripts";
+    mkdirSync(join(root, folder), { recursive: true });
+    for (const name of names) cpSync(join(HERE, "../..", folder, name), join(root, folder, name));
+  }
 
   function script(source: string, timeout = 10): void {
     writeFileSync(join(root, HOOKS, "guard.ts"), source);
@@ -460,15 +467,11 @@ describe("the programs Antigravity starts", () => {
       writeFileSync(join(root, ".agents/minsky-hooks.json"), JSON.stringify(list(...checks)));
     }
     function installReader(): void {
-      const steps = "packages/domain/src/transcripts";
-      mkdirSync(join(root, steps), { recursive: true });
       cpSync(
         join(HERE, "antigravity-transcript.ts"),
         join(root, HOOKS, "antigravity-transcript.ts")
       );
-      for (const name of ["antigravity-steps.ts", "transcript-line-fields.ts"]) {
-        cpSync(join(HERE, "../..", steps, name), join(root, steps, name));
-      }
+      installSource("antigravity-steps.ts", "transcript-line-fields.ts");
     }
 
     test("it gets the record, and no copy is left, without installed packages", () => {
