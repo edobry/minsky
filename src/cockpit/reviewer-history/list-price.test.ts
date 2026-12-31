@@ -27,6 +27,12 @@ describe("list price of a review's recorded tokens", () => {
     expect(listPriceUsd({ ...sol, cached: null })).toBeNull();
   });
 
+  test("stays unknown when a listed long-prompt rate may have applied", () => {
+    const haiku = { model: "claude-haiku-5-5", cached: 0, output: 0 };
+    expect(listPriceUsd({ ...haiku, input: 100_000 })).toBe(0.01);
+    expect(listPriceUsd({ ...haiku, input: 100_001 })).toBeNull();
+  });
+
   test("stays unknown when the counts cannot be right", () => {
     const sol = { model: "gpt-6.2-sol", ...million };
     expect(listPriceUsd({ ...sol, cached: 1_000_001 })).toBeNull();

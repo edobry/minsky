@@ -311,8 +311,8 @@ use post time. Execution milliseconds, recorded model, token samples and `estima
 timing time. The estimate is the cost stored at execution. A review without one, such as a
 review on a subscription plan, is priced on read from its stored token counts at API list
 prices (`src/cockpit/reviewer-history/list-price.ts`). It is not a charge and runs low, because
-cache writes and long-request rates are not recorded. An unlisted model or a missing token count
-stays unknown, zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
+cache writes and long-request rates are not recorded. An unlisted model, a missing token count or
+a Claude total above that model's long-prompt threshold stays unknown, zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
 marks skipped work. Only the latest retained failure per head has a usable timestamp.
 Successful submission clears it, so historical failure totals remain unknown.
 

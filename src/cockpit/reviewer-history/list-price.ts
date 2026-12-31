@@ -17,8 +17,11 @@ const OPENAI_RATES: Readonly<Record<string, TokenRates>> = {
   "gpt-6.1-terra": { input: 1, cacheRead: 0.05, output: 5 },
 };
 
-function ratesFor(model: string): TokenRates | undefined {
-  return Object.hasOwn(OPENAI_RATES, model) ? OPENAI_RATES[model] : priceFor(model)?.rates;
+function ratesFor(model: string, input: number): TokenRates | undefined {
+  if (Object.hasOwn(OPENAI_RATES, model)) return OPENAI_RATES[model];
+  const price = priceFor(model);
+  // Up to five times the base rate, and a total does not show which requests it applied to.
+  return price?.longPrompt && input > price.longPrompt.overTokens ? undefined : price?.rates;
 }
 
 export interface RecordedTokens {
@@ -33,8 +36,9 @@ export interface RecordedTokens {
 /**
  * What a review's recorded tokens would cost at API list prices, or null when that is unknown.
  *
- * Runs low rather than high: rows hold totals for a whole review, so the higher rate for a
- * single very long request cannot be applied, and cache writes are counted as plain input.
+ * Runs low rather than high: rows hold totals for a whole review, so OpenAI's higher rate for a
+ * single request above 272,000 input tokens cannot be applied, and cache writes are counted as
+ * plain input.
  */
 export function listPriceUsd({ model, input, cached, output }: RecordedTokens): number | null {
   if (model === null || input === null || output === null) return null;
@@ -43,7 +47,7 @@ export function listPriceUsd({ model, input, cached, output }: RecordedTokens): 
   const cachedInput = cached ?? 0;
   const plainInput = input - cachedInput;
   if (!(plainInput >= 0 && cachedInput >= 0 && output >= 0)) return null;
-  const rates = ratesFor(model);
+  const rates = ratesFor(model, input);
   if (!rates) return null;
   // Dollars per million times tokens is micro-dollars, the precision of a stored cost.
   const microUsd = plainInput * rates.input + cachedInput * rates.cacheRead + output * rates.output;
