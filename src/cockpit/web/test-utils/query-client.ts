@@ -35,3 +35,31 @@ export function createTestQueryClient(options: TestQueryClientOptions = {}): Que
 export function jsonResponse(body: unknown, ok = true): Response {
   return { ok, json: async () => body } as Response;
 }
+
+/**
+ * Track the query clients mounted by one test file. Call clear after React
+ * unmounts and before restoring any browser stubs.
+ */
+export function createTestQueryScope() {
+  const clients = new Set<QueryClient>();
+  return {
+    create(options?: TestQueryClientOptions) {
+      const client = createTestQueryClient(options);
+      // The scope owns the mutation cache. It needs no background collection.
+      client.setDefaultOptions({
+        ...client.getDefaultOptions(),
+        mutations: { ...client.getDefaultOptions().mutations, gcTime: Infinity },
+      });
+      clients.add(client);
+      return client;
+    },
+    async clear() {
+      for (const client of clients) client.clear();
+      clients.clear();
+      // Drain this window's zero-delay callbacks, then Happy DOM's 1 ms endTimer
+      // notification. waitUntilComplete would also wait for unrelated cache timers.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      await Bun.sleep(1);
+    },
+  };
+}
