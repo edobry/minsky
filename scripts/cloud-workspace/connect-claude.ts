@@ -36,6 +36,7 @@ import {
   WORKER_KEY_SECONDS,
   WorkerKeyError,
 } from "@minsky/domain/tailscale/worker-keys";
+import { regionRelayHosts } from "@minsky/domain/tailscale/relays";
 import { runClaudeCloudRequest } from "../../src/adapters/shared/commands/session/claude-cloud";
 import {
   connectClaudeWorkspace,
@@ -113,6 +114,8 @@ function planOf(command: Command): string[] {
     "Stop here if the machine is already connected",
     `Create ${key}`,
     "Send the key to the session in one message, which a hook on the machine takes before the model sees it",
+    "If the device is not online 2 minutes later, send one more message without the key, so " +
+      "that the session can propose hosts that its environment lacks, on a card",
     "Wait until the device answers a ping, and delete the key if it was not used",
   ];
 }
@@ -171,6 +174,8 @@ async function connect(
   const connection = deps.connection(await deps.keys());
   const sessionId =
     command.name === "start" ? await startSession(command, connection, deps) : command.sessionId;
+  // A start has printed it already; a card can wait there.
+  if (command.name === "resume") deps.print(`Link: ${claudeSessionUrl(sessionId)}`);
   const result = await connectClaudeWorkspace({ sessionId, directory, workerTag }, connection);
   for (const note of result.notes) deps.print(note);
   if (result.status === "failed") {
@@ -239,6 +244,9 @@ function realDeps(): ConnectClaudeDeps {
       tailscale: (args, timeoutMs) => runProgram(["tailscale", ...args], timeoutMs),
       now: Date.now,
       sleep: (ms) => Bun.sleep(ms),
+      relayHosts: () => regionRelayHosts(),
+      // The configuration is there: `keys` has read it before a connection is made.
+      cockpitUrl: getConfiguration().mcp?.entityLinks?.cockpitUrl,
       onProgress: print,
     }),
     now: Date.now,
