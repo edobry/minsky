@@ -61,8 +61,9 @@ export function isNodeShimExemptPath(filePath: string): boolean {
     // idioms; it is data, not source.
     lower.startsWith("services/reviewer/eval/corpus/") ||
     // Python's recorded answers for the benchmark port. They quote the commands of the benchmark's
-    // repositories byte for byte, as JSON lines, which have no place for a comment. Code in the
-    // same folder has one, so it is checked.
+    // repositories byte for byte, as JSON lines, which have no place for a comment. Every recording
+    // ends in `.jsonl` (`pathOf` in `evals/parity/harness/golden.ts`); any other file there is
+    // checked.
     (lower.startsWith("evals/parity/golden/") && lower.endsWith(".jsonl"))
   );
 }
