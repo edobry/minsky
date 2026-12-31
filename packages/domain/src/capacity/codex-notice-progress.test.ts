@@ -517,6 +517,45 @@ describe("private Codex notice progress", () => {
     }
   });
 
+  test("a moving week cannot consume the page budget for newly arriving notices", async () => {
+    using db = new Database(":memory:");
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const box = noticeOutbox(db);
+    await h.sample(start);
+    expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+    const settled = replacement + 4 * minute;
+    for (let i = 1; i <= 4; i++) {
+      await h.seal();
+      await h.sample(start + i * minute, replacement + i * minute, {
+        availableResetCredits: i === 4 ? 15 : 16,
+      });
+      expect(await box.codex.record(source)).toEqual({
+        state: "current",
+        recorded: i === 4 ? 1 : 0,
+      });
+    }
+    using reopened = Database.deserialize(db.serialize());
+    const next = noticeOutbox(reopened);
+    await h.seal();
+    const confirmedAt = start + 5 * minute;
+    await h.sample(confirmedAt, settled, { availableResetCredits: 15 });
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(next.codex.since(0)).toMatchObject([
+      { change: { resetCountChanged: true, periods: [] } },
+      {
+        change: {
+          from: start,
+          to: confirmedAt,
+          periods: [{ durationMinutes: WEEK_MINUTES, previousResetAt: week, resetAt: settled }],
+        },
+      },
+    ]);
+    const before = writes(reopened);
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    expect(writes(reopened)).toBe(before);
+  });
+
   test("an unresolved week survives disk restart, page rotation and interrupted storage beside a credit change", async () => {
     const dir = mkdtempSync(join(tmpdir(), "codex-pending-"));
     const h = history();

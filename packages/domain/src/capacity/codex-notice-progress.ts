@@ -15,6 +15,8 @@ const position = z.strictObject({
   offset: z.int().positive(),
   observedAt: stamp,
 });
+const weeklyPosition = position.extend({ end: stamp.optional() });
+type WeeklyPosition = z.infer<typeof weeklyPosition>;
 const request = z.uuidv4().refine((id) => id === id.toLowerCase());
 const period = z.strictObject({
   durationMinutes: z.int().positive().max(WEEK_MINUTES),
@@ -62,17 +64,18 @@ type Reservation =
 const checkpoint = z.strictObject({ position, seal: z.string().regex(/^[0-9a-f]{64}$/) });
 type Checkpoint = z.infer<typeof checkpoint> & {
   revision: number;
-  weeklyAfter: CodexNoticePosition | null;
+  weeklyAfter: WeeklyPosition | null;
 };
 
 function seal(
   owner: string,
   { page, offset, observedAt }: CodexNoticePosition,
-  held: CodexNoticePosition | null
+  held: WeeklyPosition | null
 ) {
   const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
+  const week = held?.end === undefined ? "" : `:${held.end}`;
   return createHash("sha256")
-    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}`)
+    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}`)
     .digest("hex");
 }
 
@@ -91,7 +94,7 @@ function cursor(db: Database): Checkpoint | null {
   if (row)
     return {
       ...checkpoint.parse(JSON.parse(row.value)),
-      weeklyAfter: row.held === null ? null : position.parse(JSON.parse(row.held)),
+      weeklyAfter: row.held === null ? null : weeklyPosition.parse(JSON.parse(row.held)),
       revision: row.revoked === null ? 0 : revision.parse(JSON.parse(row.revoked)),
     };
   // The table and initial checkpoint are committed together. Finding only one is corruption.

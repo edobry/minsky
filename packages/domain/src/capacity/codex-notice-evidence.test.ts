@@ -372,6 +372,43 @@ describe("Codex notice evidence", () => {
   });
 });
 
+test("a saved weekly basis needs only the consumed row and genuinely unread pages", async () => {
+  const h = history();
+  const baseline = await h.baseline();
+  const input = { owner: async () => owner, read: h.store.read, maxPages: 2 };
+  await h.seal();
+  await h.append(sample(start + minute, later));
+  const first = await readCodexNoticeEvidence({
+    ...input,
+    now: () => start + minute,
+    after: baseline,
+    weeklyAfter: null,
+  });
+  if (first.state !== "current" || !first.weeklyAfter) throw new Error("Missing settled week");
+  await h.seal();
+  await h.append(sample(start + 2 * minute, later));
+  const resume = {
+    ...input,
+    after: first.position,
+    weeklyAfter: first.weeklyAfter,
+    now: () => start + 2 * minute,
+  };
+  // The old position-only format still needs the old page, so it must honor the limit.
+  expect(await readCodexNoticeEvidence({ ...resume, weeklyAfter: baseline })).toEqual(
+    denied("budget")
+  );
+  const current = await readCodexNoticeEvidence(resume);
+  expect(current).toMatchObject({
+    state: "current",
+    changes: [{ from: start, to: start + 2 * minute, periods: [{ previousResetAt: due }] }],
+  });
+  await h.seal();
+  await h.append(sample(start + 3 * minute, later));
+  expect(await readCodexNoticeEvidence({ ...resume, now: () => start + 3 * minute })).toEqual(
+    denied("budget")
+  );
+});
+
 test("the first weekly sample must still be fresh at the confirming check on delayed and incremental scans", async () => {
   for (const incremental of [false, true]) {
     for (const offset of [-1, 0, 10_000]) {
