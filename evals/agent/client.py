@@ -486,42 +486,48 @@ def parse_claude(seconds,ev,full,started):
 def gemini(d,full,env,base,prompt):
  """One session of Google's `agy` with the user's plan (mt#7119). What it needs and leaves behind: agent/gemini.py."""
  log=base.with_suffix('.events')
- home,policy_log=gem.home_of(d),d.parent.parent/'gemini-policy.jsonl'
+ home=gem.home_of(d)
  opts=gem.options(MODEL,EFFORT)
- generated=dict(argv=opts,home=gem.make_home(home,full,policy_log,d),
-                minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
+ written=dict(home=gem.make_home(home,full,d),
+              minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
  env=dict(env,HOME=str(home))
- why=gem.unpaid(home,env)
- invalid(why is None,f'Cannot confirm plan-only usage: {why}')
  invalid(gem.signed_in(env),'agy is not signed in with a Google account')
  client_version=version(['agy','--version'])
  limits=gem.limits(full,TIMEOUT)
  RECORD.update(client_version=client_version,limits=limits,plan_before=gem.allowance(env))
- freeze(d,generated,client_version,limits,log)
- try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
- finally:
-  # Kept on every path: the trial's folder is deleted, and a failed session still spent tokens.
-  if policy_log.exists():shutil.copyfile(policy_log,base.with_suffix('.policy'))
-  rows=gem.responses(home)
-  base.with_suffix('.responses').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+ freeze(d,dict(written,argv=opts),client_version,limits,log)
+ try:
+  try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
+  finally:policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
+ except Exception:  # not a cancellation: the adapter allows too short a time then to ask Google for the plan's meter
+  RECORD['plan_after']=gem.allowance(env)
+  raise
  RECORD['plan_after']=gem.allowance(env)
- return parse_gemini(seconds,ev,rows,full,gem.log_rows(log),gem.log_rows(policy_log),gem.unpaid(home,env))
-def parse_gemini(seconds,ev,rows,full,events,policy,paid):
- """Record usage first, so it survives every check below; then validate the harness."""
- obs=gem.observed(rows)
- use=gem.usage(ev,rows)
+ return validate_gemini(seconds,ev,full,gem.log_rows(log),policy,gem.altered(home,d,written))
+def record_gemini(home,base):
+ """What the session answered, used and would cost, from what it left behind, however it ended. Returns the policy's log."""
+ trace=base.with_suffix('.jsonl')
+ ev=acct._parse_lines(trace.read_text(errors='replace').splitlines()) if trace.exists() else []
+ rows,policy=gem.responses(home),gem.log_rows(home/gem.POLICY_LOG)
+ base.with_suffix('.responses').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+ base.with_suffix('.policy').write_text(''.join(json.dumps(p)+'\n' for p in policy))
+ obs,use=gem.observed(rows),gem.usage(ev,rows)
  fields=usage_fields(use)
  fields.update(zip(('usd','usd_source'),gem.list_price(MODEL,use['usage'])))
- want=gem.model_id(MODEL,EFFORT)
+ RECORD.update(session=(gem.final_result(ev) or {}).get('conversation_id'),models_observed=obs['models'],effort_observed=obs['effort'],
+               model_fallback=acct.model_fallback(gem.model_id(MODEL,EFFORT),obs['models']),**fields,usage_agrees=gem.usage_agrees(ev,rows),
+               denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
+ return policy
+def validate_gemini(seconds,ev,full,events,policy,altered):
+ """Refuse a session that cannot be compared. Its usage is recorded already."""
+ want,models=gem.model_id(MODEL,EFFORT),RECORD['models_observed']
  hooks=[e for e in events if 'event' in e and e['exit']==0]
  tools=max([e.get('tools',0) for e in events]+[0])
- result=gem.final_result(ev) or {}
- RECORD.update(session=result.get('conversation_id'),models_observed=obs['models'],effort_observed=obs['effort'],
-               model_fallback=acct.model_fallback(want,obs['models']),**fields,hooks=len(hooks),mcp_tools=tools,
-               denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
- invalid(paid is None,f'Cannot confirm plan-only usage: {paid}')
+ RECORD.update(hooks=len(hooks),mcp_tools=tools)
+ invalid(altered is None,f'The setup changed during the session, plan-only usage included: {altered}')
  RECORD['subscription_only']=True
- invalid(RECORD['model_fallback'] is not True,f'{want} was asked for, and {obs["models"]} answered')
+ # No row is no evidence: the stream only repeats what was asked for, so a moved log must not pass as a match.
+ invalid(models==[want],f'{want} was asked for; the log of answered requests names {models or "none"}')
  failed=[e for e in [*events,*policy] if 'bridge_failure' in e or 'policy_failure' in e]
  invalid(not failed,'Harness hook failed: '+str(failed)[:300])
  invalid(policy or not gem.tool_calls(ev),'The tool policy did not run')
@@ -529,6 +535,7 @@ def parse_gemini(seconds,ev,rows,full,events,policy,paid):
  ended=gem.ended_on_refusal(ev)
  invalid(ended is None or RECORD.get('timed_out'),f'agy ended the session on an action it had to ask about: {ended}')
  RECORD['outcome']=gem.classify(ev,RECORD.get('timed_out'))
+ result=gem.final_result(ev) or {}
  check(RECORD['outcome']!='infra_error',str(result.get('error') or result.get('status') or 'agy ended without a result')[:170])
  return dict(model=want,seconds=seconds)
 
@@ -554,7 +561,7 @@ def usage_from_trace(base):
  if not path.exists():return {}
  ev=acct._parse_lines(path.read_text().splitlines())
  if LEVEL=='haiku':return usage_fields(acct.claude_usage(ev))
- if LEVEL=='gemini':return usage_fields(gem.usage(ev,gem.responses(gem.home_of(Path.cwd()))))
+ if LEVEL=='gemini':return {}  # record_gemini() has read it, or could not
  return usage_fields(acct.codex_usage(ev,codex_records(dict(CODEX_HOME=str(Path.cwd().parent.parent/'codex-home')))))
 
 def stage(d,level):

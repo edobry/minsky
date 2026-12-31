@@ -197,7 +197,8 @@ The [matched development pilot](pilot/dev/report.md) uses the same search proble
 ### Gemini
 
 `pilot/matrix.py --provider gemini` runs the same tasks with Google's `agy` command (Antigravity CLI), signed in with the
-plan of the account on this Mac. No API key is used, and a trial is refused if one is set.
+plan of the account on this Mac. The plan refuses to start with an API key in the environment, and a trial's environment
+carries none.
 
 ```sh
 cd evals
@@ -220,8 +221,10 @@ How a trial differs from the other two clients:
 - The Minsky arm gets the text of `AGENTS.md` as rules files under `agy`'s limit of 24,000 bytes each, the compiled skills,
   the Minsky server, and the hook list of `.codex/hooks.json`. `agent/gemini_hooks.py` translates calls and answers.
 - `models_observed` comes from `agy`'s log of each answered request. The start event of the stream only repeats the request.
-- `usd` is computed from list prices. The plan's own meter moves in steps of about one percent, before and after each trial
-  in `plan_before` and `plan_after`; anything else that uses the plan at the time moves it too.
+- After the session the trial compares its settings, hooks and server entry with what it wrote, and refuses the run if one
+  changed. This includes the setting that keeps paid credits off.
+- `usd` is computed from list prices. The plan's own meter moves in steps of about one percent. Each trial records it in
+  `plan_before` and `plan_after`, except that a cancelled one has no time for the second. Other use of the plan moves it too.
 
 ### Development container memory
 

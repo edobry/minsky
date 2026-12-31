@@ -227,6 +227,8 @@ class Trace(unittest.TestCase):
         rows = gemini.responses(home)
         self.assertEqual([r['response_id'] for r in rows], ['r1', 'r2'])
         self.assertNotIn('secret', json.dumps(rows))
+        log.write_text('\n'.join(json.dumps({k: v for k, v in r.items() if k != 'response_id'}) for r in (row(1), row(2), row(3, 'other-low'))))
+        self.assertEqual([r['model'] for r in gemini.responses(home)], [MODEL, MODEL, 'other-low'])  # no id, still each counted
         self.assertEqual(gemini.observed(rows), dict(models=[MODEL], effort='medium'))
         self.assertEqual(gemini.observed([]), dict(models=[], effort=acct.UNVERIFIED))
         self.assertEqual(gemini.observed([row(1), row(2, 'gemini-4-hydrogen-low')])['effort'], 'mixed:low,medium')
@@ -240,6 +242,9 @@ class Trace(unittest.TestCase):
         total = {k: 2*v for k, v in part.items()}
         self.assertEqual(gemini.usage([*events, ending(usage=total)]), dict(usage=want, turns=2, source='result.usage'))
         self.assertEqual(gemini.usage([])['source'], acct.UNAVAILABLE)
+        self.assertIs(gemini.usage_agrees([ending(usage=total)], [row(1), row(2)]), True)
+        self.assertIs(gemini.usage_agrees([ending(usage=total)], [row(1)]), False)
+        self.assertIsNone(gemini.usage_agrees([ending(usage=total)], []))
         # 200 fresh, 2000 cached and 40 output tokens at $3.00, $0.15 and $15.00 a million
         self.assertEqual(gemini.list_price('gemini-4-neon', want), (0.0015, 'list-price-cited'))
         self.assertEqual(gemini.list_price('gemini-4-neon', None), (None, acct.UNAVAILABLE))
@@ -286,6 +291,7 @@ log.parent.mkdir(parents=True)
 log.write_text('\\n'.join(map(json.dumps, plan['rows'])))
 settings = home/'.gemini/antigravity-cli/settings.json'
 settings.write_text(json.dumps(dict(json.loads(settings.read_text()), **plan['settings'])))
+if plan['rewrite']: pathlib.Path(plan['rewrite'].replace('~', str(home))).write_text('{}')
 print('\\n'.join(map(json.dumps, plan['stream'])))
 sys.exit(plan['exit'])
 '''
@@ -322,7 +328,7 @@ class Session(unittest.TestCase):
         d.mkdir(parents=True)
         answer = step('agent_response', usage=dict(input_tokens=100, output_tokens=20, thinking_tokens=5, cache_read_tokens=1000))
         (self.bin/'plan.json').write_text(json.dumps(dict(dict(
-            login='Signed in as someone@example.org (Google OAuth).', hooks=True, tools=['run_command'], rows=[row(1), row(2)], settings={},
+            login='Signed in as someone@example.org (Google OAuth).', hooks=True, tools=['run_command'], rows=[row(1), row(2)], settings={}, rewrite=None,
             stream=[dict(event='init', init=dict(model=MODEL)), answer, step('tool', tool_name='run_command'), ending()], exit=0), **plan)))
         if contaminate:
             base.with_suffix('.events').write_text(json.dumps(contaminate)+'\n')
@@ -356,7 +362,7 @@ class Session(unittest.TestCase):
         self.assertEqual(os.readlink(home/'Library/Keychains'), str(Path.home()/'Library/Keychains'))
         self.assertEqual((home/'.gemini/antigravity-unified-session').read_bytes(), b'')
         kept = {str(p.relative_to(home)) for p in home.rglob('*') if p.is_file() and 'brain' not in p.parts}
-        self.assertEqual(kept, {gemini.SETTINGS, '.gemini/config/hooks.json', '.gemini/antigravity-unified-session', 'started'})
+        self.assertEqual(kept, {gemini.SETTINGS, gemini.POLICY, gemini.POLICY_LOG, '.gemini/antigravity-unified-session', 'started'})
         settings = json.loads((home/gemini.SETTINGS).read_text())
         self.assertEqual((settings['useG1Credits'], settings['enableTerminalSandbox'], settings['toolPermission']), (False, True, 'proceed-in-sandbox'))
         self.assertEqual(list((self.root/'sessions/task').iterdir()), [])  # the stock checkout gets no file from the harness
@@ -385,7 +391,11 @@ class Session(unittest.TestCase):
         for name, kw, why in (
                 ('stock with a Minsky hook', dict(contaminate=hook), 'Harness verification failed'),
                 ('Minsky without its start hook', dict(full=True, hooks=False, tools=[], stream=[ending()]), 'Harness verification failed'),
-                ('another model answered', dict(rows=[row(1, 'gemini-4-hydrogen-medium')]), 'was asked for'),
+                ('another model answered', dict(rows=[row(1, 'gemini-4-hydrogen-medium')]), "names ['gemini-4-hydrogen-medium']"),
+                ('nothing says which model answered', dict(rows=[]), 'names none'),
+                ('its tool policy was rewritten', dict(rewrite='~/'+gemini.POLICY), 'hooks.json was rewritten'),
+                ('a Minsky hook list was rewritten', dict(full=True, rewrite='.agents/minsky-hooks.json'), 'minsky-hooks.json was rewritten'),
+                ('another way to pay', dict(settings=dict(modelProvider='gemini')), "modelProvider is 'gemini'"),
                 ('ended on a refusal of agy', dict(stream=refused), 'had to ask about: command'),
                 ('credits switched on', dict(settings=dict(useG1Credits=True)), 'useG1Credits is True'),
                 ('policy did not run', dict(hooks=False), 'tool policy did not run'),
@@ -406,6 +416,23 @@ class Session(unittest.TestCase):
     def test_a_failed_session_keeps_the_tokens_it_spent(self):
         got, _ = self.run_trial(exit=1, stream=[ending('ERROR', '')])
         self.assertEqual((got['outcome'], got['error'][:28]), ('infra_error', 'RuntimeError: Process failed'))
+        self.assertEqual((got['tokens'], got['usd'], got['models_observed'], got['effort_observed']), (2240, 0.0015, [MODEL], 'medium'))
+        self.assertEqual(got['plan_after']['gemini-weekly']['left'], .5)
+
+    def test_a_cancelled_session_keeps_them_too_and_asks_google_nothing(self):
+        real = client.runproc
+        def cancelled(*a, **k):
+            real(*a, **k)
+            raise client.Cancelled('SIGTERM')
+        with mock.patch.object(client, 'runproc', cancelled), contextlib.suppress(client.Cancelled):
+            got, _ = self.run_trial()
+        got = json.loads((self.tmp/'out1.metrics').read_text())
+        self.assertEqual((got['outcome'], got['tokens'], got['usd'], got['models_observed']), ('cancelled', 2240, 0.0015, [MODEL]))
+        self.assertNotIn('plan_after', got)
+
+    def test_no_key_reaches_a_trial(self):
+        with mock.patch.dict(os.environ, {k: 'x' for k in gemini.KEY_VARS}):
+            self.assertEqual(set(gemini.KEY_VARS) & set(client.environment(self.tmp)), set())
 
     def test_two_trials_of_one_setup_share_a_fingerprint(self):
         prints = {self.run_trial(full=full)[0]['harness_fingerprint']['sha256'] for full in (False, False)}

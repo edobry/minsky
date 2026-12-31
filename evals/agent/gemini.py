@@ -19,13 +19,17 @@ EFFORTS = {'gemini-4-neon': ('low', 'medium', 'high', 'xhigh'), 'gemini-4-carbon
 # The plan charges no money per token; these rates only make trials comparable.
 RATES = {'gemini-4-neon': dict(input=3.0, cached=.15, output=15.0), 'gemini-4-carbon': dict(input=4.0, cached=.2, output=20.0),
          'gemini-helium': dict(input=1.5, cached=.075, output=7.5), 'gemini-4-hydrogen': dict(input=1.5, cached=.075, output=7.5)}
-# A key or cloud sign-in would be billed per token instead of using the plan.
+# A key or cloud sign-in would be billed per token instead of using the plan. pilot/matrix.py refuses to start with one, and
+# client.environment() passes none of them on.
 KEY_VARS = ('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_ADC_AUTH', 'GOOGLE_GENAI_USE_VERTEXAI')
 # `agy` cuts a rules file at 24,000 bytes and drops rules beyond 20,000 tokens in all. Three bytes a token is on the
 # safe side for this text, so the byte sum below never reaches the token limit.
 RULES_FILE_BYTES = 24000
 RULES_TOTAL_BYTES = 60000
 SETTINGS = '.gemini/antigravity-cli/settings.json'
+POLICY = '.gemini/config/hooks.json'
+# In `.gemini`, which `agy`'s sandbox closes to the model's own commands, for reading and for writing.
+POLICY_LOG = '.gemini/tool-policy.jsonl'
 HOOKS = F/'gemini_hooks.py'
 
 
@@ -54,9 +58,11 @@ def quoted(p):
 
 
 def handler(mode, log, d, extra, timeout):
-    # LOG is one shell word exactly as shlex.quote() writes it, the form client.portable() looks for.
+    """One hook entry. The Minsky log lies outside the trial and is one shell word exactly as shlex.quote() writes it, the
+    form client.portable() looks for; every path inside the trial is quoted() for the same reason."""
+    log = shlex.quote(str(log)) if mode == 'minsky' else quoted(log)
     return dict(type='command', timeout=timeout, command=' '.join(
-        [quoted(sys.executable), quoted(HOOKS), mode, shlex.quote(str(log)), quoted(d), quoted(extra)]))
+        [quoted(sys.executable), quoted(HOOKS), mode, log, quoted(d), quoted(extra)]))
 
 
 def rules_files(text):
@@ -82,7 +88,7 @@ def write_json(path, obj):
     return obj
 
 
-def make_home(home, full, policy_log, d):
+def make_home(home, full, d):
     """A home folder that holds the user's sign-in and nothing else of theirs.
 
     With another HOME `agy` finds its sign-in through the login keychain, reached by this link, once the empty marker
@@ -93,8 +99,8 @@ def make_home(home, full, policy_log, d):
     chosen = write_json(home/SETTINGS, settings(full))
     marker = home/'.gemini/antigravity-unified-session'
     marker.touch(mode=0o600)
-    h = handler('policy', policy_log, d, 'minsky' if full else 'stock', 30)
-    hooks = write_json(home/'.gemini/config/hooks.json', dict(policy=dict(PreToolUse=[dict(matcher='.*', hooks=[h])])))
+    h = handler('policy', home/POLICY_LOG, d, 'minsky' if full else 'stock', 30)
+    hooks = write_json(home/POLICY, dict(policy=dict(PreToolUse=[dict(matcher='.*', hooks=[h])])))
     return dict(settings=chosen, policy=hooks)
 
 
@@ -152,20 +158,23 @@ def allowance(env, run=sp.run):
         return None
 
 
-def unpaid(home, env):
-    """Why the session could have used something other than the plan, or None. Read before and after it runs."""
-    keys = [k for k in KEY_VARS if env.get(k)]
-    if keys:
-        return f'{keys} set'
+def altered(home, d, written):
+    """What of the trial's setup no longer is as WRITTEN when the session is over, or None.
+
+    It covers what the plan-only claim rests on: credits off, and no other provider of the model. `agy` may add a key of
+    its own to the settings; changing one that was set, or a hook, server or permission, makes the trial invalid."""
+    minsky = written['minsky'] or {}
+    files = [(home/POLICY, written['home']['policy'])]+[(d/'.agents'/f, minsky[k]) for f, k in
+             (('hooks.json', 'hooks'), ('minsky-hooks.json', 'manifest'), ('mcp_config.json', 'mcp')) if k in minsky]
     try:
-        now = json.loads((home/SETTINGS).read_text())
-    except (OSError, ValueError) as e:
-        return f'settings unreadable: {type(e).__name__}'
-    if now.get('useG1Credits') is not False:
-        return f"useG1Credits is {now.get('useG1Credits')!r}"
-    if now.get('modelProvider'):
-        return f"modelProvider is {now['modelProvider']!r}"
-    return None
+        now, chosen = json.loads((home/SETTINGS).read_text()), written['home']['settings']
+        wrong = [f'{k} is {now.get(k)!r}' for k in chosen if now.get(k) != chosen[k]]
+        if now.get('modelProvider'):
+            wrong.append(f"modelProvider is {now['modelProvider']!r}")
+        wrong += [f'{f.name} was rewritten' for f, text in files if json.loads(f.read_text()) != text]
+    except (OSError, ValueError, AttributeError) as e:
+        return f'{type(e).__name__}: {e}'[:200]
+    return '; '.join(wrong)[:300] or None
 
 
 # ---------- trace ----------
@@ -177,8 +186,11 @@ def responses(home):
     rows, seen = [], set()
     for f in sorted(home.glob('.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl')):
         for r in acct._parse_lines(f.read_text(errors='replace').splitlines()):
-            if isinstance(r, dict) and r.get('model') and r.get('response_id') not in seen:
-                seen.add(r.get('response_id'))
+            if not isinstance(r, dict) or not r.get('model'):
+                continue
+            key = r.get('response_id') or (f, r.get('step_index'))  # a row without an id counts by its place
+            if key not in seen:
+                seen.add(key)
                 rows.append({k: r.get(k) for k in ('model', 'response_id', 'created_at', 'input_tokens', 'cache_read_tokens', 'output_tokens')})
     return rows
 
@@ -211,6 +223,16 @@ def usage(events, rows=()):
     if answers:
         return dict(usage=_usage(answers), turns=len(answers), source='step_update.usage')
     return dict(usage=None, turns=0, source=acct.UNAVAILABLE)
+
+
+def usage_agrees(events, rows):
+    """Whether the per-request log adds up to the total `agy` states at the end; None without both. False means that the
+    log's format is no longer what this module reads."""
+    final = (final_result(events) or {}).get('usage')
+    if not final or not rows:
+        return None
+    a, b = _usage(rows), _usage([final])
+    return all(a[k] == b[k] for k in ('input_tokens', 'cached_input_tokens', 'output_tokens'))
 
 
 def list_price(model, used):
