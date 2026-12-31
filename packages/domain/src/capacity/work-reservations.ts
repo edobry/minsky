@@ -466,11 +466,12 @@ function transition(
   uses: readonly Reservation[]
 ): Status | null {
   const stop = pendingStop(use);
-  if (stop && event.kind === "started") {
-    // This records a physical fact. A withdrawal never permits a new start.
-    return event.at >= use.offeredAt && event.at < stop.at && event.at < use.expiresAt
-      ? "started"
-      : null;
+  if (stop && (event.kind === "started" || event.kind === "returned")) {
+    // A stopped worker can report a physical start or a confirmed exit out of
+    // order, even after the offer expires. Neither observation permits acceptance.
+    if (event.at < use.offeredAt) return null;
+    if (event.kind === "returned") return event.confirmedExit === true ? "returned" : null;
+    return "started";
   }
   if (event.at < (use.history.at(-1)?.at ?? use.offeredAt)) return null;
   switch (event.kind) {

@@ -836,6 +836,65 @@ describe("provider directions on a recovered journal", () => {
     }
   });
 
+  test.each([10, 11, minute + 1])(
+    "a physical start at +%i after a stop is recorded without permitting acceptance",
+    (elapsed) => {
+      const store = host();
+      const a = issued(store, request("allow"));
+      const stop = queue({ ...request("stop", "r2").input, assessedAt: now + 10 });
+      expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+      const at = now + elapsed;
+      const later = queue({ ...stop.input, assessedAt: at + 2 });
+      const proof = evidence(a, at);
+      const start = { ...proof, kind: "started" as const };
+      const accept = { ...proof, kind: "accept" as const };
+      const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+      expect(updateWork(store.open(), later, start).kind).toBe("recorded");
+      expect(updateWork(store.open(), later, start).kind).toBe("unchanged");
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+      expect(occupied()?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+      const exit = { ...proof, kind: "returned" as const, at: at + 1, confirmedExit: true };
+      expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+      expect(occupied()).toHaveLength(0);
+      const history = store.records.at(-1)?.command.state.uses[0]?.history;
+      expect(history?.map((event) => event.kind)).toEqual(["withdrawn", "started", "returned"]);
+    }
+  );
+
+  test.each([9, 10, 16, minute + 2])(
+    "an independently confirmed exit at +%i settles a stopped offer without a start report",
+    (elapsed) => {
+      const store = host();
+      const a = issued(store, request("allow"));
+      const stop = queue({ ...request("stop", "r2").input, assessedAt: now + 10 });
+      expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+      const later = queue({ ...stop.input, assessedAt: now + 2 * minute });
+      const exit = {
+        ...evidence(a, now + elapsed),
+        kind: "returned" as const,
+        confirmedExit: true,
+      };
+      const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+      for (const change of [
+        { at: now - 1 },
+        { at: later.input.assessedAt + 1 },
+        { tenure: "another" },
+        { resourceId: "another" },
+        { confirmedExit: false },
+      ]) {
+        expect(updateWork(store.open(), later, { ...exit, ...change }).kind).toBe("refused");
+      }
+      expect(occupied()).toHaveLength(1);
+      expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+      expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+      expect(occupied()).toHaveLength(0);
+      const history = store.records.at(-1)?.command.state.uses[0]?.history;
+      expect(history?.map((event) => event.kind)).toEqual(["withdrawn", "returned"]);
+      expect(updateWork(store.open(), later, { ...exit, kind: "started" }).kind).toBe("refused");
+    }
+  );
+
   test("a start before withdrawal can arrive afterwards without reviving the offer", () => {
     const store = host();
     const a = issued(store, request("allow"));
@@ -844,10 +903,14 @@ describe("provider directions on a recovered journal", () => {
     expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
     const later = queue({ ...stop.input, assessedAt: now + 20 });
     const start = { kind: "started" as const, ...evidence(a, now + 4) };
+    // A stop bars acceptance. A matching observation is still evidence, even at the stop.
+    for (const at of [now + 10, now + 11]) {
+      const accept = { ...evidence(a, at), kind: "accept" as const };
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+    }
     for (const change of [
       { at: now - 1 },
-      { at: now + 10 },
-      { at: now + 11 },
+      { at: now + 21 },
       { scope: "unrelated" },
       { tenure: "replaced" },
       { owner: "another" },
@@ -857,8 +920,9 @@ describe("provider directions on a recovered journal", () => {
     }
     const early = queue({ ...stop.input, assessedAt: now + 9 });
     expect(updateWork(store.open(), early, start).kind).toBe("refused");
-    const noStart = { ...start, kind: "returned" as const, at: now + 16, confirmedExit: true };
-    expect(updateWork(store.open(), later, noStart).kind).toBe("refused");
+    // A confirmed exit alone suffices, but a report without confirmation cannot release capacity.
+    const unconfirmed = { ...start, kind: "returned" as const, at: now + 16, confirmedExit: false };
+    expect(updateWork(store.open(), later, unconfirmed).kind).toBe("refused");
     expect(updateWork(store.open(), later, start).kind).toBe("recorded");
     expect(updateWork(store.open(), later, start).kind).toBe("unchanged");
     expect(updateWork(store.open(), later, { ...start, kind: "accept" }).kind).toBe("refused");
