@@ -742,8 +742,11 @@ export function mountConversationRoutes(
       // represent, which would then be served as current until the ceiling
       // expired. Mirrors the snapshot route's "cache under the version the
       // response was built from" discipline.
-      // Retry a failed workspace lookup on the next read, even when no new turn arrived.
-      if (!payload.workspaceUnavailable) {
+      // A failed workspace lookup or a claim without a verified link can
+      // recover before the reader has another turn. Rebuild on the next read.
+      const owner = payload.workspace?.session.taskOwner;
+      const missingAddress = owner?.state === "claimed" && !owner.address;
+      if (!payload.workspaceUnavailable && !missingAddress) {
         overviewCache.set(agentSessionId, cacheToken, payload, Date.now());
       }
 

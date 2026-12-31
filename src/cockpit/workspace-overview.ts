@@ -187,7 +187,8 @@ export async function buildWorkspaceOverview(
   record: SessionRecord,
   workdir: string | null,
   onTiming?: (marks: WorkspaceOverviewTimings) => void,
-  getDb: () => Promise<PostgresJsDatabase | null> = getContextInspectorDb
+  getDb: () => Promise<PostgresJsDatabase | null> = getContextInspectorDb,
+  readTask?: (taskId: string) => Promise<Parameters<typeof projectTaskContext>[0]>
 ): Promise<WorkspaceOverview> {
   const repoWebBase = githubRepoWebBase(record.repoUrl);
   const startedAt = performance.now();
@@ -231,6 +232,7 @@ export async function buildWorkspaceOverview(
   const taskPromise = (async () => {
     if (!record.taskId) return null;
     try {
+      if (readTask) return await readTask(record.taskId);
       const taskService = await getServerTaskService();
       if (!taskService) return null;
       const task = await taskService.getTask(record.taskId);
