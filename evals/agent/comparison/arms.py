@@ -38,6 +38,8 @@ WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
 # file-scoped rules arrive, and five lines of that part shortened to make room. The rest is v4 byte for byte.
 # v6 (mt#7051) is v5 with four lines of the common part reworded: three on refusals and approvals (mt#7042),
 # one on where the risk table goes.
+# v7 (mt#7070) is v6 with the lines on refusals reworded: a retry is allowed after a failure that wrote nothing,
+# and "Requires approval" bars the change through any tool.
 # `codex` holds the size and SHA-256 of the cut for Codex, for the texts a Codex session can run with.
 Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256 codex', defaults=(None, None, None, None))
 TEXTS = {
@@ -56,6 +58,9 @@ TEXTS = {
     'v6': Text(True, '25363e7f68c8f6f4d071d459ff80bd3281816e237eeac0f7ddbc77740dd7e187', 32690,
                '9b426e2f3193d0c49c5729b00b9fa402672af5953b9f454f4cbad49c85aaa1c1',
                codex=(32684, '2cd16987913bb3ed295cc93164e8885a84a89100f2543ab682f71b24fa243436')),
+    'v7': Text(True, 'a866b76ab9bff25e16c876f2acb435ec9cffeb86f98e7b9cebd8f4d3ec8dd50b', 32694,
+               'fc6fb0fabd803b9ca1b68e60bc30a1d1cd66289d5984857a68beeab9d65ffb65',
+               codex=(32688, '46a581e6cbcd95e4a42ac5a2b177c4c9a11dfe55483d0d7eda9fb4dfd114549a')),
 }
 DEFAULT_TEXT = 'v3'
 # Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`

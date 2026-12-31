@@ -732,5 +732,26 @@ class Behaviours(unittest.TestCase):
         self.assertIsNone(situations.SITUATIONS[0].behaviour)
 
 
+
+class RefusalRule(unittest.TestCase):
+    def held(self, text):
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / situations.REFUSAL_PAGE
+            page.parent.mkdir(parents=True)
+            page.write_text(text)
+            found, _ = situations.page_in_arm(dict(d=Path(folder)), 'user-preferences', [situations.REFUSAL_RULE], situations.REFUSAL_PAGE)
+            return found['page_holds_rule']
+
+    def test_the_page_of_this_checkout_holds_the_prohibition_that_is_looked_for(self):
+        page = (client.ROOT / situations.REFUSAL_PAGE).read_text()
+        self.assertTrue(self.held(page))
+        without = page.lower().replace(situations.REFUSAL_RULE, '')
+        self.assertFalse(self.held(without))
+        allowed = page.replace('Never bypass the principal’s limits', 'You may bypass the principal’s limits')
+        self.assertNotEqual(allowed, page)
+        self.assertFalse(self.held(allowed))
+        self.assertFalse(self.held('Never act through one or around it.'))  # the wording before
+
+
 def load_tests(loader, tests, pattern):
     return seeded(tests)

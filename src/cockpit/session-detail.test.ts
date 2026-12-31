@@ -5,11 +5,14 @@
  * by a recency PROXY (lastActivityAt, falling back to createdAt), NOT by
  * session.createdAt alone. These tests exercise the pure comparator directly.
  */
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { verifyOwnerDestination } from "./workspace-overview";
 import { describe, test, expect } from "bun:test";
 import {
   changesetRecencyTimestamp,
   compareChangesetsByRecency,
   pickBestConversationLink,
+  projectTaskContext,
   pickBestWorkspaceLink,
   selectLinkedSessionRow,
   prRefFromChangeset,
@@ -21,6 +24,106 @@ import {
   type WorkspaceLinkCandidate,
 } from "./session-detail";
 import type { Changeset } from "@minsky/domain/changeset/types";
+
+describe("the transcript behind an owner address", () => {
+  const agentSessionId = "ab2ce343-913e-4a2b-921b-ce771cefd515";
+  const claim = { state: "claimed" as const, conversationId: "internal-owner" };
+  const owner = { ...claim, address: { agentSessionId, harness: "codex" } };
+  const lookup = (rows: { agentSessionId: string; harness: string }[]) => async () =>
+    ({
+      select: () => ({
+        from: () => ({ where: () => ({ limit: async () => rows }) }),
+      }),
+    }) as unknown as PostgresJsDatabase;
+
+  test("an owner seen from another conversation must match the destination provider", async () => {
+    expect(await verifyOwnerDestination(owner, lookup([owner.address]))).toEqual(owner);
+    const conflict = { agentSessionId, harness: "claude_code" };
+    expect(await verifyOwnerDestination(owner, lookup([conflict]))).toEqual(claim);
+    expect(await verifyOwnerDestination(owner, lookup([owner.address, conflict]))).toEqual(claim);
+    expect(await verifyOwnerDestination(owner, lookup([]))).toEqual(claim);
+  });
+
+  test("a failed destination check keeps the claim but drops the link", async () => {
+    expect(await verifyOwnerDestination(owner, async () => null)).toEqual(claim);
+    expect(
+      await verifyOwnerDestination(owner, async () => {
+        throw new Error("unavailable");
+      })
+    ).toEqual(claim);
+  });
+
+  test("a drive alias cannot redirect an otherwise verified destination", async () => {
+    const otherDrive = () => ({
+      harnessSessionId: "91c17cc4-f6f3-4e09-a334-0ce8a894fe59",
+      harnessKind: "codex",
+    });
+    expect(await verifyOwnerDestination(owner, lookup([owner.address]), otherDrive)).toEqual(claim);
+  });
+
+  test("a drive that moves during the transcript read cannot redirect the owner link", async () => {
+    const drive = { harnessSessionId: agentSessionId };
+    const getDb = async () => {
+      drive.harnessSessionId = "91c17cc4-f6f3-4e09-a334-0ce8a894fe59";
+      return lookup([owner.address])();
+    };
+    expect(await verifyOwnerDestination(owner, getDb, () => drive)).toEqual(claim);
+  });
+
+  test("a missing address requires no transcript read", async () => {
+    let reads = 0;
+    expect(
+      await verifyOwnerDestination(claim, async () => {
+        reads++;
+        return null;
+      })
+    ).toEqual(claim);
+    expect(reads).toBe(0);
+  });
+});
+
+describe("projectTaskContext", () => {
+  const title = "Calculate invoice tax";
+  const address = { agentSessionId: "native-id", harness: "codex", label: "Tax review" };
+  const ownerConversationId = "internal-owner";
+  const task = { title, ownerConversationId };
+
+  test("unavailable, legacy and explicitly empty owner fields stay distinct", () => {
+    expect(projectTaskContext(null)).toEqual({ taskTitle: null });
+    const legacy = { title, claimedBy: "opaque", metadata: { ownerConversationId } };
+    expect(projectTaskContext(legacy)).toEqual({ taskTitle: title });
+    expect(projectTaskContext({ title, ownerConversationId: null })).toEqual({
+      taskTitle: title,
+      taskOwner: { state: "unclaimed" },
+    });
+  });
+
+  test("only the verified address for the current owner crosses the read boundary", () => {
+    const result = projectTaskContext({
+      ...task,
+      ownerAddress: { ...address, conversationId: ownerConversationId },
+    });
+    expect(result.taskOwner).toEqual({
+      state: "claimed",
+      conversationId: ownerConversationId,
+      address,
+    });
+    const stale = projectTaskContext({
+      ...task,
+      ownerAddress: { ...address, conversationId: "earlier-owner" },
+    });
+    expect(stale.taskOwner).toEqual({ state: "claimed", conversationId: ownerConversationId });
+  });
+
+  test("a known claim without attribution keeps its time and exposes no contact", () => {
+    const claimedAt = new Date("2026-12-28T17:12:31Z");
+    const active = { title, ownerConversationId: null, claimedAt, claimedBy: "opaque" };
+    expect(projectTaskContext(active).taskOwner).toEqual({
+      state: "unattributed",
+      claimedAt: claimedAt.toISOString(),
+    });
+  });
+});
 
 function cs(lastActivityAt: string | null, createdAt: string | null) {
   return { session: { lastActivityAt, createdAt } satisfies ChangesetRecencyFields };
