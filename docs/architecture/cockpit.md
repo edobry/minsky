@@ -189,8 +189,9 @@ A repository must match the selected project before any checks or threads are re
 
 The dated response carries `rows` and an `unavailable` list. Each refresh reads the open PRs
 of up to eight repositories, newest first in pages of 50, including the last 20 reviews per
-PR. All repositories share eight further pages per refresh. If they run out or a page fails,
-the PRs already read are kept and `unavailable` lists "pull requests".
+PR. All repositories share eight further pages per refresh, read within its first five seconds.
+If they run out, or a page fails or takes too long, the PRs already read are kept and
+`unavailable` lists "pull requests".
 A partial list cannot establish that the queue is empty. Select a project
 to see its repository directly. Incomplete review history leaves the verdict unknown.
 A standing decision needs the bot's identity, its original head marker and the commit

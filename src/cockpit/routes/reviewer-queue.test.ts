@@ -966,6 +966,35 @@ describe("Reviewer queue", () => {
     expect(JSON.stringify(clipped)).not.toContain("private");
   });
 
+  test("a further page that hangs gives up at its own limit and keeps the queue usable", async () => {
+    const deps = sources([]);
+    const waiting = Promise.withResolvers<void>();
+    const cutoff = Promise.withResolvers<void>();
+    let requests = 0;
+    let cleared = 0;
+    deps.github = async () => async (_document, variables) => {
+      requests++;
+      if (!variables.after) return list([pull], slug, true, "second");
+      waiting.resolve();
+      return Promise.withResolvers<unknown>().promise;
+    };
+    deps.query = echoKeys;
+    const limits: number[] = [];
+    const reading = readQueue(selector, scope, deps, now, undefined, (ms) => {
+      limits.push(ms);
+      return { elapsed: cutoff.promise, clear: () => cleared++ };
+    });
+    await waiting.promise;
+    cutoff.resolve();
+    const result = await reading;
+    expect(result.rows.map((row) => row.pr)).toEqual([7]);
+    expect(result.unavailable).toEqual(["pull requests"]);
+    expect(limits).toHaveLength(1);
+    // The pass details stop at half the window. Paging has to end before that.
+    expect(limits[0]).toBeLessThan(queueFreshMs / 2);
+    expect({ requests, cleared }).toEqual({ requests: 2, cleared: 1 });
+  });
+
   test("further pages share one budget across repositories and stop when it is spent", async () => {
     const deps = sources([]);
     let requests = 0;

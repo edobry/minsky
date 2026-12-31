@@ -33,10 +33,11 @@ import {
   number,
   readOpen,
   readThreads,
+  type PageBudget,
   type RequestGraph,
 } from "../reviewer-queue/github";
 import { earlierDeliveriesReason, makeRow } from "../reviewer-queue/rows";
-import { createHistoryGate, createQueueListGate } from "./reviewer-history";
+import { createHistoryGate, createQueueListGate, deadline } from "./reviewer-history";
 
 const selector = z.object({ project: z.string().min(1).max(256).optional() }).strict();
 const rowSelector = selector.extend({
@@ -129,16 +130,27 @@ async function repositories(
 // Selecting a project addresses it directly.
 const repositoryLimit = 8;
 const furtherPageLimit = 8;
+// Counted from the start of the read. A slow further page must not use up the 15-second
+// window of the whole list, nor the first half of it that the pass details need.
+const furtherPageMs = 5_000;
 
 export async function readQueue(
   input: z.infer<typeof selector>,
   scope: ProjectScope | undefined,
   sources: QueueSources,
   nowMs = Date.now(),
-  optional?: OptionalRead
+  optional?: OptionalRead,
+  start = deadline
 ) {
   const { repos, partial } = await repositories(input.project, scope, sources);
-  const budget = { furtherPages: furtherPageLimit };
+  const limit = start(furtherPageMs);
+  const budget: PageBudget = {
+    furtherPages: furtherPageLimit,
+    elapsed: limit.elapsed.then(() => {
+      budget.furtherPages = 0;
+      return null;
+    }),
+  };
   const pages = await Promise.allSettled(
     repos.slice(0, repositoryLimit).map(async (repo) => {
       const request = await sources.github(repo);
@@ -146,6 +158,7 @@ export async function readQueue(
       return readOpen(repo, request, budget);
     })
   );
+  limit.clear();
   const available = pages.flatMap((page) => (page.status === "fulfilled" ? [page.value] : []));
   if (!available.length) throw new QueueUnavailable("Queue unavailable");
   const unavailable = new Set<string>();

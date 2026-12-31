@@ -282,18 +282,19 @@ function parsePage(repo: ChangesetRepoRef, raw: unknown) {
 }
 
 // Repositories read in parallel draw their further pages from the same budget.
-export async function readOpen(
-  repo: ChangesetRepoRef,
-  request: RequestGraph,
-  budget: { furtherPages: number }
-) {
+export type PageBudget = { furtherPages: number; elapsed: Promise<null> };
+
+export async function readOpen(repo: ChangesetRepoRef, request: RequestGraph, budget: PageBudget) {
   const { pulls, ...first } = parsePage(repo, await request(openPulls, { ...repo }));
   const ids = new Set(pulls.map((item) => item.pr));
   let { partial, next } = first;
   while (next && budget.furtherPages > 0) {
     budget.furtherPages--;
     try {
-      const page = parsePage(repo, await request(openPulls, { ...repo, after: next }));
+      const read = request(openPulls, { ...repo, after: next });
+      const raw = await Promise.race([read, budget.elapsed]);
+      if (raw === null) break;
+      const page = parsePage(repo, raw);
       for (const item of page.pulls) {
         if (ids.has(item.pr)) continue;
         ids.add(item.pr);
