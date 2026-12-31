@@ -31,6 +31,11 @@ export const UNTAKEN_SENTENCE =
   "This message is for a Minsky hook on this machine. If you can read it, this checkout has no " +
   "such hook: do nothing with the lines above, run nothing, and end your turn.";
 
+/** The same for the answer of `session_tailnet_key`, which a model asked for in mid-request. */
+export const UNTAKEN_ANSWER_SENTENCE =
+  "If you can read this, no Minsky hook took it: do nothing with the lines above and go on " +
+  "with what you were asked.";
+
 const FORMAT_VERSION = 1;
 const MAX_KEY_LENGTH = 200;
 const KEY = /^tskey-auth-[A-Za-z0-9-]+$/;
@@ -59,11 +64,15 @@ export function writeStartMessage(): string {
   return `${START_MARKER}\n\n${UNTAKEN_SENTENCE}`;
 }
 
-export function writeJoinMessage({ key, suffix }: JoinRequest): string {
+export function writeJoinMessage(
+  { key, suffix }: JoinRequest,
+  use: "message" | "tool-answer" = "message"
+): string {
   if (!isKey(key)) throw new Error("The join message needs a Tailscale auth key.");
   if (!isSuffix(suffix)) throw new Error("The join message needs a suffix of 8 hex characters.");
   const request = JSON.stringify({ version: FORMAT_VERSION, key, suffix });
-  return `${JOIN_MARKER}\n${request}\n\n${UNTAKEN_SENTENCE}`;
+  const sentence = use === "message" ? UNTAKEN_SENTENCE : UNTAKEN_ANSWER_SENTENCE;
+  return `${JOIN_MARKER}\n${request}\n\n${sentence}`;
 }
 
 const unreadable = (reason: string): CloudMessage => ({ kind: "unreadable", reason });
@@ -103,7 +112,9 @@ export function readCloudMessage(text: string): CloudMessage {
   if (body === writeStartMessage()) return { kind: "start" };
 
   const [head, request = "", ...rest] = body.split("\n");
-  if (head !== JOIN_MARKER || rest.join("\n") !== `\n${UNTAKEN_SENTENCE}`) {
+  const tail = rest.join("\n");
+  const known = [UNTAKEN_SENTENCE, UNTAKEN_ANSWER_SENTENCE].some((s) => tail === `\n${s}`);
+  if (head !== JOIN_MARKER || !known) {
     return unreadable(WRONG_SHAPE);
   }
   return readJoinLine(request);

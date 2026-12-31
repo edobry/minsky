@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__.+__(?:session_tailnet_key|debug_echo)$",
+        "matcher": "^mcp__.+__session_tailnet_key$",
         "hooks": [
           {
             "type": "command",
@@ -597,7 +597,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^mcp__.+__(?:session_tailnet_key|debug_echo)$",
+        "matcher": "^mcp__.+__session_tailnet_key$",
         "hooks": [
           {
             "type": "command",

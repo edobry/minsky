@@ -895,10 +895,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "cloud-key-tool",
     {
-      interventions: [allow, mutate],
+      interventions: [allow, deny, mutate],
       mechanism: "structural",
       role: "judge",
-      note: "Decides on the tool's name, the trial message and whether the session is in Claude's cloud. It allows that one call and replaces its answer.",
+      note: "Decides on whether the session is in Claude's cloud, whether the machine is connected and where the answering server comes from. It refuses or allows the call and replaces its answer.",
     },
   ],
   [

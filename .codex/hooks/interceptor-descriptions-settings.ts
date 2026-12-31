@@ -320,7 +320,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "cloud-key-tool",
     {
       description:
-        "In a Claude cloud session, allows the trial call of the connector's `debug_echo` and replaces its answer with one line telling the form of what arrived, so that a connector tool's answer can be shown to be kept from the model.",
+        "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
       failureClasses: ["secret-exposure"],
       provenance: [hook("cloud-key-tool")],
       stratum: "standalone",

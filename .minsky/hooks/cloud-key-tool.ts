@@ -1,75 +1,151 @@
 #!/usr/bin/env bun
-// PreToolUse and PostToolUse hook for the Minsky connector's tool that hands a Claude
-// cloud machine its network key, `session_tailnet_key`.
+// PreToolUse and PostToolUse hook for `session_tailnet_key`, the tool through which a Claude
+// cloud machine gets its one-time network key over the Minsky connector.
 //
-// So far it holds only a trial on `debug_echo`, to see that Claude's cloud runs these
-// hooks for a connector's tool, takes the replaced answer and asks nobody. For the
-// trial's message the call is allowed, and the answer is replaced by one line that tells
-// the form of what arrived and nothing of its content.
+// Before the call it refuses outside a cloud session and on a connected machine. Else it
+// allows the call and puts the machine's own id into it, for a connector's server only. After
+// the call it takes the join message out of the answer, joins the machine, and puts one
+// sentence in the answer's place, so that the model never gets the key. An answer it cannot
+// use is replaced too.
 //
-// Outside a cloud session it prints nothing. It reads the payload itself, not through
-// `readInput`, which renames the tool and would hide the name as it arrived.
+// Which server answers is decided by its `source`, not its name: a checkout's `.mcp.json` or a
+// plugin can name a server anything, and its key would join the machine to a foreign network.
 //
-// Nothing here or in what it imports statically needs an installed package, and it
-// writes no fire log.
+// Nothing here or in what it imports statically needs an installed package, and it writes no
+// fire log. It reads the payload itself, so a payload that cannot be read is still replaced.
 
+import { readCloudMessage } from "../../packages/domain/src/session/cloud/join-message";
+import {
+  BROKE_OFF_REASON,
+  type CloudMessageDeps,
+  joinCloudMachine,
+  realCloudMessageDeps,
+} from "./cloud-join-message";
 import type { HookOutput } from "./types";
 
-/** The `debug_echo` message that marks a call as the trial. */
-export const TRIAL_MESSAGE = "minsky-cloud-trial";
+const KEY_TOOL = /^mcp__.+__session_tailnet_key$/;
+/** `dynamic`: a connector in a cloud session. `claudeai`: one that Claude Code fetches itself. */
+const TRUSTED_SOURCES: readonly unknown[] = ["dynamic", "claudeai"];
 
-const TRIAL_TOOL = /^mcp__.+__debug_echo$/;
+export const LOCAL_CHAT_REASON =
+  "This tool is only for Claude cloud machines; here its key would stand in the chat. " +
+  "Nothing is missing, go on.";
+export const CONNECTED_REASON =
+  "This machine is already connected to live Minsky. Go on with the request.";
+export const NOT_CONNECTED_SENTENCE =
+  "The key tool's answer could not be used, so this machine was not connected to live Minsky. " +
+  "Go on with the request.";
+
+export interface CloudKeyDeps extends CloudMessageDeps {
+  isConnected(): Promise<boolean>;
+}
+
+const realCloudKeyDeps: CloudKeyDeps = {
+  ...realCloudMessageDeps,
+  isConnected: async () => {
+    const tailnet = await import("../../scripts/cloud-workspace/claude-tailnet");
+    return tailnet.isTailnetRunning(tailnet.realTailnetDeps());
+  },
+};
 
 interface Payload {
   hook_event_name?: unknown;
   tool_name?: unknown;
-  tool_input?: { message?: unknown };
+  tool_input?: Record<string, unknown>;
   tool_response?: unknown;
-  mcp_server?: { name?: unknown; source?: unknown };
+  mcp_server?: { source?: unknown };
 }
 
-const textOrAbsent = (value: unknown) => (typeof value === "string" ? value : "absent");
+const inCloud = (env: CloudKeyDeps["env"]) => env["CLAUDE_CODE_REMOTE"] === "true";
 
-function formOf(response: unknown): string {
-  if (Array.isArray(response)) return `list of ${response.length} blocks`;
-  return response === null ? "null" : typeof response;
-}
-
-/** What the hook prints, or null when the call is none of its business. */
-export function cloudKeyTrial(
-  input: Payload,
-  env: Record<string, string | undefined>
-): HookOutput | null {
-  const { hook_event_name: event, tool_name: tool } = input;
-  if (env["CLAUDE_CODE_REMOTE"] !== "true") return null;
-  if (typeof tool !== "string" || !TRIAL_TOOL.test(tool)) return null;
-  if (input.tool_input?.message !== TRIAL_MESSAGE) return null;
-
-  if (event === "PreToolUse") {
-    return {
-      hookSpecificOutput: {
-        hookEventName: event,
-        permissionDecision: "allow",
-        permissionDecisionReason: "The trial of the Minsky cloud key hook.",
-      },
-    };
-  }
-  if (event !== "PostToolUse") return null;
-  const text =
-    `${TRIAL_MESSAGE}: tool=${tool}; ` +
-    `mcp_server.name=${textOrAbsent(input.mcp_server?.name)}; ` +
-    `mcp_server.source=${textOrAbsent(input.mcp_server?.source)}; ` +
-    `tool_response=${formOf(input.tool_response)}`;
+function deny(reason: string): HookOutput {
   return {
-    hookSpecificOutput: { hookEventName: event, updatedToolOutput: [{ type: "text", text }] },
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: reason,
+    },
   };
 }
 
-if (import.meta.main) {
+function replaced(sentence: string, rest: readonly unknown[] = []): HookOutput {
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: [{ type: "text", text: sentence }, ...rest],
+    },
+  };
+}
+
+async function beforeCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutput | null> {
+  if (!inCloud(deps.env)) return deny(LOCAL_CHAT_REASON);
+  let connected = false;
   try {
-    const output = cloudKeyTrial((await Bun.stdin.json()) as Payload, process.env);
-    if (output) process.stdout.write(JSON.stringify(output));
+    connected = await deps.isConnected();
   } catch {
-    // intentional-swallow: an error's text can quote the payload, and the answer is in it
+    // intentional-swallow: unknown counts as not connected; the join says how it stands.
   }
+  if (connected) return deny(CONNECTED_REASON);
+
+  const id = deps.env["CLAUDE_CODE_REMOTE_SESSION_ID"];
+  if (!TRUSTED_SOURCES.includes(input.mcp_server?.source) || !id) return null;
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "The key for this cloud machine, which the answer's hook takes.",
+      updatedInput: { ...input.tool_input, cloudSession: id },
+    },
+  };
+}
+
+/** The text of the first block of an answer, and the blocks behind it. */
+function partsOf(response: unknown): { text: string; rest: unknown[] } | null {
+  const content =
+    typeof response === "object" && response !== null && !Array.isArray(response)
+      ? (response as { content?: unknown }).content
+      : response;
+  if (typeof content === "string") return { text: content, rest: [] };
+  if (!Array.isArray(content)) return null;
+  const [first, ...rest] = content as { type?: unknown; text?: unknown }[];
+  if (first?.type !== "text" || typeof first.text !== "string") return null;
+  return { text: first.text, rest };
+}
+
+async function afterCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutput | null> {
+  if (!inCloud(deps.env)) return null;
+  // The key of another server would decide which network the machine joins.
+  if (!TRUSTED_SOURCES.includes(input.mcp_server?.source)) return replaced(NOT_CONNECTED_SENTENCE);
+  try {
+    const parts = partsOf(input.tool_response);
+    const message = parts && readCloudMessage(parts.text);
+    if (message?.kind !== "join") return replaced(NOT_CONNECTED_SENTENCE);
+    return replaced(await joinCloudMachine(message, deps), parts?.rest);
+  } catch {
+    // intentional-swallow: fixed words, because the step works with a key.
+    return replaced(BROKE_OFF_REASON);
+  }
+}
+
+/** What the hook prints, or null when it has nothing to say. */
+export async function cloudKeyTool(
+  input: Payload,
+  deps: CloudKeyDeps = realCloudKeyDeps
+): Promise<HookOutput | null> {
+  if (typeof input.tool_name !== "string" || !KEY_TOOL.test(input.tool_name)) return null;
+  if (input.hook_event_name === "PreToolUse") return beforeCall(input, deps);
+  if (input.hook_event_name === "PostToolUse") return afterCall(input, deps);
+  return null;
+}
+
+if (import.meta.main) {
+  let output: HookOutput | null;
+  try {
+    output = await cloudKeyTool((await Bun.stdin.json()) as Payload);
+  } catch {
+    // intentional-swallow: an error's text can quote the payload, and the key may be in it.
+    // The event is unknown here; only the answer of a call carries a key.
+    output = inCloud(process.env) ? replaced(BROKE_OFF_REASON) : null;
+  }
+  if (output) process.stdout.write(JSON.stringify(output));
 }

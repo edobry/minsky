@@ -585,9 +585,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse and PostToolUse[session_tailnet_key|debug_echo]: cloud-key-tool.ts",
+        name: "PreToolUse and PostToolUse[session_tailnet_key]: cloud-key-tool.ts",
         description:
-          "In a Claude cloud session, allows the trial call of debug_echo and replaces its answer with the form of what arrived",
+          "Refuses the key tool outside Claude cloud sessions, allows it there, and joins the machine with the key while replacing the answer",
         configPath: ".claude/hooks/cloud-key-tool.ts",
         portability: "harness-trapped",
       },
