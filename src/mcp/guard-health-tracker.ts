@@ -337,38 +337,93 @@ function getFireLogPath(): string {
   return path.join(getStateDir(), "fire-log.jsonl");
 }
 
-/**
- * mt#3892 — read the fire-log and project its CLEAN runs.
- *
- * The `guardOutcome === "decided"` filter is the whole point, not a detail: a
- * `"crashed"` record is the fail-open outcome of a guard that did NOT work, and
- * a legacy record with no marker cannot be told apart from one. Counting either
- * would let a continuously crashing guard report itself recovered.
- *
- * Fail-safe by construction — any read or parse problem yields `[]`, which
- * renders every guard `dormant` rather than falsely `recovered`.
- */
-function readCleanGuardInvocations(): GuardInvocation[] {
+type FireLogReader = (block: Buffer, visit: (used: number) => void) => void;
+
+const FIRE_LOG_BLOCK_BYTES = 64 * 1024;
+// Allow a single decision to span 16 blocks without retaining an unbounded line.
+const FIRE_LOG_RECORD_BYTES = 16 * FIRE_LOG_BLOCK_BYTES;
+
+/** Read through the size at open, even when hooks keep appending. */
+const readFireLog: FireLogReader = (block, visit) => {
+  const file = getFireLogPath();
+  if (!fs.existsSync(file)) return;
+  const fd = fs.openSync(file, "r");
   try {
-    const logPath = getFireLogPath();
-    if (!fs.existsSync(logPath)) return [];
-    const raw = fs.readFileSync(logPath, { encoding: "utf-8" }) as string;
-    const invocations: GuardInvocation[] = [];
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (!parsed || typeof parsed !== "object") continue;
-        const r = parsed as Record<string, unknown>;
-        if (r.guardOutcome !== "decided") continue;
-        if (typeof r.guardName !== "string" || typeof r.timestamp !== "string") continue;
-        invocations.push({ guardName: r.guardName, timestamp: r.timestamp });
-      } catch {
-        // Skip malformed line — same posture as readEvents below.
-      }
+    const end = fs.fstatSync(fd).size;
+    let offset = 0;
+    while (offset < end) {
+      const used = fs.readSync(fd, block, 0, Math.min(block.length, end - offset), offset);
+      if (used === 0) throw new Error("Guard decision log ended before the recorded size");
+      visit(used);
+      offset += used;
     }
-    return invocations;
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
+/**
+ * The summary needs only the latest clean decision for each guard with failures.
+ * Records can be out of order. A read failure invalidates the whole projection.
+ */
+function readCleanGuardInvocations(
+  events: readonly GuardHealthEvent[],
+  read: FireLogReader
+): GuardInvocation[] {
+  if (!events.length) return [];
+  const needed = new Set(events.map((event) => event.guardName));
+  const latest = new Map<string, number>();
+
+  function consider(line: string) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      // intentional-swallow: a malformed record supplies no evidence of recovery.
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") return;
+    const r = parsed as Record<string, unknown>;
+    if (r.guardOutcome !== "decided" || typeof r.guardName !== "string") return;
+    if (!needed.has(r.guardName) || typeof r.timestamp !== "string") return;
+    const ms = Date.parse(r.timestamp);
+    if (ms > (latest.get(r.guardName) ?? -Infinity)) latest.set(r.guardName, ms);
+  }
+
+  try {
+    const block = Buffer.alloc(FIRE_LOG_BLOCK_BYTES);
+    // Keep bytes until the newline so UTF-8 can span any number of reads.
+    // A record larger than the scratch space makes this projection unreadable.
+    // Discard all partial evidence rather than crediting a truncated decision.
+    const record = Buffer.alloc(FIRE_LOG_RECORD_BYTES);
+    let pending = 0;
+    read(block, (used) => {
+      const bytes = block.subarray(0, used);
+      let start = 0;
+      while (start < used) {
+        const newline = bytes.indexOf(0x0a, start);
+        if (!pending && newline !== -1) {
+          consider(bytes.toString("utf8", start, newline));
+        } else {
+          const end = newline === -1 ? used : newline;
+          if (pending + end - start > record.length) {
+            throw new RangeError("Guard decision record exceeds the 1 MiB read limit");
+          }
+          pending += bytes.copy(record, pending, start, end);
+          if (newline === -1) return;
+          consider(record.toString("utf8", 0, pending));
+          pending = 0;
+        }
+        start = newline + 1;
+      }
+    });
+    if (pending) consider(record.toString("utf8", 0, pending));
+    return Array.from(latest, ([guardName, ms]) => ({
+      guardName,
+      timestamp: new Date(ms).toISOString(),
+    }));
   } catch (err) {
     log.debug("guard_health_tracker: failed to read fire-log (non-fatal)", {
       error: getLoggableErrorSummary(err),
@@ -408,7 +463,10 @@ export class GuardHealthTracker {
 
   private readonly logPathOverride?: string;
 
-  constructor(logPathOverride?: string) {
+  constructor(
+    logPathOverride?: string,
+    private readonly fireLog: FireLogReader = readFireLog
+  ) {
     this.logPathOverride = logPathOverride;
   }
 
@@ -462,7 +520,11 @@ export class GuardHealthTracker {
       // follows ADR-032 §Context (which classifies `fire-log.jsonl` as the
       // record of decision outcomes) and D3's warning that a second parallel
       // path forks the corpus's interpretation.
-      return computeGuardHealthSummary(events, now, readCleanGuardInvocations());
+      return computeGuardHealthSummary(
+        events,
+        now,
+        readCleanGuardInvocations(events, this.fireLog)
+      );
     } catch (err) {
       log.warn("guard_health_tracker: getSummary failed, returning zero-filled default", {
         error: getLoggableErrorSummary(err),

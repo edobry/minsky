@@ -190,6 +190,82 @@ describe("computeGuardHealthSummary", () => {
 // ---------------------------------------------------------------------------
 
 describe("GuardHealthTracker.getSummary (real fs)", () => {
+  test("reads guard decisions in bounded blocks and keeps the latest valid time", () => {
+    const logPath = makeTempLogPath("bounded");
+    cleanupPaths.push(logPath);
+    const guardName = "guard-Δ";
+    const recent = "2026-07-14T11:30:00.000Z";
+    const failure = makeEvent({ guardName, timestamp: "2026-07-14T11:00:00.000Z" });
+    appendLine(logPath, failure);
+    const record = (timestamp: string, guardOutcome = "decided") =>
+      JSON.stringify({ guardName, timestamp, guardOutcome });
+    const rows = [
+      record(recent),
+      record("not a date"),
+      "bad data",
+      record("2026-07-14T11:59:00.000Z", "crashed"),
+      record("2026-07-14T11:58:00.000Z", "deadline-skipped"),
+      record("2026-07-14T09:00:00.000Z"),
+      '{"timestamp":"unfinished',
+    ];
+    let size = 0;
+    const read = (block: Buffer, visit: (used: number) => void) => {
+      size = block.length;
+      // Split across every possible boundary, including inside the guard name.
+      for (const byte of Buffer.from(rows.join("\n"))) {
+        block[0] = byte;
+        visit(1);
+      }
+    };
+    const now = new Date("2026-07-14T12:00:00.000Z");
+    const tracker = new GuardHealthTracker(logPath, read);
+    expect(tracker.getSummary(now)).toEqual(
+      computeGuardHealthSummary([failure], now, [{ guardName, timestamp: recent }])
+    );
+    expect(size).toBeGreaterThan(0);
+    expect(size).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  test("a failed fire-log read discards even a complete early recovery", () => {
+    const logPath = makeTempLogPath("short-read");
+    cleanupPaths.push(logPath);
+    const event = makeEvent({ timestamp: "2026-07-14T11:00:00.000Z" });
+    for (let i = 0; i < 3; i++) appendLine(logPath, event);
+    let reached = false;
+    const tracker = new GuardHealthTracker(logPath, (block, visit) => {
+      const record = { ...event, timestamp: "2026-07-14T11:30:00.000Z", guardOutcome: "decided" };
+      visit(block.write(`${JSON.stringify(record)}\n`));
+      reached = true;
+      throw new Error("short read");
+    });
+    const summary = tracker.getSummary(new Date("2026-07-14T12:00:00.000Z"));
+    expect(reached).toBe(true);
+    expect(summary.criticalGuards).toEqual(["test-guard"]);
+    expect(summary.byGuard["test-guard"]?.lastCleanRunAt).toBeNull();
+  });
+
+  test("an unterminated fire record cannot grow with the log or clear a failure", () => {
+    const logPath = makeTempLogPath("oversize");
+    cleanupPaths.push(logPath);
+    const event = makeEvent({ timestamp: "2026-07-14T11:00:00.000Z" });
+    for (let i = 0; i < 3; i++) appendLine(logPath, event);
+    let bytes = 0;
+    const tracker = new GuardHealthTracker(logPath, (block, visit) => {
+      const decision = { ...event, timestamp: "2026-07-14T11:30:00.000Z", guardOutcome: "decided" };
+      visit(block.write(`${JSON.stringify(decision)}\n`));
+      block.fill(0x78);
+      while (bytes < 2 * 1024 * 1024) {
+        bytes += block.length;
+        visit(block.length);
+      }
+    });
+    const summary = tracker.getSummary(new Date("2026-07-14T12:00:00.000Z"));
+    expect(bytes).toBeGreaterThan(1024 * 1024);
+    expect(bytes).toBeLessThanOrEqual(1024 * 1024 + 64 * 1024);
+    expect(summary.criticalGuards).toEqual(["test-guard"]);
+    expect(summary.byGuard["test-guard"]?.lastCleanRunAt).toBeNull();
+  });
+
   test("reads a real JSONL fixture file and aggregates to critical after 3 consecutive errors", () => {
     const logPath = makeTempLogPath("critical");
     cleanupPaths.push(logPath);
