@@ -810,16 +810,21 @@ test("a lost result remains recoverable after another decision, with all counter
   expect(readAdmission(journal)?.state.report?.proposals).toBe(0);
 });
 
-test("only an appointed exemption can cross the ordinary pace for its exact period", async () => {
-  const input = sample();
+function directAssignment(reference: string) {
   const projectId = id(73);
   const subject = {
     area: "core",
     app: "codex" as const,
     conversation,
-    binding: { kind: "direct" as const, reference: "request-1" },
+    binding: { kind: "direct" as const, reference },
   };
   const work = { ...subject, projectId, scope: "delivery", eligibility: "eligible" as const };
+  return { projectId, subject, work };
+}
+
+test("only an appointed exemption can cross the ordinary pace for its exact period", async () => {
+  const input = sample();
+  const { projectId, subject, work } = directAssignment("request-1");
   const resource = one(input.queue.input.resources);
   const window = one(resource.windows);
   const period = window.period;
@@ -1341,6 +1346,14 @@ test("a pending predecessor holds only its own operation in a mixed reply", asyn
     { key: "work:check", outcome: "offered", matches: true },
   ]);
   expect(one(readAdmission(journal)?.state.schedule.uses ?? []).requirement.jobId).toBe("check");
+  using fresh = new Database(":memory:");
+  const host = { journal: open(fresh), interchat: null };
+  const prerequisiteEvidence = [{ ...pending, jobId: independent.jobId }];
+  const stray = await compareCoordination(host, { ...request, prerequisiteEvidence });
+  expect(stray).toMatchObject({ report: { proposals: 1, measured: 1 } });
+  expect(one(readAdmission(host.journal)?.state.schedule.uses ?? []).requirement.jobId).toBe(
+    "check"
+  );
 });
 
 test("only one current observation on the same operation can establish a hold or clearance", async () => {
@@ -1426,6 +1439,11 @@ test("a repeated hold stays quiet and clearance cannot undo a pause or create re
   if (repeated.kind !== "recorded") throw new Error("Expected a fresh comparison");
   expect(repeated.report).toMatchObject({ changed: 0, proposals: 0, admission: "unchanged" });
   expect(repeated.report.obligations[0]).toMatchObject({ outcome: "held", matches: null });
+  const expired = { ...initial, prerequisiteEvidence: [{ ...pending, validUntil: start + 1 }] };
+  const unknown = await run(later(expired, "expired", start + 1));
+  expect(unknown).toMatchObject({ report: { changed: 1, measured: 0 } });
+  const repeat = await run(later(expired, "still-missing", start + 2));
+  expect(repeat).toMatchObject({ report: { changed: 0, proposals: 0 } });
   const released = { ...waitingForDatabase(), prerequisiteEvidence: [cleared] };
   const { queue } = released;
   const jobs = queue.input.jobs.map((job) => ({ ...job, ready: false }));
@@ -1454,4 +1472,22 @@ test("loss of prerequisite evidence never prevents a confirmed return of the ori
   });
   expect(result).toMatchObject({ report: { proposals: 0, returns: 1, refusedEvents: 0 } });
   expect(one(readAdmission(open(db))?.state.schedule.uses ?? []).status).toBe("returned");
+});
+
+test("agreement on an old delegation cannot score a hold on the new owner", async () => {
+  using db = new Database(":memory:");
+  const input = waitingForDatabase();
+  const { queue } = input;
+  const { work } = directAssignment(required.tenure);
+  const jobs = [{ ...one(queue.input.jobs), work }];
+  const requirements = [{ ...required, scope: work.scope }];
+  const host = { journal: open(db), interchat: null };
+  const result = await compareCoordination(host, {
+    ...input,
+    queue: { ...queue, requirements, input: { ...queue.input, jobs } },
+    prerequisiteEvidence: [{ ...pending, scope: work.scope }],
+    incumbent: [{ ...heldReply, credited: true }],
+  });
+  const report = { proposals: 0, measured: 0, tokens: null, credited: null };
+  expect(result).toMatchObject({ report });
 });

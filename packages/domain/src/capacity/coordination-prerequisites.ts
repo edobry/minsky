@@ -24,7 +24,29 @@ export interface PrerequisiteEvidence extends Prerequisite {
 }
 
 function named(value: string) {
-  return typeof value === "string" && value.trim().length > 0;
+  return typeof value === "string" && value.trim() === value && value.length > 0;
+}
+
+// Match the owner and tenure used by admission's requirementFor before a
+// pending fact can earn credit, even when admission never offers the job.
+function matchesOperation(row: WorkRequirement, job: WorkQueue["input"]["jobs"][number]) {
+  if (
+    !named(row.owner) ||
+    !named(row.tenure) ||
+    !row.slots.every(named) ||
+    new Set(row.slots).size !== row.slots.length
+  )
+    return false;
+  const { work } = job;
+  if (!work) return row.scope === undefined;
+  const tenure =
+    work.binding.kind === "holder" ? String(work.binding.tenure) : work.binding.reference;
+  return (
+    named(work.scope) &&
+    work.scope === row.scope &&
+    work.conversation === row.owner &&
+    tenure === row.tenure
+  );
 }
 
 /** Only a known delay can count as an agreement with a hold. Both a delay
@@ -37,8 +59,8 @@ export function checkPrerequisites(
   const now = queue.input.assessedAt;
   const jobs = queue.input.jobs.map((job) => {
     const rows = queue.requirements.filter((r) => r.jobId === job.jobId);
+    if (!rows.some((r) => r.prerequisite !== undefined)) return job;
     const facts = observations.filter((f) => f.jobId === job.jobId);
-    if (!facts.length && !rows.some((r) => r.prerequisite !== undefined)) return job;
     const row = rows[0];
     const required = row?.prerequisite;
     const fact = facts[0];
@@ -48,8 +70,8 @@ export function checkPrerequisites(
       required &&
       facts.length === 1 &&
       fact &&
-      named(row.owner) &&
-      named(row.tenure) &&
+      queue.input.jobs.filter((entry) => entry.jobId === job.jobId).length === 1 &&
+      matchesOperation(row, job) &&
       named(required.id) &&
       named(required.revision) &&
       named(queue.evidenceId) &&

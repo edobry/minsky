@@ -587,7 +587,14 @@ export async function compareCoordination(
     });
   }
   const previous = prior.state.report;
+  // Expiry can turn a verified hold into missing evidence with no schedule
+  // change. Count each changed restriction once, including across a reopen.
+  const restrictionChanges = [...checked.restrictions].filter(([id, outcome]) => {
+    const last = previous?.obligations.find((row) => row.key === `work:${id}`);
+    return last !== undefined && last.outcome !== outcome;
+  }).length;
   const changed =
+    restrictionChanges +
     paceResult.changes.length +
     Number(!equal(next.state, prior.state.schedule)) +
     observed.observations.filter((row) => !previous?.recipients.some((old) => equal(old, row)))
