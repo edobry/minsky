@@ -27,7 +27,7 @@
  * @see ../widgets/ConversationView.tsx — consumes `blocks` via the `drivenBlocks` seam
  * @see ./useLiveTail.ts — the Rung-1 SSE sibling this hook parallels
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 import {
   allDrivenBlocks,
@@ -37,6 +37,7 @@ import {
   type DrivenSessionInteractionState,
   type DrivenSessionResultSummary,
 } from "../lib/driven-session-accumulator";
+import { isTerminalSessionDriverStatus } from "../lib/conversation-outcome";
 import { fetchSessionDriverRegistry } from "./useConversationAddress";
 
 // ---------------------------------------------------------------------------
@@ -149,6 +150,60 @@ const DRIVER_SWAP_RECONNECT_CLOSE_CODE = 4001;
 const MAX_NEVER_LIVE_RECONNECT_ATTEMPTS = 5;
 const NEVER_LIVE_RECONNECT_BASE_DELAY_MS = 500;
 const DRIVER_SWAP_RECONNECT_DELAY_MS = 300;
+const NO_BLOCKS: SessionContextSnapshotBlock[] = [];
+
+const blockKeys = new WeakMap<SessionContextSnapshotBlock, string>();
+function blockKey(block: SessionContextSnapshotBlock): string {
+  const known = blockKeys.get(block);
+  if (known !== undefined) return known;
+  const key = `${block.type}${JSON.stringify(block.content)}`;
+  blockKeys.set(block, key);
+  return key;
+}
+
+/**
+ * Joins the blocks shown before a reconnect with the server's replay. The replay can start in the
+ * middle of the chat, because the server keeps only the latest events, and it arrives frame by
+ * frame. So: find where it matches what was shown, keep what came before on either side, and keep
+ * what it has not reached yet. The last shown block may have grown since, so it need only begin the same way.
+ */
+export function joinEarlierBlocks(
+  earlier: SessionContextSnapshotBlock[],
+  replayed: SessionContextSnapshotBlock[]
+): SessionContextSnapshotBlock[] {
+  if (earlier.length === 0) return replayed;
+  if (replayed.length === 0) return earlier;
+  const before = earlier.map(blockKey);
+  const after = replayed.map(blockKey);
+  const last = before.length - 1;
+  const lastStart = (before[last] ?? "").replace(/["\]}]+$/, "");
+  const matches = (at: number, start: number): boolean => {
+    for (let i = at; i <= last; i += 1) {
+      const key = after[start + i - at];
+      if (key === undefined) return true;
+      if (i === last ? !key.startsWith(lastStart) : key !== before[i]) return false;
+    }
+    return true;
+  };
+  for (let start = 0; start < after.length; start += 1) {
+    for (let at = 0; at <= last; at += 1) {
+      if (!matches(at, start)) continue;
+      const reached = at + after.length - start;
+      return [...earlier.slice(0, at), ...replayed, ...earlier.slice(reached)];
+    }
+  }
+  return [...earlier, ...replayed];
+}
+
+/** First pause after a live channel drops: recovers promptly from a fast daemon reload. */
+const LIVE_RECONNECT_INITIAL_DELAY_MS = 500;
+/** Cap on each live-reconnect pause: avoids tight polling while keeping recovery responsive. */
+const LIVE_RECONNECT_MAX_DELAY_MS = 5_000;
+/**
+ * Total retry window for a live channel. A restart after a merge is budgeted at up to 80 s
+ * (src/cockpit/CLAUDE.md, "Operator dev loop"); two minutes leave room for a slow start.
+ */
+const LIVE_RECONNECT_MAX_TOTAL_MS = 2 * 60 * 1_000;
 
 function deriveStatus(
   connectionState: DrivenSessionConnectionState,
@@ -241,6 +296,10 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   const [accState, setAccState] = useState<DrivenAccumulatorState>(() =>
     createInitialDrivenAccumulatorState()
   );
+  // Synchronous mirror of `accState` so `handleClose` observes terminal frames
+  // (`minsky_exit`, `minsky_error`, `minsky_unrecoverable`) folded in the same
+  // tick before React flushes state updates.
+  const accStateRef = useRef<DrivenAccumulatorState>(accState);
   const wsRef = useRef<WebSocket | null>(null);
   /**
    * Outbound messages accepted before the channel was open, oldest first
@@ -252,39 +311,68 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   // mt#3038 R1 delta #9 — reconnect protocol state, entirely new (this hook
   // previously had none: any closed/error transport mapped straight to
   // "crashed"). `everLiveRef` distinguishes "never connected at all" (bound
-  // retries, then give up) from "was live, session driver swapped mid-session"
-  // (always redial, uncounted). `wsGeneration` is a pure re-render trigger —
-  // bumping it re-runs the connect effect, which is how a scheduled retry
-  // actually opens a NEW WebSocket.
+  // retries, then give up) from a channel that reached open/live (exponential
+  // backoff within `LIVE_RECONNECT_MAX_TOTAL_MS` unless a terminal frame ended
+  // the drive). `wsGeneration` is a pure re-render trigger — bumping it re-runs
+  // the connect effect, which is how a scheduled retry opens a NEW WebSocket.
   const everLiveRef = useRef(false);
   const neverLiveAttemptsRef = useRef(0);
+  const liveReconnectAttemptsRef = useRef(0);
+  const liveReconnectStartedAtRef = useRef<number | null>(null);
+  // The server sends a chat's history and events again to every new connection.
+  // After an ordinary drop the view starts over with the first frame of the new
+  // connection, or each message would show twice. Until then the old view stays.
+  const startOverOnNextFrameRef = useRef(false);
+  const [earlierBlocks, setEarlierBlocks] = useState<SessionContextSnapshotBlock[]>(NO_BLOCKS);
+  const blocks = useMemo(
+    () => joinEarlierBlocks(earlierBlocks, allDrivenBlocks(accState)),
+    [earlierBlocks, accState]
+  );
+  const shownBlocksRef = useRef(blocks);
+  shownBlocksRef.current = blocks;
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLocalIdRef = useRef<string | null | undefined>(undefined);
   const [wsGeneration, setWsGeneration] = useState(0);
 
   useEffect(() => {
     if (!localId) {
+      everLiveRef.current = false;
+      neverLiveAttemptsRef.current = 0;
+      liveReconnectAttemptsRef.current = 0;
+      liveReconnectStartedAtRef.current = null;
+      startOverOnNextFrameRef.current = false;
+      setEarlierBlocks(NO_BLOCKS);
+      outboundRef.current = [];
+      lastLocalIdRef.current = null;
+      const fresh = createInitialDrivenAccumulatorState();
+      accStateRef.current = fresh;
       setConnectionState("closed");
-      setAccState(createInitialDrivenAccumulatorState());
+      setAccState(fresh);
       return;
     }
 
     const isNewLocalId = lastLocalIdRef.current !== localId;
     lastLocalIdRef.current = localId;
     if (isNewLocalId) {
-      // A genuinely different session id — reset ALL reconnect bookkeeping
+      // A genuinely different drive id — reset ALL reconnect bookkeeping
       // and the accumulated conversation state (matches the pre-mt#3038
       // "switching localId resets accumulated state" behavior exactly).
       everLiveRef.current = false;
       neverLiveAttemptsRef.current = 0;
-      // ...including anything still queued for the PREVIOUS session (PR #2444
+      liveReconnectAttemptsRef.current = 0;
+      liveReconnectStartedAtRef.current = null;
+      startOverOnNextFrameRef.current = false;
+      setEarlierBlocks(NO_BLOCKS);
+      // ...including anything still queued for the PREVIOUS conversation (PR #2444
       // R1). Undelivered text belongs to the conversation it was typed into;
-      // flushing it onto the new session's socket would put the operator's
+      // flushing it onto the new channel's socket would put the operator's
       // message in a conversation they were not addressing — worse than the
       // silent drop this queue exists to remove. Dropped here rather than held,
       // because the old socket is gone and will never reopen under this id.
       outboundRef.current = [];
-      setAccState(createInitialDrivenAccumulatorState());
+      const fresh = createInitialDrivenAccumulatorState();
+      accStateRef.current = fresh;
+      setAccState(fresh);
       setConnectionState("connecting");
     } else {
       // Same localId, wsGeneration bumped — this IS a reconnect attempt.
@@ -304,7 +392,11 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       }, delayMs);
     };
 
+    let openedAtMs: number | null = null;
     const handleOpen = () => {
+      if (cancelled) return;
+      openedAtMs = Date.now();
+      everLiveRef.current = true;
       neverLiveAttemptsRef.current = 0;
       setOpened((n) => n + 1);
       setConnectionState("open");
@@ -323,6 +415,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       }
     };
     const handleMessage = (ev: MessageEvent) => {
+      if (cancelled) return;
       // The daemon only ever sends text frames (JSON), but a WebSocket can
       // deliver Blob/ArrayBuffer if binaryType changes — guard explicitly so a
       // non-string frame is skipped rather than coerced into a bogus parse
@@ -336,28 +429,73 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       }
       if (payload === null || typeof payload !== "object") return;
       everLiveRef.current = true;
-      setAccState((prev) => foldDrivenSessionEvent(prev, payload as Record<string, unknown>));
+      // A frame proves the channel works. An open alone does not: a server that
+      // accepts and drops at once would otherwise be retried for ever.
+      liveReconnectAttemptsRef.current = 0;
+      liveReconnectStartedAtRef.current = null;
+      const frame = payload as Record<string, unknown>;
+      if (startOverOnNextFrameRef.current) {
+        startOverOnNextFrameRef.current = false;
+        // Never drop what is shown: the replay and the saved history can both lack the beginning.
+        setEarlierBlocks(shownBlocksRef.current);
+        accStateRef.current = createInitialDrivenAccumulatorState();
+      }
+      const next = foldDrivenSessionEvent(accStateRef.current, frame);
+      accStateRef.current = next;
+      setAccState(next);
     };
-    const handleError = () => setConnectionState("error");
+    const handleError = () => {
+      if (cancelled) return;
+      setConnectionState("error");
+    };
     const handleClose = (ev: CloseEvent) => {
       if (cancelled) return;
       wsRef.current = null;
 
       if (ev.code === DRIVER_SWAP_RECONNECT_CLOSE_CODE) {
-        // The session driver was swapped out from under this socket (R1 delta #3)
-        // — the SAME localId now has a NEW live record on the daemon side.
-        // Always redial immediately; this is a designed signal, not a
-        // failure, so it is uncounted against the never-live retry budget.
+        // The drive switched to a new live record under the same localId
+        // (R1 delta #3). Always redial immediately; this is a designed signal,
+        // not a failure, so it is uncounted against either retry budget.
         neverLiveAttemptsRef.current = 0;
+        liveReconnectAttemptsRef.current = 0;
+        liveReconnectStartedAtRef.current = null;
         setConnectionState("reconnecting");
         scheduleReconnect(DRIVER_SWAP_RECONNECT_DELAY_MS);
         return;
       }
 
-      if (
-        !everLiveRef.current &&
-        neverLiveAttemptsRef.current < MAX_NEVER_LIVE_RECONNECT_ATTEMPTS
-      ) {
+      if (isTerminalSessionDriverStatus(accStateRef.current.runStatus)) {
+        setConnectionState("closed");
+        return;
+      }
+
+      if (everLiveRef.current) {
+        const nowMs = Date.now();
+        // A quiet chat may send no frame. Staying open this long proves the channel too.
+        if (openedAtMs !== null && nowMs - openedAtMs > LIVE_RECONNECT_MAX_DELAY_MS) {
+          liveReconnectAttemptsRef.current = 0;
+          liveReconnectStartedAtRef.current = null;
+        }
+        if (liveReconnectStartedAtRef.current === null) {
+          liveReconnectStartedAtRef.current = nowMs;
+        }
+        const elapsedMs = nowMs - liveReconnectStartedAtRef.current;
+        const delayMs = Math.min(
+          LIVE_RECONNECT_INITIAL_DELAY_MS * 2 ** liveReconnectAttemptsRef.current,
+          LIVE_RECONNECT_MAX_DELAY_MS
+        );
+        if (elapsedMs + delayMs <= LIVE_RECONNECT_MAX_TOTAL_MS) {
+          liveReconnectAttemptsRef.current += 1;
+          startOverOnNextFrameRef.current = true;
+          setConnectionState("reconnecting");
+          scheduleReconnect(delayMs);
+          return;
+        }
+        setConnectionState("closed");
+        return;
+      }
+
+      if (neverLiveAttemptsRef.current < MAX_NEVER_LIVE_RECONNECT_ATTEMPTS) {
         // Never received a single frame yet — could be a transient
         // cross-process resume-lock race (503, R1 delta #1) or the
         // reconciliation read still in flight at daemon boot. Retry with a
@@ -409,7 +547,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   return {
     // mt#3453 — on-disk history first, then this channel's live turns. Read via
     // the accumulator's own reader so the ordering rule lives in one place.
-    blocks: allDrivenBlocks(accState),
+    blocks,
     status: deriveStatus(connectionState, accState.runStatus),
     connectionState,
     interactionState: accState.interactionState,

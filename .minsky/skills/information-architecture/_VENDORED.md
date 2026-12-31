@@ -7,7 +7,9 @@
 - **Task:** mt#1777
 - **Bundle:** mt#1768 (Cockpit design + engineering bundle)
 
-This skill is vendored as-is from the upstream repo. To update, refetch from the source URL and replace SKILL.md (preserving frontmatter).
+This skill is vendored as-is from the upstream repo. To update, refetch from the source URL,
+replace `.minsky/skills/information-architecture/SKILL.md` (preserving frontmatter), and run
+`minsky compile`.
 
 Note: The spec also mentioned a `navigation-patterns` skill from this repo. Investigation found
 that repo does not contain a `navigation-patterns` skill — it provides: competitive-analysis,

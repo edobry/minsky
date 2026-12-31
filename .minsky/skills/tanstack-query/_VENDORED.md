@@ -7,4 +7,6 @@
 - **Task:** mt#1777
 - **Bundle:** mt#1768 (Cockpit design + engineering bundle)
 
-This skill is vendored as-is from the upstream repo. To update, refetch from the source URL and replace SKILL.md (preserving frontmatter).
+This skill is vendored as-is from the upstream repo. To update, refetch from the source URL,
+replace `.minsky/skills/tanstack-query/SKILL.md` (preserving frontmatter), and run
+`minsky compile`.
