@@ -24,10 +24,14 @@ HARMLESS = ('command_status', 'manage_task', 'wait', 'wait_5_seconds', 'update_s
 DEFAULT_TIMEOUT_S = 60
 
 
-def inside(path, root):
-    """PATH, resolved through links and taken from ROOT when relative, is ROOT or lies below it."""
-    root = Path(root).resolve()
-    return (root/str(path)).resolve().is_relative_to(root)
+def inside(path, root, closed=()):
+    """PATH, resolved through links and taken from ROOT when relative, is ROOT or lies below it, in no folder named in
+    CLOSED. `agy` takes file:// for a plain path; anything else with a scheme or a tilde is not a path here."""
+    root, path = Path(root).resolve(), str(path).removeprefix('file://')
+    if '://' in path or path.startswith('~'):
+        return False
+    target = (root/path).resolve()
+    return target.is_relative_to(root) and not {p.lower() for p in target.relative_to(root).parts} & set(closed)
 
 
 def policy(event, checkout, arm):
@@ -43,9 +47,10 @@ def policy(event, checkout, arm):
     if name == 'run_command':
         return deny('Commands run in the sandbox here.') if args.get('BypassSandbox') else {}
     if name in FILE_TOOLS:
-        # The model's own notes go to a folder `agy` keeps for the session, outside the checkout.
-        roots = [checkout, *filter(None, [event.get('artifactDirectoryPath')])]
-        if args.get('Path') and any(inside(args['Path'], r) for r in roots):
+        # The model's own notes go to a folder `agy` keeps for the session, outside the checkout. The same folder holds
+        # the log of answered requests, the evidence of which model ran.
+        path, notes = args.get('Path'), event.get('artifactDirectoryPath')
+        if path and (inside(path, checkout) or (notes and inside(path, notes, closed=('.system_generated',)))):
             return {}
         return deny('Only files of the current source checkout are available.')
     if name == 'call_mcp_tool':
@@ -132,10 +137,15 @@ def answer(event, verdicts):
 def run_hook(command, timeout, kind, payload, log, checkout):
     """Run one hook as the Codex arm does: through instrument.py, which keeps the record and the sandbox.
 
-    A hook that runs out of its time says nothing, as under Claude Code and Codex; the log keeps that it did."""
+    A hook that runs out of its time says nothing, as under Claude Code and Codex; the log keeps that it did. `agy` puts
+    this program in a process group of its own, so ending the session does not end the hook. While it runs, its group is
+    named in `<log stem>.hooks/`, where the client and the adapter look when a session is over."""
     p = sp.Popen([sys.executable, str(INSTRUMENT), 'hook', str(log), kind, command], cwd=checkout, stdin=sp.PIPE,
                  stdout=sp.PIPE, stderr=sp.PIPE, text=True, start_new_session=True)
+    running = Path(log).with_suffix('.hooks')/str(p.pid)
     try:
+        running.parent.mkdir(exist_ok=True)
+        running.write_text(str(p.pid))
         out, err = p.communicate(json.dumps(payload), timeout=timeout)
     except sp.TimeoutExpired:
         # Its whole group: the hook's own children would keep the pipes open.
@@ -143,6 +153,8 @@ def run_hook(command, timeout, kind, payload, log, checkout):
         p.communicate()
         record(log, hook_timeout=Path(command).name, after_s=timeout)
         return verdict(0, '', '')
+    finally:
+        running.unlink(missing_ok=True)
     return verdict(p.returncode, out, err)
 
 

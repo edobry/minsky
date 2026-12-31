@@ -131,9 +131,10 @@ def options(model, effort):
 
 
 def limits(full, timeout):
+    """What held for the session. Apart from `tools` the arms are equal here: the report pairs only trials that are."""
     return dict(max_turns=None, client_timeout_s=timeout, sandbox='agy terminal sandbox, no network', approval_policy='refused by hook',
                 web_search=False, tools=['run_command', 'read_file', 'write_file', 'edit_file']+(['mcp:minsky:rules_*'] if full else []),
-                delegation='unavailable', instructions_max_bytes=RULES_FILE_BYTES if full else 0)
+                delegation='unavailable', instructions_max_bytes=RULES_FILE_BYTES)
 
 
 # ---------- plan and sign-in ----------
@@ -211,9 +212,14 @@ def final_result(events):
     return next((e.get('result') or {} for e in reversed(events) if e.get('event') == 'result'), None)
 
 
+def conversation(events):
+    """The session's id, from the first event that carries one, so a session that never finished has it too."""
+    return next((i for e in events for i in (e.get('conversation_id'), (e.get('step_update') or e.get('result') or {}).get('conversation_id')) if i), None)
+
+
 def usage(events, rows=()):
     """Usage of the whole session: the per-request log, else the final total, else the answers seen in the stream."""
-    answers = [s['usage'] for s in _steps(events) if s.get('step_type') == 'agent_response' and s.get('usage')]
+    answers = [s['usage'] for s in _steps(events) if s.get('step_type') == 'agent_response' and s.get('state') == 'DONE' and s.get('usage')]
     final = (final_result(events) or {}).get('usage')
     if rows:
         total = dict(_usage(rows), reasoning_output_tokens=_usage([final] if final else answers)['reasoning_output_tokens'])
@@ -227,7 +233,7 @@ def usage(events, rows=()):
 
 def usage_agrees(events, rows):
     """Whether the per-request log adds up to the total `agy` states at the end; None without both. False means that the
-    log's format is no longer what this module reads."""
+    log's format is no longer what this module reads. The trial's result does not depend on it, its tokens and cost do."""
     final = (final_result(events) or {}).get('usage')
     if not final or not rows:
         return None

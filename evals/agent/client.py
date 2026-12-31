@@ -498,7 +498,9 @@ def gemini(d,full,env,base,prompt):
  freeze(d,dict(written,argv=opts),client_version,limits,log)
  try:
   try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
-  finally:policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
+  finally:
+   for f in base.with_suffix('.hooks').glob('*'):kill_group(int(f.read_text() or 0) or -1)  # hooks outlive the session's group
+   policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
  except Exception:  # not a cancellation: the adapter allows too short a time then to ask Google for the plan's meter
   RECORD['plan_after']=gem.allowance(env)
   raise
@@ -514,7 +516,7 @@ def record_gemini(home,base):
  obs,use=gem.observed(rows),gem.usage(ev,rows)
  fields=usage_fields(use)
  fields.update(zip(('usd','usd_source'),gem.list_price(MODEL,use['usage'])))
- RECORD.update(session=(gem.final_result(ev) or {}).get('conversation_id'),models_observed=obs['models'],effort_observed=obs['effort'],
+ RECORD.update(session=gem.conversation(ev),models_observed=obs['models'],effort_observed=obs['effort'],
                model_fallback=acct.model_fallback(gem.model_id(MODEL,EFFORT),obs['models']),**fields,usage_agrees=gem.usage_agrees(ev,rows),
                denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
  return policy

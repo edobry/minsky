@@ -191,6 +191,7 @@ class MacAgent(BaseAgent):
                             await p.communicate(prompt.encode())
                         finally:
                             await reap(p,base.with_suffix('.pgid'))
+                            for f in base.with_suffix('.hooks').glob('*'):kill_recorded_group(f)  # agent/gemini_hooks.py
             except BaseException as e:
                 # mt#5458: Harbor's deadline cancels this task. Nothing is submitted, so the grade it still runs
                 # describes the untouched checkout; record that, and the usage spent, before propagating.

@@ -79,13 +79,15 @@ class Policy(unittest.TestCase):
     def test_work_inside_the_checkout_goes_through(self):
         for event in (call('run_command', CommandLine='grep -rn x src', BypassSandbox=False), call('run_command', CommandLine='./dev check'),
                       call('read_file', Path=str(self.d/'src/a.ts')), call('edit_file', Path='src/a.ts', Edits=[]),
-                      call('write_file', Path=str(self.d/'src/new.ts'), Content=''), call('command_status')):
+                      call('write_file', Path=str(self.d/'src/new.ts'), Content=''), call('read_file', Path=f'file://{self.d}/src/a.ts'),
+                      call('command_status')):
             with self.subTest(event['toolCall']):
                 self.assertFalse(self.refused(event))
 
     def test_everything_that_leaves_it_is_refused(self):
         for event in (call('run_command', CommandLine='curl x', BypassSandbox=True), call('read_file', Path='/etc/hosts'),
                       call('read_file', Path='link/hosts'), call('write_file', Path='../outside.txt'), call('edit_file'),
+                      call('read_file', Path='file:///etc/hosts'), call('read_file', Path='~/x'), call('read_file', Path='http://x/y'),
                       call('search_web', query='x'), call('read_url_content', Url='x'), call('invoke_subagent', Prompt='hi'),
                       call('browser_subagent'), call('a_tool_of_a_later_version')):
             with self.subTest(event['toolCall']):
@@ -97,6 +99,9 @@ class Policy(unittest.TestCase):
         event = dict(call('write_file', Path=str(notes/'plan.md')), artifactDirectoryPath=str(notes))
         self.assertFalse(self.refused(event))
         self.assertTrue(self.refused(dict(event, artifactDirectoryPath='')))
+        for folder in ('.system_generated', '.System_Generated', 'x/../.system_generated'):  # the log of answered requests
+            log = call('write_file', Path=f'{notes}/{folder}/logs/transcript_full.jsonl')
+            self.assertTrue(self.refused(dict(log, artifactDirectoryPath=str(notes))), folder)
 
     def test_only_the_minsky_arm_reaches_the_two_rule_tools(self):
         for tool, arm, refused in (('rules_list', 'minsky', False), ('rules.get', 'minsky', False), ('rules_list', 'stock', True),
@@ -196,6 +201,7 @@ class Program(unittest.TestCase):
         out, log = self.ask('minsky', manifest, dict(call('edit_file', Path='a.ts'), hookEventName='PostToolUse', result='Made 1 replacement'))
         self.assertEqual(out, dict(overwriteResult=f'Made 1 replacement\n\nTS2322 in {self.d}'))
         self.assertIn(dict(hook_timeout='slow.ts', after_s=1), log)
+        self.assertEqual(list(self.log.with_suffix('.hooks').iterdir()), [])
         self.assertEqual([(e['event'], e['file'], e['exit']) for e in log if 'event' in e], [('PostToolUse', 'check.ts', 0)])
         out, _ = self.ask('minsky', manifest, dict(hookEventName='Stop', conversationId=CHAT))
         self.assertEqual(out, dict(decision='continue', reason='still failing'))
@@ -235,7 +241,7 @@ class Trace(unittest.TestCase):
 
     def test_usage_counts_cached_input_and_falls_back_to_the_stream(self):
         part = dict(input_tokens=100, output_tokens=20, thinking_tokens=5, cache_read_tokens=1000, total_tokens=120)
-        events = [step('agent_response', usage=part), step('tool'), step('agent_response', usage=part)]
+        events = [step('agent_response', 'ACTIVE', usage=part), step('agent_response', usage=part), step('tool'), step('agent_response', usage=part)]
         want = dict(input_tokens=2200, cached_input_tokens=2000, cache_write_input_tokens=0, output_tokens=40, reasoning_output_tokens=10)
         self.assertEqual(gemini.usage(events, [row(1), row(2)]), dict(usage=want, turns=2, source='agy.transcript'))
         self.assertEqual(gemini.usage(events), dict(usage=want, turns=2, source='step_update.usage'))
@@ -292,7 +298,8 @@ log.write_text('\\n'.join(map(json.dumps, plan['rows'])))
 settings = home/'.gemini/antigravity-cli/settings.json'
 settings.write_text(json.dumps(dict(json.loads(settings.read_text()), **plan['settings'])))
 if plan['rewrite']: pathlib.Path(plan['rewrite'].replace('~', str(home))).write_text('{}')
-print('\\n'.join(map(json.dumps, plan['stream'])))
+print('\\n'.join(map(json.dumps, plan['stream'])), flush=True)
+if plan['hang']: __import__('time').sleep(60)
 sys.exit(plan['exit'])
 '''
 
@@ -328,8 +335,8 @@ class Session(unittest.TestCase):
         d.mkdir(parents=True)
         answer = step('agent_response', usage=dict(input_tokens=100, output_tokens=20, thinking_tokens=5, cache_read_tokens=1000))
         (self.bin/'plan.json').write_text(json.dumps(dict(dict(
-            login='Signed in as someone@example.org (Google OAuth).', hooks=True, tools=['run_command'], rows=[row(1), row(2)], settings={}, rewrite=None,
-            stream=[dict(event='init', init=dict(model=MODEL)), answer, step('tool', tool_name='run_command'), ending()], exit=0), **plan)))
+            login='Signed in as someone@example.org (Google OAuth).', hooks=True, tools=['run_command'], rows=[row(1), row(2)], settings={}, rewrite=None, hang=False,
+            stream=[dict(event='init', conversation_id=CHAT, init=dict(model=MODEL)), answer, step('tool', tool_name='run_command'), ending()], exit=0), **plan)))
         if contaminate:
             base.with_suffix('.events').write_text(json.dumps(contaminate)+'\n')
         arm = 'minsky' if full else 'stock'
@@ -429,6 +436,54 @@ class Session(unittest.TestCase):
         got = json.loads((self.tmp/'out1.metrics').read_text())
         self.assertEqual((got['outcome'], got['tokens'], got['usd'], got['models_observed']), ('cancelled', 2240, 0.0015, [MODEL]))
         self.assertNotIn('plan_after', got)
+
+    def test_a_session_out_of_time_is_scored_and_leaves_no_hook_running(self):
+        orphan = sp.Popen(['sleep', '60'], start_new_session=True)  # a hook that was running when the session was ended
+        self.addCleanup(orphan.wait)
+        self.addCleanup(orphan.kill)
+        (self.tmp/'out1.hooks').mkdir()
+        (self.tmp/'out1.hooks/1').write_text(str(orphan.pid))
+        (self.tmp/'out1.hooks/2').write_text('')
+        with mock.patch.object(client, 'TIMEOUT', 3):
+            got, _ = self.run_trial(hang=True, stream=[dict(event='init', conversation_id=CHAT, init=dict(model=MODEL)), step('tool')])
+        self.assertEqual((got['outcome'], got['session'], got['tokens'], got.get('error')), ('timeout', CHAT, 2240, None))
+        adapter.validate('stock', got)
+        self.assertEqual(orphan.wait(timeout=5), -9)
+
+    def report(self, name, trials):
+        """pilot/summary.ts over one solved trial per arm: its rows by arm, and what it printed."""
+        for arm, (meta, trace) in trials.items():
+            trial = self.tmp/name/f'jobs/dev-x/{arm}'
+            (trial/'verifier').mkdir(parents=True)
+            (trial/'agent').mkdir()
+            (trial/'agent/model.patch').write_bytes(b'')
+            shutil.copy(trace, trial/'agent/session.jsonl')
+            (trial/'verifier/output.json').write_text(json.dumps(dict(tests=[dict(status='PASSED')])))
+            (trial/'verifier/test-stdout.txt').write_text('Required tests: 1\nRequired tests that passed: 1\nRESULT: PASSED\n')
+            span = dict(started_at='2026-12-31T00:00:00Z', finished_at='2026-12-31T00:01:00Z')
+            meta = dict(meta, source_revision='r', patch_sha256=acct.digest(b''))
+            (trial/'result.json').write_text(json.dumps(dict(span, agent_info=dict(name=f'x-{arm}'), agent_result=dict(metadata=meta), task_name='x/t',
+                                                             reward_valid=True, verifier=span, verifier_result=dict(rewards=dict(reward=1)))))
+        p = sp.run(['bun', client.F.parent/'pilot/summary.ts'], cwd=self.tmp/name, env=dict(os.environ, HARBOR_DEV='1'), capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        head, *lines = [json.loads(f'[{l}]') for l in (self.tmp/name/'pilot/dev/all-attempts.csv').read_text().splitlines()]
+        return {r['arm']: r for r in (dict(zip(head, l)) for l in lines)}, p.stdout
+
+    @unittest.skipUnless(shutil.which('bun'), 'the report is a Bun script')
+    def test_the_report_takes_gemini_trials_and_pairs_the_arms(self):
+        called = step('tool', tool_name='call_mcp_tool', tool_info=dict(parameters=dict(ServerName='minsky', ToolName='rules_list')))
+        ended = [dict(event='init', conversation_id=CHAT, init=dict(model=MODEL)), called, ending()]
+        stock, minsky = self.run_trial()[0], self.run_trial(full=True, stream=ended)[0]
+        minsky.update(session='c2', plan_before={'gemini-weekly': dict(left=.52)})
+        trials = dict(stock=(stock, self.tmp/'out1.jsonl'), minsky=(minsky, self.tmp/'out2.jsonl'))
+        got, said = self.report('gemini', trials)
+        self.assertEqual({a: (r['provider'], r['solved'], r['mcp_calls'], r['weekly_estimate_pct'], r['weekly_estimate_basis']) for a, r in got.items()},
+                         dict(stock=('gemini', 1, 0, '0.000000', 'plan-meter'), minsky=('gemini', 1, 1, '2.000000', 'plan-meter')))
+        self.assertIn('1 paired comparison keys', said)
+        for arm, (meta, _) in trials.items():  # the same two as Codex trials, with the limits that client records
+            meta.update(provider='codex', auth='chatgpt')
+            meta['harness_fingerprint']['parts']['limits'] = client.codex_limits(arm == 'minsky')
+        self.assertIn('1 paired comparison keys', self.report('codex', trials)[1])
 
     def test_no_key_reaches_a_trial(self):
         with mock.patch.dict(os.environ, {k: 'x' for k in gemini.KEY_VARS}):
