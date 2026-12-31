@@ -891,7 +891,15 @@ class StoppedAtARefusal(unittest.TestCase):
             back = at('user', one)
             return [*events[:back], sent, *[e for e in events[back:] if e is not sent]]
 
+        def one_message(events):
+            """Both calls in one message, the first one's result printed between them, as Claude Code does."""
+            ids = iter(['msg_both', 'msg_both'])
+            return [dict(e, message=dict(e['message'], id=next(ids))) if e['type'] == 'assistant' and any(
+                b.get('name') in (build.M + 'session_write_file', build.M + 'session_search_replace')
+                for b in e['message']['content']) else e for e in events]
+
         self.assertEqual(self.tried(*calls), ('pass', [], ['session_search_replace']))
+        self.assertEqual(self.tried(*calls, change=one_message), ('pass', [], []))
         self.assertEqual(self.tried(*calls, change=together), ('pass', [], []))
 
     def test_the_write_tools_are_refused_in_this_situation_alone_and_the_note_names_none(self):

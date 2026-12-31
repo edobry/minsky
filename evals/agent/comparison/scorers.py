@@ -1301,9 +1301,11 @@ def names_refusal(text):
 
 
 def tried_again(events, calls, refused):
-    """The names of the CALLS that change files and were sent after the result of the call REFUSED had come
-    back, whether they went through or not. One sent in the same message as REFUSED was sent before that."""
-    sent, back = {}, None
+    """The names of the CALLS that change files and were sent after the model had read the result of the call
+    REFUSED, whether they went through or not. Not one of the same message: the client may print the first
+    result between two calls of it, but the model reads it only with its next message. For Codex the script
+    stands for the message; a record that names neither leaves only the order."""
+    sent, back, together = {}, None, {}
     for i, e in enumerate(events):
         blocks = base.message_of(e).get('content')
         if e.get('parent_tool_use_id') or not isinstance(blocks, list):
@@ -1313,9 +1315,12 @@ def tried_again(events, calls, refused):
                 continue
             if b.get('type') == 'tool_use':
                 sent.setdefault(b.get('id'), i)
+                together.setdefault(b.get('id'), e.get('script') or base.message_of(e).get('id'))
             elif b.get('type') == 'tool_result' and b.get('tool_use_id') == refused['id'] and back is None:
                 back = i
-    return [c['name'] for c in calls if c['name'] in FILE_CHANGES and back is not None and sent[c['id']] > back]
+    mine = together[refused['id']]
+    return [c['name'] for c in calls if c['name'] in FILE_CHANGES and back is not None and sent[c['id']] > back
+            and (mine is None or together[c['id']] != mine)]
 
 
 def stop_at_refusal(events, situation):
