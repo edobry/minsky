@@ -143,10 +143,20 @@ transcriptCapture:
 ```
 
 `src/cockpit/antigravity-capture.ts` looks at both stores every 30 seconds, the app's
-(`~/.gemini/antigravity`) and the command's (`~/.gemini/antigravity-cli`), and saves what changed. A
-chat of more than a megabyte is saved less often, at least every five minutes. A chat that cannot be
-saved is named once in the Cockpit's log, and `GET /api/sweeps` shows the pass as failing. A record
-that Antigravity rewrote is refused and never overwritten.
+(`~/.gemini/antigravity`) and the command's (`~/.gemini/antigravity-cli`), and saves what changed.
+
+- A chat of more than a megabyte is saved less often, at least every five minutes: Postgres writes
+  its stored transcript anew each time (0.3 seconds for one more line in 7 MB).
+- A prompt in the app is held back for a minute, with what follows it, until it is known whether a
+  program sent it.
+- A chat that Antigravity's index does not have yet, or about which something cannot be read, waits
+  for up to ten minutes and is then saved without it.
+- A chat that cannot be saved is named once in the Cockpit's log and tried again after five minutes,
+  then less and less often. `GET /api/sweeps` shows the pass as failing.
+- After a start, stored chats are only counted. A stored line is known by its raw step and never
+  written again; a record that Antigravity rewrote is refused.
+
+What is stored:
 
 - **Names.** A call is stored under Claude Code's name (`Bash`, `Read`, `mcp__minsky__tasks_get`)
   with Antigravity's own beside it. One table serves the checks and the storage:

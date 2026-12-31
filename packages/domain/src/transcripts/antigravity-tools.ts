@@ -105,6 +105,31 @@ export function recordedCall(name: string, args: unknown, cwd?: string): ClaudeT
   }
 }
 
+/** Which argument the translation of a tool takes over, and into which field of Claude Code's. */
+const TAKEN: Record<string, Record<string, string>> = {
+  run_command: { CommandLine: "command" },
+  read_file: { Path: "file_path" },
+  write_file: { Path: "file_path", Content: "content" },
+  edit_file: { Path: "file_path", Target: "old_string", Replacement: "new_string" },
+  invoke_subagent: { Prompt: "prompt", Role: "description", TypeName: "subagent_type" },
+};
+
+/** The arguments whose exact value `call`, the translation, does not hold. */
+export function argumentsLeft(
+  name: string,
+  args: object,
+  call: ClaudeTool
+): Record<string, unknown> {
+  const isHeld = ([key, value]: [string, unknown]): boolean => {
+    if (name === "call_mcp_tool") return key === "Arguments" && Bun.deepEquals(value, call.input);
+    const field = TAKEN[name]?.[key];
+    // Without an entry of its own a tool's arguments were taken over as they are.
+    if (!TAKEN[name]) return Bun.deepEquals(value, call.input[key]);
+    return field !== undefined && call.input[field] === value;
+  };
+  return Object.fromEntries(Object.entries(args).filter((entry) => !isHeld(entry)));
+}
+
 /** The exit code of a shell command, which Antigravity states in the first line of its result. */
 export function exitCode(result: string): number | undefined {
   const code = /^Command exited with code (-?\d+)/.exec(result)?.[1];

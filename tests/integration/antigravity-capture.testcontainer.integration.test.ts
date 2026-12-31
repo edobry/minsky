@@ -13,6 +13,9 @@ import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { PGVECTOR_DOCKER_IMAGE } from "../../packages/domain/src/persistence/pgvector-preflight";
 import { runPostgresSchemaMigrations } from "../../packages/domain/src/persistence/postgres-migration-operations";
+import type { ConversationId } from "../../packages/domain/src/ids";
+import { ingestAntigravityConversation } from "../../packages/domain/src/transcripts/antigravity-ingest";
+import { readAntigravitySteps } from "../../packages/domain/src/transcripts/antigravity-steps";
 import { TranscriptFtsService } from "../../packages/domain/src/transcripts/transcript-fts-service";
 import {
   newHandle,
@@ -181,7 +184,8 @@ describe.if(GATED)("Antigravity chats in the database", () => {
   test("a tool is found in both apps' chats by one name, and each result has its outcome", async () => {
     const calls = await client`
       SELECT agent_session_id AS id, server FROM agent_tool_call_projection
-      WHERE tool_name = ${TOOL} ORDER BY id`;
+      WHERE tool_name = ${TOOL} AND agent_session_id IN ${client([APP_CHAT, COMMAND_CHAT])}
+      ORDER BY id`;
     expect([...calls]).toEqual([
       { id: APP_CHAT, server: "minsky" },
       { id: COMMAND_CHAT, server: "minsky" },
@@ -218,7 +222,7 @@ describe.if(GATED)("Antigravity chats in the database", () => {
 
   test("a second pass writes nothing, and one more step adds one line", async () => {
     const before = [...(await versions())];
-    expect(await pass()).toMatchObject({ saved: 5, appended: 0, failed: [] });
+    expect(await pass()).toMatchObject({ saved: 0, appended: 0, failed: [] });
     expect([...(await versions())]).toEqual(before);
 
     const path = record("antigravity", GROWING_CHAT);
@@ -230,16 +234,35 @@ describe.if(GATED)("Antigravity chats in the database", () => {
     expect(await find("silver gate", { originKind: "human" })).toEqual([GROWING_CHAT]);
   });
 
+  test("a stored line stays as it is when a later proof or a later step says otherwise", async () => {
+    const id = "66666666-0000-4000-8000-000000000006" as ConversationId;
+    const steps = [prompt("a grey heron"), answer(undefined, minsky), result("{}")].map(lineOf);
+    const keys = new Set(readAntigravitySteps(id, steps).steps.map((step) => step.key));
+    await ingestAntigravityConversation(db, id, steps);
+    const lines = () => client`
+      SELECT line FROM transcript_lines WHERE agent_session_id = ${id} ORDER BY line_ordinal`;
+    const before = [...(await lines())];
+    // The number of the result a second time: by itself it would untie the first one.
+    const more = [...steps, lineOf(prompt("a second heron"), 2)];
+    const saved = await ingestAntigravityConversation(db, id, more, keys);
+    expect(saved.appended).toBe(1);
+    expect([...(await lines())].slice(0, 3)).toEqual(before);
+    expect(await find("grey heron", { originKind: "human" })).toEqual([]);
+    const [row] = await client`
+      SELECT jsonb_array_length(transcript) AS n FROM agent_transcripts WHERE agent_session_id = ${id}`;
+    expect(row?.n).toBe(4);
+  });
+
   test("a record that was rewritten is refused and named, and the others go on", async () => {
     const before = [...(await versions())];
     const path = record("antigravity-cli", REWRITTEN_CHAT);
-    put(path, lineOf(prompt("another past"), 0));
+    put(path, lineOf(prompt("another past"), 0) + lineOf(prompt("and more"), 1));
     const { failed, saved } = await pass();
     put(path, lineOf(prompt("the first past"), 0));
     expect(failed).toEqual([
       { id: REWRITTEN_CHAT, reason: expect.stringContaining("Changed Antigravity") },
     ]);
-    expect(saved).toBe(4);
+    expect(saved).toBe(0);
     expect([...(await versions())]).toEqual(before);
   });
 });

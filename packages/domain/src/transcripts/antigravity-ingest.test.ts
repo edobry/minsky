@@ -137,6 +137,7 @@ describe("supplied Antigravity projection", () => {
         },
       ],
     };
+    const { content: _spoken, ...silent } = answer;
     const result = (step_index: number, content: string, over = {}) => ({
       type: "GENERIC",
       step_index,
@@ -209,6 +210,39 @@ describe("supplied Antigravity projection", () => {
       const [line] = project([{ ...message, content: typed }]);
       expect(content(line)).toEqual([{ type: "text", text: "Fix the parser" }]);
       expect(line?.antigravity).toMatchObject({ around });
+    });
+
+    test("an argument is left out only where the translation holds it", () => {
+      const same = {
+        name: "edit_file",
+        args: { Path: "file:///a/my%20b", Target: "x", Replacement: "x", ArtifactMetadata: "x" },
+      };
+      const [line] = project([{ ...silent, tool_calls: [same] }]);
+      expect(content(line)).toEqual([
+        {
+          type: "tool_use",
+          id: expect.any(String),
+          name: "Edit",
+          input: { file_path: "/a/my b", old_string: "x", new_string: "x" },
+          antigravity: {
+            name: "edit_file",
+            args: { Path: "file:///a/my%20b", ArtifactMetadata: "x" },
+          },
+        },
+      ]);
+    });
+
+    test("values of another form and unknown members of a call are kept", () => {
+      const odd = { name: "run_command", args: { CommandLine: "ls" }, priority: 3 };
+      const [first, second] = project([
+        { ...silent, tool_calls: [odd] },
+        { type: "GENERIC", step_index: "7", created_at: TIME, status: 5, content: "x" },
+      ]);
+      expect(content(first)?.[0]).toMatchObject({ name: "Bash", fields: { priority: 3 } });
+      expect(second?.antigravity).toMatchObject({ fields: { step_index: "7", status: 5 } });
+      const unread = [{ args: { CommandLine: "ls" } }];
+      const [third] = project([{ ...answer, tool_calls: unread }]);
+      expect(third?.antigravity).toMatchObject({ unreadCalls: 1, fields: { tool_calls: unread } });
     });
 
     test("fields nobody knows yet are kept and filtered", () => {

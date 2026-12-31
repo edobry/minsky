@@ -54,24 +54,29 @@ async function namesIn(folder: string): Promise<string[]> {
   }
 }
 
+export interface ListedChats {
+  chats: AntigravityChatFile[];
+  /** Chats whose record is there but cannot be examined. */
+  faults: { id: string; error: unknown }[];
+}
+
 /** Every chat of the store that has a full record. */
-export async function listAntigravityChats(
-  store: AntigravityStore
-): Promise<AntigravityChatFile[]> {
+export async function listAntigravityChats(store: AntigravityStore): Promise<ListedChats> {
   const ids = (await namesIn(join(store.root, "brain"))).filter((name) => CHAT_ID.test(name));
-  const found = await Promise.all(
-    ids.map(async (id): Promise<AntigravityChatFile | undefined> => {
+  const listed: ListedChats = { chats: [], faults: [] };
+  await Promise.all(
+    ids.map(async (id) => {
       const path = join(store.root, "brain", id, RECORD);
       try {
         const { size, mtimeMs } = await stat(path);
-        return { id, store, path, size, mtimeMs };
+        listed.chats.push({ id, store, path, size, mtimeMs });
       } catch (error) {
-        if (isMissing(error)) return undefined;
-        throw error;
+        // intentional-swallow: a chat without a record has nothing to store; others are named.
+        if (!isMissing(error)) listed.faults.push({ id, error });
       }
     })
   );
-  return found.filter((chat) => chat !== undefined);
+  return listed;
 }
 
 /** The lines that are written to their end. The last one may still be on its way. */
@@ -80,6 +85,28 @@ export function completeLines(text: string): string[] {
   // What stands behind the last line break: nothing, or a line without its end.
   lines.pop();
   return lines.filter((line) => line.trim() !== "");
+}
+
+/** A program's message is a moment older or younger than the prompt it becomes. */
+const SETTLING_MS = 60_000;
+
+/**
+ * The lines before the first prompt that is younger than a minute. Until then the app may not have
+ * written down that a program sent it, and what a prompt is stored as never changes.
+ */
+export function settledLines(lines: readonly string[], nowMs: number): string[] {
+  const isYoung = (line: string): boolean => {
+    if (!line.includes("USER_INPUT")) return false;
+    try {
+      const { type, created_at } = JSON.parse(line) as { type?: unknown; created_at?: unknown };
+      return type === "USER_INPUT" && Date.parse(String(created_at)) > nowMs - SETTLING_MS;
+    } catch {
+      // intentional-swallow: the reader names a line that is not JSON.
+      return false;
+    }
+  };
+  const young = lines.findIndex(isYoung);
+  return young === -1 ? [...lines] : lines.slice(0, young);
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   messagesFromPrograms,
   promptsTypedByThePerson,
   readChatFacts,
+  settledLines,
   wasStartedInTheWindow,
   type AntigravityStore,
   type PromptEvidence,
@@ -47,7 +48,8 @@ describe("Antigravity's folders", () => {
     put(record(CHAT), "{}\n");
     put(`brain/${OTHER}/.system_generated/logs/transcript.jsonl`, "{}\n");
     put(record("not-a-chat"), "{}\n");
-    const chats = await listAntigravityChats(store);
+    const { chats, faults } = await listAntigravityChats(store);
+    expect(faults).toEqual([]);
     expect(chats).toEqual([
       {
         id: CHAT,
@@ -59,8 +61,18 @@ describe("Antigravity's folders", () => {
     ]);
   });
 
+  test("a chat that cannot be examined is named and does not hide the others", async () => {
+    put(record(CHAT), "{}\n");
+    // A file where the folder of the logs should be.
+    put(`brain/${OTHER}/.system_generated`, "");
+    const { chats, faults } = await listAntigravityChats(store);
+    expect(chats.map((chat) => chat.id)).toEqual([CHAT]);
+    expect(faults).toEqual([{ id: OTHER, error: expect.any(Error) }]);
+  });
+
   test("a store that is not there has no chats", async () => {
-    expect(await listAntigravityChats({ kind: "command", root: "/nowhere" })).toEqual([]);
+    const nowhere = await listAntigravityChats({ kind: "command", root: "/nowhere" });
+    expect(nowhere).toEqual({ chats: [], faults: [] });
   });
 
   test("the index gives folder, title and parent, and nothing is written beside it", () => {
@@ -113,6 +125,17 @@ describe("Antigravity's folders", () => {
 test("only lines that are written to their end are complete", () => {
   expect(completeLines('{"a":1}\n\n{"b":2}\n{"c"')).toEqual(['{"a":1}', '{"b":2}']);
   expect(completeLines('{"a"')).toEqual([]);
+});
+
+test("a prompt younger than a minute holds back itself and what follows", () => {
+  const now = Date.parse("2026-01-01T00:10:00Z");
+  const line = (type: string, created_at: string) => JSON.stringify({ type, created_at });
+  const old = line("USER_INPUT", "2026-01-01T00:08:00Z");
+  const answer = line("PLANNER_RESPONSE", "2026-01-01T00:09:59Z");
+  const young = line("USER_INPUT", "2026-01-01T00:09:30Z");
+  expect(settledLines([old, answer], now)).toEqual([old, answer]);
+  expect(settledLines([old, answer, young, answer], now)).toEqual([old, answer]);
+  expect(settledLines([old, answer, young, answer], now + 60_000)).toHaveLength(4);
 });
 
 describe("which prompts the person typed", () => {

@@ -2,8 +2,8 @@
  * Supplied full histories only. App and CLI share one harness and replay rules.
  * No file discovery or automatic capture. See antigravity-steps for observed fields
  * versus supplied conventions. Pass a trusted set of full-step keys separately on
- * every call; a record cannot authorize its own attribution. The same raw history
- * and annotations must project to the same immutable prefix.
+ * every call; a record cannot authorize its own attribution. A stored line is known by the key of
+ * its raw step and is never projected again.
  *
  * Only string user and planner prose enters turn search. Calls have Claude Code's names and
  * fields, so that one search finds a tool in both. A result whose step number names its call
@@ -25,7 +25,7 @@ import {
   type AntigravityCall,
   type AntigravityStep,
 } from "./antigravity-steps";
-import { recordedCall, recordedPrompt, recordedResult } from "./antigravity-tools";
+import { argumentsLeft, recordedCall, recordedPrompt, recordedResult } from "./antigravity-tools";
 import { scrubText } from "./credential-scrubber";
 import { lockChat, referencesForAppend } from "./stored-transcript";
 import { readField } from "./transcript-line-fields";
@@ -65,24 +65,22 @@ function scrubFields(value: unknown, field = ""): unknown {
 /** Stands in for the ID that the files do not have. */
 const callId = (step: string, index: number) => `${step.slice(0, 16)}_${index}`;
 
-/** The call in Claude Code's names. What the translation left out stands beside it. */
+/** The call in Claude Code's names. What the translation left out or changed stands beside it. */
 function toolUse(step: AntigravityStep, call: AntigravityCall, index: number) {
-  const { name, input: args, ...rest } = call;
-  const known = recordedCall(name, args);
-  const block = { type: "tool_use", id: callId(step.key, index), ...rest };
-  const isObject = args !== null && typeof args === "object" && !Array.isArray(args);
+  const { name, input: args, fields, ...rest } = call;
+  const block = {
+    type: "tool_use",
+    id: callId(step.key, index),
+    ...rest,
+    ...(fields ? { fields } : {}),
+  };
   // Arguments of another form are stored as they came.
-  if (!isObject)
+  if (args === null || typeof args !== "object" || Array.isArray(args))
     return { ...block, name, ...(Object.hasOwn(call, "input") ? { input: args } : {}) };
+  const known = recordedCall(name, args);
   if (known.name === name) return { ...block, ...known };
-  const kept = Object.values(known.input);
-  const left = Object.entries(args).filter(
-    ([, value]) =>
-      !kept.some((other) => Bun.deepEquals(other, value)) && !isSame(value, known.input)
-  );
-  return { ...block, ...known, antigravity: { name, args: Object.fromEntries(left) } };
+  return { ...block, ...known, antigravity: { name, args: argumentsLeft(name, args, known) } };
 }
-const isSame = (a: unknown, b: unknown) => Bun.deepEquals(a, b);
 
 interface AnsweredCall {
   id: string;
@@ -197,6 +195,14 @@ export interface StoredChatFacts {
   projectId?: string;
 }
 
+/**
+ * Appends the steps that are not stored yet. A stored line is never written again, and it is known
+ * by its key, which is made from the raw step alone. So a later table of tool names, a later proof
+ * of who wrote a prompt or a later step changes nothing that is stored, and only a record that
+ * Antigravity itself changed is refused.
+ *
+ * @param trustedHumanKeys counts for new lines only
+ */
 export async function ingestAntigravityConversation(
   db: PostgresJsDatabase,
   conversationId: ConversationId,
@@ -217,37 +223,37 @@ export async function ingestAntigravityConversation(
     // The advisory lock serializes transcript writers. A replay must work even
     // inside a read-only transaction, so do not lock the parent tuple for update.
     const version = sql<string>`xmin::text`;
+    // Keys only: the chat itself can hold megabytes, and this runs for every new line.
     const [prior] = await tx
-      .select({ harness: chats.harness, transcript: chats.transcript, version })
+      .select({ harness: chats.harness, version, keys: storedKeys(chats.transcript) })
       .from(chats)
       .where(chat);
     if (prior && prior.harness !== ANTIGRAVITY_HARNESS) throw new ConversationHarnessConflict();
-    const old = prior ? prior.transcript : [];
-    if (!Array.isArray(old) || !Bun.deepEquals(old, lines.slice(0, old.length)))
-      throw new Error("Changed Antigravity transcript prefix");
-    const offset = old.length;
     const rows = await tx
-      .select()
+      .select({
+        ordinal: captured.lineOrdinal,
+        key: sql<string | null>`${captured.line}->>'uuid'`,
+      })
       .from(captured)
       .where(eq(captured.agentSessionId, conversationId))
       .orderBy(captured.lineOrdinal);
+    const isPrefix = (keys: readonly (string | null)[]) =>
+      keys.length <= lines.length && keys.every((key, i) => key === lines[i]?.uuid);
+    const old = prior?.keys ?? [];
+    if (!isPrefix(old)) throw new Error("Changed Antigravity transcript prefix");
     if (
-      rows.length !== offset ||
-      rows.some(
-        (row, i) =>
-          row.lineOrdinal !== i ||
-          row.lineType !== lines[i]?.type ||
-          !Bun.deepEquals(row.line, lines[i])
-      )
+      rows.length !== old.length ||
+      rows.some(({ ordinal }, i) => ordinal !== i) ||
+      !isPrefix(rows.map(({ key }) => key))
     )
       throw new Error("Changed Antigravity capture prefix");
+    const offset = old.length;
     const added = lines.slice(offset);
     if (!added.length) return { conversationId, appended: 0 };
     const times = lines.map((line) => Date.parse(line.timestamp));
     const last = new Date(times.reduce((a, b) => Math.max(a, b)));
-    const fields = {
-      transcript: lines,
-      ...referencesForAppend(lines).insert,
+    const references = referencesForAppend(added);
+    const moments = {
       startedAt: new Date(times.reduce((a, b) => Math.min(a, b))),
       lastIngestedJsonlTimestamp: last,
       ingestedAt: sql`GREATEST(clock_timestamp(), ${last.toISOString()}::timestamptz)`,
@@ -257,7 +263,9 @@ export async function ingestAntigravityConversation(
       const updated = await tx
         .update(chats)
         .set({
-          ...fields,
+          transcript: sql`${chats.transcript} || ${JSON.stringify(added)}::jsonb`,
+          ...references.update,
+          ...moments,
           ...(known.cwd ? { cwd: sql`COALESCE(${chats.cwd}, ${known.cwd})` } : {}),
           ...(known.title ? { title: sql`COALESCE(${chats.title}, ${known.title})` } : {}),
           ...(known.projectId
@@ -274,7 +282,9 @@ export async function ingestAntigravityConversation(
         .values({
           agentSessionId: conversationId,
           harness: ANTIGRAVITY_HARNESS,
-          ...fields,
+          transcript: added,
+          ...references.insert,
+          ...moments,
           ...known,
         })
         .onConflictDoNothing({ target: chats.agentSessionId })
@@ -298,4 +308,12 @@ export async function ingestAntigravityConversation(
     }
     return { conversationId, appended: added.length };
   });
+}
+
+/** The keys of the lines in a stored transcript, in their order. */
+function storedKeys(transcript: typeof chats.transcript) {
+  return sql<(string | null)[]>`ARRAY(
+    SELECT line->>'uuid' FROM jsonb_array_elements(${transcript}) WITH ORDINALITY AS t(line, place)
+    ORDER BY place
+  )`;
 }

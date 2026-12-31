@@ -20,8 +20,13 @@ const MINUTE = 60_000;
 const START = "Start";
 const MAIL = "[from the chat] Please look.";
 
-const prompt = (step_index: number, content: string) =>
-  `${JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", step_index, content })}\n`;
+const NOON = Date.parse("2026-01-01T12:00:00Z");
+/** Ten minutes old unless the test says otherwise. */
+const prompt = (step_index: number, content: string, at = NOON - 10 * MINUTE) =>
+  `${JSON.stringify({
+    ...{ type: "USER_INPUT", source: "USER_EXPLICIT", step_index, content },
+    created_at: new Date(at).toISOString(),
+  })}\n`;
 
 /** Antigravity's files and a storage, both in memory, and a clock the test moves. */
 function setup() {
@@ -29,52 +34,59 @@ function setup() {
   const facts = new Map<string, AntigravityChatFacts>();
   const sent = new Map<string, Set<string>>();
   const saves: { id: string; records: number; typed: (string | undefined)[]; facts: object }[] = [];
-  const stored = new Map<string, Map<string, boolean>>();
+  const stored = new Map<string, Set<string>>();
   const broken = new Set<string>();
-  const time = { now: 0 };
+  const time = { now: NOON };
   const opened = { index: 0 };
 
   const files: AntigravityFiles = {
     stores: [APP, COMMAND],
-    chats: async (store) =>
-      [...texts]
+    chats: async (store) => ({
+      faults:
+        store === APP && broken.has("folder") ? [{ id: OTHER, error: new Error("EACCES") }] : [],
+      chats: [...texts]
         .filter(([, chat]) => chat.store === store)
         .map(([id, { text }]) => ({
           ...{ id, store, path: `${store.root}/${id}` },
           ...{ size: text.length, mtimeMs: 0 },
         })),
+    }),
     text: async ({ id }) => texts.get(id)?.text ?? "",
     facts: () => {
       opened.index++;
       if (broken.has("index")) throw new Error("another form");
       return facts;
     },
-    startedInTheWindow: () => true,
+    startedInTheWindow: () => {
+      if (broken.has("trajectory")) throw new Error("no trajectory");
+      return true;
+    },
     fromPrograms: async () => {
       if (broken.has("events")) throw new Error("unreadable event");
       return sent;
     },
   };
   const storage: ChatStorage = {
-    storedPrompts: async (id) => stored.get(id) ?? new Map(),
+    storedLines: async () => new Map([...stored].map(([id, keys]) => [id, keys.size])),
     save: async (id, records, typed, about) => {
       if (broken.has(id)) throw new Error("Changed Antigravity transcript prefix");
       if (broken.has("database"))
         throw Object.assign(new Error("connect"), { code: "ECONNREFUSED" });
       const { steps } = readAntigravitySteps(id, records);
-      const known = stored.get(id) ?? new Map<string, boolean>();
-      const added = steps.filter((step) => !known.has(step.key));
-      for (const { key } of added) known.set(key, typed.has(key));
+      const known = stored.get(id) ?? new Set<string>();
+      const before = known.size;
+      for (const { key } of steps) known.add(key);
       stored.set(id, known);
       const mine = steps.filter((step) => typed.has(step.key)).map((step) => String(step.content));
       saves.push({ id, records: records.length, typed: mine, facts: about });
-      return added.length;
+      return known.size - before;
     },
   };
-  const capture = new AntigravityCapture(files, () => time.now);
+  let capture = new AntigravityCapture(files, () => time.now);
+  const restart = () => void (capture = new AntigravityCapture(files, () => time.now));
   const put = (id: string, text: string, store = APP) => void texts.set(id, { store, text });
   return {
-    ...{ put, facts, sent, saves, broken, time, opened },
+    ...{ put, facts, sent, saves, broken, time, opened, restart },
     pass: (signal?: AbortSignal) => capture.pass(storage, signal),
   };
 }
@@ -118,18 +130,44 @@ describe("a pass over Antigravity's chats", () => {
     expect(saves.map((save) => save.records)).toEqual([1, 2]);
   });
 
-  test("a chat that fails is named and tried again, and the others are saved", async () => {
-    const { put, facts, saves, broken, pass } = setup();
+  test("a chat that fails stays named, is tried less and less often, and the others are saved", async () => {
+    const { put, facts, saves, broken, time, pass } = setup();
     facts.set(CHAT, {}).set(OTHER, {});
     put(CHAT, prompt(0, START));
     put(OTHER, prompt(0, START));
     broken.add(CHAT);
-    expect((await pass()).failed).toEqual([
-      { id: CHAT, reason: expect.stringContaining("Changed Antigravity transcript prefix") },
-    ]);
-    expect(saves.map((save) => save.id)).toEqual([OTHER]);
+    const named = [{ id: CHAT, reason: expect.stringContaining("Changed Antigravity") }];
+    expect(await pass()).toMatchObject({ saved: 1, failed: named });
+    time.now += MINUTE;
+    expect(await pass()).toMatchObject({ waiting: 1, failed: named });
+    time.now += 4 * MINUTE;
+    expect(await pass()).toMatchObject({ waiting: 0, failed: named });
     broken.clear();
+    time.now += 5 * MINUTE;
+    expect(await pass()).toMatchObject({ saved: 0, waiting: 1, failed: named });
+    time.now += 5 * MINUTE;
     expect(await pass()).toMatchObject({ saved: 1, failed: [] });
+    expect(saves.map((save) => save.id)).toEqual([OTHER, CHAT]);
+  });
+
+  test("a chat folder that cannot be examined is named, and the others are saved", async () => {
+    const { put, facts, broken, pass } = setup();
+    facts.set(CHAT, {});
+    put(CHAT, prompt(0, START));
+    broken.add("folder");
+    expect(await pass()).toMatchObject({ saved: 1, failed: [{ id: OTHER, reason: "EACCES" }] });
+  });
+
+  test("after a restart a chat that is stored is not saved again, and a longer one is", async () => {
+    const { put, facts, saves, restart, pass } = setup();
+    facts.set(CHAT, {}).set(OTHER, {});
+    put(CHAT, prompt(0, START));
+    put(OTHER, prompt(0, START));
+    await pass();
+    restart();
+    put(OTHER, prompt(0, START) + prompt(1, "Go on"));
+    expect(await pass()).toMatchObject({ saved: 1, appended: 1 });
+    expect(saves.map((save) => save.id)).toEqual([CHAT, OTHER, OTHER]);
   });
 
   test("without the database the pass ends at once", async () => {
@@ -169,33 +207,44 @@ describe("who wrote a prompt", () => {
     expect(saves.map((save) => save.typed)).toEqual([[START], []]);
   });
 
-  test("a stored prompt keeps its mark when the traces are gone", async () => {
+  test("a prompt that just came waits until a program's message would be written down", async () => {
     const { put, facts, sent, saves, time, pass } = setup();
     facts.set(CHAT, {});
+    put(CHAT, prompt(0, START) + prompt(1, MAIL, NOON - 1000));
+    await pass();
+    expect(saves).toMatchObject([{ records: 1, typed: [START] }]);
     sent.set(CHAT, new Set([MAIL]));
-    put(CHAT, prompt(0, START) + prompt(1, MAIL));
+    time.now += 2 * MINUTE;
     await pass();
-    sent.clear();
-    put(CHAT, prompt(0, START) + prompt(1, MAIL) + prompt(2, "Go on"));
-    time.now += MINUTE;
-    await pass();
-    expect(saves.at(-1)?.typed).toEqual([START, "Go on"]);
+    expect(saves.at(-1)).toMatchObject({ records: 2, typed: [START] });
   });
 
-  test.each(["index", "events"])(
-    "nothing counts as typed when the %s cannot be read",
+  test.each(["index", "events", "trajectory"])(
+    "a moment without the %s marks nothing as nobody's",
     async (what) => {
       const { put, facts, saves, broken, time, pass } = setup();
       facts.set(CHAT, {});
       put(CHAT, prompt(0, START));
       broken.add(what);
+      expect((await pass()).failed).toHaveLength(1);
+      expect(saves).toEqual([]);
+      broken.clear();
+      time.now += MINUTE;
       await pass();
-      time.now += 11 * MINUTE;
-      const { failed } = await pass();
-      expect(saves[0]?.typed).toEqual([]);
-      if (what === "index") expect(failed).toEqual([expect.objectContaining({ id: "app: index" })]);
+      expect(saves).toMatchObject([{ typed: [START] }]);
     }
   );
+
+  test("after ten minutes without the events the chat is saved without a proof", async () => {
+    const { put, facts, saves, broken, time, pass } = setup();
+    facts.set(CHAT, {});
+    put(CHAT, prompt(0, START));
+    broken.add("events");
+    await pass();
+    time.now += 11 * MINUTE;
+    await pass();
+    expect(saves).toMatchObject([{ typed: [] }]);
+  });
 });
 
 test("a long chat is saved less often, and at least every five minutes", () => {
