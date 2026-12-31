@@ -1159,11 +1159,10 @@ then fails with the first error, or goes on to the next provider. The log line
 
 ### A second review for changes that can delete or migrate
 
-**The service default is off; the Minikube cluster opts in.** Nothing below happens unless
-`REVIEWER_SECOND_REVIEW=true` is set — without it, every change gets one review. The Minikube chart
-(`deploy/minikube/reviewer-settings.ts`) sets it to `"true"`. Each named change costs one more full
-review when its review approves (run over the pull requests merged on 2026-12-22, the rule below
-named 55 of 289, about one in five).
+**The Minikube chart enables the second review.** The service defaults to off. The chart sets
+`REVIEWER_SECOND_REVIEW` to `"true"` in `deploy/minikube/reviewer-settings.ts`. This takes effect
+when a compatible Reviewer starts with that setting. Each qualifying approval costs one more
+full review. On 2026-12-22, 55 of the 289 merged pull requests matched the rule below.
 
 When it is on, some changes are approved only after two reviews of the same commit. When a review is about to
 approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
@@ -1241,11 +1240,9 @@ request, so no comment and no failed check say otherwise. The error is logged on
 other review.
 
 **The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. `true`: on. `false`, unset or
-empty: off (the built-in service default), and every change gets one review. Any other value leaves
-it off and logs `reviewer.second_review_setting_invalid`, so that a misspelt value cannot switch on
-something that costs a review per change unnoticed. In the Minikube install
-(`deploy/minikube/reviewer-settings.ts`), the cluster opts in with `"true"`; to roll back, set its
-value back to `"false"` and roll out through the normal reviewed release flow.
+empty: off. Any other value leaves it off and logs `reviewer.second_review_setting_invalid`.
+To restore the service default in Minikube, set the value in
+`deploy/minikube/reviewer-settings.ts` to `"false"` and deploy the reviewed change.
 
 **Cost.** Each second review is one more full review of the whole diff, on top of the review that
 approved (the figures for one review are under "Network-call timeouts" below). Every one logs a

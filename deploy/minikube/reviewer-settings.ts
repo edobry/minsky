@@ -68,9 +68,8 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   },
   // A change that can delete files or data, or migrates a database, gets a second, fresh review
   // before its approval counts. services/reviewer/src/diff-risk.ts says which changes those are.
-  // Chosen by Eugene on 2026-12-30 (ask#16345). The built-in default in the service is off
-  // (false); only the exact word "true" switches it on (any other value leaves it off and logs a
-  // warning). To turn it off, set value to "false" and roll out through the normal release flow.
+  // This chart opts in. Only the exact string "true" enables the second review.
+  // To restore the service default, set this value to "false" and deploy the reviewed change.
   REVIEWER_SECOND_REVIEW: { value: "true" },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
