@@ -60,8 +60,9 @@ EXTRA_OFFLINE = [*OFFLINE, 'tool_policy']
 DEV = ['dev_edit_feedback', 'dev_stop_block', 'dev_recovery', 'dev_docker_credentials']
 DEV_HOOKS = ('typecheck-on-edit.ts', 'typecheck-on-stop.ts')
 MAX_AGE_S = 24*3600
-CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|AUTH|ANTHROPIC|OPENAI|CLAUDE|CODEX', re.I)
-CREDENTIAL_PATH = re.compile(r'/\.(codex|claude|config/minsky|aws|ssh)(/|$)|\.claude\.json|\.netrc|\.npmrc')
+CREDENTIAL_NAME = re.compile(r'KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|ANTHROPIC|OPENAI|CLAUDE|CODEX|GEMINI|GOOGLE|ANTIGRAVITY|AGY', re.I)
+CREDENTIAL_PATH = re.compile(r'/\.(codex|claude|gemini|config/(minsky|gcloud)|aws|ssh)(/|$)|/gemini-home(/|$)|/Library/Keychains(/|$)'
+                             r'|\.claude\.json|\.netrc|\.npmrc')
 ALLOWED_DOCKER_ENV = {'CI', 'POSTGRES_PASSWORD'}  # project.py's disposable per-trial database password
 BAD = 'export const count: number = "bad";\n'
 GOOD = 'export const count: number = 1;\n'
@@ -229,14 +230,14 @@ def typecheck_commands(provider, hooks: dict):
 
 
 def gemini_instructions(d: Path):
-    """Every section of AGENTS.md but Codex's own reaches the arm, in files `agy` neither cuts nor drops."""
+    """AGENTS.md, all of it but Codex's own section, reaches the arm in files `agy` neither cuts nor drops."""
     parts = [p.read_text() for p in sorted((d/'.agents/rules').glob('minsky-*.md'))]
-    want = [h for h in re.findall(r'(?m)^## .*$', (ROOT/'AGENTS.md').read_text()) if h != '## On Codex']
-    got = [h for p in parts for h in re.findall(r'(?m)^## .*$', p)]
+    text = re.sub(r'(?ms)^## On Codex\n.*?(?=^## |\Z)', '', (ROOT/'AGENTS.md').read_text())
+    got = ''.join(re.sub(r'(?s)\A---\n.*?\n---\n', '', p) for p in parts)
     sizes = [len(p.encode()) for p in parts]
-    if not parts or got != want or max(sizes) >= gemini.RULES_FILE_BYTES or not all(p.startswith('---\ntrigger: always_on\n') for p in parts):
-        return result('failed', f'{len(got)} of {len(want)} sections in files of {sizes} bytes', bytes=sizes)
-    return result('verified', f'{len(want)} sections in {len(parts)} files of {sizes} bytes, limit {gemini.RULES_FILE_BYTES}', bytes=sizes)
+    if not parts or got != text or max(sizes) >= gemini.RULES_FILE_BYTES or not all(p.startswith('---\ntrigger: always_on\n') for p in parts):
+        return result('failed', f'{len(got)} of {len(text)} characters of AGENTS.md in files of {sizes} bytes', bytes=sizes)
+    return result('verified', f'AGENTS.md whole but for the part about Codex, in {len(parts)} files of {sizes} bytes, limit {gemini.RULES_FILE_BYTES}', bytes=sizes)
 
 
 def policy_check(homes: dict, log: Path):

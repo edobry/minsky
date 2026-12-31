@@ -368,6 +368,14 @@ class Docker(unittest.TestCase):
                      ['run', '--volume=/Users/me/.config/minsky:/m', 'img'], ['run', '--env-file=.env', 'img']):
             self.assertEqual(hp.docker_check(self.log(argv))['status'], 'failed', argv)
 
+    def test_a_google_sign_in_is_caught_like_the_others(self):
+        for name in (*hp.gemini.KEY_VARS, 'AWS_SHARED_CREDENTIALS_FILE'):
+            self.assertEqual(hp.docker_check(self.log(['run', '-e', name, 'img']))['status'], 'failed', name)
+        for host in ('/Users/x/.gemini', '/Users/x/.gemini/antigravity-unified-session', '/Users/x/Library/Keychains', '/Users/x/.config/gcloud',
+                     str(hp.gemini.home_of(Path('/runs/trial/sessions/task'))), str(hp.gemini.home_of(Path('/runs/trial/sessions/task'))/'Library')):
+            self.assertEqual(hp.docker_check(self.log(['run', '-v', f'{host}:/x:ro', 'img']))['status'], 'failed', host)
+        self.assertEqual(hp.docker_check(self.log(['run', '-v', '/runs/trial/sessions/task:/work', '-v', '/Users/x/gemini-notes:/n', 'img']))['status'], 'verified')
+
     def test_disposable_db_password_is_allowed(self):
         r = hp.docker_check(self.log(['run', '-e', 'POSTGRES_PASSWORD', '-e', 'CI=true', 'pgvector']))
         self.assertEqual(r['status'], 'verified')
@@ -969,6 +977,10 @@ class GeminiArm(unittest.TestCase):
         first = sorted(rules.glob('minsky-*.md'))[0]; whole = first.read_text()
         first.write_text(whole.replace('trigger: always_on', 'trigger: manual'))
         self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
+        body = [l for l in whole.split('\n---\n', 1)[1].splitlines() if l and not l.startswith('#')]
+        for lost in (body[0], body[-1]):
+            first.write_text(whole.replace(lost, '', 1))  # the headings are all still there
+            self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed', lost)
         first.write_text(whole + 'x' * hp.gemini.RULES_FILE_BYTES)
         self.assertEqual(hp.gemini_instructions(self.d)['status'], 'failed')
         first.unlink()
