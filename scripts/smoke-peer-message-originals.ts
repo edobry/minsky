@@ -72,6 +72,7 @@ async function migrate(sql: postgres.Sql, tree: ReturnType<typeof source>) {
     say: () => {},
   });
   assert.equal(result.newerInLedger, 0);
+  assert(result.applied.includes(tree.archive.tag), "Expected the migrator to execute archive SQL");
   const rows = await sql`SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id`;
   assert.deepEqual(
     rows.map((row) => [row.hash, Number(row.created_at)]),
