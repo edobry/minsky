@@ -322,7 +322,11 @@ renewal it just read, without the notice.
 ## How promotions are evaluated
 
 The scheduled pace comparison reads existing records for the same verified account
-and checks its identity again after the read. The comparison keeps current price terms
+and checks its identity again after the read. The private notice database keeps the row
+numbers of confirmed boosts for the current week. When the account, file generation and
+last revision match, the next scheduled read checks only those rows. A damaged index is
+rebuilt from the history. The clock still determines expiry, and an expired boost can
+still explain an earlier measurement. The comparison keeps current price terms
 separate from a discount already present in earlier measurements. If the terms change
 between queries, [Conductor rechecks the forecast](conductor-pace.md#when-an-offer-ends)
 without asking the provider for another reading or changing the plan.

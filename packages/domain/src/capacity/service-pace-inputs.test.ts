@@ -141,3 +141,23 @@ test("promotion history belongs to the rechecked owner and failure is distinct f
     (await readStoredAccounts({ ...sources, promotions: async () => [] })).claude?.promotionEvents
   ).toEqual([]);
 });
+
+test("an owner change during an indexed read cannot publish a cursor for the replacement account", async () => {
+  let active = claude;
+  const saved: string[] = [];
+  const result = await readStoredAccounts(
+    {
+      ...readers,
+      claudeOwner: async () => active,
+      promotions: async (_owner, index) => {
+        index?.save("unverified");
+        active = "c".repeat(16);
+        return [];
+      },
+    },
+    { now, load: () => undefined, save: (value) => saved.push(value) }
+  );
+  expect(result.claude).toBeNull();
+  expect(result.codex?.owner).toBe(codex);
+  expect(saved).toEqual([]);
+});

@@ -873,6 +873,7 @@ test("the scheduled comparison rechecks once when an enrolled Claude discount en
         change: promotionChangeSchema.parse(input),
       }));
     }
+    const indexes: string[] = [];
     let queries = 0;
     async function run(now: number) {
       const outbox = await openNoticeOutbox(dir);
@@ -922,6 +923,14 @@ test("the scheduled comparison rechecks once when an enrolled Claude discount en
         PACE_CHECKPOINT_SCHEMA
       ).openReadOnly();
       expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+      const index = db
+        .query<
+          { value: string },
+          []
+        >("SELECT value FROM kept WHERE name='service-pace:meter-index:v1'")
+        .get();
+      expect(index?.value).toBeString();
+      if (index) indexes.push(index.value);
       return db
         .query<{ value: string }, []>(
           "SELECT value FROM kept WHERE name GLOB 'service-pace:observed:*'"
@@ -938,6 +947,10 @@ test("the scheduled comparison rechecks once when an enrolled Claude discount en
     ]);
     expect(JSON.stringify(due)).not.toContain(id);
     expect(await run(endsAt + 1)).toEqual(due);
+    expect(indexes).toHaveLength(4);
+    expect(new Set(indexes).size).toBe(1);
+    expect(JSON.parse(indexes[0] ?? "{}")).toMatchObject({ builtAt: at, rows: [1, 2] });
+    expect(indexes[0]).not.toContain("winter");
     expect(queries).toBe(1);
   });
 });

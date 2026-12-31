@@ -10,7 +10,11 @@ import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectPromotions, projectedIsolator } from "./promotion-projection";
-import { createFilePromotionStore, PROMOTION_STORE_FILE_NAME } from "./promotion-store";
+import {
+  createFilePromotionStore,
+  PROMOTION_STORE_FILE_NAME,
+  readPromotionEvents,
+} from "./promotion-store";
 import { foldPromotions, planPromotionChange, promotionChangeSchema } from "./promotions";
 
 const A = "0123456789abcdef";
@@ -190,6 +194,75 @@ describe("file promotion store", () => {
     db.query("UPDATE promotion_events_v1 SET change = ?").run(JSON.stringify(tampered));
     db.close(false);
     await expect(store.events(A)).rejects.toThrow();
+  });
+
+  test("a fresh reader fetches only the latest confirmed meter terms and reuses their index through expiry", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    if (record.action !== "record") throw new Error("missing example");
+    const endsAt = NOW + 1_000;
+    const boost = (maxFactor: number) =>
+      promotionChangeSchema.parse({
+        action: "record",
+        record: {
+          ...record.record,
+          id: "discount",
+          endsAt,
+          terms: {
+            kind: "usage-boost",
+            maxFactor,
+            provenFactor: maxFactor,
+            pools: ["all"],
+            models: ["opus"],
+            surfaces: ["cli"],
+            peakExceptions: "none",
+            meterBasis: "includes-boost",
+          },
+        },
+      });
+    const shown = promotionChangeSchema.parse({
+      action: "confirm",
+      id: "discount",
+      confirmedAt: NOW,
+      availability: "shown",
+    });
+    for (const change of [record, boost(2), shown, boost(3), shown])
+      await store.apply(A, NOW, () => ({ value: null, change }));
+    let cache: string | undefined;
+    let builds = 0;
+    const read = async (now: number, binding = A) =>
+      (
+        await readPromotionEvents(dir, binding, {
+          now,
+          load: () => cache,
+          save(value: string) {
+            builds++;
+            cache = value;
+          },
+        })
+      ).map((event) => event.seq);
+    expect(await read(NOW)).toEqual([4, 5]);
+    expect(await read(NOW + 10)).toEqual([4, 5]);
+    // An expired discount still explains earlier samples.
+    expect(await read(endsAt)).toEqual([4, 5]);
+    expect(builds).toBe(1);
+    expect(cache).not.toContain("discount");
+    cache = "broken hint";
+    expect(await read(NOW + 5)).toEqual([4, 5]);
+    expect(builds).toBe(2);
+    expect(await read(NOW, B)).toEqual([]);
+    expect(await readPromotionEvents(dir, A)).toHaveLength(5);
+    await store.apply(A, endsAt + 20, () => ({
+      value: null,
+      change: { action: "withdraw", id: "discount" },
+    }));
+    expect(await read(endsAt + 19)).toEqual([4, 5]);
+    expect(await read(endsAt + 20)).toEqual([]);
+    expect(await read(NOW)).toEqual([4, 5]);
+    // A malformed older row at an unchanged sequence must invalidate the index, too.
+    using db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+    db.query("UPDATE promotion_events_v1 SET change = ? WHERE seq = 1").run("invalid");
+    await expect(read(NOW)).rejects.toThrow();
   });
 
   test("rejects an invalid binding and a symlinked file", async () => {

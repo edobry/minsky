@@ -52,7 +52,7 @@ export function savedAccounts(stateDir: string, claudeAccount: () => Promise<str
     claudeOwner: async () => accountBindingFor("anthropic", await claudeAccount()),
     codexOwner,
     plans: (owner) => createFilePacePlanStore(stateDir).history(owner),
-    promotions: (owner) => readPromotionEvents(stateDir, owner),
+    promotions: (owner, index) => readPromotionEvents(stateDir, owner, index),
     observations: () => readPrivateReset("observations", parseCodexPage),
   };
 }
@@ -300,6 +300,20 @@ async function verifiedControls(
   }
 }
 
+function meterIndex(db: Database, now: number) {
+  const name = "service-pace:meter-index:v1";
+  return {
+    now,
+    load: () =>
+      db.query<{ value: string }, [string]>("SELECT value FROM kept WHERE name=?").get(name)?.value,
+    save(value: string) {
+      db.query(
+        "INSERT INTO kept(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value"
+      ).run(name, value);
+    },
+  };
+}
+
 export async function compareOnNoticeTick(job: NoticeJob) {
   const file = checkpointFile(job.stateDir);
   // Opening the outbox itself remains the notice job's responsibility. If the
@@ -318,7 +332,10 @@ export async function compareOnNoticeTick(job: NoticeJob) {
       ...job,
       readPace: async () => {
         const notice = (await job.announcement?.(job.now)) ?? null;
-        const accounts = await readStoredAccounts(job.accounts);
+        const accounts = await readStoredAccounts(
+          job.accounts,
+          db ? meterIndex(db, job.now) : undefined
+        );
         const controls = await verifiedControls(job, accounts.codex, notice, db);
         assessment = controls.assessment;
         return {

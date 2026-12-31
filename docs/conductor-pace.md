@@ -348,7 +348,8 @@ level, the time it was read, the paces and the lines.
 
 The scheduled comparison checks the same account's recorded terms even between weekly
 queries. It compares the current price of each observed Claude allowance with the last price
-for that account and period. A material change, including expiry, produces one private
+for that account and period. The comparison includes which models and subscription apps
+qualify. Changing only their order has no effect. A change in coverage or expiry produces one private
 planning review for all affected levels. The review uses the measured forecast and the
 operator's existing stop line. If a deferred query leaves too few readings to project a
 time, the review records that uncertainty. The next query keeps its original due time.

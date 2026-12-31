@@ -25,6 +25,13 @@ const term = z.object({
   least: z.number().positive(),
   most: z.number().positive(),
   uncertain: z.array(z.string()),
+  // Older checkpoints contain presentation fields alone.
+  coverage: z
+    .object({
+      models: z.array(z.string()).nullable(),
+      surfaces: z.array(z.string()).nullable(),
+    })
+    .optional(),
 });
 export const ratePosition = z.object({
   owner: z.string().min(1),
@@ -53,7 +60,8 @@ function termsFor(
   const scope = level === "fable-week" ? FABLE_SCOPE : SHARED_SCOPE;
   const active = claudeMeterOffers(entries, scope, { now, from: now, renewsAt });
   return forecastOffers(level, active)
-    .map(({ endsAt, basis, factorBounds, uncertain }) => ({
+    .map(({ endsAt, basis, factorBounds, uncertain }, index) => ({
+      coverage: active[index]?.coverage,
       endsAt,
       basis,
       ...factorBounds,

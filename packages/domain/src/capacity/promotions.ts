@@ -473,6 +473,28 @@ export interface MeterOffer {
 const SUBSCRIPTION_SURFACES = ["cli", "desktop-app", "mobile-app", "web-app", "ide"] as const;
 const MODEL_SCOPE = "model:";
 
+interface ScopedMeterOffer extends MeterOffer {
+  /** Private comparison only. The public forecast selects its own display fields. */
+  readonly coverage: ReturnType<typeof meterCoverage>;
+}
+
+function meterCoverage({ models, surfaces }: z.infer<typeof boostTerms>, scope: string) {
+  // Model-specific meters count just that model, irrespective of which other
+  // models are named. Unknown coverage remains different from explicit coverage.
+  const counted = scope.startsWith(MODEL_SCOPE) ? scope.slice(MODEL_SCOPE.length) : null;
+  return {
+    models:
+      models === null
+        ? null
+        : counted
+          ? [counted]
+          : models.includes(ALL_POOLS)
+            ? [ALL_POOLS]
+            : [...models].sort(),
+    surfaces: surfaces === null ? null : SUBSCRIPTION_SURFACES.filter((s) => surfaces.includes(s)),
+  };
+}
+
 /** What one offer's terms leave open about the use a level counts. */
 function openTerms(terms: z.infer<typeof boostTerms>, scope: string): string[] {
   const { pools, models, surfaces, peakExceptions, meterBasis, provenFactor } = terms;
@@ -515,53 +537,57 @@ export function claudeMeterOffers(
     from,
     renewsAt,
   }: { readonly now: number; readonly from: number; readonly renewsAt: number }
-): MeterOffer[] {
-  return [...entries.values()].flatMap(({ record, confirmation, withdrawnAt }): MeterOffer[] => {
-    const { terms, start, endsAt } = record;
-    if (record.provider !== "anthropic" || terms.kind !== "usage-boost") return [];
-    // Personal subscription meters never count API consumption. Unknown surfaces
-    // still permit a range, but an explicitly API-only offer cannot affect it.
-    if (terms.surfaces?.every((surface) => surface === "api")) return [];
-    if (withdrawnAt !== null || endsAt <= from || terms.meterBasis === "pre-boost") return [];
-    if (
-      confirmation?.availability !== "shown" ||
-      confirmation.confirmedAt > now ||
-      confirmation.confirmedAt < record.observedAt ||
-      confirmation.confirmedAt >= endsAt ||
-      (start.exact ?? start.notBefore ?? confirmation.confirmedAt) > confirmation.confirmedAt
-    ) {
-      return [];
+): ScopedMeterOffer[] {
+  return [...entries.values()].flatMap(
+    ({ record, confirmation, withdrawnAt }): ScopedMeterOffer[] => {
+      const { terms, start, endsAt } = record;
+      if (record.provider !== "anthropic" || terms.kind !== "usage-boost") return [];
+      // Personal subscription meters never count API consumption. Unknown surfaces
+      // still permit a range, but an explicitly API-only offer cannot affect it.
+      if (terms.surfaces?.every((surface) => surface === "api")) return [];
+      if (withdrawnAt !== null || endsAt <= from || terms.meterBasis === "pre-boost") return [];
+      if (
+        confirmation?.availability !== "shown" ||
+        confirmation.confirmedAt > now ||
+        confirmation.confirmedAt < record.observedAt ||
+        confirmation.confirmedAt >= endsAt ||
+        (start.exact ?? start.notBefore ?? confirmation.confirmedAt) > confirmation.confirmedAt
+      ) {
+        return [];
+      }
+      const otherModelsOnly =
+        scope.startsWith(MODEL_SCOPE) &&
+        terms.models !== null &&
+        !terms.models.some((m) => m === ALL_POOLS || `${MODEL_SCOPE}${m}` === scope);
+      if (!intersects(terms.pools, [scope]) || otherModelsOnly) return [];
+      // A preview may be shown before activation. Keep an uncertain start conditional
+      // until the account has confirmed it at or after the latest possible start.
+      const latestStart = start.exact ?? start.notAfter ?? confirmation.confirmedAt;
+      const earliest = start.exact ?? start.notBefore ?? Number.NEGATIVE_INFINITY;
+      const uncertain = openTerms(terms, scope);
+      if (confirmation.confirmedAt < latestStart) uncertain.push("activation-unconfirmed");
+      if (earliest < latestStart && from < latestStart) uncertain.push("start-unknown");
+      const mostFactor = terms.provenFactor ?? terms.maxFactor;
+      const at = (startsAt: number): MeterDiscount => ({ startsAt, endsAt, factor: mostFactor });
+      return [
+        {
+          endsAt,
+          coverage: meterCoverage(terms, scope),
+          mostFactor,
+          proven: uncertain.length === 0 ? at(latestStart) : null,
+          hypothetical:
+            uncertain.length === 0
+              ? []
+              : [at(latestStart), ...(uncertain.includes("start-unknown") ? [at(earliest)] : [])],
+          uncertain,
+          // Even before expiry, a peak interval can change the cost relative to
+          // the measurement. A calendar-free discount is not a bound in that case.
+          changesForecast:
+            terms.peakExceptions !== "none" || from < latestStart || renewsAt > endsAt,
+        },
+      ];
     }
-    const otherModelsOnly =
-      scope.startsWith(MODEL_SCOPE) &&
-      terms.models !== null &&
-      !terms.models.some((m) => m === ALL_POOLS || `${MODEL_SCOPE}${m}` === scope);
-    if (!intersects(terms.pools, [scope]) || otherModelsOnly) return [];
-    // A preview may be shown before activation. Keep an uncertain start conditional
-    // until the account has confirmed it at or after the latest possible start.
-    const latestStart = start.exact ?? start.notAfter ?? confirmation.confirmedAt;
-    const earliest = start.exact ?? start.notBefore ?? Number.NEGATIVE_INFINITY;
-    const uncertain = openTerms(terms, scope);
-    if (confirmation.confirmedAt < latestStart) uncertain.push("activation-unconfirmed");
-    if (earliest < latestStart && from < latestStart) uncertain.push("start-unknown");
-    const mostFactor = terms.provenFactor ?? terms.maxFactor;
-    const at = (startsAt: number): MeterDiscount => ({ startsAt, endsAt, factor: mostFactor });
-    return [
-      {
-        endsAt,
-        mostFactor,
-        proven: uncertain.length === 0 ? at(latestStart) : null,
-        hypothetical:
-          uncertain.length === 0
-            ? []
-            : [at(latestStart), ...(uncertain.includes("start-unknown") ? [at(earliest)] : [])],
-        uncertain,
-        // Even before expiry, a peak interval can change the cost relative to
-        // the measurement. A calendar-free discount is not a bound in that case.
-        changesForecast: terms.peakExceptions !== "none" || from < latestStart || renewsAt > endsAt,
-      },
-    ];
-  });
+  );
 }
 
 /** `2026-12-25 02:59 EST`: assembled from parts so it does not vary with the ICU version. */

@@ -492,6 +492,28 @@ test("a changed meter rate reassesses the same stop line without changing a dire
   expect(readPaceCheckpoint(db)?.effective).toEqual([]);
 });
 
+test.each([
+  { field: "models", from: ["opus"], to: ["sonnet"] },
+  { field: "surfaces", from: ["cli"], to: ["ide"] },
+])("changing $field alone prompts one review across repeat and restart", ({ field, from, to }) => {
+  using db = new Database(":memory:");
+  const initial = pricedTick(confirmedBoost({ [field]: from }));
+  const changed = pricedTick(confirmedBoost({ [field]: to }));
+  expect(checkStoredPace(db, initial).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, changed).view?.rateReview?.levels).toEqual(["shared-week"]);
+  expect(checkStoredPace(db, changed).view?.rateReview).toBeNull();
+  using restarted = Database.deserialize(db.serialize());
+  expect(checkStoredPace(restarted, changed).view?.rateReview).toBeNull();
+});
+
+test("reordering coverage or adding an API surface does not affect subscription terms", () => {
+  using db = new Database(":memory:");
+  const initial = confirmedBoost({ models: ["opus", "sonnet"], surfaces: ["cli", "ide"] });
+  const same = confirmedBoost({ models: ["sonnet", "opus"], surfaces: ["ide", "api", "cli"] });
+  expect(checkStoredPace(db, pricedTick(initial)).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, pricedTick(same)).view?.rateReview).toBeNull();
+});
+
 test("a lost read across an expiry retains only the previous private comparison for that same week", () => {
   using db = new Database(":memory:");
   const rates = confirmedBoost();
