@@ -5,7 +5,7 @@
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
- * it, and when the machine asks for one itself, `claude-tailnet-exchange.ts`
+ * it, and when the worker asks for one through the key tool, `cloud-key-tool.ts`
  * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
  *
  * One lock in the state folder covers every join, because they share the key file.

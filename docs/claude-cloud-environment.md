@@ -5,9 +5,9 @@ reach live Minsky, that machine joins the private Tailnet with a one-time key fr
 the Mac. Nobody types a key, and Claude's settings hold none.
 
 There are two ways to the key. When Minsky starts or wakes a session, it sends the key to
-the session in a message (see "A session that Minsky starts or wakes"). A machine that starts
-without Minsky asks by itself and the Mac's Cockpit answers (see "A machine that asks by
-itself").
+the session in a message (see "A session that Minsky starts or wakes"). On a machine that
+starts without one, the worker asks for it through the Minsky connector (see "A machine that
+asks through the connector").
 
 ## The settings
 
@@ -108,128 +108,63 @@ start.
 
 If the command itself is stopped in the middle, a key can stay valid for up to 15 minutes.
 
-## A machine that asks by itself
+## A machine that asks through the connector
 
-The start hook runs at every start and wake of a chat. On a machine without a key, where
-`MINSKY_CLOUD_COCKPIT_URL` is set, it starts
-`bun scripts/cloud-workspace/claude-tailnet-exchange.ts enroll` in the background and goes
-on. Without that variable nothing is asked. No command and no message is needed.
+This is for a session that was opened by hand. It needs the Minsky connector in the session:
+a connector of the claude.ai account that reaches a Minsky server with this tool, the client
+secret above and `claudeCloud.workerTag`. No message, no GitHub and no running Cockpit sweep
+is part of it.
 
-1. The machine makes a key pair and an exchange id and pushes a request to the branch
-   `claude/enroll-<device>-<exchange id>-request`: a commit without parent or files whose
-   message holds the public key, the device's suffix, the session id if there is one and the
-   time. It tries the push again for up to 2 minutes.
-2. The Cockpit on the Mac looks at these branches every 10 seconds. It checks the request and
-   who created its branch, creates a one-time key and encrypts it to the machine.
-3. It publishes the answer on `claude/enroll-<device>-<exchange id>-answer` and deletes the
-   request branch.
-4. The machine looks for the answer every 5 seconds for up to 3 minutes, opens the key in
-   memory and joins as `claude-cloud-<device>`.
+1. The start hook runs at every start and wake of a chat. On a machine that has no key and
+   knows its session id, it tells the worker to call the connector's tool
+   `session_tailnet_key` once, with that id as `cloudSession`. It starts nothing itself.
+2. The worker calls the tool. Before the call, the hook `.minsky/hooks/cloud-key-tool.ts`
+   refuses it on a machine that is already connected. Else, for a connector's server, it
+   allows the call and puts the machine's own id into it.
+3. The server makes one Tailnet key, of the same kind as the key in a message, and answers
+   with the join message.
+4. After the call, the same hook takes the message out of the answer, joins as
+   `claude-cloud-<device>` and puts one sentence in the answer's place. The model does not
+   get the key. An answer that the hook cannot use is replaced too.
 
-The private key of this way is never written to a file. The machine deletes no branch,
-because the account its sessions push as may not. The Mac does all the cleaning up: it
-deletes a request when it has answered it or when it is too old, and an answer 4 minutes
-after it published it, when the machine has stopped looking.
+The hook goes by where the server comes from and not by its name, which a checkout's
+`.mcp.json` or a plugin can choose: only a connector's answer is used. The answer of any other
+server is replaced, and the machine does not join with it.
 
-The machine writes what happened to `enroll-status.json` and `enroll.log` in its state
-folder.
+Outside a cloud session the hook refuses the tool, because the key would stand in the chat.
+The tool itself does not look at who calls: whoever the server admits can call it with the id
+of a session. In a checkout without the hook, the model gets the message with its key, and a
+sentence that asks it to do nothing with it.
 
-Every join on a machine takes one lock: that of the start hook, of this way and of the key
-in a message, so no two of them join at once. The last two wait for the lock, the one for a
-message at most 110 seconds, because the message comes only once. After a wait of more than
-10 seconds it downloads nothing: on a machine without Tailscale it then fails at that step.
-The start hook does not wait: it says that a join is under way, asks for nothing and changes
-no file.
+The server gives at most 6 keys for one session and 30 in all within an hour. It counts them
+in its own memory, so a restart counts from zero.
 
-A session that Minsky starts or wakes asks this way too. Both ways give the machine the
-same name.
+Every join on a machine takes one lock: that of the start hook, of the tool's answer and of
+the key in a message, so no two of them join at once. The last two wait for the lock, at most
+110 seconds, because their key comes only once. After a wait of more than 10 seconds they
+download nothing: on a machine without Tailscale the join then fails at that step. The start
+hook does not wait: it says that a join is under way and changes no file.
 
-### What the exchange trusts
+### Without the connector
 
-A key goes only to a request on a branch that, by GitHub's record, an allowed account
-created; by default that is the owner of `origin`. The record also names the commit the
-branch was created at, and a branch that has moved since gets no key, so nobody else with
-write access can put their own request into it. That account's Claude cloud sessions push
-as it, and so does anything else that holds its GitHub sign-in. So every such session that
-works on this repository can get a key, whether or not Minsky started it, also one that was
-misled by something it read. The key gives the access that a key in a message gives: the
-same tag and the same kind of key.
-
-The repository is public, so anyone can read the answer. Only the machine that holds the
-private key can open it, and the key inside is single use, ephemeral and gone after
-15 minutes. Nothing proves to the machine that an answer came from the Mac beyond its place
-in the repository.
-
-### The settings on the Mac
-
-`claudeCloud.workerTag` is the tag of the keys; the repository's `.minsky/config.yaml`
-sets it. The others go into the Mac's own Minsky configuration, under
-`claudeCloud.enrollment`:
-
-| Setting            | Default             | Meaning                                   |
-| ------------------ | ------------------- | ----------------------------------------- |
-| `enabled`          | `false`             | whether the Cockpit answers               |
-| `actorCheck`       | `enforce`           | or `log` (report, refuse nobody) or `off` |
-| `allowedActors`    | the owner of origin | the GitHub logins that may ask            |
-| `perDevicePerHour` | 6                   | keys for one machine within an hour       |
-| `totalPerHour`     | 30                  | keys in all within an hour                |
-
-To switch it off, set `claudeCloud.enrollment.enabled` to `false`. The Cockpit reads the
-settings on every pass, so a change takes effect at the next one, without a restart, and so
-does a credential or tag stored later. `/api/sweeps` lists the sweep as `claude enrollment`,
-also while it is off.
-
-By hand, without `enabled`, from the repository's root:
-
-```bash
-# List the waiting requests and what a pass would do; creates nothing.
-bun scripts/cloud-workspace/claude-enrollment.ts
-
-# One pass, or a pass every 10 seconds for some time, also for one device only.
-bun scripts/cloud-workspace/claude-enrollment.ts --execute
-bun scripts/cloud-workspace/claude-enrollment.ts --execute --watch 300 --only <device>
-```
-
-### Limits
-
-- A request gets a key for 7 minutes after it was written (the 6 minutes a machine can
-  wait, and a minute for a wrong clock), and not if it is dated more than a minute ahead.
-  Older ones are deleted, as is an answer 4 minutes after it was published.
-- A pass handles requests first, at most 30 of them and all at once, and cleans up
-  afterwards. The latest arrivals go first, so no request waits behind a slow or an older
-  one, and those that keep waiting take turns. Every GitHub and Tailscale call of a pass
-  gets 5 seconds.
-- While GitHub does not yet list who created a branch, the request waits for the next pass.
-  That takes some seconds after a push.
-- The ceilings count keys within one process. A restart of the Cockpit, or a pass run by
-  hand, counts from zero.
-- A request that is refused (not readable, not from an allowed account) is deleted and named
-  in the Cockpit's log.
-
-### What it does not cover
-
-- The Mac asleep or off, the Cockpit not running, or the setting off: nobody answers, and
-  only the machine's status file says so.
-- A connection lost in the middle of a session after Tailscale removed the device.
-- GitHub out of reach: this way does not work.
-- An answer from somebody else with write access to the repository could reach the machine
-  first and put it on another network.
-- A credential that was revoked in Tailscale: every pass reports the refusal until a new one
-  is stored.
+The machine stays unconnected. The worker is told to go on with the request and to try no
+other way. `connect-claude.ts resume` still connects such a session from the Mac. The same
+holds where the call fails: the server is out of reach, has no credential or no tag, or has
+given as many keys as it may.
 
 ## What happens at a start
 
 `.claude/hooks/session-start.ts` runs these steps on every start and resume, through
 `scripts/cloud-workspace/claude-tailnet.ts`. Without a key it stops at step 2, which is normal:
-the machine then asks for one in the background, or a message with a key follows, and either
+the worker then asks for one through the connector, or a message with a key follows, and either
 runs the same steps with its key. A local session does nothing
 of it. When one paused machine came back, no message of the hook was seen, so do not count on it
 after a pause; `resume` does not need it.
 
 1. A running connection is used again, and the next step is the last one. While another
    join is under way, the start stops here and the worker is told.
-2. Without a key it stops here, and the worker is told. With `MINSKY_CLOUD_COCKPIT_URL` set
-   it also starts asking the Mac for a key and says so.
+2. Without a key it stops here. A worker on a machine that knows its session id is told to
+   call the connector's tool; else it is told that there is no key.
 3. Tailscale is downloaded in a fixed version and compared with a checksum in the code.
    On a machine that already has it, this is skipped.
 4. The Tailscale daemon starts without a network device and keeps its state in memory only.
@@ -289,4 +224,5 @@ on the Keys page of Tailscale's console.
 
 Not handled yet: a connection that is lost in the middle of a session, and sessions with
 several repositories, where Claude does not run this repository's hooks. A session opened by
-hand on claude.ai is connected only while the Cockpit answers.
+hand on claude.ai is connected only where it has the Minsky connector and its worker calls the
+tool.
