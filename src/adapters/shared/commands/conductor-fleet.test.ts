@@ -1,0 +1,307 @@
+import { previewWorkPace, confirmWorkPace } from "../../../../scripts/notice-pace";
+import { HOUR_MS } from "@minsky/domain/capacity/pace-measure";
+import { expect, test } from "bun:test";
+import { prepareConductorFleet, type ReadFleetWork } from "./conductor-fleet";
+import { selectWorkAdmission } from "@minsky/domain/capacity/work-admission";
+import { priceFleet, projectFleet } from "@minsky/domain/capacity/fleet-pace";
+import {
+  at,
+  projectId,
+  saved,
+  claude,
+  codex,
+  expiresAt,
+  matchedHost,
+} from "./conductor-fleet.test-helpers";
+
+test("read the enrolled native comparisons without inventing a live queue", async () => {
+  await using host = await saved();
+  const read = await prepareConductorFleet(host);
+  const result = await read(at + 1);
+  expect(result.native.length).toBe(2);
+  expect(result.queue).toBeNull();
+  expect(result.fleet).toBeNull();
+  expect(result.native.map((row) => row.guide.window.subject).sort()).toEqual([claude, codex]);
+  expect(result.native.map((row) => row.funding.remainingPoints).sort()).toEqual([24, 48]);
+  expect(result.codex).toMatchObject({
+    resource: JSON.stringify(["codex", codex]),
+    recordedAt: at,
+    calculatedAt: at,
+    checkedAt: at,
+  });
+});
+
+test("the host supplies the protected project and one valuation clock to the scheduling reader", async () => {
+  await using host = await saved();
+  const calls: Array<[string, number]> = [];
+  const readWork: ReadFleetWork = async (project, now) => {
+    calls.push([project, now]);
+    return { authority: null, work: null };
+  };
+  const read = await prepareConductorFleet({ ...host, project: { projectId, readWork } });
+  const result = await read(at + 10);
+  expect(calls).toEqual([[projectId, at + 10]]);
+  expect(result.queue).toBeNull();
+  expect(result.native).toHaveLength(2);
+});
+
+test("a failed protected read preserves both meters and an owner change removes only that account", async () => {
+  await using host = await saved();
+  const failed = await prepareConductorFleet({
+    ...host,
+    project: {
+      projectId,
+      readWork: async () => {
+        throw new Error("private work read");
+      },
+    },
+  });
+  const result = await failed(at + 1);
+  expect(result.native).toHaveLength(2);
+  expect(result.fleet).toBeNull();
+  expect(result.queue).toBeNull();
+
+  for (const changed of ["claude", "codex"] as const) {
+    let accountChanged = false;
+    const read = await prepareConductorFleet({
+      ...host,
+      claudeOwner: async () => (accountChanged && changed === "claude" ? "b".repeat(16) : claude),
+      codexOwner: async () => (accountChanged && changed === "codex" ? "d".repeat(64) : codex),
+      project: {
+        projectId,
+        readWork: async () => {
+          accountChanged = true;
+          return { authority: null, work: null };
+        },
+      },
+    });
+    const partial = await read(at + 1);
+    expect(partial.native.map((item) => item.guide.window.subject)).toEqual([
+      changed === "claude" ? codex : claude,
+    ]);
+    expect(Boolean(partial.codex)).toBe(changed === "claude");
+  }
+});
+
+test("do not relabel a newer report or stale advice as a current allowance", async () => {
+  await using host = await saved();
+  const read = await prepareConductorFleet(host);
+  expect((await read(at - 1)).native).toHaveLength(0);
+  const stale = await read(expiresAt);
+  expect(stale.native).toHaveLength(2);
+  for (const row of stale.native) {
+    expect(row.funding.availablePerHour).toBeNull();
+    expect(row.guide.pointsPerHour).toBeNull();
+  }
+});
+
+test("do not release a Codex guide on a moved or expired comparison clock", async () => {
+  await using host = await saved();
+  const advanced = await prepareConductorFleet({ ...host, now: () => at + 100 });
+  expect((await advanced(at + 50)).native.map((row) => row.guide.window.subject)).toEqual([claude]);
+  const expired = await prepareConductorFleet({ ...host, now: () => expiresAt });
+  expect(
+    (await expired(expiresAt)).native.every((row) => row.funding.availablePerHour === null)
+  ).toBe(true);
+});
+
+test("one protected read accounts for the Remote exception on Codex alone and prices both providers", async () => {
+  await using host = await matchedHost();
+  const current = await (await prepareConductorFleet(host))(at);
+  if (!current.fleet || !current.queue) throw new Error("Expected verified input");
+  const { input } = current.queue;
+  expect(input.resources.map((r) => r.windowCoverage)).toEqual(["complete", "complete"]);
+  expect(input.resources[0]?.windows).toHaveLength(2);
+  expect(input.resources[1]?.windows[0]).toMatchObject({
+    committedPoints: 2,
+    coveredUses: [{ useId: "private-use-recorded", points: 2, reflectedIn: "commitment" }],
+    exemptDemand: {
+      uses: [
+        { useId: "private-use-recorded", points: 2, reflectedIn: "commitment" },
+        { useId: "private-use-pending", points: 4, reflectedIn: "neither" },
+      ],
+    },
+  });
+  const chosen = selectWorkAdmission(input);
+  expect(chosen).toMatchObject({
+    kind: "propose",
+    proposal: {
+      provider: "openai",
+      windows: [
+        {
+          pacing: "exempt",
+          allocation: { ordinaryPoints: 18 },
+          costPoints: 2,
+        },
+      ],
+    },
+  });
+  const other = selectWorkAdmission({
+    ...input,
+    resources: input.resources.filter((r) => r.provider === "anthropic"),
+  });
+  expect(other).toMatchObject({
+    kind: "propose",
+    proposal: {
+      provider: "anthropic",
+      windows: [
+        { pacing: "paced", costPoints: 2 },
+        { pacing: "paced", costPoints: 2 },
+      ],
+    },
+  });
+  const priced = priceFleet(current.fleet);
+  const point = projectFleet(priced.input)?.fleetPace.outlook[0];
+  expect(point?.availableRate?.value).toBe(1.5);
+  expect(point?.sources.map((s) => [s.route, s.exemptRate?.value, s.residualRate?.value])).toEqual([
+    ["claude", 0, 1],
+    ["codex", 0.125, 0.375],
+  ]);
+  expect(point?.effectivePace?.value).toBe(1);
+});
+
+test("mixed-provider history requires complete aligned accounts without duplicate work", async () => {
+  await using host = await matchedHost();
+  async function measured(mode: "both" | "one" | "same-work" | "missing") {
+    const readWork: ReadFleetWork = async (projectId, asOf) => {
+      const { authority, work } = await host.project.readWork(projectId, asOf);
+      if (!work) throw new Error("Missing protected work");
+      const routes = work.routes.map((route) => {
+        if (!route.pricing) throw new Error("Missing prices");
+        const receipts = route.pricing.receipts.map((receipt, index) => ({
+          ...receipt,
+          knownAt: mode === "one" && route.route === "codex" ? receipt.knownAt : receipt.endedAt,
+          jobs: receipt.jobs.map((job) => ({
+            ...job,
+            workUnit: mode === "same-work" ? `duplicate-${index}` : job.workUnit,
+          })),
+        }));
+        return { ...route, pricing: { ...route.pricing, receipts } };
+      });
+      return { authority, work: { ...work, routes } };
+    };
+    const prepared = await prepareConductorFleet({
+      ...host,
+      ...(mode === "missing" ? { claudeOwner: async () => null } : {}),
+      project: { projectId, readWork },
+    });
+    const snapshot = await prepared(at);
+    if (!snapshot.fleet) throw new Error("No identified mix");
+    return projectFleet(priceFleet(snapshot.fleet).input)?.fleetPace.history;
+  }
+  const both = await measured("both");
+  expect(both).toHaveLength(3);
+  expect(both?.map((row) => row.observedRate?.value)).toEqual([720, 720, 720]);
+  for (const problem of ["one", "same-work", "missing"] as const)
+    expect(await measured(problem)).toEqual([]);
+});
+
+test("a new protected Codex pause during assembly immediately withdraws the old offer", async () => {
+  await using host = await matchedHost();
+  const read = await prepareConductorFleet(host);
+  const resetAt = at + 24 * HOUR_MS;
+  const source = {
+    ...host,
+    current: () => ({
+      issuer: {
+        serviceId: "fictional",
+        tenure: "first",
+        generation: 2,
+        since: at - 500,
+        expiresAt: resetAt,
+      },
+      instruction: {
+        owner: codex,
+        resetAt,
+        effectiveAt: at - 10,
+        validUntil: at + 2 * HOUR_MS,
+        sourceRef: "private-pause",
+        confirmedBy: "operator",
+        target: { kind: "pause" },
+        guideMs: HOUR_MS,
+        tolerancePoints: 2,
+        reservePoints: 0,
+        stopLinePercent: 100,
+        priority: [],
+      },
+      reading: {
+        shortWindows: [],
+        owner: codex,
+        resetAt,
+        observedAt: at,
+        receivedAt: at,
+        usedPercent: 76,
+        expiresAt,
+      },
+      holds: [],
+      announcement: null,
+    }),
+  };
+  const preview = await previewWorkPace(source);
+  if (!preview) throw new Error("Missing synthetic pause preview");
+  expect(await confirmWorkPace(source, preview.confirmation)).toEqual({
+    state: "recorded",
+    revision: 1,
+  });
+  const result = await read(at);
+  expect(result.queue?.input.resources.map((r) => r.windowCoverage)).toEqual([
+    "complete",
+    "partial",
+  ]);
+  expect(result.codex).toBeNull();
+  if (!result.queue) throw new Error("Missing independent route");
+  expect(selectWorkAdmission(result.queue.input)).toMatchObject({
+    kind: "propose",
+    proposal: { provider: "anthropic" },
+  });
+});
+
+test("an appointment that expired while reading cannot produce a current offer", async () => {
+  await using host = await matchedHost();
+  let now = at;
+  const read = await prepareConductorFleet({
+    ...host,
+    now: () => now,
+    project: {
+      projectId,
+      readWork: async (p, t) => {
+        const result = await host.project.readWork(p, t);
+        now = expiresAt;
+        return result;
+      },
+    },
+  });
+  const result = await read(at);
+  expect(result.queue).toBeNull();
+  expect(result.fleet).toBeNull();
+});
+
+test("a single expired exemption lease does not suspend its independent neighbor", async () => {
+  await using host = await matchedHost();
+  let now = at;
+  const read = await prepareConductorFleet({
+    ...host,
+    now: () => now,
+    project: {
+      projectId,
+      readWork: async (p, t) => {
+        const { work, authority } = await host.project.readWork(p, t);
+        if (!work) throw new Error("Missing verified work");
+        const routes = work.routes.map((r) =>
+          r.route === "claude"
+            ? r
+            : { ...r, windows: r.windows.map((w) => ({ ...w, validUntil: at + 5 })) }
+        );
+        now = at + 5;
+        return { authority, work: { ...work, routes } };
+      },
+    },
+  });
+  const result = await read(at);
+  expect(result.queue?.input.resources.map((r) => r.windowCoverage)).toEqual([
+    "complete",
+    "partial",
+  ]);
+  expect(result.fleet).toBeNull();
+  expect(result.native).toHaveLength(3);
+});

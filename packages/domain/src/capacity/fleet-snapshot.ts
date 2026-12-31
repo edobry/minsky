@@ -1,0 +1,525 @@
+import { isDeepStrictEqual as equal } from "node:util";
+import { assessWork, policySchema, type WorkOffer } from "./chat-priorities";
+import { SCOPED_MODEL_KEYS } from "./claude-source";
+import { fundWindow, priceRoute, type FundingInput, type PricedRouteInput } from "./fleet-evidence";
+import {
+  observedIntervals,
+  reconcileAllocation,
+  reconcileUses,
+  reservationCoverage,
+  resolveReserves,
+  type UseCensus,
+} from "./fleet-ledger";
+import { UNCONVERTED, type FleetEvidence, type FleetIntervalInput } from "./fleet-pace";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
+import type { PaceGuide } from "./service-pace-guide";
+import type { AdmissionResource, AdmissionWindow } from "./work-admission";
+import {
+  validIdentity,
+  type JournalIdentity,
+  type JournalSnapshot,
+} from "./work-admission-journal";
+import type { Schedule, WorkQueue } from "./work-reservations";
+
+export interface NativePosition extends UseCensus {
+  readonly windowId: string;
+  readonly period: NonNullable<AdmissionWindow["period"]>;
+  readonly asOf: number;
+  readonly validUntil: number;
+  /** The host verifies the instruction in force independently of a proposed pace. */
+  readonly application: "applied" | "unset" | "unknown";
+  readonly observedOrdinaryPointsPerHour: number | null;
+}
+
+export interface FleetRoute {
+  readonly resourceId: string;
+  readonly model: string;
+  readonly subject: string;
+  readonly planId: string;
+  readonly route: PricedRouteInput["route"];
+  readonly windows: readonly NativePosition[];
+  readonly pricing: Pick<PricedRouteInput, "query" | "receipts" | "method" | "coverage"> | null;
+}
+
+export interface FleetWork {
+  readonly projectId: string;
+  readonly queue: WorkQueue;
+  readonly journal: JournalSnapshot<Schedule>;
+  readonly routes: readonly FleetRoute[];
+  readonly forecast:
+    | (Pick<FleetEvidence, "mix"> & Omit<FleetIntervalInput, "sources" | "startAt">)
+    | null;
+}
+
+/** An independent read at the protected host, never inferred from a job or a duty. */
+export interface FleetAuthority {
+  readonly identity: JournalIdentity;
+  readonly projectId: string;
+  readonly evidenceId: string;
+  readonly revision: number;
+  readonly verifiedAt: number;
+  readonly validUntil: number;
+}
+
+export interface FleetSnapshotInput {
+  readonly asOf: number;
+  readonly projectId: string;
+  readonly guides: readonly PaceGuide[];
+  readonly authority: FleetAuthority | null;
+  readonly work: FleetWork | null;
+}
+
+function currentWork({ work, authority, asOf, projectId }: FleetSnapshotInput) {
+  if (
+    !authority ||
+    !work ||
+    !projectId.trim() ||
+    work.projectId !== projectId ||
+    authority.projectId !== projectId ||
+    !validIdentity(authority.identity) ||
+    !equal(authority.identity, work.queue.identity) ||
+    !authority.evidenceId.trim() ||
+    authority.evidenceId !== work.queue.evidenceId ||
+    !Number.isSafeInteger(authority.revision) ||
+    authority.revision < 0 ||
+    work.journal.revision !== authority.revision ||
+    !Number.isSafeInteger(asOf) ||
+    asOf <= 0 ||
+    work.queue.input.assessedAt !== asOf ||
+    !Number.isSafeInteger(authority.verifiedAt) ||
+    authority.verifiedAt <= 0 ||
+    authority.verifiedAt > asOf ||
+    !Number.isSafeInteger(authority.validUntil) ||
+    authority.validUntil <= asOf ||
+    !Number.isSafeInteger(work.queue.offerExpiresAt) ||
+    work.queue.offerExpiresAt <= asOf
+  )
+    return null;
+  const { priorities, jobs } = work.queue.input;
+  if (
+    (priorities &&
+      (priorities.policy.projectId !== projectId ||
+        priorities.facts.projectId !== projectId ||
+        priorities.facts.now !== asOf)) ||
+    jobs.some((job) => job.work && job.work.projectId !== projectId)
+  )
+    return null;
+  const ids = new Set<string>();
+  for (const use of work.journal.state.uses) {
+    if (
+      !use.useId.trim() ||
+      ids.has(use.useId) ||
+      !Number.isSafeInteger(use.offeredAt) ||
+      use.offeredAt > asOf ||
+      use.history.some((row) => !Number.isSafeInteger(row.at) || row.at > asOf)
+    )
+      return null;
+    ids.add(use.useId);
+  }
+  return work;
+}
+
+function unique<T>(items: readonly T[], predicate: (item: T) => boolean) {
+  const matches = items.filter(predicate);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function belongsTo(route: FleetRoute, resource: AdmissionResource, guide: PaceGuide) {
+  const { program, allowance } = guide.window;
+  if (!resource.models.includes(route.model)) return false;
+  if (program === "antigravity")
+    return (
+      (route.route === "gemini" && allowance.scope === "gemini") ||
+      (route.route === "other" && allowance.scope === "3p")
+    );
+  if (program !== route.route) return false;
+  if (program === "claude") {
+    if (resource.provider !== "anthropic") return false;
+    if (allowance.scope === SHARED_SCOPE) return true;
+    // As in capacity eligibility, only an exact model key rules a signed
+    // model limit out. An unfamiliar alias cannot make the limit disappear.
+    return (
+      allowance.scope === FABLE_SCOPE &&
+      (!SCOPED_MODEL_KEYS.includes(route.model) || allowance.scope === `model:${route.model}`)
+    );
+  }
+  if (program === "codex") return resource.provider === "openai" && allowance.scope === "none";
+  return program === "grok" && allowance.scope === SHARED_SCOPE;
+}
+
+function completeRoute(input: FleetSnapshotInput, resource: AdmissionResource, route: FleetRoute) {
+  const resources = input.work?.queue.input.resources;
+  if (
+    !resources ||
+    !route.model.trim() ||
+    !route.subject.trim() ||
+    !route.planId.trim() ||
+    !resource.subscriptionId.trim() ||
+    !resource.resourceId.trim() ||
+    resource.models.length !== 1 ||
+    !resource.models.includes(route.model)
+  )
+    return false;
+  const signed = input.guides.filter(
+    (g) => g.window.subject === route.subject && belongsTo(route, resource, g)
+  );
+  if (route.route === "claude") {
+    const weekly = (scope: string) =>
+      signed.some(
+        ({ window: { allowance } }) =>
+          allowance.scope === scope && allowance.durationMinutes === WEEK_MINUTES
+      );
+    if (!weekly(SHARED_SCOPE) || (`model:${route.model}` === FABLE_SCOPE && !weekly(FABLE_SCOPE)))
+      return false;
+  }
+  if (
+    !signed.length ||
+    signed.length !== resource.windows.length ||
+    !signed.every((g) => unique(resource.windows, (w) => equal(w.allowance, g.window.allowance)))
+  )
+    return false;
+  return resource.windows.every((window) => {
+    const { period, models } = window;
+    if (
+      !period ||
+      [period.plan, period.pool, period.revision, period.period, window.windowId].some(
+        (k) => !k.trim()
+      ) ||
+      (models !== "all" && !models.includes(route.model))
+    )
+      return false;
+    // The same pool may not appear under a second account alias or route.
+    return !resources.some((r) =>
+      r.windows.some(
+        (w) =>
+          (r !== resource || w !== window) &&
+          (w.period?.pool === period.pool ||
+            (r.accountRef === resource.accountRef &&
+              r.provider === resource.provider &&
+              equal(w.allowance, window.allowance)))
+      )
+    );
+  });
+}
+
+function positionFor(
+  asOf: number,
+  resource: AdmissionResource,
+  window: AdmissionWindow,
+  route: FleetRoute,
+  guides: readonly PaceGuide[]
+) {
+  const position = unique(route.windows, (p) => p.windowId === window.windowId);
+  const guide = unique(
+    guides,
+    (g) => g.window.subject === route.subject && equal(g.window.allowance, window.allowance)
+  );
+  if (
+    !guide ||
+    !position ||
+    !belongsTo(route, resource, guide) ||
+    !Number.isSafeInteger(position.validUntil) ||
+    !window.period ||
+    !window.allowance ||
+    window.binding.kind !== "bound" ||
+    window.binding.accountRef !== route.subject ||
+    resource.accountRef !== route.subject ||
+    route.planId !== resource.planId ||
+    position.period.plan !== resource.planId ||
+    !equal(position.period, window.period) ||
+    position.asOf !== asOf ||
+    position.validUntil <= asOf ||
+    guide.window.coverage !== "current" ||
+    guide.window.resetAt !== position.resetAt ||
+    window.periodEndsAt !== position.resetAt ||
+    window.observedAt !== guide.window.observedAt ||
+    window.periodStartsAt !== position.resetAt - window.allowance.durationMinutes * 60_000 ||
+    guide.window.usedPercent === null ||
+    window.remainingPoints !== 100 - guide.window.usedPercent ||
+    guide.expiresAt === null ||
+    guide.expiresAt <= asOf ||
+    guide.until === null ||
+    !Number.isSafeInteger(window.evidenceExpiresAt) ||
+    window.evidenceExpiresAt === null ||
+    window.evidenceExpiresAt <= asOf
+  )
+    return null;
+  return { position, guide };
+}
+
+function exemptionEnd(input: FleetSnapshotInput, position: NativePosition, work: WorkOffer) {
+  const priorities = input.work?.queue.input.priorities;
+  if (!priorities || work.projectId !== input.projectId) return null;
+  const { policy, facts } = priorities;
+  if (
+    facts.projectId !== input.projectId ||
+    facts.now !== input.asOf ||
+    policy.projectId !== facts.projectId ||
+    !policySchema.safeParse(policy).success
+  )
+    return null;
+  const { pool, plan, period, revision } = position.period;
+  const periods = facts.periods.filter((p) => p.pool === pool);
+  const [current] = periods;
+  if (
+    periods.length !== 1 ||
+    !current ||
+    !current.usable ||
+    current.plan !== plan ||
+    current.period !== period ||
+    current.revision !== revision ||
+    !Number.isSafeInteger(current.observedAt) ||
+    !Number.isSafeInteger(current.validUntil) ||
+    current.observedAt > facts.now ||
+    current.validUntil <= facts.now
+  )
+    return null;
+  const verified = assessWork(policy, { ...facts, periods }, work);
+  if (verified.pacing !== "exempt" || verified.eligibility !== "eligible") return null;
+  const rule = policy.chats.find((c) => c.conversation === work.conversation)?.exemption;
+  if (!rule) return null;
+  const until =
+    rule.review.kind === "period"
+      ? Math.min(rule.review.expiresAt, current.validUntil)
+      : current.validUntil;
+  if (work.binding.kind !== "direct") return until;
+  const assignment = unique(
+    facts.direct,
+    (d) =>
+      d.projectId === input.projectId &&
+      d.conversation === work.conversation &&
+      d.verifiedAt <= facts.now &&
+      facts.now < d.validUntil
+  );
+  if (
+    !assignment ||
+    !Number.isSafeInteger(assignment.validUntil) ||
+    !Number.isSafeInteger(assignment.verifiedAt)
+  )
+    return null;
+  return Math.min(until, assignment.validUntil);
+}
+
+function joinWindow(
+  input: FleetSnapshotInput,
+  resource: AdmissionResource,
+  window: AdmissionWindow,
+  route: FleetRoute
+) {
+  const { asOf } = input;
+  const evidence = positionFor(asOf, resource, window, route, input.guides);
+  if (!evidence || !input.authority) return null;
+  const { guide, position } = evidence;
+  const { until, expiresAt } = guide;
+  if (until === null || expiresAt === null || window.evidenceExpiresAt === null) return null;
+  let validThrough = position.validUntil;
+  const ledger = reconcileUses(position, (work) => {
+    const end = exemptionEnd(input, position, work);
+    if (end === null) return false;
+    validThrough = Math.min(validThrough, end);
+    return true;
+  });
+  if (
+    !ledger ||
+    guide.window.usedPercent === null ||
+    ledger.commitments.reduce((sum, charge) => sum + charge.metered, 0) >
+      guide.window.usedPercent ||
+    !input.work ||
+    !Number.isFinite(window.committedPoints) ||
+    window.committedPoints < 0 ||
+    window.committedPoints > ledger.committedPoints ||
+    window.coveredUses?.some((use) => !ledger.coveredUses.some((entry) => equal(entry, use)))
+  )
+    return null;
+  const coverage = reservationCoverage(input.work.journal.state, resource, window, ledger);
+  if (coverage === "conflict") return null;
+  const held = resolveReserves(window, asOf, guide.remaining);
+  if (!held || held.commitments.some((c) => ledger.commitments.some((item) => item.id === c.id)))
+    return null;
+  const allocation = reconcileAllocation(
+    window.exemptDemand,
+    ledger.uses
+      ? {
+          asOf,
+          until,
+          validUntil: validThrough,
+          observedOrdinaryPointsPerHour: position.observedOrdinaryPointsPerHour,
+          uses: ledger.uses,
+        }
+      : null
+  );
+  const validUntil = Math.min(
+    input.authority.validUntil,
+    allocation?.validUntil ?? validThrough,
+    expiresAt,
+    window.evidenceExpiresAt,
+    held.validUntil
+  );
+  const funding: FundingInput = {
+    asOf,
+    guide,
+    commitments: [...ledger.commitments, ...held.commitments],
+    exempt: allocation ? ledger.exempt : null,
+  };
+  const native = fundWindow(funding);
+  const admission: AdmissionWindow = {
+    ...window,
+    reserves: held.reserves,
+    evidenceExpiresAt: validUntil,
+    committedPoints: ledger.committedPoints,
+    coveredUses: ledger.coveredUses,
+    exemptDemand: allocation ? { ...allocation, validUntil } : null,
+  };
+  const target = window.pace.targetPointsPerHour;
+  const established =
+    (position.application === "applied" &&
+      target !== null &&
+      Number.isFinite(target) &&
+      target >= 0) ||
+    (position.application === "unset" && target === null);
+  const usable =
+    established &&
+    coverage === "complete" &&
+    native.reason === null &&
+    (guide.mode === "available" || guide.mode === "paced") &&
+    guide.pointsPerHour !== null &&
+    guide.pointsPerHour > 0;
+  return { admission, funding, native, established: usable };
+}
+
+function checkRoute(
+  input: FleetSnapshotInput,
+  route: FleetRoute,
+  funding: readonly FundingInput[]
+) {
+  const pricing = route.pricing;
+  const query = pricing?.query;
+  const verified =
+    query &&
+    query.model === route.model &&
+    query.subscription === route.subject &&
+    route.windows.every((w) => w.period.period === query.planEpoch);
+  const source = {
+    route: route.route,
+    windows: funding,
+    query: verified ? query : null,
+    receipts: pricing?.receipts ?? [],
+    method: pricing?.method ?? ("isolated" as const),
+    ...(pricing?.coverage ? { coverage: pricing.coverage } : {}),
+  };
+  const estimate =
+    source.query && funding.length
+      ? priceRoute({
+          ...source,
+          project: input.projectId,
+          asOf: input.asOf,
+          mix: input.work?.forecast?.mix ?? source.query.mix,
+        })
+      : null;
+  return { source, estimate };
+}
+
+function projection(
+  input: FleetSnapshotInput,
+  work: FleetWork,
+  prices: ReadonlyMap<string, ReturnType<typeof checkRoute>>,
+  expires: number
+): FleetEvidence | null {
+  const { projectId, asOf, authority } = input;
+  const { forecast } = work;
+  if (
+    !forecast ||
+    !authority ||
+    !forecast.mix.id.trim() ||
+    forecast.mix.id === UNCONVERTED ||
+    forecast.mix.fixedAt > asOf ||
+    !work.routes.length
+  )
+    return null;
+  const { mix, ...interval } = forecast;
+  const ids = new Set(work.routes.map((r) => r.resourceId));
+  const resources = work.queue.input.resources;
+  if (
+    ids.size !== work.routes.length ||
+    resources.length !== ids.size ||
+    new Set(resources.map((r) => r.resourceId)).size !== ids.size ||
+    resources.some((r) => !ids.has(r.resourceId)) ||
+    new Set(work.routes.map((r) => r.route)).size !== work.routes.length
+  )
+    return null;
+  const checked = work.routes.map(
+    (route) => prices.get(route.resourceId) ?? checkRoute(input, route, [])
+  );
+  const sources = checked.map(({ source }) => source);
+  const endAt = Math.min(interval.endAt, authority.validUntil, work.queue.offerExpiresAt, expires);
+  if (!Number.isSafeInteger(endAt) || endAt <= asOf) return null;
+  return {
+    asOf,
+    project: projectId,
+    mix,
+    history: observedIntervals({ asOf, mix }, checked),
+    outlook: [{ ...interval, startAt: asOf, endAt, sources }],
+  };
+}
+
+/** The same join feeds admission and the chart. Neither consumer can issue a grant here. */
+export function fleetSnapshot(input: FleetSnapshotInput) {
+  const work = currentWork(input);
+  const native = input.guides.map((guide) => ({
+    guide,
+    funding: fundWindow({ asOf: input.asOf, guide, commitments: null, exempt: null }),
+  }));
+  if (!work) return { native, queue: null, fleet: null };
+  const prices = new Map<string, ReturnType<typeof checkRoute>>();
+  let expires = Infinity;
+  const resources = work.queue.input.resources.map((resource): AdmissionResource => {
+    const route = unique(work.routes, (r) => r.resourceId === resource.resourceId);
+    const windows: AdmissionWindow[] = [];
+    const priced: FundingInput[] = [];
+    const covered = route && completeRoute(input, resource, route);
+    let usable = Boolean(covered);
+    if (route && covered)
+      for (const window of resource.windows) {
+        const result = joinWindow(input, resource, window, route);
+        if (!result) continue;
+        windows.push(result.admission);
+        priced.push(result.funding);
+        expires = Math.min(expires, result.admission.evidenceExpiresAt ?? input.asOf);
+        if (!result.established) usable = false;
+        const entry = native.find((r) => r.guide === result.funding.guide);
+        if (entry) entry.funding = result.native;
+      }
+    let complete =
+      usable &&
+      windows.length > 0 &&
+      windows.length === resource.windows.length &&
+      windows.length === route?.windows.length;
+    if (
+      route &&
+      covered &&
+      windows.length === resource.windows.length &&
+      windows.length === route.windows.length &&
+      resource.windowCoverage === "complete" &&
+      resource.funding === "included" &&
+      resource.models.includes(route.model)
+    ) {
+      const checked = checkRoute(input, route, priced);
+      prices.set(route.resourceId, checked);
+      // Missing prices do not invalidate native admission. A receipt that
+      // disputes the very same meter or supersedes it does.
+      for (const [index, funding] of checked.estimate?.native.entries() ?? []) {
+        if (funding.reason !== "conflict" && funding.reason !== "stale") continue;
+        complete = false;
+        const entry = native.find((r) => r.guide === priced[index]?.guide);
+        if (entry) entry.funding = funding;
+      }
+    }
+    return { ...resource, windows, windowCoverage: complete ? resource.windowCoverage : "partial" };
+  });
+  const queue = {
+    ...work.queue,
+    offerExpiresAt: Math.min(work.queue.offerExpiresAt, input.authority?.validUntil ?? input.asOf),
+    input: { ...work.queue.input, resources },
+  };
+  return { native, queue, fleet: projection(input, work, prices, expires) };
+}
