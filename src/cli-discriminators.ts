@@ -132,6 +132,22 @@ export function resolveMcpTransport(opts: {
 }
 
 /**
+ * Whether the raw command line starts a tool server that serves a client over stdio.
+ *
+ * For what cannot wait until the options are parsed: stdout is that server's wire from the first
+ * byte. It reads the flags `mcp start` declares and leaves the answer to {@link resolveMcpTransport}.
+ */
+export function commandLineServesStdio(argv: readonly string[]): boolean {
+  const args = argv.slice(2);
+  const [first, second] = args.filter((arg) => !arg.startsWith("-"));
+  if (first !== "mcp" || second !== "start") return false;
+  // Help is for a person, and with the inspector this process serves no client.
+  if (["--help", "-h", "--with-inspector"].some((flag) => args.includes(flag))) return false;
+  const opts = { http: args.includes("--http"), localDaemon: args.includes("--local-daemon") };
+  return resolveMcpTransport(opts).transport === "stdio";
+}
+
+/**
  * mt#4338: decide whether an `mcp start` invocation is the HOSTED server —
  * the remote, metadata-only deployment that ships no `git` binary and has no
  * local session workspace.
