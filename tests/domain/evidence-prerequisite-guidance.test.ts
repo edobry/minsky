@@ -13,6 +13,9 @@ import { flat, read } from "./always-loaded-text";
 
 const root = join(import.meta.dir, "../..");
 
+const SHORT_SOURCE = "./.minsky/rules/always-loaded/short.md";
+const LONG_SOURCE = "./.minsky/rules/humility.mdc";
+
 // The previous contract recognized exactly two codes. Check the published conditions
 // themselves now. A test-only decision function could pass while the guide still told
 // an agent to ask again. The separate hook tests exercise the actual messages.
@@ -26,15 +29,18 @@ const STOP =
 // a section of its own.
 const CHECKS_FIRST = "No retry code needed. Check caller, owner, target, inputs";
 const SHORT_PROOFS =
-  "exact repair. Match full read to current spec. Verify stored PR body and actual passing runs for current head.";
+  "exact repair. Missing read? Match full current spec. Merge evidence? Verify stored PR body and actual passing runs for this head.";
 
+type Kind = "read" | "merge" | "other";
 type Decision = "retry" | "stop" | "reconcile" | "diagnose";
 interface Condition {
   /** What the delivered text says, in the short and in the long guide. */
   short: string;
   full: string;
-  /** What to do when a case breaks it. */
+  /** What to do when it does not hold. */
   otherwise: Decision;
+  /** The one kind of refusal it is for, and the words before it that say so. Else it is for all. */
+  only?: { kind: Kind; short: string; full: string };
 }
 const inBoth = (words: string, otherwise: Decision = "stop"): Condition => ({
   short: words,
@@ -59,20 +65,26 @@ const CONDITIONS = {
     otherwise: "stop",
   },
   currentRead: {
-    short: "Match full read to current spec.",
+    short: "Match full current spec.",
     full: "A complete read must still match the current spec.",
     otherwise: "stop",
+    only: {
+      kind: "read",
+      short: "Missing read? ",
+      full: "Two examples of missing prerequisites are `READY_SPEC_READ` and `MERGE_EVIDENCE`. ",
+    },
   },
   storedBodyAndRuns: {
-    short: "Verify stored PR body and actual passing runs for current head.",
-    full: "For a merge, read back the stored description and check actual passing runs for this head.",
+    short: "Verify stored PR body and actual passing runs for this head.",
+    full: "read back the stored description and check actual passing runs for this head.",
     otherwise: "stop",
+    only: { kind: "merge", short: "Merge evidence? ", full: "For a merge, " },
   },
 } satisfies Record<string, Condition>;
 type ConditionName = keyof typeof CONDITIONS;
 const conditionNames = Object.keys(CONDITIONS) as ConditionName[];
 
-/** One refused action, what refused it, and the conditions that do not hold. */
+/** One refused action, what refused it, and what is not true of it though it could be. */
 interface Case {
   name: string;
   message: string;
@@ -112,13 +124,37 @@ const CASES: Case[] = [
   },
 ];
 
-/** What a reader of GUIDE does in a case: only a condition the text really states can stop them. */
-function decide(guide: string, short: boolean, { broken }: Case): Decision {
-  const text = flat(guide).replaceAll("**", "");
-  const stated = broken
-    .map((name) => CONDITIONS[name])
-    .find((condition) => text.includes(short ? condition.short : condition.full));
-  return stated?.otherwise ?? "retry";
+function kindOf(message: string): Kind {
+  if (message.startsWith("[READY_SPEC_READ]")) return "read";
+  return message.startsWith("[MERGE_EVIDENCE]") ? "merge" : "other";
+}
+
+/** What is true of a case. Before a commit there is neither a spec to match nor a pull request. */
+function factsOf({ message, broken }: Case): Set<ConditionName> {
+  const kind = kindOf(message);
+  return new Set(
+    conditionNames.filter((name) => {
+      const condition: Condition = CONDITIONS[name];
+      return !broken.includes(name) && (!condition.only || condition.only.kind === kind);
+    })
+  );
+}
+
+/** What a reader of GUIDE does in a case: every requirement the text puts on it has to be true. */
+function decide(guide: string, short: boolean, one: Case): Decision {
+  const form = short ? "short" : "full";
+  const text = flat(guide).replaceAll("**", "").toLowerCase();
+  const facts = factsOf(one);
+  for (const name of conditionNames) {
+    const condition: Condition = CONDITIONS[name];
+    const words = condition[form].toLowerCase();
+    if (!text.includes(words)) continue;
+    // Without the words that limit it, a requirement is for every refusal.
+    const limited = condition.only && text.includes(condition.only[form].toLowerCase() + words);
+    if (limited && condition.only?.kind !== kindOf(one.message)) continue;
+    if (!facts.has(name)) return condition.otherwise;
+  }
+  return "retry";
 }
 
 function checkCases(guide: string, short: boolean) {
@@ -190,7 +226,7 @@ describe("ordinary retry requires every safeguard in each delivered guide", () =
   }
 
   test("the long form and the short form both fail if any single safeguard is lost", () => {
-    for (const path of ["./.minsky/rules/always-loaded/short.md", "./.minsky/rules/humility.mdc"]) {
+    for (const path of [SHORT_SOURCE, LONG_SOURCE]) {
       const guide = flat(read(path)).replaceAll("**", "");
       const short = path.endsWith("short.md");
       expect(guide).toContain(RETRY);
@@ -230,20 +266,42 @@ describe("the cases behind the retry rule", () => {
   });
 
   for (const [path, short] of [
-    ["./.minsky/rules/always-loaded/short.md", true],
-    ["./.minsky/rules/humility.mdc", false],
+    [SHORT_SOURCE, true],
+    [LONG_SOURCE, false],
   ] as const) {
     test(`${path} without one condition lets its case through`, () => {
       const guide = flat(read(path)).replaceAll("**", "");
       checkCases(guide, short);
       for (const name of conditionNames) {
         const words = CONDITIONS[name][short ? "short" : "full"];
+        expect(guide).toContain(words);
         const without = guide.replaceAll(words, "");
         const its = CASES.filter((one) => one.broken.includes(name));
         expect(its.map((one) => decide(without, short, one))).toEqual(its.map(() => "retry"));
         expect(() => checkCases(without, short)).toThrow();
       }
     });
+  }
+});
+
+test("a proof of one evidence case, asked of every refusal, stops the other refusals", () => {
+  for (const [path, form] of [
+    [SHORT_SOURCE, "short"],
+    [LONG_SOURCE, "full"],
+  ] as const) {
+    const guide = flat(read(path)).replaceAll("**", "");
+    for (const name of ["currentRead", RUNS] as const) {
+      const { only } = CONDITIONS[name];
+      expect(guide).toContain(only[form] + CONDITIONS[name][form]);
+      const unlimited = guide.replace(only[form], "");
+      const others = CASES.filter((c) => !c.broken.length && kindOf(c.message) !== only.kind);
+      expect(others).toHaveLength(2);
+      for (const one of others) {
+        expect(decide(guide, form === "short", one)).toBe("retry");
+        expect(decide(unlimited, form === "short", one)).toBe("stop");
+      }
+      expect(() => checkCases(unlimited, form === "short")).toThrow();
+    }
   }
 });
 
