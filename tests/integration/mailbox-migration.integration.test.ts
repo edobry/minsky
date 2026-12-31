@@ -39,7 +39,7 @@ describe.skipIf(!enabled)("routine mailbox migration", () => {
 
   beforeAll(async () => {
     const { id, port } = await startThrowawayPostgres(handle, purpose, user, undefined, {
-      image: PGVECTOR_DOCKER_IMAGE,
+      image: process.env.GUARD_TEST_POSTGRES_IMAGE ?? PGVECTOR_DOCKER_IMAGE,
     });
     container = id;
     url = `postgresql://${user}@127.0.0.1:${port}/${user}`;
