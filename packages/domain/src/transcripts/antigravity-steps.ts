@@ -70,6 +70,8 @@ export interface AntigravityStep {
   model?: unknown;
   tokens?: unknown;
   calls: AntigravityCall[];
+  /** Entries of `tool_calls` that could not be read. Absent when there are none. */
+  unreadCalls?: number;
   result?: Result;
 }
 
@@ -221,6 +223,38 @@ function optional(row: Fields, key: string) {
   return Object.hasOwn(row, key) ? { [key]: row[key] } : {};
 }
 
+/**
+ * The call each result answers, by step number. The files carry no call ID: Antigravity numbers
+ * the results of an answer's calls right after the answer, in the order of the calls (true for all
+ * 6,904 results on one computer, `agy` 1.6.4 and app 2.43.1, December 2026).
+ *
+ * This is weaker evidence than an ID, so it stays out of `result` and the caller decides whether
+ * it is enough. A number that occurs twice ties nothing.
+ */
+export function callsOfResults(
+  steps: readonly AntigravityStep[]
+): Map<string, { callStep: string; callIndex: number }> {
+  const seen = new Map<number, number>();
+  for (const { stepIndex } of steps) {
+    if (stepIndex !== undefined) seen.set(stepIndex, (seen.get(stepIndex) ?? 0) + 1);
+  }
+  const tied = new Map<string, { callStep: string; callIndex: number }>();
+  let answer: AntigravityStep | undefined;
+  for (const step of steps) {
+    if (step.role !== "tool") {
+      answer = step.role === "assistant" ? step : undefined;
+      continue;
+    }
+    if (answer?.stepIndex === undefined || step.stepIndex === undefined) continue;
+    // A missing entry shifts the places of the others.
+    if (answer.unreadCalls) continue;
+    if (seen.get(answer.stepIndex) !== 1 || seen.get(step.stepIndex) !== 1) continue;
+    const callIndex = step.stepIndex - answer.stepIndex - 1;
+    if (answer.calls[callIndex]) tied.set(step.key, { callStep: answer.key, callIndex });
+  }
+  return tied;
+}
+
 /** Pass the entire batch together so a later conflicting ID can invalidate a link. */
 export function readAntigravitySteps(conversationId: string, records: Iterable<unknown>) {
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
@@ -256,12 +290,19 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
     }
     const role = roleOf(type);
     const calls: AntigravityCall[] = [];
+    let unreadCalls = 0;
     if (Array.isArray(row.tool_calls)) {
       for (const item of row.tool_calls) {
-        if (!object(item)) continue;
+        if (!object(item)) {
+          unreadCalls++;
+          continue;
+        }
         const identity = identifiers(item, CALL_KEYS, callCounts);
         const name = label(item.name);
-        if (!name) continue;
+        if (!name) {
+          unreadCalls++;
+          continue;
+        }
         if (identity.id && role === "assistant")
           positions.set(identity.id, { callStep: key, callIndex: calls.length });
         const status = label(item.status);
@@ -280,6 +321,7 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       role,
       origin: originOf(row, role),
       calls,
+      ...(unreadCalls ? { unreadCalls } : {}),
       stepIndex:
         typeof row.step_index === "number" &&
         Number.isSafeInteger(row.step_index) &&

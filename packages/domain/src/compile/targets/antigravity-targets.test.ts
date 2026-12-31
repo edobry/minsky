@@ -304,6 +304,22 @@ describe("this repository", () => {
     expect(on("mcp__minsky__session_commit")).toContain("dispatch-intent-write-gate");
   });
 
+  // Without the mark a check that reads the chat finds nothing and lets everything pass.
+  test("every check that reads the chat is given it", () => {
+    const doNotOpenIt = [
+      "post-session-start", // tells a worker by the path, and here `agent_id` says it
+      "session-start", // names the field and does not use it
+    ];
+    const names = (some: typeof checks) => [...new Set(some.map((c) => c.script))].sort();
+    const readers = checks.filter(({ script }) => {
+      const source = String(readFileSync(join(REPO, ".minsky/hooks", `${script}.ts`)));
+      const code = source.replace(/^\s*(\/\/|\*).*$/gm, "");
+      return /\btranscript_path\b|\brunDispatcher\(/.test(code) && !doNotOpenIt.includes(script);
+    });
+    expect(names(readers)).toEqual(names(checks.filter((check) => check.chat)));
+    expect(names(readers)).toContain("check-task-spec-read");
+  });
+
   test("each check has a script", () => {
     const missing = checks.filter(
       (check) => !existsSync(join(REPO, ".minsky/hooks", `${check.script}.ts`))
