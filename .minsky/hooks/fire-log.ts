@@ -381,6 +381,22 @@ function isValidEntry(item: unknown): item is FireLogEntry {
   );
 }
 
+/** The complete log and bounded decision reads validate exactly the same records. */
+export function parseFireLogEntries(raw: string): FireLogEntry[] {
+  const entries: FireLogEntry[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isValidEntry(parsed)) entries.push(parsed);
+    } catch {
+      // Skip malformed line.
+    }
+  }
+  return entries;
+}
+
 /** Read + parse the JSONL log. Malformed lines are skipped. Missing file/read error -> []. */
 export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[] {
   try {
@@ -388,18 +404,7 @@ export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[]
     const logPath = options?.logPath ?? getFireLogPath(options?.env);
     if (!fs.existsSync(logPath)) return [];
     const raw = fs.readFileSync(logPath, "utf-8");
-    const entries: FireLogEntry[] = [];
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (isValidEntry(parsed)) entries.push(parsed);
-      } catch {
-        // Skip malformed line.
-      }
-    }
-    return entries;
+    return parseFireLogEntries(raw);
   } catch {
     return [];
   }

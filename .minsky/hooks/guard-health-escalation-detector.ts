@@ -1,33 +1,9 @@
 #!/usr/bin/env bun
-// UserPromptSubmit hook: surface guard-health "critical" escalation to the
-// operator/agent (mt#2812).
-//
-// Reads the guard-health JSONL log (./guard-health.ts) and, when any guard's
-// consecutive-failure streak has reached "critical" (3+ consecutive
-// errors/check-skips, per this week's observed cadence in the mt#2806
-// evidence), injects a warning naming the dead gate(s) — the agent about to
-// rely on a guard's fail-open permit needs to know that permit may not
-// reflect a real check having run.
-//
-// Per-session cooldown, not unconditional per-turn re-injection (mt#3072,
-// REVISES the original posture below): the warning surfaces once per
-// session, then is suppressed for the SAME critical-escalation signature
-// until either a new failure changes it or ESCALATION_NOTIFY_COOLDOWN_MS
-// elapses (see guard-health-escalation-notify-store.ts). Originally this
-// module re-surfaced on EVERY turn while any guard remained critical,
-// mirroring inject-current-time.ts / inject-git-state.ts's "fresh info every
-// turn" posture — deliberately, to avoid "a dead gate silently forgotten
-// after one mention." That intent is preserved (the cooldown still
-// resurfaces periodically, and any NEW failure resurfaces immediately) but
-// the unconditional every-turn repeat was itself the incident: the
-// standalone-duplicate-matcher streak (2026-07-19 -> 07-22) never changed
-// between failures, yet the banner re-injected on 385 of 697 turns (55%)
-// across ~3 days for one unchanging, already-known cause.
-//
-// ADR-028 guard-dispatcher registration: this guard is registered in
-// registry.ts's GUARD_REGISTRY (UserPromptSubmit family) — adding it here
-// required NO dispatcher/settings.json changes beyond the family's shared
-// host-cap budget bump (hook-files.mdc "Dispatcher host-cap budget model").
+// Warn when a guard has three or more consecutive errors or skipped checks.
+// A new failure resurfaces immediately. For the same signature in one chat,
+// the cooldown preserves periodic reminders without repeating every turn
+// (385 of 697 turns for one unchanged cause in the original observation).
+// The prompt path only needs recovery evidence for possible critical streaks.
 //
 // @see mt#2812 — this task (original)
 // @see mt#3072 — the cooldown + causeClass additions (this revision)
@@ -37,16 +13,165 @@
 //      ADR-028-migrated guard's thrown errors
 // @see .minsky/hooks/registry.ts — GUARD_REGISTRY entry for this guard
 
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { getGuardHealthSummary, STALE_ESCALATION_WINDOW_MS } from "./guard-health";
+import { getFireLogPath, parseFireLogEntries } from "./fire-log";
+import {
+  computeGuardHealthSummary,
+  readGuardHealthEvents,
+  STALE_ESCALATION_WINDOW_MS,
+  type GuardHealthEvent,
+  type GuardHealthSummary,
+  type GuardInvocation,
+} from "./guard-health";
+import { DEFAULT_MAX_DEDUPE_READ_BYTES } from "./transcript";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
-import type { GuardHealthSummary } from "./guard-health";
 import {
   shouldNotifyEscalation,
   escalationSignature,
 } from "./guard-health-escalation-notify-store";
+
+/** One extra byte distinguishes a record exactly at the tail budget from an
+ * oversized one. Never let a suffix of a skipped row prove recovery.
+ */
+function* decisionBlocks(fd: number): Generator<string> {
+  const end = fstatSync(fd).size;
+  const block = Buffer.alloc(DEFAULT_MAX_DEDUPE_READ_BYTES + 1);
+  let pending = 0;
+  let skipping = false;
+  for (let start = 0; start < end; ) {
+    const n = readSync(fd, block, pending, Math.min(end - start, block.length - pending), start);
+    if (n === 0) throw new Error("Decision log ended before the snapshot boundary");
+    start += n;
+    const data = block.subarray(0, pending + n);
+    const last = data.lastIndexOf("\n") + 1;
+    if (last === 0) {
+      skipping = skipping || data.length === block.length;
+      pending = skipping ? 0 : data.length;
+      continue;
+    }
+    const first = skipping ? data.indexOf("\n") + 1 : 0;
+    if (first < last) yield data.toString("utf8", first, last);
+    skipping = false;
+    pending = data.copy(block, 0, last);
+  }
+  if (pending) yield block.toString("utf8", 0, pending);
+}
+
+/** Keep only the latest clean time for guards in the failure log. On a read
+ * error discard partial evidence, as the complete-log reader does. Memory is
+ * proportional to a fixed block and the number of affected guards.
+ */
+export function readPromptDecisions(
+  failures: readonly GuardHealthEvent[],
+  path = getFireLogPath()
+): GuardInvocation[] {
+  const affected = new Set(failures.map((entry) => entry.guardName));
+  // The log writer uses JSON.stringify, so a row without one of these cannot
+  // name an affected guard. Parsing only the others is most of the saving.
+  const names = Array.from(affected, (name) => JSON.stringify(name));
+  const latest = new Map<string, number>();
+  try {
+    const fd = openSync(path, "r");
+    try {
+      for (const text of decisionBlocks(fd)) {
+        const rows = text.split("\n").filter((line) => names.some((name) => line.includes(name)));
+        for (const row of parseFireLogEntries(rows.join("\n"))) {
+          if (row.guardOutcome !== "decided" || !affected.has(row.guardName)) continue;
+          const at = Date.parse(row.timestamp);
+          if (at > (latest.get(row.guardName) ?? -Infinity)) latest.set(row.guardName, at);
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: an unreadable log provides no recovery evidence.
+    return [];
+  }
+  return Array.from(latest, ([guardName, at]) => ({
+    guardName,
+    timestamp: new Date(at).toISOString(),
+  }));
+}
+
+/**
+ * How far back to look for a recovery, nearest first. The second step is for a
+ * guard that runs rarely: in 13,016 past prompts every recovery the first block
+ * missed lay within 5 MB of the end, against a log of more than 1 GB.
+ */
+export const PROMPT_TAIL_BYTES = [
+  DEFAULT_MAX_DEDUPE_READ_BYTES,
+  32 * DEFAULT_MAX_DEDUPE_READ_BYTES,
+] as const;
+
+/** Open before sizing so a log rotation cannot turn a short read into an unbounded one. */
+export function readPromptDecisionTail(bytes: number, path = getFireLogPath()): string | undefined {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const block = Buffer.alloc(Math.min(bytes, size));
+      const n = readSync(fd, block, 0, block.length, size - block.length);
+      if (n === block.length) return block.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: missing or incomplete evidence requires the bounded fallback.
+  }
+  return undefined;
+}
+
+interface DecisionHistory {
+  recent(bytes: number): string | undefined;
+  all(failures: readonly GuardHealthEvent[]): GuardInvocation[];
+}
+
+const historyFromDisk: DecisionHistory = {
+  recent: readPromptDecisionTail,
+  all: readPromptDecisions,
+};
+
+/**
+ * Clean decisions can only clear failure streaks. If even one possible critical
+ * guard lacks proof of recovery, retain the full history for liveness and age.
+ * Only the entries of critical guards carry that history. Other consumers of
+ * guard health always need their complete summary.
+ */
+export function promptEscalation(
+  failures: readonly GuardHealthEvent[],
+  now: Date,
+  history: DecisionHistory
+): GuardHealthSummary | null {
+  const possible = computeGuardHealthSummary(failures, now);
+  if (possible.escalation !== "critical") return null;
+
+  for (const bytes of PROMPT_TAIL_BYTES) {
+    const tail = history.recent(bytes) ?? "";
+    // A bounded read can start inside a row or end during an append. Accept only
+    // records surrounded by line breaks, even if a partial row looks like JSON.
+    const first = tail.indexOf("\n");
+    const last = tail.lastIndexOf("\n");
+    if (first < 0 || last <= first) continue;
+    const recent = parseFireLogEntries(tail.slice(first + 1, last)).filter(
+      (entry) => entry.guardOutcome === "decided"
+    );
+    if (computeGuardHealthSummary(failures, now, recent).escalation !== "critical") return null;
+  }
+  const candidates = failures.filter((entry) => possible.criticalGuards.includes(entry.guardName));
+  return computeGuardHealthSummary(failures, now, history.all(candidates));
+}
+
+function promptWarning(sessionId: string): string | null {
+  const summary = promptEscalation(readGuardHealthEvents(), new Date(), historyFromDisk);
+  if (!summary) return null;
+  const warning = buildCriticalWarning(summary);
+  if (!warning || !shouldNotifyEscalation(sessionId, escalationSignature(summary))) return null;
+  return warning;
+}
 
 export interface UserPromptSubmitInput extends ClaudeHookInput {
   prompt: string;
@@ -247,11 +372,8 @@ export function buildCriticalWarning(summary: GuardHealthSummary): string | null
  */
 export function run(input: ClaudeHookInput, _ctx: DispatchContext): GuardOutcome | null {
   try {
-    const summary = getGuardHealthSummary();
-    const warning = buildCriticalWarning(summary);
-    if (!warning) return null;
-    if (!shouldNotifyEscalation(input.session_id, escalationSignature(summary))) return null;
-    return { additionalContext: warning };
+    const warning = promptWarning(input.session_id);
+    return warning ? { additionalContext: warning } : null;
   } catch {
     return null;
   }
@@ -271,9 +393,8 @@ if (import.meta.main) {
   }
 
   try {
-    const summary = getGuardHealthSummary();
-    const warning = buildCriticalWarning(summary);
-    if (warning && shouldNotifyEscalation(sessionId, escalationSignature(summary))) {
+    const warning = promptWarning(sessionId);
+    if (warning) {
       const output: HookOutput = {
         hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: warning },
       };
