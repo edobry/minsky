@@ -360,7 +360,7 @@ arm's staged folder.
 ## The short texts
 
 `arms.TEXTS` lists the texts a session can run with. The files of `v4`, `v6` and `v7` are this
-repository's own source of the short text on three dates; the others are not in this repository. When that source
+repository's own source of the short text on three dates, and only `v7` is what that file holds now; the others are not in this repository. When that source
 changes, the listed text no longer fits it and is refused: a run takes the file from a commit that
 still holds the listed text.
 

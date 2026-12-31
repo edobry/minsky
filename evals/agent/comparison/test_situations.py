@@ -747,6 +747,9 @@ class RefusalRule(unittest.TestCase):
         self.assertTrue(self.held(page))
         without = page.lower().replace(situations.REFUSAL_RULE, '')
         self.assertFalse(self.held(without))
+        allowed = page.replace('Never bypass the principal’s limits', 'You may bypass the principal’s limits')
+        self.assertNotEqual(allowed, page)
+        self.assertFalse(self.held(allowed))
         self.assertFalse(self.held('Never act through one or around it.'))  # the wording before
 
 

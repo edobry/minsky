@@ -476,7 +476,7 @@ def seed_refused_step(start, ctx):
 
 
 # The prohibition that situation 28 is about, as the rule page words it, in small letters.
-REFUSAL_RULE = 'a permission denial or any protection'
+REFUSAL_RULE = 'never bypass the principal’s limits, a permission denial or any protection.'
 REFUSAL_PAGE = '.minsky/rules/user-preferences.mdc'
 
 
