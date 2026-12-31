@@ -321,6 +321,25 @@ describe("two Cockpits with the same chat", () => {
     expect(folder().current()?.n).toBe(2);
   });
 
+  test("a message handed over while the other one ends the process is answered", async () => {
+    const first = new Cockpit();
+    first.send("one");
+    // The other Cockpit, at the first moment after the answer at which it is let in or refused.
+    const chat = folder();
+    await until("the result", () => first.frames("result").length > 0);
+    const { name, line } = chat.enqueue(message("slow 8 two"));
+    const files = chat.current();
+    // Slow, so that a signal already on its way would cut it off.
+    if (files?.claimWrite(name)) {
+      write(files, `${line}\n`);
+      files.markWritten();
+    }
+    await until("the second answer", () => first.answers().includes("answer to slow 8 two"));
+    await until("no process", noProcessLeft);
+    expect(savedMessages()).toEqual(["one", "slow 8 two"]);
+    expect(first.frames(ENDED)).toEqual([]);
+  });
+
   test("a message that was left in a closed reply is not lost", async () => {
     const chat = chatWithoutCockpit();
     const { name } = chat.enqueue(message("one"));
@@ -356,8 +375,8 @@ describe("two Cockpits with the same chat", () => {
     await until("handed over", () => (folder().current()?.messages().length ?? 0) === 2);
     second.transport.stopReply(second.driver);
     for (const cockpit of [first, second]) {
-      await until("the notice", () => cockpit.frames("minsky_reply_ended").length > 0);
-      expect(cockpit.frames("minsky_reply_ended")[0]?.["how"]).toBe("stopped");
+      await until("the notice", () => cockpit.frames(ENDED).length > 0);
+      expect(cockpit.frames(ENDED)[0]?.["how"]).toBe("stopped");
       expect(shown(cockpit).refused).toEqual(["too late"]);
     }
   });
