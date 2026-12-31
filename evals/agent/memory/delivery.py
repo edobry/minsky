@@ -40,6 +40,8 @@ class Hit:
     description: str | None
     outcome: str | None = None
     note: str | None = None
+    # Only what search returned. None leaves the body out of this page.
+    content: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -200,8 +202,11 @@ def _bind(trial, reference):
     return {item.key: item for item in source.active}
 
 
-def _row(hit, body):
-    row = dict(record=dict(id=hit.key, description=hit.description, content=body), score=hit.score)
+def _row(hit):
+    record = dict(id=hit.key, description=hit.description)
+    if hit.content is not None:
+        record["content"] = hit.content
+    row = dict(record=record, score=hit.score)
     if hit.outcome is not None:
         row["staleness"] = dict(outcome=hit.outcome)
         if hit.note is not None:
@@ -268,6 +273,7 @@ class Attempt:
             if not rows:
                 self._refuse("undelivered-detail")
             payload = deepcopy(rows[-1]["record"])
+            payload["content"] = self._active[key].body
             # The source omits staleness when it has no verdict. That retracts no earlier warning.
             verdicts = [row["staleness"] for row in rows if "staleness" in row]
             if verdicts:
@@ -398,10 +404,12 @@ class Attempt:
                          and (hit.score is None
                               or type(hit.score) in (int, float) and isfinite(hit.score))
                          and (hit.description is None or type(hit.description) is str)
+                         and (hit.content is None or (type(hit.content) is str
+                              and hit.content in self._active[hit.key].body))
                          and hit.outcome in OUTCOMES
                          and (hit.note is None or hit.outcome is not None and _text(hit.note)))
                 seen.add(hit.key)
-                rows.append(_row(hit, self._active[hit.key].body))
+                rows.append(_row(hit))
         payload = dict(results=rows, backend=page.backend, degraded=page.degraded)
         if page.issue is not None:
             payload["issue"] = page.issue

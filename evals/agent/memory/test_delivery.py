@@ -23,7 +23,10 @@ ACTIVE = (
     Evidence(SECOND, "PRIVATE-REV-2", CORPUS_AT, "correction", "PRIVATE-BODY use the new command"),
     Evidence(THIRD, "PRIVATE-REV-3", CORPUS_AT, "live_fact", "PRIVATE-BODY region moved"),
 )
-HITS = tuple(Hit(item.key, item.revision, score, "PRIVATE-DESCRIPTION " + item.source)
+# These full-text search fixtures explicitly return their bodies. A summary-only
+# reader leaves content out. The controller cannot infer it from the frozen set.
+HITS = tuple(Hit(item.key, item.revision, score, "PRIVATE-DESCRIPTION " + item.source,
+                 content=item.body)
              for item, score in zip(ACTIVE, (.9, .7, .7)))
 RAW = json.dumps({
     "target": 24, "order_seed": "frozen", "private_comment": "PRIVATE-MANIFEST",
@@ -228,6 +231,37 @@ class AgentChoices(Case):
                 self.refused("malformed-request", attempt.search, *args)
         self.assertEqual((reader.calls, attempt.evidence()["events"]), ([], ()))
         self.assertEqual(attempt.evidence()["refusals"], {"malformed-request": 7})
+
+    def test_description_only_search_cannot_expose_or_confirm_the_stored_body(self):
+        # mt#6962: a description-only reader must not silently become a detail read.
+        attempt, reader = started()
+        reader.page = replace(reader.page, hits=(Hit(FIRST, ACTIVE[0].revision, .9, "summary"),))
+        page = attempt.search("q", 1)
+        record = page.payload["results"][0]["record"]
+        self.assertEqual(record, {"id": FIRST, "description": "summary"})
+        invented = {"results": [{"record": {"id": FIRST, "content": ACTIVE[0].body}}]}
+        self.refused("receipt-mismatch", attempt.acknowledge, seen(page, invented))
+        self.refused("undelivered-detail", attempt.detail, FIRST)
+        attempt.acknowledge(seen(page))
+        detail = attempt.detail(FIRST)
+        self.assertEqual(detail.payload["content"], ACTIVE[0].body)
+        self.assertNotIn("content", record)
+        self.assertNotIn(("opened", 1), stages(attempt))
+        attempt.acknowledge(seen(detail))
+        self.assertEqual(stages(attempt)[-1], ("opened", 1))
+
+    def test_only_the_readers_verified_excerpt_is_visible_before_detail(self):
+        attempt, reader = started()
+        hit = replace(HITS[0], description=None, content="old handoff")
+        reader.page = replace(reader.page, hits=(hit,))
+        page = attempt.search("q", 1)
+        self.assertEqual(page.payload["results"][0]["record"]["content"], "old handoff")
+        attempt.acknowledge(seen(page))
+        self.assertEqual(attempt.detail(FIRST).payload["content"], ACTIVE[0].body)
+        for invalid in (ACTIVE[1].body, "fabricated", 17):
+            with self.subTest(invalid=invalid):
+                reader.page = replace(reader.page, hits=(replace(hit, content=invalid),))
+                self.refused("source-mismatch", attempt.search, "q", 1)
 
     def test_lower_ranked_detail_needs_its_own_delivery_and_visible_receipt(self):
         attempt, _ = started()
