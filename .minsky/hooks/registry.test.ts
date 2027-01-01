@@ -2,6 +2,9 @@ import { describe, test, expect } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the mt#3823 parity block asserts against the REAL committed `.claude/settings.json`, which is the artifact under test: an injected or in-memory copy could not detect the live file losing a dispatcher registration, which is the entire defect class (two guards registered and never invoked). Same shape as the migration-journal read in tests/integration/short-id-conflict-inference.integration.test.ts — reading a committed source of truth, not faking test state.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { claudeHookFile } from "../../packages/domain/src/compile/targets/codex-hook-manifest";
+import { registrationsIn } from "./test-support/registered-hooks";
+import { findHostCapInSettings } from "./types";
 import {
   getGuardsForEvent,
   findDuplicateRegistrations,
@@ -484,9 +487,26 @@ function dispatcherBlocks(event: string): SettingsMatcherBlock[] {
   const entrypoint = DISPATCHER_BY_EVENT[event];
   if (!entrypoint) return [];
   return readSettingsBlocks(event).filter((b) =>
-    (b.hooks ?? []).some((h) => (h.command ?? "").endsWith(entrypoint))
+    (b.hooks ?? []).some((h) => claudeHookFile(event, h.command ?? "").endsWith(entrypoint))
   );
 }
+
+test("the Claude prompt marker keeps the registered filename and timeout", () => {
+  const hook = "dispatch-userpromptsubmit.ts";
+  const command = `$CLAUDE_PROJECT_DIR/.claude/hooks/${hook} --minsky-claude-entry`;
+  const event = NON_TOOL_EVENT;
+  // The host cap reader accepts command hooks only, as in the tracked registration.
+  const entry = { type: "command", command, timeout: 250 };
+  const hooks = { [event]: [{ hooks: [entry] }] };
+  expect(registrationsIn({ hooks })).toEqual([{ command, event, hook, matcher: "*" }]);
+  expect(findHostCapInSettings(JSON.stringify({ hooks }), hook, { events: [event] })).toEqual({
+    hostCapSec: entry.timeout,
+    source: "settings.json",
+  });
+  expect(dispatcherBlocks(event).flatMap((block) => block.hooks)).toContainEqual(
+    expect.objectContaining(entry)
+  );
+});
 
 describe("registry <-> .claude/settings.json parity (mt#3823)", () => {
   test("every event in the registry has a known dispatcher entrypoint", () => {
@@ -571,7 +591,7 @@ describe("registry <-> .claude/settings.json parity (mt#3823)", () => {
       for (const block of blocks) {
         const entrypoint = DISPATCHER_BY_EVENT[reg.event] as string;
         for (const hook of block.hooks ?? []) {
-          if (!(hook.command ?? "").endsWith(entrypoint)) continue;
+          if (!claudeHookFile(reg.event, hook.command ?? "").endsWith(entrypoint)) continue;
           const entryBudgetMs = (hook.timeout ?? 0) * 1000;
           if (entryBudgetMs < reg.timeoutMs) {
             violations.push(
@@ -607,7 +627,7 @@ describe("registry <-> .claude/settings.json parity (mt#3823)", () => {
         const derivedMs = deriveDispatchTimeoutMs(routedGuards.map((r) => r.timeoutMs));
         const entrypoint = DISPATCHER_BY_EVENT[event] as string;
         for (const hook of block.hooks ?? []) {
-          if (!(hook.command ?? "").endsWith(entrypoint)) continue;
+          if (!claudeHookFile(event, hook.command ?? "").endsWith(entrypoint)) continue;
           const declaredMs = (hook.timeout ?? 0) * 1000;
           if (declaredMs !== derivedMs) {
             violations.push(
@@ -694,7 +714,7 @@ describe("GUARD_REGISTRY family composition (mt#4115)", () => {
     // This event's guards are all matcher-less, so every one of them co-fires on
     // every prompt: the whole sequence is a single co-matching set. Asserting the
     // exact sequence is therefore asserting the dispatch order directly.
-    expect(names(GUARD_REGISTRY.filter((r) => r.event === "UserPromptSubmit"))).toEqual([
+    expect(names(GUARD_REGISTRY.filter((r) => r.event === NON_TOOL_EVENT))).toEqual([
       ...names(PROMPT_INJECTION_GUARDS),
       ...names(PROMPT_SCAN_GUARDS),
       INLINE_LAST_ENTRY,
