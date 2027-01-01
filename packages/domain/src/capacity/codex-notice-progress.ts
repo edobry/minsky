@@ -49,7 +49,7 @@ const facts = z
 type Change = z.infer<typeof facts>;
 type Reader = Parameters<typeof readCodexNoticeEvidence>[0];
 type PersonalGrant = (owner: string, now: number) => boolean;
-type Inputs = Omit<Reader, "after" | "weeklyAfter"> & {
+type Inputs = Omit<Reader, "after" | "weeklyAfter" | "rawChanges"> & {
   scheduled?: { allowsPersonal?: PersonalGrant };
   requestId(): string;
 };
@@ -284,6 +284,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
       const archives: EvidencePage[] = [];
       const evidence = await readCodexNoticeEvidence({
         after: after && saved?.prefix ? { ...after, prefix: saved.prefix } : after,
+        rawChanges: !input.scheduled,
         ...(input.scheduled || saved?.weeklyAfter || saved?.prefix
           ? { weeklyAfter: saved?.weeklyAfter ?? null }
           : {}),
@@ -419,6 +420,16 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         if (!row) return { action: "unavailable" };
         const { lookupOnly, change } = parseReference(row, readOutcome);
         if (lookupOnly) return { action: "status", requestId };
+        // A fresh head or a personal delivery cannot authorize a scheduled
+        // coordinator submission. Its protected route must check the original
+        // pages and the recipient separately. Legacy raw reservations stay local.
+        const scheduled = db
+          .query<
+            { present: number },
+            [string]
+          >("SELECT 1 AS present FROM kept WHERE name IN ('codex-proof:' || ?1, 'codex-pending:' || ?1)")
+          .get(row.key);
+        if (scheduled) return { action: "waiting" };
         if (!current(now, false) || !stamp.safeParse(expiresAtMs).success || expiresAtMs <= now)
           return { action: "waiting" };
         db.run("UPDATE codex_reference SET lookup_only = 1 WHERE request_id = ?", [requestId]);

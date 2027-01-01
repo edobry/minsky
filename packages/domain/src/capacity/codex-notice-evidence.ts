@@ -31,6 +31,8 @@ interface Inputs {
   maxPages: number;
   /** Omitted for the raw evidence reader, null when no previous week is held. */
   weeklyAfter?: WeeklyAnchor | null;
+  /** Keep verifying an inherited checkpoint while emitting the raw reader's events. */
+  rawChanges?: boolean;
 }
 
 type Timing = "before-end" | "at-or-after-end" | "correction";
@@ -321,11 +323,17 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     const validUntil = freshUntil(view.current);
     if (!after) return { state: "baseline", position, validUntil, changes: [] };
     const recent = view.changes.filter((change) => change.to > after.observedAt);
+    // A raw scan that consumes a weekly correction advances the baseline too.
+    // A quiet check must preserve any pending scheduled comparison.
+    const rawWeekly =
+      input.rawChanges &&
+      recent.some((change) => change.periods.some((p) => p.durationMinutes === WEEK_MINUTES));
     const scheduled =
-      input.weeklyAfter === undefined
+      input.weeklyAfter === undefined || rawWeekly
         ? undefined
         : scheduledChanges(pages, scan.start ?? after, after, recent, input.weeklyAfter);
-    const changes = (scheduled?.changes ?? recent).map(event).filter((change) => change !== null);
+    const selected = input.rawChanges ? recent : (scheduled?.changes ?? recent);
+    const changes = selected.map(event).filter((change) => change !== null);
     const basis = scheduled?.basis;
     return {
       state: "current",

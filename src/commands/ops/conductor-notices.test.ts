@@ -189,6 +189,9 @@ test("the scheduled sender records the change and preserves the coordinator requ
   ]);
   expect(requests).toHaveLength(1);
   expect(requests[0]?.text).toContain("available reset count changed");
+  // Personal delivery and a current reading cannot reserve coordinator dispatch.
+  expect(box.codex.reserve(requestId, now(), now() + MINUTE)).toEqual({ action: "waiting" });
+  expect(box.codex.since(0)[0]?.lookupOnly).toBe(false);
   expect(requests[0]?.disable_notification).toBe(true);
 });
 
@@ -279,6 +282,61 @@ test("a raw reader can claim its own new change after reopening a scheduled chec
     { requestId, personal: "sent" },
     { requestId: rawId, personal: "sent" },
   ]);
+});
+
+test("a quiet raw check preserves a pending weekly confirmation", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { source } = privateHistory();
+  const rows = [replacement(0)];
+  const now = () => rows.at(-1)?.checkedAt ?? start;
+  const read = async () => parseCodexPage({ index: 0, prior: null, references: [], records: rows });
+  const raw = { ...source, now, read, maxPages: 3 };
+  const scheduled = { ...raw, scheduled: {} };
+  await box.codex.record(scheduled);
+  rows.push(replacement(22));
+  expect(await box.codex.record(scheduled)).toMatchObject({ recorded: 0 });
+  expect(await box.codex.record(raw)).toMatchObject({ recorded: 0 });
+  rows.push(replacement(23));
+  expect(await box.codex.record(scheduled)).toMatchObject({ recorded: 1 });
+  expect(box.codex.since(0)[0]?.change.periods[0]?.previousResetAt).toBe(oldEnd);
+});
+
+test("a reopened raw reader keeps single weekly corrections separate from scheduled work", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const scheduled = { ...source, now, maxPages: 3, scheduled: {} };
+  await box.codex.record(scheduled);
+  records.push(sample(NOW + MINUTE, 1));
+  expect(await box.codex.record(scheduled)).toMatchObject({ recorded: 1 });
+
+  using copy = Database.deserialize(db.serialize());
+  const reopened = noticeOutbox(copy);
+  const resetAt = end + 120 * MINUTE;
+  records.push({
+    ...sample(NOW + 2 * MINUTE, 1),
+    windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 94, resetAt }],
+  });
+  const rawId = crypto.randomUUID();
+  const raw = { ...source, now, maxPages: 3, requestId: () => rawId };
+  expect(await reopened.codex.record(raw)).toEqual({ state: "current", recorded: 1 });
+  expect(reopened.codex.since(0)).toMatchObject([
+    { requestId, personal: null, lookupOnly: false },
+    { requestId: rawId, change: { periods: [{ resetAt }] } },
+  ]);
+  expect(reopened.codex.reserve(requestId, now(), now() + MINUTE)).toEqual({ action: "waiting" });
+  expect(reopened.codex.reserve(rawId, now(), now() + MINUTE)).toMatchObject({ action: "submit" });
+  const notice = reopened.claim(now());
+  expect(notice?.key).toBe(`codex:${NOW + MINUTE}:${now()}`);
+  expect(reopened.codex.since(0)[0]).toMatchObject({ personal: null, lookupOnly: false });
+  // The correction was already recorded. A later scheduled observation of
+  // the same end must not file a second message for it.
+  records.push({
+    ...sample(NOW + 3 * MINUTE, 1),
+    windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 94, resetAt }],
+  });
+  expect(await reopened.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
 });
 
 test("a pending raw notice without its original pages does not block a later Claude notice", async () => {
@@ -695,6 +753,13 @@ test("an unavailable original archive defers only its Codex notice for the tick"
   await record();
   expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
   archive = null;
+  // Rechecking a fresh head cannot attest the source of this older request.
+  expect(await box.codex.record({ ...bound, now, maxPages: 3, scheduled: {} })).toMatchObject({
+    state: "current",
+    recorded: 0,
+  });
+  expect(box.codex.reserve(requestId, at, at + MINUTE)).toEqual({ action: "waiting" });
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
   // A day later the head is current but the original evidence is still absent.
   // The age limit can only close this notice once the original proof is readable.
   using agedCopy = Database.deserialize(db.serialize());
