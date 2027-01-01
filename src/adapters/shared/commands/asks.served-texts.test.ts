@@ -51,6 +51,27 @@ describe("served texts of the ask tools", () => {
     expect(served).toContain(WAIT_ELSEWHERE);
   });
 
+  test("wait, claim and get explain how to use a qualified answer", () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const wait = sharedCommandRegistry.getCommand("asks.wait-for-response");
+    const get = sharedCommandRegistry.getCommand("asks.get");
+    for (const description of [
+      wait?.description,
+      wait?.parameters.claim?.description,
+      get?.description,
+    ]) {
+      expect(description).toContain("response.payload");
+      expect(description).toContain("response.note");
+      expect(description).toContain("together");
+    }
+    expect(wait?.description).toContain("narrow or redirect");
+    expect(wait?.description).toContain("never grants");
+    expect(wait?.description).toContain("conflict");
+    expect(wait?.description).toContain("inChat.part");
+    expect(get?.description).toContain("does not claim");
+  });
+
   test("the parameters of a wait name both conditions for it", () => {
     expect(asksCreateParams.blocking.description).toContain(
       "gates all remaining work or a Claude chat will act on it"
