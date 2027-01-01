@@ -496,4 +496,5 @@ These constraints apply throughout implementation:
 - **Spec defines scope.** Don't add features or refactor beyond what the spec asks for.
 - **The entry gate protects quality.** A task that isn't READY has not been planned. Don't implement unplanned work.
 - **Commit incrementally.** Don't save everything for one final commit.
+- **A returned dirty implementation workspace is unfinished work.** If a worker returns with uncommitted changes and no pull request, commit, push, and open the pull request unless the principal asked to hold. Do not treat left-dirty output as a completed implementation.
 - **Document findings in the spec.** Update the task spec with progress, decisions, and verification outcomes — never create separate summary files.
