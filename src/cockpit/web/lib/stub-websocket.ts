@@ -66,6 +66,10 @@ export class StubWebSocket {
   simulateMessage(payload: unknown): void {
     this.dispatch("message", { data: JSON.stringify(payload) });
   }
+  simulateClose(code: number): void {
+    this.readyState = StubWebSocket.CLOSED;
+    this.dispatch("close", { code });
+  }
 
   private dispatch(type: string, ev: unknown): void {
     for (const l of this.listeners.get(type) ?? []) l(ev);

@@ -43,13 +43,39 @@ export function reserveNativeProbePort(): number {
   return port;
 }
 
+/** Read the first complete reply under a single deadline, even if it arrives in pieces. */
+export async function readShimLine(
+  reader: Pick<ReadableStreamDefaultReader<Uint8Array>, "read">
+): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    let line = "";
+    const decoder = new TextDecoder();
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("native shim response timed out")),
+        RESPONSE_DEADLINE_MS
+      );
+    });
+    while (!line.includes("\n")) {
+      const chunk = await Promise.race([reader.read(), timeout]);
+      if (chunk.done) throw new Error("native shim closed before an initialize response");
+      line += decoder.decode(chunk.value, { stream: true });
+    }
+    return line.split("\n")[0] ?? "";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function verifyNativeShim(
-  exe: string,
+  exe: string | readonly string[],
   cwd: string,
   env: Record<string, string>,
   port: number
 ): Promise<void> {
-  const shim = Bun.spawn([exe, "mcp", "shim", "--url", `http://127.0.0.1:${port}/mcp`], {
+  const command = typeof exe === "string" ? [exe] : exe;
+  const shim = Bun.spawn([...command, "mcp", "shim", "--url", `http://127.0.0.1:${port}/mcp`], {
     cwd,
     env,
     stdin: "pipe",
@@ -70,17 +96,7 @@ export async function verifyNativeShim(
     });
     shim.stdin.write(`${initialize}\n`);
     shim.stdin.flush();
-    let line = "";
-    const decoder = new TextDecoder();
-    const timeout = Bun.sleep(RESPONSE_DEADLINE_MS).then(() => {
-      throw new Error("native shim response timed out");
-    });
-    while (!line.includes("\n")) {
-      const chunk = await Promise.race([reader.read(), timeout]);
-      if (chunk.done) throw new Error("native shim closed before an initialize response");
-      line += decoder.decode(chunk.value, { stream: true });
-    }
-    const response = JSON.parse(line.split("\n")[0] ?? "");
+    const response = JSON.parse(await readShimLine(reader));
     if (response.id !== 1 || !response.result?.serverInfo?.name) {
       throw new Error("native shim did not forward a successful MCP initialize response");
     }

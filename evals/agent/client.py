@@ -1,22 +1,24 @@
 """Use the signed-in clients locally. The Docker verifier never receives a credential."""
 from pathlib import Path
-try:from project import project
-except ImportError:from agent.project import project  # imported as a package by tests
+try:from project import project, database_failure, DATABASE_MB
+except ImportError:from agent.project import project, database_failure, DATABASE_MB  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
 import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
 # mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
 ROOT=F.parent.parent
-MODELS={'luna':'gpt-6-luna','haiku':'haiku'}
+MODELS={'luna':'gpt-6-luna','haiku':'haiku','gemini':'gemini-4-neon'}
 # agent/preflight.py imports this module and sets LEVEL/MODEL itself, so argv is read only when run.
 LEVEL,arm,logpath=sys.argv[1:] if __name__=='__main__' else ('luna',None,None)
 DEV=os.getenv("HARBOR_DEV")=="1"
 try:import accounting as acct
 except ImportError:from agent import accounting as acct
+try:import gemini as gem
+except ImportError:from agent import gemini as gem
 # mt#5428: the matrix planner selects model and effort per agent; the defaults reproduce the pilot.
 MODEL=os.getenv('HARBOR_MODEL') or MODELS[LEVEL]
 EFFORT=os.getenv('HARBOR_EFFORT') or 'high'
-MAX_TURNS={'haiku':50,'luna':None}  # codex exec exposes no turn cap
+MAX_TURNS={'haiku':50,'luna':None,'gemini':None}  # codex exec and agy expose no turn cap
 TIMEOUT=int(os.getenv('HARBOR_CLIENT_TIMEOUT') or 1100)
 # mt#5426: Codex's default 32 KiB cut AGENTS.md (178,517 bytes) to its first ~18%. This loads all of it;
 # setup() refuses a file that would still be cut rather than truncating silently.
@@ -127,8 +129,12 @@ def freeze(d,generated,client_version,limits,events=None):
    invalid(want==fp['sha256'],f'Harness fingerprint changed during frozen run: pinned {want[:12]}, now {fp["sha256"][:12]}')
  return fp
 # Files read from the Minsky checkout by each provider's Minsky arm, copied or executed in place.
-MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','.claude/hooks','CLAUDE.md'],
-              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills']}
+CLAUDE_COMPILE_HOOK='scripts/ensure-compiled.ts'
+CLAUDE_COMPILE_INPUTS=(CLAUDE_COMPILE_HOOK,'packages/domain/src/compile/run-checkout-compile.ts')
+MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules',
+                       '.claude/settings.json','.claude/hooks','CLAUDE.md','AGENTS.md',*CLAUDE_COMPILE_INPUTS],
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills'],
+              'gemini':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/hooks.json','.codex/hooks','.claude/skills']}
 # mt#5459: every Codex Minsky-arm input is tracked, so a fresh pinned checkout reproduces the arm.
 # Skills: Codex scans a repository's .agents/skills, and the arm gets the same compiled-plus-vendored tree
 # the Claude arm stages (.claude/skills). The gitignored .agents/skills it used to copy was a stale copy of it.
@@ -360,24 +366,76 @@ def claude(d,full,env,base,prompt):
  base.with_suffix('.limits').write_text(json.dumps([e['rate_limit_info'] for e in ev if e.get('type')=='rate_limit_event']))
  base.with_suffix('.start').write_text(str((d/'.pilot-started').exists()))
  return parse_claude(seconds,ev,full,(d/'.pilot-started').exists())
+def claude_hooks(obj):
+ """Resolve only a plain generated hook or the tracked SessionStart script, never shell text."""
+ # The comparison runner also renders settings-only fixtures. stage() always requires a
+ # generated tree for actual trials. Where that tree exists, every named hook must exist.
+ generated=(ROOT/'.claude/hooks').exists()
+ for event,groups in obj['hooks'].items():
+  for group in groups:
+   for h in group['hooks']:
+    command=h.get('command')
+    invalid(h.get('type')=='command' and isinstance(command,str),'Expected a Claude hook command')
+    if event=='SessionStart' and command=='$CLAUDE_PROJECT_DIR/'+CLAUDE_COMPILE_HOOK:
+     rel=CLAUDE_COMPILE_HOOK
+    else:
+     match=re.fullmatch(r'\$CLAUDE_PROJECT_DIR/(\.claude/hooks/[a-z0-9-]+\.ts)',command)
+     invalid(match,f'Unrecognized Claude hook for {event}')
+     rel=match[1]
+    path=ROOT/rel
+    invalid(path.resolve()==ROOT.resolve()/rel and (not generated or path.is_file()),
+            f'Missing or linked Claude hook: {rel}')
+    yield event,h,rel
+
+def unlinked(root,rel):
+ """Reject a link in any component before reading a source or writing a trial path."""
+ path=root
+ invalid(not path.is_symlink(),f'Linked staging root for {rel}')
+ for part in Path(rel).parts:
+  path=path/part
+  invalid(not path.is_symlink(),f'Linked staging path: {rel}')
+ return path
+
+def checked_tree(rel):
+ """copytree follows nested links. Inspect every entry before staging the first file."""
+ def inspect(directory):
+  for child in directory.iterdir():
+   invalid(not child.is_symlink(),f'Linked staging input: {child.relative_to(ROOT)}')
+   if child.is_dir():inspect(child)
+   else:invalid(child.is_file(),f'Non-file staging input: {child.relative_to(ROOT)}')
+ directory=unlinked(ROOT,rel)
+ invalid(directory.is_dir(),f'Missing staging directory: {rel}')
+ inspect(directory)
+ return directory
+
+def require_compiled(*,bootstrap=True):
+ """The harness must already be compiled. Never ask the startup hook to repair it during a trial."""
+ if bootstrap:
+  for rel in (*CLAUDE_COMPILE_INPUTS,'CLAUDE.md','AGENTS.md','.claude/hooks/session-start.ts'):
+   invalid(unlinked(ROOT,rel).is_file(),f'Missing Claude input: {rel}')
+ for name in ('rules','skills','agents','hooks'):
+  directory=checked_tree('.claude/'+name)
+  if bootstrap:invalid(any(directory.iterdir()),f'Missing generated Claude {name}')
+
 def claude_options(d,full,base):
  """Rewrite the copied project settings and return the CLI arguments. Shared with agent/preflight.py."""
  servers={}
  if full:
   cfg=d/'.claude/settings.json'
   obj=json.loads(cfg.read_text())
-  for event,groups in obj['hooks'].items():
-   for group in groups:
-    for h in group['hooks']:
-     assert h['command'].startswith('$CLAUDE_PROJECT_DIR/.claude/hooks/')
-     if DEV and h['command'].endswith(('/typecheck-on-edit.ts','/typecheck-on-stop.ts')):
-      hook=h['command'].replace('$CLAUDE_PROJECT_DIR',str(ROOT))
-      h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,hook])
-      continue
-     # Always quoted (mt#5457): these paths are wherever they were created, spaces included, and an
-     # sq() rendering depends only on the path, which is what lets freeze() replace the trial root in it.
-     h['command']='/usr/bin/env HOME='+sq(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+sq(F/'local.sb')+' '+h['command'].replace('$CLAUDE_PROJECT_DIR',sq(ROOT))
-     if event=='SessionStart' and h['command'].endswith('/session-start.ts'):h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
+  for event,h,rel in claude_hooks(obj):
+   if DEV and rel in ('.claude/hooks/typecheck-on-edit.ts','.claude/hooks/typecheck-on-stop.ts'):
+    h['command']=shlex.join([sys.executable,str(F/'instrument.py'),'hook',str(base.with_suffix('.events')),event,str(ROOT/rel)])
+    continue
+   # Always quoted (mt#5457): these paths are wherever they were created, spaces included, and an
+   # sq() rendering depends only on the path, which is what lets freeze() replace the trial root in it.
+   h['command']='/usr/bin/env HOME='+sq(d.parent.parent/'minsky-home')+' /usr/bin/sandbox-exec -f '+sq(F/'local.sb')+' '+sq(ROOT/rel)
+   if rel==CLAUDE_COMPILE_HOOK:
+    require_compiled()
+    # No hook-input cwd: check only the pinned harness, never compile the disposable task checkout.
+    h['command']+=' </dev/null'
+   if event=='SessionStart' and rel=='.claude/hooks/session-start.ts':
+    h['command']+=' && touch "$CLAUDE_PROJECT_DIR/.pilot-started"'
   cfg.write_text(json.dumps(obj))
 
   servers={'minsky':{'command':'/usr/bin/env','args':['HOME='+str(d.parent.parent/'minsky-home'),'/usr/bin/sandbox-exec','-f',str(F/'local.sb'),shutil.which('minsky'),'mcp','start']}}
@@ -425,6 +483,71 @@ def parse_claude(seconds,ev,full,started):
  check(RECORD['outcome']!='infra_error',str((r or {}).get('result','Claude ended without a result'))[:170])
  return dict(model=init['model'],seconds=seconds,status=r['subtype'] if r else 'timeout')
 
+def gemini_files(d,full,env,log):
+ """Write what an arm of a Gemini trial gets in its home folder and checkout, and return it. agent/harness_preflight.py
+ checks both arms through this same call."""
+ return dict(home=gem.make_home(gem.home_of(d),full,d),
+             minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
+def gemini(d,full,env,base,prompt):
+ """One session of Google's `agy` with the user's plan (mt#7119). What it needs and leaves behind: agent/gemini.py."""
+ log=base.with_suffix('.events')
+ home=gem.home_of(d)
+ opts=gem.options(MODEL,EFFORT)
+ written=gemini_files(d,full,env,log)
+ env=dict(env,HOME=str(home))
+ invalid(gem.signed_in(env),'agy is not signed in with a Google account')
+ client_version=version(['agy','--version'])
+ limits=gem.limits(full,TIMEOUT)
+ RECORD.update(client_version=client_version,limits=limits,plan_before=gem.allowance(env))
+ freeze(d,dict(written,argv=opts),client_version,limits,log)
+ try:
+  try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
+  finally:
+   for g in gem.running_hooks(base):kill_group(g)  # hooks outlive the session's group
+   policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
+ except Exception:  # not a cancellation: the adapter allows too short a time then to ask Google for the plan's meter
+  RECORD['plan_after']=gem.allowance(env)
+  raise
+ RECORD['plan_after']=gem.allowance(env)
+ return validate_gemini(seconds,ev,full,gem.log_rows(log),policy,gem.altered(home,d,written),gem.slipped_through(ev,home,d,arm))
+def record_gemini(home,base):
+ """What the session answered, used and would cost, from what it left behind, however it ended. Returns the policy's log."""
+ trace=base.with_suffix('.jsonl')
+ ev=acct._parse_lines(trace.read_text(errors='replace').splitlines()) if trace.exists() else []
+ rows,policy=gem.responses(home),gem.log_rows(home/gem.POLICY_LOG)
+ base.with_suffix('.responses').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+ base.with_suffix('.policy').write_text(''.join(json.dumps(p)+'\n' for p in policy))
+ obs,use=gem.observed(rows),gem.usage(ev,rows)
+ fields=usage_fields(use)
+ fields.update(zip(('usd','usd_source'),gem.list_price(MODEL,use['usage'])))
+ RECORD.update(session=gem.conversation(ev),models_observed=obs['models'],effort_observed=obs['effort'],
+               model_fallback=acct.model_fallback(gem.model_id(MODEL,EFFORT),obs['models']),**fields,usage_agrees=gem.usage_agrees(ev,rows),
+               denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
+ return policy
+def validate_gemini(seconds,ev,full,events,policy,altered,slipped):
+ """Refuse a session that cannot be compared. Its usage is recorded already."""
+ want,models=gem.model_id(MODEL,EFFORT),RECORD['models_observed']
+ hooks=[e for e in events if 'event' in e and e['exit']==0]
+ tools=max([e.get('tools',0) for e in events]+[0])
+ # Calls the trace shows beyond those the policy judged: agy lets a call through when the hook is killed or too slow.
+ judged=sum(p.get('event')=='PreToolUse' for p in policy)
+ RECORD.update(hooks=len(hooks),mcp_tools=tools,unjudged_calls=max(0,gem.tool_calls(ev)-judged))
+ invalid(altered is None,f'The setup changed during the session, plan-only usage included: {altered}')
+ RECORD['subscription_only']=True
+ # No row is no evidence: the stream only repeats what was asked for, so a moved log must not pass as a match.
+ invalid(models==[want],f'{want} was asked for; the log of answered requests names {models or "none"}')
+ failed=[e for e in [*events,*policy] if 'bridge_failure' in e or 'policy_failure' in e]
+ invalid(not failed,'Harness hook failed: '+str(failed)[:300])
+ invalid(policy or not gem.tool_calls(ev),'The tool policy did not run')
+ invalid(not slipped,f'Calls the policy refuses went through: {slipped}')
+ invalid((any(e['event']=='SessionStart' for e in hooks) and tools>0) if full else not events,'Harness verification failed '+str(events)[:400])
+ ended=gem.ended_on_refusal(ev)
+ invalid(ended is None or RECORD.get('timed_out'),f'agy ended the session on an action it had to ask about: {ended}')
+ RECORD['outcome']=gem.classify(ev,RECORD.get('timed_out'))
+ result=gem.final_result(ev) or {}
+ check(RECORD['outcome']!='infra_error',str(result.get('error') or result.get('status') or 'agy ended without a result')[:170])
+ return dict(model=want,seconds=seconds)
+
 def metrics(row,error=None):
  """The trial record. Written on every exit path, including invalid and failed trials."""
  out={**RECORD,**row}
@@ -432,9 +555,11 @@ def metrics(row,error=None):
  if error is not None:
   out['outcome']=('harness_invalid' if isinstance(error,(HarnessInvalid,AssertionError)) else
                   'cancelled' if isinstance(error,Cancelled) else 'infra_error')
+  # A lost database can make the session fail any later check, so it decides the outcome; the error text stays.
+  if out.get('database_failure') and out['outcome']!='cancelled':out['outcome']='infra_error'
   out['error']=f'{type(error).__name__}: {error}'[:400]
- out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
-            auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',dev_protocol=dev_protocol(),
+ provider,auth={'haiku':('claude','claude.ai'),'luna':('codex','chatgpt'),'gemini':('gemini','google')}[LEVEL]
+ out.update(arm=arm,provider=provider,model_requested=MODEL,effort_requested=EFFORT,auth=auth,dev_protocol=dev_protocol(),
             # Zero actual spend is claimed only when this trial's own meters confirmed subscription-only use.
             actual_spend_usd=0 if out.get('subscription_only') else None)
  out.setdefault('effort_observed',acct.UNVERIFIED)
@@ -445,13 +570,25 @@ def usage_from_trace(base):
  if not path.exists():return {}
  ev=acct._parse_lines(path.read_text().splitlines())
  if LEVEL=='haiku':return usage_fields(acct.claude_usage(ev))
+ if LEVEL=='gemini':return {}  # record_gemini() has read it, or could not
  return usage_fields(acct.codex_usage(ev,codex_records(dict(CODEX_HOME=str(Path.cwd().parent.parent/'codex-home')))))
 
 def stage(d,level):
  """Copy the Minsky arm's project files into the task checkout. Shared with agent/harness_preflight.py."""
  files=['.minsky/rules','.minsky/skills']
- if level=='haiku':files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
- else:files+=['AGENTS.md']
+ if level=='haiku':
+  # Paired trials can pin a checkout from before the startup script existed. Validate every
+  # configured command here too: the paired runner stages without calling claude_options().
+  settings=json.loads(unlinked(ROOT,'.claude/settings.json').read_text())
+  hooks={rel for _,_,rel in claude_hooks(settings)}
+  require_compiled(bootstrap=CLAUDE_COMPILE_HOOK in hooks)
+  files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
+ elif level=='luna':files+=['AGENTS.md']  # agy would load it too, cut at its own limit; gemini.stage_minsky() splits it
+ for key in ('.minsky/rules','.minsky/skills'):checked_tree(key)
+ for key in files:
+  if key in ('CLAUDE.md','AGENTS.md','.claude/settings.json'):
+   invalid(unlinked(ROOT,key).is_file(),f'Missing staging file: {key}')
+  unlinked(d,key)
  for key in files:
   target=d/key
   target.parent.mkdir(parents=True,exist_ok=True)
@@ -467,16 +604,21 @@ def development_bridge(stack,d,base,task,trial=None):
  bridge=Bridge(cid,d,base.with_suffix('.docker'),dev_profile)
  stack.enter_context(bridge.active())  # runs the baseline check
  return bridge
-def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None):
+def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=development_bridge,session=None,start_database=project):
  """One trial. Every failure, including a refused container admission or a killed baseline before the
  model starts (mt#5445), is caught here so the metrics record is written on every exit path."""
  from contextlib import ExitStack
- session=session or (claude if LEVEL=='haiku' else codex)
+ session=session or {'haiku':claude,'luna':codex,'gemini':gemini}[LEVEL]
  with ExitStack() as stack:
-  row,error,bridge={},None,None
+  row,error,bridge,database={},None,None,None
   try:
    if dev_task:bridge=develop(stack,d,base,dev_task,trial)
-   if full:stack.enter_context(project(d,LEVEL,env))
+   if full:
+    serving={}
+    if trial:  # only a development trial has a name; the database is admitted and charged beside its container
+     from agent.capacity import companion
+     serving=dict(companion(DATABASE_MB,trial),until=getattr(bridge,'expires',None))
+    database=stack.enter_context(start_database(d,LEVEL,env,**serving))
    row=session(d,full,env,base,prompt)
    if bridge is not None:
     final_rc,_=bridge.invoke(['typecheck'],'postflight')
@@ -490,6 +632,18 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
    if 'usage_source' not in RECORD:
     try:RECORD.update(usage_from_trace(base))
     except Exception as u:RECORD['usage_error']=f'{type(u).__name__}: {u}'[:200]
+  # mt#7036: read after a failed session too, since a dead database can be why it failed. Not after a
+  # cancellation, where the adapter allows only a short time for this record.
+  if database is not None and not isinstance(error,Cancelled):
+   try:
+    row={**row,'database_memory':database.memory()}
+    why=database_failure(row['database_memory'])
+    if why:row['database_failure']=why
+    if why and error is None:error=RuntimeError(why)
+   except Cancelled as e:
+    # Told to stop while asking Docker: the record below is still written, with the session's own failure beside it.
+    if error is not None:row={**row,'session_error':f'{type(error).__name__}: {error}'[:400]}
+    error=e
   base.with_suffix('.metrics').write_text(json.dumps(metrics(row,error),default=str))
   if error is not None:raise error
 

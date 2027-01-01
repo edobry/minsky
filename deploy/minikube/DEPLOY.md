@@ -55,8 +55,11 @@ is not being deleted. It also checks that the saved note is unchanged. If any ch
 fails, the command stops without clearing the note or removing images. If all checks
 pass, the retry clears the note even if it lacks a usable rollback revision.
 
-Run only one deployment per service at a time. Two runs for the same service share trial pods,
-migration Jobs and network policies. One run can remove resources the other is using.
+Run only one deployment per service at a time. The rollout, rollback note and local images
+are shared. Each manual trial and migration has a unique name. Its two network policies
+select only that attempt. The command checks the identity of the Pod or Job before accepting
+success. It requests deletion only for objects whose creation it confirmed, using the
+Kubernetes UID so a replacement with the same name survives.
 
 After the trial and again after migration, the command stops if the Deployment changed, the
 controller has not observed its current generation, or the rollback revision is unclear. A concurrent change
@@ -83,12 +86,12 @@ It is for a cluster from `migration.ts --mode prepare`.
 
 Between the end of the old pod and the start of the new one nothing answers. That is some seconds.
 It is up to five and a half minutes more when the new version wants another `claude` program. Do not
-break it off then. The first command shows what the migration Job does while it runs, the second
-what `prepare` does:
+break it off then. Use the Job name printed by the command in place of JOB_NAME to see its
+logs. The second command shows what `prepare` does.
 
 ```bash
 K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky)
-"${K[@]}" --namespace local-minsky logs --selector=minsky.dev/migration=reviewer --tail=40
+"${K[@]}" --namespace local-minsky logs job/JOB_NAME --tail=40
 "${K[@]}" --namespace local-minsky logs deployment/reviewer -c prepare
 ```
 
@@ -151,18 +154,54 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
   there may be no last lines. An interrupted transaction rolls back. A committed change stays
   applied even if the command loses contact. Apply a change approved for a longer run
   (`maxSeconds`) by hand first, with the migrate command.
-- If `deploy.ts` stops, its Job can continue. Check the Job and its logs before retrying.
-  The next run that reaches migration for that service removes leftover Jobs and starts its own.
-  An unchanged deployment can skip that step.
+- If `deploy.ts` stops, its Job can continue. Check that Job, the schema and the live version
+  before retrying. A retry starts its own Job if needed. It cannot inherit another Job's result.
+  The trial Pod also has a deadline, covering the download and the time allowed for startup.
+- If creation or cleanup is unconfirmed, inspect the named object and both policies (the
+  attempt name and that name with `-database` added). A stopped command can leave them behind.
+  Check the UID and confirm the owning command has ended before arranging separate cleanup.
+  Never delete all Jobs for a service. A cleanup warning alone says nothing about whether
+  a transaction committed.
 - An image that `deploy.ts` brought in before the Job existed still has its own container for
   this, `migrate`. A way back to it works, as long as the two Secrets stay in the cluster.
+
+### Reviewer evidence permissions after migration 0013
+
+Use a schema-only release first. The deploy command runs the migration Job and
+can proceed to the swap as soon as the Job and identity checks pass. There is
+no pause for a permission check. Keep the writer out of this release.
+
+An earlier run of [logins.sql](logins.sql) skips `public.reviewer_pass_evidence` if the table
+does not yet exist. Migration 0013 removes excess writes without granting access.
+Reviewer startup checks for the table. Before a writer release, verify the Reviewer
+ledger entry for 0013, the table and its `idx_reviewer_pass_review` index.
+Then check effective rights on the target database.
+
+```sql
+SELECT role_name,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'SELECT') AS can_read,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'INSERT') AS can_insert,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'UPDATE') AS can_update,
+       has_table_privilege(role_name, 'public.reviewer_pass_evidence', 'DELETE') AS can_delete
+FROM (VALUES ('minsky_reviewer'), ('minsky_native_reviewer'), ('minsky_cli'),
+             ('minsky_mcp'), ('minsky_cockpit'), ('minsky_native_ops')) AS roles(role_name);
+```
+
+All six roles must be able to read. Only `minsky_reviewer` and `minsky_native_reviewer`
+may insert and update. None may delete. With separate authorization, reconcile the
+roles using the [login procedure](#ops-and-its-jobs) and the version of
+`logins.sql` that names this table. An older script can restore excess writes.
+Repeat the query after reconciliation. If a role is missing, a check fails, or the
+result differs, hold the writer release. The previous Reviewer can run with the
+unused table in place. Recovery does not require dropping it.
 
 ## Ops and its jobs
 
 The Ops pod runs `package-lifecycle` in dry-run and `table-writes` live. `deploy.ts` brings in the
 settings of `chart.ts` with the image, but not database rights. When [logins.sql](logins.sql) has
-changed, run it first. It is one transaction and can run again on the live database. It sets no
-password:
+changed, run it first. For migration 0013, also check [Reviewer evidence permissions](#reviewer-evidence-permissions-after-migration-0013)
+after the table exists. The script is one transaction and can run again on the live database.
+It sets no password:
 
 ```bash
 "${K[@]}" --namespace local-minsky exec -i postgres-0 -c postgres -- \

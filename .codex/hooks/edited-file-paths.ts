@@ -30,6 +30,15 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 
+/** Codex disambiguates the edit-file and edit_file MCP names with a suffix.
+ * They have the same path and write effect. Keep other tools, including other servers, distinct.
+ */
+export function workspaceEditToolName(name: string): string {
+  return /^mcp__minsky__session_edit_file_[0-9a-f]{12}$/.test(name)
+    ? "mcp__minsky__session_edit_file"
+    : name;
+}
+
 export const BEGIN_PATCH_MARKER = "*** Begin Patch";
 
 /** Column-0 hunk headers that name a file, per the Codex apply_patch grammar. */

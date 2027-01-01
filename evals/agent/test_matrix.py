@@ -226,6 +226,53 @@ class Matrix(unittest.TestCase):
             self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
             self.assertEqual(launch.calls, [])
 
+    def test_gemini_plans_both_arms_in_its_own_pool(self):
+        """mt#7119"""
+        models = ['--models', 'gemini-4-neon', '--efforts', 'medium', '--repeats', '1']
+        rc, out, _ = self.main('gemini', *models)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        cells = {c for j in out['jobs'] for c in j['per_cell']}
+        self.assertEqual(cells, {'GeminiStock/gemini-4-neon/medium', 'GeminiMinsky/gemini-4-neon/medium'})
+        config = json.loads(next((self.fx.tmp/'matrix').glob('*.yaml')).read_text())
+        self.assertEqual({a['concurrency_group'] for a in config['agents']}, {'gemini'})
+        from agent import adapter, offline
+        for arm in ('Stock', 'Minsky'):
+            self.assertEqual(getattr(adapter, f'Gemini{arm}').name(), f'gemini-{arm.lower()}')
+            self.assertEqual(getattr(offline, f'OfflineGemini{arm}').name(), f'offline_gemini-{arm.lower()}')
+
+    def test_gemini_refuses_a_model_or_effort_agy_does_not_have(self):
+        for model, effort in (('gemini-4-carbon', 'xhigh'), ('gemini-9', 'low'), ('gemini-4-neon', 'max')):
+            with self.subTest((model, effort)), self.assertRaises(SystemExit):
+                self.main('gemini', '--models', model, '--efforts', effort)
+
+    def test_the_offline_client_plans_gemini_with_its_placeholder_model(self):
+        """agent.verify_matrix_launch names its model 'offline'."""
+        rc, out, _ = self.main('gemini', '--models', 'offline', '--efforts', 'high', '--repeats', '1', '--offline-client')
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual({c for j in out['jobs'] for c in j['per_cell']}, {'OfflineGeminiStock/offline/high', 'OfflineGeminiMinsky/offline/high'})
+
+    def test_each_provider_is_judged_by_its_own_setup_report(self):
+        evidence = matrix.Evidence()
+        with mock.patch.object(hp, 'gate', lambda path, provider=None: [f'{path.name} for {provider}']):
+            self.assertEqual(evidence.harness_reasons('gemini'), ['harness: report-gemini.json for gemini'])
+            for covered in hp.PROVIDERS:
+                self.assertEqual(evidence.harness_reasons(covered), [f'harness: report.json for {covered}'])
+
+    def test_the_container_report_asked_for_is_the_providers_own(self):
+        evidence = matrix.Evidence(hashes=lambda task: None, load=lambda task: None, controls=lambda: 'All controls passed')
+        evidence.record = lambda task: dict(status='supported', suite_commit=evidence.suite_commit, hook_typecheck=True)
+        with mock.patch.object(hp, 'dev_gate', lambda task, provider=None: [f'{task} for {provider}']):
+            for provider in ('gemini', *hp.PROVIDERS):
+                self.assertEqual(evidence.task('t', provider)[0], [f'development harness: t for {provider}'])
+
+    def test_gemini_needs_the_plans_sign_in_and_no_key(self):
+        from agent import gemini
+        for env, signed_in, expect in (({}, True, None), ({}, False, 'agy is not signed in'), ({'GEMINI_API_KEY': 'x'}, True, 'GEMINI_API_KEY is set')):
+            with self.subTest(expect), mock.patch.object(gemini, 'signed_in', lambda env: signed_in):
+                problems = matrix.preflight('gemini', env=env, unmanaged=lambda: [])
+                self.assertEqual(len(problems), 0 if expect is None else 1, problems)
+                self.assertTrue(expect is None or expect in problems[0])
+
     def test_valid_evidence_launches_each_job_in_development_mode_one_after_another(self):
         launch = Launches()
         rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))
@@ -294,14 +341,23 @@ class Matrix(unittest.TestCase):
                             for r in json.loads(out.getvalue())['preflight_blockers']['tasks'][NODEBB]))
 
     def test_docker_memory_lowers_each_jobs_concurrency_and_keeps_the_trials(self):
-        """mt#5445: on the 16 GiB Mac, Element (5 GiB checks) runs 2 at once and NodeBB (4 GiB grading) 3."""
+        """mt#5445: on the 16 GiB Mac, Element (5 GiB checks) runs 2 at once and NodeBB (3 GiB checks) 3."""
         rc, out, launch = self.main('claude', memory=memory_of(MAC))
         self.assertEqual(rc, 0, out['preflight_blockers'])
         self.assertEqual((out['planned_trials'], out['harbor_trials']), (48, 48))
         by_task = {tuple(j['tasks']): j for j in out['jobs']}
         element, nodebb = by_task[(ELEMENT,)], by_task[(NODEBB,)]
         self.assertEqual((element['n_concurrent_trials'], nodebb['n_concurrent_trials']), (2, 3))
-        self.assertEqual((element['memory']['trial_demand_mib'], nodebb['memory']['trial_demand_mib']), (6144, 4096))
+        self.assertEqual((element['memory']['trial_demand_mib'], nodebb['memory']['trial_demand_mib']), (6656, 4608))
+        # mt#7057: 512 MiB of each is a Minsky arm's database. A job without that arm does not need it.
+        rc, out, _ = self.main('claude', '--arms', 'stock', memory=memory_of(MAC))
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual({j['memory']['trial_demand_mib'] for j in out['jobs']}, {6144, 4096})
+
+    def test_a_lowered_job_says_so_and_writes_it_into_its_config(self):
+        rc, out, launch = self.main('claude', memory=memory_of(MAC))
+        by_task = {tuple(j['tasks']): j for j in out['jobs']}
+        element, nodebb = by_task[(ELEMENT,)], by_task[(NODEBB,)]
         self.assertEqual(element['memory']['reduced_because'], 'Docker memory')
         self.assertEqual(out['concurrency']['effective'], {element['job']: 2, nodebb['job']: 3})
         self.assertEqual(out['concurrency']['per_provider'], 4)
@@ -316,7 +372,7 @@ class Matrix(unittest.TestCase):
         busy = Snapshot(total=16009, others=700, reserved=3 * 5120, containers=8)
         def down():
             raise CapacityError('docker info failed: Cannot connect to the Docker daemon')
-        for memory, expect in ((memory_of(small), 'one trial needs 6144 MiB but only 3276 MiB is free'),
+        for memory, expect in ((memory_of(small), 'one trial needs 6656 MiB but only 3276 MiB is free'),
                                (memory_of(busy), '15360 reserved by running memory-limited containers'),
                                (down, 'Docker memory could not be assessed: docker info failed')):
             for f in (self.fx.tmp/'matrix').glob('*.yaml'):
@@ -380,7 +436,7 @@ class Matrix(unittest.TestCase):
     def test_a_reservation_that_fills_the_host_lowers_or_refuses_later_jobs(self):
         """mt#5469 AT: an oversized or racing launch is sized under the lock and never overcommits."""
         launch = Launches()
-        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6144) or two NodeBB trials (4096).
+        # 64000 - 1024 - 52000 leaves 10976 MiB: one Element trial (6656) or two NodeBB trials (4608).
         with _capacity.reserve(_capacity.fixed(52000), 'matrix', 'other', ledger=self.ledger,
                                observe=lambda **k: ROOMY):
             rc, out, _ = self.main('claude', '--execute', launch=self.finish(launch, 24))

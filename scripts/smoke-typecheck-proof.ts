@@ -199,6 +199,106 @@ async function smokeEditAdmission() {
   assert.equal(freePlaces(), places.defaultLimit);
 }
 
+async function smokeScriptInputs(openStore: () => ProofStore | undefined) {
+  const tsconfig = "tsconfig.scripts.json";
+  const script = "scripts/consumer.ts";
+  const dependency = "scripts/data/index.ts";
+  const shadow = "scripts/data.ts";
+  const config = JSON.stringify({ extends: "./tsconfig.json", include: ["scripts"] });
+  const body = [
+    'import { units } from "./data";',
+    'import { value } from "local-dep";',
+    "const unused = units;",
+    "export const count: number = units;",
+    "export const name: string = value;",
+  ].join("\n");
+  const good = "export const units = 1;";
+  const bad = 'export const units = "one";';
+  const manifest = "node_modules/local-dep/package.json";
+  const places = machineTypecheckPlaces();
+  // This fixture has no Git index. Ask validation to collect the scripts result and
+  // exercise the real compiler, filesystem checks and read-only commit path.
+  const storeForCall = () => {
+    const store = openStore();
+    assert(store);
+    return { ...store, collectFor: (project: string) => project === tsconfig };
+  };
+  let launches = 0;
+  const validate = async () => {
+    const result = await runChecksInPlaces(
+      [
+        {
+          label: tsconfig,
+          tsconfig,
+          check: (record) =>
+            liveValidateCommandDeps.runTypecheckTarget(
+              root,
+              tsconfig,
+              checker,
+              tsconfig,
+              undefined,
+              record
+            ),
+        },
+      ],
+      { places, proof: { root, checker, env: process.env, store: storeForCall() } }
+    );
+    return result.errors.map((error) => error.code);
+  };
+  const commit = (fresh = false) =>
+    runTypecheckTargets(
+      [{ label: tsconfig, tsconfig }],
+      checker,
+      root,
+      async (command, options) => {
+        launches++;
+        return execAsync(command, options);
+      },
+      places && { places },
+      process.env,
+      fresh ? { ...storeForCall(), lock: async () => undefined } : storeForCall()
+    );
+  put(tsconfig, config);
+  put(script, body);
+  put(dependency, good);
+  for (const [path, edit, repair, code] of [
+    [script, body.replace("number = units", "number = value"), body, "TS2322"],
+    [dependency, bad, good, "TS2322"],
+    [shadow, bad, null, "TS2322"],
+    [
+      tsconfig,
+      JSON.stringify({
+        extends: "./tsconfig.json",
+        include: ["scripts"],
+        compilerOptions: { noUnusedLocals: true },
+      }),
+      config,
+      "TS6133",
+    ],
+    [manifest, '{"types":"other.d.ts"}', initial[manifest] ?? "", "TS2322"],
+  ] as const) {
+    assert.deepEqual(await validate(), []);
+    const before = launches;
+    assert.deepEqual(await commit(), []);
+    assert.equal(launches, before, "identical scripts should reuse a full validation");
+    put(path, edit);
+    const changed = await commit();
+    assert.equal(launches, before + 1);
+    assert.equal(changed.length, 1);
+    assert(changed[0]?.output.includes(code));
+    assert.deepEqual(changed, await commit(true));
+    assert.deepEqual(await validate(), [code]);
+    assert.deepEqual(await commit(), changed);
+    if (repair === null) rmSync(join(root, path));
+    else put(path, repair);
+    assert.deepEqual(await commit(), []);
+    assert.equal(launches, before + 4);
+  }
+  rmSync(join(root, tsconfig));
+  rmSync(join(root, "scripts"), { recursive: true });
+  console.log("PASS conditional scripts, dependency, shadowing, config, manifest and repairs");
+}
+
 async function smoke() {
   for (const [path, content] of Object.entries(initial)) put(path, content);
   for (const name of [compiler, platformPackage]) {
@@ -210,6 +310,7 @@ async function smoke() {
   const store = openStore();
   assert(store, "Run this smoke outside CI with the pinned wrapper and a supported native runtime");
   await smokeEditAdmission();
+  await smokeScriptInputs(openStore);
   let calls = 0;
   const exec: typeof execAsync = async (command, options) => {
     calls++;

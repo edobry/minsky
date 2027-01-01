@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Link, useNavigationType } from "react-router-dom";
+import { focusInReviewer } from "../widgets/reviewer-focus";
 import { ReviewerQueue } from "../widgets/ReviewerQueue";
 import { ReviewerHistory } from "../widgets/ReviewerHistory";
 import type { HistoryRequest } from "../widgets/reviewer-history-query";
 import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
 import { changesetDisplayTitle } from "../lib/changeset-title";
-import { useProject } from "../lib/project-context";
+import { ReviewerChangesetLink } from "../widgets/ReviewerChangesetLink";
+import { projectLabelBySlug, useProject } from "../lib/project-context";
 import {
   TRACKED_CHANGESETS_FRESH_MS,
   useTrackedChangesets,
@@ -41,15 +43,12 @@ function TrackedPullRequests({ query }: { query: ReturnType<typeof useTrackedCha
               >
                 <div className="min-w-0 [overflow-wrap:anywhere]">
                   {changesetId ? (
-                    <Link
-                      className="block hover:underline"
-                      to={`/changeset/${encodeURIComponent(changesetId)}`}
-                    >
+                    <ReviewerChangesetLink className="block hover:underline" change={changesetId}>
                       <span className="mr-2 font-mono text-xs text-muted-foreground">
                         {changesetId.includes("#") ? changesetId : `#${changesetId}`}
                       </span>
                       {title}
-                    </Link>
+                    </ReviewerChangesetLink>
                   ) : (
                     <span>{title} · Detail unavailable</span>
                   )}
@@ -79,8 +78,7 @@ function useSectionJump() {
     cancel.current?.();
     const heading = document.getElementById(target);
     if (!heading) return;
-    heading.focus({ preventScroll: true });
-    const align = () => heading.scrollIntoView?.({ block: "start" });
+    const align = () => focusInReviewer(heading, "start");
     align();
     if (!page.current || typeof ResizeObserver === "undefined") return;
 
@@ -111,34 +109,63 @@ export function ReviewerPage({
   historyRequest,
   nowMs = Date.now,
 }: { request?: TrackedRequest; historyRequest?: HistoryRequest; nowMs?: () => number } = {}) {
-  const { selectedSlug, queryParam } = useProject();
+  const { projects, selectedSlug, queryParam } = useProject();
   const { page, jump } = useSectionJump();
+  const navigationType = useNavigationType();
+  const entryNavigationType = useRef(navigationType);
+  // Reset the shared content pane only on a fresh route mount (PUSH/REPLACE);
+  // leave browser Back/Forward (POP) restoration and same-page updates intact.
+  useLayoutEffect(() => {
+    if (entryNavigationType.current === "POP") return;
+    const pane = page.current?.closest("main");
+    if (pane) pane.scrollTop = 0;
+  }, [page]);
   const tracked = useTrackedChangesets(selectedSlug, queryParam, request);
   return (
-    <div ref={page} className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 text-sm">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold">Reviewer</h1>
-        <nav aria-label="Reviewer sections" className="flex flex-wrap items-center gap-3 text-xs">
-          {(["Trends", "History"] as const).map((title) => {
-            const target = `reviewer-${title.toLowerCase()}`;
-            return (
-              <button
-                key={target}
-                type="button"
-                aria-controls={target}
-                className="underline underline-offset-2"
-                onClick={() => jump(target)}
-              >
-                {title}
-              </button>
-            );
-          })}
-          <Link to="/services#reviewer-bot-status" className="text-xs underline underline-offset-2">
+    <div
+      ref={page}
+      className="mx-auto grid w-full min-w-0 max-w-screen-2xl grid-cols-1 items-start gap-3 p-3 text-sm sm:gap-4 sm:p-5 xl:grid-cols-[minmax(0,1.75fr)_minmax(22rem,1fr)] xl:px-6"
+    >
+      <header className="col-span-full flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <div className="flex min-w-0 items-baseline gap-3">
+          <h1 className="text-h1 font-semibold">Reviewer</h1>
+          <span
+            role="group"
+            aria-label="Queue and history scope"
+            className="min-w-0 text-sm text-muted-foreground [overflow-wrap:anywhere]"
+          >
+            {projectLabelBySlug(projects, selectedSlug) ?? "All projects"}
+          </span>
+        </div>
+        <nav aria-label="Reviewer sections" className="flex flex-wrap items-center gap-x-4 text-xs">
+          {(
+            [
+              ["Open PRs", "open-prs"],
+              ["Trends", "reviewer-trends"],
+              ["History", "reviewer-history"],
+            ] as const
+          ).map(([title, target]) => (
+            <button
+              key={target}
+              type="button"
+              aria-controls={target}
+              className="rounded-sm py-2 font-medium text-muted-foreground hover:text-primary focus-visible:outline focus-visible:outline-ring"
+              onClick={() => jump(target)}
+            >
+              {title}
+            </button>
+          ))}
+          <Link
+            to="/services#reviewer-bot-status"
+            className="rounded-sm py-2 text-muted-foreground hover:text-primary focus-visible:outline focus-visible:outline-ring"
+          >
             Service details
           </Link>
         </nav>
       </header>
-      <ReviewerBotStatus title="Service · all projects" summary />
+      <div className="col-span-full min-w-0 rounded-lg border bg-card px-3 py-2.5 sm:px-4">
+        <ReviewerBotStatus variant="page-body" title="Service · all projects" summary />
+      </div>
       <ReviewerQueue
         key={selectedSlug}
         project={selectedSlug}

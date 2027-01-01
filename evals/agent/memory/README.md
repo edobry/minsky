@@ -10,7 +10,7 @@ evidence, blind labels, account data and results outside the checkout.
 From the repository root run
 
 ```sh
-PYTHONPATH=evals python3.13 -B -m unittest agent.memory.test_pilot agent.memory.test_trace agent.memory.test_score agent.memory.test_run
+PYTHONPATH=evals python3.13 -B -m unittest agent.memory.test_delivery agent.memory.test_pilot agent.memory.test_trace agent.memory.test_score agent.memory.test_run
 PYTHONPATH=evals python3.13 -B -m agent.memory.run controls
 ```
 
@@ -68,6 +68,37 @@ Use the library's `compare` function for its secondary contrasts. The simulated 
 a cue and per-arm scratch writes. Supply a verified, authorized, current set at the cutoff.
 Enforce the selected retrieval policy and order at the runner, outside this module.
 Give agents tool results only. Keep the controller, graders and answer keys inaccessible.
+
+## Observe a synthetic attempt
+
+Create one `delivery.Attempt(trial, reference)` per attempt. Build `Trial` from the planned
+run and `Reference` independently from the locked assignment. They must agree on the
+manifest, provider, family, one-based position, policy, prompt, timestamps, corpus and
+attempt. For a memory-enabled run, bind a frozen `Source` with its active revisions and
+reader. The reference pins the member fingerprint, search revision and maximum page size.
+
+* With optional memory off, supply no source. Otherwise let the agent skip search or call
+  `search(query, limit)` as needed. Only the assigned automatic condition also allows
+  `automatic(query, limit)`. Keep those two paths distinct.
+* The reader returns a `Page`. Supply `Hit.content` only for text the reader returned.
+  A verified excerpt stays an excerpt. A description alone never adds the stored body.
+* Give the agent only the payload. An independent observer calls
+  `acknowledge(Receipt(attempt_id, returned.request, visible))` once per observed return,
+  using just the rows and fields displayed. Keep clipped text verbatim. A missing receipt
+  leaves visibility unknown. An identifier or blank text alone cannot unlock detail.
+* After confirmed delivery, `detail(key)` can return the frozen body. Observe that return
+  separately. An opening shared by several possible searches gets no per-search credit
+  unless later evidence rules out every other source before closure.
+* Keep `visible()` private. Call `close()` on completion or `revoke()` when access ends.
+  Both stop further reads, acknowledgements and access to the visible text.
+  `evidence()` retains content-free observations. Its events are synthetic and cannot
+  establish a real delivery, decision or score.
+
+Run the focused checks from the repository root.
+
+```sh
+PYTHONPATH=evals python3.13 -B -m unittest agent.memory.test_delivery
+```
 
 ## Capture and grade
 

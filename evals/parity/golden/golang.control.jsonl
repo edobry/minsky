@@ -1,0 +1,23 @@
+{"schema":2,"target":{"module":"agent.golang","fn":"control"},"source":{"path":"agent/golang.py","sha256":"caf83a0ce9f2b95727b6391b3f92794f199c7e9c086179f303029cc70cfced14"},"python":"3.13.18","inputs":"2 hand-picked, then 20 generated (fast-check, seed 1550741989)","coverage":{"coveredFunctions":["control"],"uncoveredLines":[],"unenteredFunctions":{"check_files":[80,87],"executed":[59,62],"failing":[65,77],"syntax_check":[47,51],"test_command":[35,38],"toolchain":[90,112],"vet_command":[41,44]}}}
+{"args":["internal"],"outcome":{"ok":true,"value":["internal/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\udbff\udff3"],"outcome":{"ok":true,"value":["\udbff\udff3/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["%x"],"outcome":{"ok":true,"value":["%x/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\udbff\udff8\u0001"],"outcome":{"ok":true,"value":["\udbff\udff8\u0001/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["bind"],"outcome":{"ok":true,"value":["bind/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\u007f"],"outcome":{"ok":true,"value":["\u007f/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ud992\udee0\udb5f\udcff\ud9df\udec9\udaf7\udca0"],"outcome":{"ok":true,"value":["\ud992\udee0\udb5f\udcff\ud9df\udec9\udaf7\udca0/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ud804\udc36\u0583\ud802\uddfb"],"outcome":{"ok":true,"value":["\ud804\udc36\u0583\ud802\uddfb/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["p`,u"],"outcome":{"ok":true,"value":["p`,u/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["&{\"#G"],"outcome":{"ok":true,"value":["&{\"#G/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ud99b\udddd"],"outcome":{"ok":true,"value":["\ud99b\udddd/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["None"],"outcome":{"ok":true,"value":["None/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":[""],"outcome":{"ok":true,"value":["/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\udba1\udc0a\ud880\uddf4\uda2a\udce9"],"outcome":{"ok":true,"value":["\udba1\udc0a\ud880\uddf4\uda2a\udce9/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ud83d\ude00"],"outcome":{"ok":true,"value":["\ud83d\ude00/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ud9cc\ude67\udbf6\ude6c\ua9e2\ud92d\udf8e"],"outcome":{"ok":true,"value":["\ud9cc\ude67\udbf6\ude6c\ua9e2\ud92d\udf8e/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}
+{"args":["\ua65c\ud83d\udd39"],"outcome":{"ok":true,"value":["\ua65c\ud83d\udd39/preflight_control.go","package preflight\n\nfunc preflightControl( {\n}\n","expected ')'"]}}

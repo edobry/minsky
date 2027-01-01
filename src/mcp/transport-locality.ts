@@ -1,12 +1,13 @@
 /**
  * Which MCP server transports this process has constructed (mt#5511).
  *
- * A stdio MCP server serves exactly one client, which spawned it, so the
- * process environment is that client's own. An HTTP server — the ADR-038
- * shared daemon — serves many connections whose identity its environment
- * does not describe. Commands that read the caller's local account state use
- * this to fail closed anywhere but a stdio-only process.
+ * A standalone stdio client owns its process. A shared HTTP daemon handles many
+ * clients. Its transport set alone never proves a caller may read host state.
+ * For specific host reads, the personal daemon can attest its bearer match for
+ * the lifetime of the individual request. This carries no credential or user ID.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+
 export type McpServerTransport = "stdio" | "http";
 
 export interface McpTransportRecord {
@@ -26,3 +27,30 @@ export function createMcpTransportRecord(): McpTransportRecord {
 
 /** The record for this process; `MinskyMCPServer` writes it on construction. */
 export const processMcpTransports: McpTransportRecord = createMcpTransportRecord();
+
+interface ReadLease {
+  active: boolean;
+}
+
+const daemonReads = new AsyncLocalStorage<ReadLease>();
+
+/** Only the personal daemon's HTTP auth gate may open this scope.
+ * Express returns from next() before asynchronous tool work completes. Revoke
+ * on both normal and aborted responses, including for work that outlives them.
+ */
+export function withDaemonHostReads(
+  response: { once(event: "finish" | "close", listener: () => void): unknown },
+  next: () => void
+): void {
+  const lease = { active: true };
+  const revoke = () => {
+    lease.active = false;
+  };
+  response.once("finish", revoke);
+  response.once("close", revoke);
+  daemonReads.run(lease, next);
+}
+
+export function hasDaemonHostReads(): boolean {
+  return daemonReads.getStore()?.active === true;
+}

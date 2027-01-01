@@ -809,8 +809,8 @@ if (import.meta.main) {
   // hook's whole output, a refusal included, when stdout holds anything besides one JSON
   // object (mt#3625, mt#6007). Mutually exclusive with the deny path below.
   // Reviewer R1 BLOCKING #2: does NOT echo the raw env value — hook output is
-  // persisted to transcripts and ingested (CLAUDE.md "Secret handling in shell
-  // commands"); presence/name only, matching `require-growth-justification-
+  // persisted to transcripts and ingested (`terminal-command-best-practices.mdc §Secret
+  // handling in shell commands`); presence/name only, matching `require-growth-justification-
   // before-merge.ts` / `block-subagent-merge-without-grant.ts`.
   if (isOverrideSet()) {
     process.stderr.write(

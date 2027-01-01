@@ -1,4 +1,6 @@
+import { Link, useSearchParams } from "react-router-dom";
 import { Activity } from "lucide-react";
+import { checkGrok, type GrokLoader } from "./conductor-grok";
 import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
@@ -15,6 +17,7 @@ import {
   fetchClaudeReading,
   fetchCodexReading,
   codexReasonCopy,
+  readingAlert,
   type BoostNotice,
   type ReadingResult,
 } from "../lib/conductor-claude";
@@ -29,10 +32,12 @@ import {
   maxRuns,
   project,
   timesDiffer,
+  type Alert,
   type PlanRow,
   type Snapshot,
 } from "../lib/conductor";
 import { cn } from "../lib/utils";
+import { clockOptions } from "../lib/conductor-allowance";
 
 type Plan = ReturnType<typeof project>;
 type Line = Plan["rows"][number];
@@ -44,8 +49,7 @@ const stamp = (ms: number) =>
   new Date(ms).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     second: "2-digit",
   });
 const smallest = 0.00000001;
@@ -591,6 +595,7 @@ export function ConductorPage({
   loadClaude = (signal, visit) => fetchClaudeReading(fetch, signal, undefined, visit),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
   loadAntigravity = checkGroups,
+  loadGrok = checkGrok,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs,
   priorityProject,
@@ -600,9 +605,12 @@ export function ConductorPage({
   loadClaude?: Loader;
   loadCodex?: Loader;
   loadAntigravity?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
+  const [params] = useSearchParams();
+  const details = params.get("view") === "details";
   const localInterval = refreshMs ?? LOCAL_READING_MS;
   const claude = useConductorReading(claudeSource, loadClaude, now, localInterval);
   const codex = useConductorReading(codexSource, loadCodex, now, localInterval);
@@ -636,6 +644,17 @@ export function ConductorPage({
   const reason = claude.reason;
   const codexReason = codex.reason;
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
+  const boost = visibleStamp && claude.notice ? boostText(claude.notice, time) : null;
+  const claudeAlerts: Alert[] = [];
+  if (claude.checksStopped)
+    claudeAlerts.push({ label: "Checks stopped", detail: `${stopped} ${stoppedNote}` });
+  else if (reason)
+    claudeAlerts.push({ label: readingAlert[reason], detail: claudeReasonCopy[reason] });
+  if (boost)
+    claudeAlerts.push({
+      label: claude.notice?.kind === "wording" ? "Claude notice" : "Boost offered",
+      detail: boost,
+    });
   return (
     <div className="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:p-6 lg:px-10">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -643,126 +662,154 @@ export function ConductorPage({
           <Activity aria-hidden size={16} className="text-primary" />
           Conductor
         </span>
-        {(loadClaude || loadCodex || loadPlan || loadAntigravity) && (
+        {(loadClaude || loadCodex || loadPlan || loadAntigravity || loadGrok) && (
           <ReadingActivity checkedAt={Math.max(claude.at, codex.at)} />
         )}
       </div>
-      <ConductorAllowance
-        snapshots={snapshots}
-        last={[claude.last, codex.last]}
-        resetOutlook={codex.resetOutlook}
-        timings={{ claude: claude.outlook, codex: codex.outlook }}
-        plan={plan.reading}
-        refresh={claude.refresh}
-        nowMs={time}
-        load={loadAntigravity}
-        refreshMs={refreshMs ?? REREAD_MS}
-        claudeNotice={
-          (visibleStamp && (
-            <ReadingStamp
-              item={visibleStamp}
-              nowMs={time}
-              checksStopped={claude.checksStopped}
-              notice={claude.notice}
+      {details && (
+        <Link
+          to="?view=capacity"
+          className="mb-3 inline-block text-sm text-primary underline-offset-4 hover:underline"
+        >
+          Back to capacity
+        </Link>
+      )}
+      <div
+        role={details ? undefined : "region"}
+        aria-label={details ? undefined : "Work across Minsky"}
+      >
+        <ConductorAllowance
+          executive={!details}
+          snapshots={snapshots}
+          last={[claude.last, codex.last]}
+          resetOutlook={codex.resetOutlook}
+          resetDay={codex.resetDay}
+          refilledAt={codex.refilledAt}
+          paceHistory={codex.paceHistory}
+          timings={{ claude: claude.outlook, codex: codex.outlook }}
+          plan={plan.reading}
+          refresh={claude.refresh}
+          nowMs={time}
+          load={loadAntigravity}
+          loadGrok={loadGrok}
+          refreshMs={refreshMs ?? REREAD_MS}
+          claudeAlerts={claudeAlerts}
+          codexAlerts={
+            codexReason
+              ? [{ label: readingAlert[codexReason], detail: codexReasonCopy[codexReason] }]
+              : []
+          }
+          claudeNotice={
+            (visibleStamp && (
+              <ReadingStamp
+                item={visibleStamp}
+                nowMs={time}
+                checksStopped={claude.checksStopped}
+                notice={claude.notice}
+              />
+            )) ||
+            (reason && <span className="block">{claudeReasonCopy[reason]}</span>)
+          }
+          codexNotice={codexReason && <span className="block">{codexReasonCopy[codexReason]}</span>}
+          claudeLoading={claude.loading}
+          codexLoading={codex.loading}
+        />
+        {!details && (
+          <Link
+            to="?view=details"
+            className="mt-4 inline-block text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            History and planning
+          </Link>
+        )}
+      </div>
+      {details && (
+        <>
+          {loadPlan && <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />}
+          {priorityProject && (
+            <ConductorPriorities
+              project={priorityProject}
+              notes={plan.reading?.state === "read" ? plan.reading.read.recentPlans : []}
             />
-          )) ||
-          (reason && <span className="block">{claudeReasonCopy[reason]}</span>)
-        }
-        codexNotice={codexReason && <span className="block">{codexReasonCopy[codexReason]}</span>}
-        claudeLoading={claude.loading}
-        codexLoading={codex.loading}
-      />
-      {loadPlan && (
-        <details open className="border-y py-3">
-          <summary className="cursor-pointer text-base font-semibold hover:text-primary">
-            Claude usage forecast
-          </summary>
-          <div className="mt-4">
-            <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />
-          </div>
-        </details>
-      )}
-      {priorityProject && (
-        <ConductorPriorities
-          project={priorityProject}
-          notes={plan.reading?.state === "read" ? plan.reading.read.recentPlans : []}
-        />
-      )}
-      {!snapshots.length && !loading && (
-        <p className={small}>
-          <span>No automatic readings available</span> for Claude or Codex.
-        </p>
-      )}
-      {loading && !snapshots.length && (
-        <LoadingState
-          className="mt-4"
-          message={loadCodex ? "Reading subscription limits…" : "Reading your Claude limits…"}
-        />
-      )}
-      {snapshots.length > 0 && (
-        <details className="mt-4">
-          <summary className="cursor-pointer py-3 text-sm text-muted-foreground">
-            Estimate a workload
-          </summary>
-          <details className="py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Capacity details and scenarios
-            </summary>
-            {snapshots
-              .filter((item) => item !== visibleStamp)
-              .map((item) => (
-                <ReadingStamp
-                  key={item.source}
-                  item={item}
-                  nowMs={time}
-                  checksStopped={item === claude.snapshot && claude.checksStopped}
-                />
+          )}
+          {!snapshots.length && !loading && (
+            <p className={small}>Workload estimates need a Claude or Codex reading.</p>
+          )}
+          {loading && !snapshots.length && (
+            <LoadingState
+              className="mt-4"
+              message={loadCodex ? "Reading subscription limits…" : "Reading your Claude limits…"}
+            />
+          )}
+          {snapshots.length > 0 && (
+            <details className="border-b">
+              <summary className="cursor-pointer py-3 text-sm font-medium hover:text-primary">
+                Estimate a workload
+              </summary>
+              <p className={cn(small, "mb-4 mt-3")}>
+                This calculation uses {snapshot?.source} limits only. Changing a run count or cost
+                leaves the live allowances unchanged.
+              </p>
+              {snapshots.length > 1 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {snapshots.map((item) => (
+                    <Button
+                      key={item.source}
+                      size="sm"
+                      variant="outline"
+                      className={cn(
+                        "transition-none",
+                        snapshot === item && "border-primary bg-primary/10 text-primary"
+                      )}
+                      aria-pressed={item === snapshot}
+                      onClick={() => setPicked(item.source)}
+                    >
+                      Plan with {item.source}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {snapshots.map((item) => (
+                <div hidden={item !== snapshot} key={item.source}>
+                  <Planner
+                    snapshot={item}
+                    saved={plans[item.source]}
+                    onEdit={(draft) =>
+                      setPlans((previous) => ({ ...previous, [item.source]: draft }))
+                    }
+                    time={time}
+                  />
+                </div>
               ))}
-            <ConductorBrief snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-y py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              Which limits renew in the next few hours?
-            </summary>
-            <ConductorWindows snapshots={snapshots} nowMs={time} />
-          </details>
-          <details className="border-b py-3">
-            <summary className="cursor-pointer text-sm font-medium hover:text-primary">
-              How many research runs fit alongside final review?
-            </summary>
-            {snapshots.length > 1 && (
-              <div className="mt-6 flex flex-wrap gap-2">
-                {snapshots.map((item) => (
-                  <Button
-                    key={item.source}
-                    size="sm"
-                    variant="outline"
-                    className={cn(
-                      "transition-none",
-                      snapshot === item && "border-primary bg-primary/10 text-primary"
-                    )}
-                    aria-pressed={item === snapshot}
-                    onClick={() => setPicked(item.source)}
-                  >
-                    Plan with {item.source}
-                  </Button>
-                ))}
-              </div>
-            )}
-            {snapshots.map((item) => (
-              <div hidden={item !== snapshot} key={item.source}>
-                <Planner
-                  snapshot={item}
-                  saved={plans[item.source]}
-                  onEdit={(draft) =>
-                    setPlans((previous) => ({ ...previous, [item.source]: draft }))
-                  }
-                  time={time}
-                />
-              </div>
-            ))}
-          </details>
-        </details>
+
+              <details className="border-t py-3">
+                <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+                  Compare upcoming renewals and spending rates
+                </summary>
+                <ConductorWindows snapshots={snapshots} nowMs={time} />
+              </details>
+              <details className="border-t py-3">
+                <summary className="cursor-pointer text-sm font-medium hover:text-primary">
+                  Compare usage with elapsed time
+                  {snapshots.some((item) => item.rows.some((row) => row.scope === "model:fable"))
+                    ? " and model a Fable reset"
+                    : ""}
+                </summary>
+                {snapshots
+                  .filter((item) => item !== visibleStamp)
+                  .map((item) => (
+                    <ReadingStamp
+                      key={item.source}
+                      item={item}
+                      nowMs={time}
+                      checksStopped={item === claude.snapshot && claude.checksStopped}
+                    />
+                  ))}
+                <ConductorBrief snapshots={snapshots} nowMs={time} />
+              </details>
+            </details>
+          )}
+        </>
       )}
     </div>
   );
@@ -771,37 +818,32 @@ export function ConductorPage({
 // A usage boost that Claude Code announces and this account hasn't decided. Nothing is
 // wrong, so it carries no warning colour. The quoted wording is outside text: plain
 // text only, and free to wrap anywhere so it can't widen the page.
-function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
-  if (notice.kind === "wording")
-    return (
-      <span className="block [overflow-wrap:anywhere]">
-        Claude Code is showing: “{notice.text}”
-      </span>
-    );
+function boostText(notice: BoostNotice, nowMs: number) {
+  if (notice.kind === "wording") return `Claude Code is showing: “${notice.text}”`;
   if (notice.endsAt <= nowMs) return null;
   const end = new Date(notice.endsAt).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
+    ...clockOptions,
     timeZoneName: "short",
   });
-  return (
-    <span className="block">
-      Claude is offering up to {notice.maxFactor}x usage until {end}. Conductor hasn’t recorded it.
-      Tell a chat whether your account has it.
-    </span>
-  );
+  return `Claude is offering up to ${notice.maxFactor}x usage until ${end}. Conductor hasn’t recorded it. Tell a chat whether your account has it.`;
+}
+
+function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
+  const text = boostText(notice, nowMs);
+  return text && <span className="block [overflow-wrap:anywhere]">{text}</span>;
 }
 
 // When each reading was taken and how long ago. Once any row has aged
 // the balances stay usable as last known values, without alarm. The status of
 // automatic collection is independent of age.
+const stopped = "Automatic Claude checks have stopped.";
+const stoppedNote = "Reloading this page only reads saved limits.";
 function StoppedChecks() {
   return (
     <span className="block" role="status">
-      <strong className="font-medium text-warn-amber">Automatic Claude checks have stopped.</strong>{" "}
-      Reloading this page only reads saved limits.
+      <strong className="font-medium text-warn-amber">{stopped}</strong> {stoppedNote}
     </span>
   );
 }

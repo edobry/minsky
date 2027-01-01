@@ -2,6 +2,7 @@ import type { SystemEventInput } from "../storage/schemas/system-events-schema";
 import { DEFAULT_LIST_CAP } from "../utils/list-pagination";
 import { TaskStatus } from "./taskConstants";
 import {
+  capacityV1,
   SIZING_VERSION,
   sizingFits,
   sizingMedians,
@@ -34,6 +35,7 @@ export const sizingComparison = {
   ...sizingReference,
   method: "model-median-v1",
   medians: sizingMedians,
+  capacity: capacityV1,
 } as const;
 
 type Reason =

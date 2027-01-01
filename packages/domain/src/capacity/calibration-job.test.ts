@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { calibrationRange, buildCalibrationReport, MAX_ROWS } from "./calibration-job";
+import { projectPromotions } from "./promotion-projection";
 import { CODEX_SESSION_LOG_SOURCE } from "./codex-source";
 
 const cutoff = 400 * 86400000;
@@ -98,6 +99,31 @@ describe("subscription history", () => {
 
 describe("promotional isolation (mt#5692)", () => {
   const boosted = { ...row, observedAt: cutoff - 60_000 };
+  test("only a known empty snapshot reports zero isolated rows", async () => {
+    const empty = projectPromotions({ events: new Map(), marks: [] });
+    const report = await buildCalibrationReport(input(row, boosted), cutoff, {
+      readProjection: async () => empty,
+    });
+    expect(report.promotional).toEqual({ status: "applied", isolated: 0 });
+    expect(report.rows).toBe(2);
+  });
+
+  test("a read failure or invalid snapshot leaves the sample intact and reports unavailable", async () => {
+    const mixed = await buildCalibrationReport(input(row, boosted), cutoff);
+    for (const read of [
+      async () => {
+        throw new Error("private-ledger-path");
+      },
+      async () => null,
+      async () => ({ version: 1, marks: [], windows: [] }),
+    ]) {
+      const report = await buildCalibrationReport(input(row, boosted), cutoff, {
+        readProjection: read,
+      });
+      expect(report).toEqual({ ...mixed, promotional: { status: "unavailable" } });
+    }
+  });
+
   test("isolated rows are left out of both calibrations and counted", async () => {
     const report = await buildCalibrationReport(input(row, boosted), cutoff, {
       isolate: (r) => r.observedAt === boosted.observedAt,

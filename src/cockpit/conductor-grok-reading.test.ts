@@ -1,0 +1,35 @@
+import { expect, test } from "bun:test";
+import { createGrokReader } from "./conductor-grok-reading";
+
+test("shares only a pending Grok read and retires the balance at renewal", async () => {
+  let now = Date.parse("2026-12-28T03:00:00Z");
+  const end = now + 60_000;
+  let calls = 0;
+  const read = createGrokReader(
+    async () => {
+      calls++;
+      return JSON.stringify({
+        status: "ok",
+        period: "weekly",
+        plan: "Premium",
+        partialFailure: null,
+        usedPercent: 100,
+        resetsAt: new Date(end).toISOString(),
+        payAsYouGo: { mode: "unlimited", usedCents: 0 },
+      });
+    },
+    () => now
+  );
+  const [first, second] = await Promise.all([read(), read()]);
+  expect(calls).toBe(1);
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({
+    observedAt: now,
+    weekly: { remainingFraction: 0 },
+    paidUsage: "none",
+    includedOnly: false,
+  });
+  now = end;
+  expect(await read()).toEqual({ status: "expired" });
+  expect(calls).toBe(2);
+});

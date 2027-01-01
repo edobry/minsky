@@ -93,6 +93,7 @@ The task preflight checks the benchmark task. The harness preflight checks the a
 ```sh
 uv run --locked python -m agent.harness_preflight          # offline: no model calls
 uv run --locked python -m agent.harness_preflight --live   # adds four short subscription-only sessions
+uv run --locked python -m agent.harness_preflight --provider gemini   # Gemini alone, offline
 ```
 
 It builds each configuration with the same functions `agent/client.py` uses for real trials and writes `pilot/harness/report.json` and `report.md`. Each check is `verified`, `failed`, `skipped` or `unsupported`. An edit check needs both the diagnostic and a recorded compiler call, so a hook that exits cleanly without compiling fails. Every hook and MCP check runs the command the client's own configuration contains, in the trial directory with the trial's environment, and the raw records (hook invocations, compiler calls, session streams, Docker arguments) are kept under `pilot/harness/evidence/` after a credential-shape scan. `./live` and `./screen` refuse to start unless every check is `verified` in a report under 24 hours old, made against the same Minsky checkout and the current instructions, hooks, skills, rules and client.
@@ -101,12 +102,44 @@ The development pilot's container mode has its own probe, because there the type
 
 ```
 uv run --locked python -m agent.harness_preflight dev TASK        # no model calls; starts TASK's container twice
+uv run --locked python -m agent.harness_preflight dev TASK --provider claude --grant-mib 5632   # one provider, stated budget
 uv run --locked python -m agent.harness_preflight dev-gate TASK
 ```
 
-For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts the container and bridge, and runs the edit, stop and recovery cycle through the configured hook commands. A compile counts only if the bridge's own log shows that hook's typecheck request reaching the container; this holds for the edit hook and for both stop runs. Every `docker run`, the development container's included, is checked for credential exposure, and environment values are redacted before the arguments enter the report. The result is `pilot/harness/dev-TASK.json`; it is not written if it fails the credential-shape scan. For a task whose hooks run TypeScript, `./dev-pilot TASK` refuses to start unless every development-mode check is `verified` in that report, the report is under 24 hours old, and it was made against the task's current preflight record (its revision and its image, check, env and mount settings) and the current Minsky inputs. `agent/verify_dev.py`'s controls are still required too: they write `pilot/dev/hook-sha256` when they pass, and the gate also refuses while any installed edit or stop hook, or a checkout file one of them imports, differs from that pin.
+`dev` runs one provider after another. Before it starts anything it reserves the memory of one development container and one database, 5632 MiB for Element Web, and it keeps that reservation until Docker no longer lists either container, however long that takes; about once a minute it says what is left. A SIGTERM ends the run after that cleanup. Ctrl-C during the cleanup gives up on it, and the containers that are left are then charged by their own limits. If the pair does not fit, nothing starts. `--grant-mib N` is for a Docker that also runs things the benchmark must leave alone: whoever looks after it states how much memory the run may use. The run then reads the Docker VM's total and the benchmark's own containers (label `minsky.harbor`) and asks about no other container. Live reservations and the 1 GiB headroom still count, and it refuses while a Harbor job runs outside any reservation. Claude and Codex share one report, so with `--provider claude` or `codex` the other one's checks stay missing and its gate keeps refusing. `--provider gemini` writes a report of its own and touches neither.
+
+For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts the container and bridge, and runs the edit, stop and recovery cycle through the configured hook commands. A compile counts only if the bridge's own log shows that hook's typecheck request reaching the container; this holds for the edit hook and for the stop on the broken tree. The stop after the fix may instead reuse the pass that the edit check has just saved for the same tree, as the hooks do in a session. That counts only if the hooks' own run log in the trial's state folder shows exactly that for this session and checkout, and the report says which of the two happened. Every `docker run`, the development container's included, is checked for credential exposure, and environment values are redacted before the arguments enter the report. The result is `pilot/harness/dev-TASK.json`; it is not written if it fails the credential-shape scan. For a task whose hooks run TypeScript, `./dev-pilot TASK` refuses to start unless every development-mode check is `verified` in that report, the report is under 24 hours old, and it was made against the task's current preflight record (its revision and its image, check, env and mount settings) and the current Minsky inputs. `agent/verify_dev.py`'s controls are still required too: they write `pilot/dev/hook-sha256` when they pass, and the gate also refuses while any installed edit or stop hook, or a checkout file one of them imports, differs from that pin.
 
 Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 32 KiB). The client refuses a larger file rather than letting Codex cut it silently.
+
+## Paired offline container exercise
+
+This runs one FeatureBench case through the paired controller with the real Claude Code or
+Codex CLI as an unprivileged worker, and Minsky as another user in a second container. Replies
+are scripted. It signs in nowhere, contacts no provider and scores nothing.
+
+```bash
+cd evals
+python3 -B -m agent.paired_client_exercise run --runs <study dir> --out <private dir> --task F1 claude stock
+python3 -B -m agent.paired_client_exercise run --runs <study dir> --out <private dir> --task F1 claude minsky
+python3 -B -m agent.paired_client_exercise compare --out <private dir> --task F1
+```
+
+Run the same two for `codex` before `compare`, which checks both clients.
+
+- **Images.** The case's two images must already be in Docker under the content ids in
+  `agent/paired_client/settings.json`. Nothing is pulled or built. A case without reviewed
+  images refuses to run and says what is open.
+- **Record pins.** The staging record names the worker image, the trusted image and the
+  protected file set (`workerImageDigest`, `trustedImageDigest`, `protectedFilesDigest`). The
+  exercise fills them in from the reviewed settings. A record without them is rejected.
+- **Locks.** The caller holds both study locks for each `run`, first
+  `architecture-probes.lock`, then `hard51-tools.lock`. The exercise does not take them.
+- **Output.** `--out` must be a private folder outside the checkout. Each run writes
+  `<task>-<client>-<arm>.json` there, plus a private folder with the client's own output.
+- **Exit code.** 0 only when the trial completed, or when both pairs match apart from Minsky.
+
+Details and known limits: `agent/paired_client/README.md`.
 
 ## Rule-text comparison
 
@@ -162,21 +195,71 @@ for is up to the installed client and can be an older version than expected.
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.
 
+### Gemini
+
+`pilot/matrix.py --provider gemini` runs the same tasks with Google's `agy` command (Antigravity CLI), signed in with the
+plan of the account on this Mac. The plan refuses to start with an API key in the environment, and a trial's environment
+carries none.
+
+```sh
+cd evals
+uv run --locked python pilot/matrix.py --provider gemini --models gemini-4-neon --efforts medium --repeats 1 --task suite/v2/tasks/TASK
+```
+
+The families are `gemini-4-carbon`, `gemini-4-neon`, `gemini-helium` and `gemini-4-hydrogen`; `agy` names a family and an
+effort together. `--execute` starts nothing until Gemini's setup checks have passed, which takes no model call:
+
+```sh
+uv run --locked python -m agent.harness_preflight --provider gemini
+uv run --locked python -m agent.harness_preflight dev TASK --provider gemini   # for a task whose hooks run TypeScript
+```
+
+Their reports are files of their own, `pilot/harness/report-gemini.json` and `dev-TASK.gemini.json`, so they neither age nor
+replace those of Claude and Codex, and `./dev-pilot`, `./live` and `./screen` do not ask for them. Besides the checks the
+other two get, `tool_policy` feeds the refusing hook of both arms a web search, a read outside the checkout, a command
+outside the sandbox and a subagent, and expects a refusal, then work inside the checkout, and expects none. There is no live
+smoke: every trial names the model that answered and is refused if its arm was not active.
+
+How a trial differs from the other two clients:
+
+- `agy` gets a home folder of its own, because it would otherwise load the user's MCP servers and plugins in both arms.
+  The folder holds a link to the login keychain and an empty marker, no copy of a secret.
+- The model searches with shell commands, so both arms have a shell in `agy`'s sandbox: it can write in the checkout and in
+  temporary folders, and has no network. Codex's `workspace-write` sandbox allows the same.
+- A call that `agy` has to ask about ends a headless session with status `SUCCESS` and no answer. So a hook in the trial's
+  home refuses such calls first, with a reason the model can read. A session that ends this way all the same is recorded as
+  `harness_invalid`.
+- The Minsky arm gets the text of `AGENTS.md` as rules files under `agy`'s limit of 24,000 bytes each, the compiled skills,
+  the Minsky server, and the hook list of `.codex/hooks.json`. `agent/gemini_hooks.py` translates calls and answers.
+- `models_observed` comes from `agy`'s log of each answered request. The start event of the stream only repeats the request.
+- After the session the trial compares its settings, hooks and server entry with what it wrote, and refuses the run if one
+  changed. This includes the setting that keeps paid credits off.
+- The check after an edit has the 30 seconds the hook list gives it, as under Claude Code and Codex. A check that finds no
+  saved compiler state takes 30 to 40 seconds for Element Web on this Mac, against 3 to 4 with it, and is then cut off
+  without an answer. The trial's `.events` file has a `hook_timeout` row for it. For Claude Code no such row exists: compare
+  the edit checks in the `.docker` log with those in `.events`.
+- `agy` lets a call through when a hook is killed or too slow. `unjudged_calls` counts the calls the refusing hook did not see,
+  and a trial in which a call it would have refused went through is `harness_invalid`.
+- `usd` is computed from list prices. The plan's own meter moves in steps of about one percent. Each trial records it in
+  `plan_before` and `plan_after`, except that a cancelled one has no time for the second. Other use of the plan moves it too.
+
 ### Development container memory
 
 Each task's development container gets a fixed memory limit per repository (`DEV_MEMORY_MB` in `agent/profile.py`). Both arms of a task use the same limit. Element Web gets 5 GiB. Two simultaneous cold `tsc --noEmit` checks of task 1077729a each peaked at about 4.9 to 5.0 GiB of container memory, page cache included. At 3 GiB, parallel checks were killed by the out-of-memory killer. NodeBB's ESLint check keeps 3 GiB.
 
-A trial runs two containers: its development container, which the client stops when its session ends, and Harbor's task container, which runs for the whole trial at the task's `memory_mb` and does the grading. `pilot/matrix.py` and `./dev-pilot` compare that need with Docker's memory. The available memory is the Docker VM's total, less 1 GiB of headroom, less the full limit of every running container that has one, less what running containers without a limit use now. A limited container is charged its limit even while idle, because a grader or a check can grow to it at any time. The client labels its development container with its trial's Docker Compose project, so a trial's two containers are charged together. Charges for limited containers are limits the kernel enforces, so they cannot grow past what was planned. Containers without a limit, such as local services, are charged a current sample instead; the 1 GiB headroom absorbs their growth, and a reading that misses any running container is refused rather than counted as zero. While its client may run a development container, the adapter holds the trial's task container at 1 GiB (`TASK_CEILING_MB`) with `docker update`. It records the original limit first, and the trial stays charged at least that limit, so restoring it never reclaims memory another trial was admitted against. Before restoring the limit, the adapter waits for the client (killing it if Harbor cancelled the run), removes the trial's development container and confirms it is gone. If that cannot be confirmed, the limit stays lowered and the trial fails without grading. If the restore itself cannot be verified, the trial also fails. In the mt#5445 offline matrix, task containers used 13 to 29 MiB during that span. A trial therefore needs `max(development + 1 GiB, task limit)`: 6 GiB for Element Web and 4 GiB for NodeBB. If the ceiling is not applied, the trial is charged both full limits, and admission waits or refuses instead of overcommitting. Each job then runs at most `min(requested, 4 per provider, trials that fit)` at once. The dry run reports this per job under `memory` and `concurrency.effective`. If not even one trial fits, both tools refuse before any session starts. The matrix re-checks memory before each job and may lower a job's concurrency, but never raises it. On a Mac with about 16 GiB for Docker, Element jobs run two trials at once and NodeBB jobs run three.
+A trial's memory plan covers its development container, which the client stops when its session ends, and Harbor's task container, which runs for the whole trial at the task's `memory_mb` and does the grading. A Minsky-arm trial has a third, its disposable database, which runs while the client does. `pilot/matrix.py` and `./dev-pilot` compare that need with Docker's memory. The available memory is the Docker VM's total, less 1 GiB of headroom, less the full limit of every running container that has one, less what running containers without a limit use now. A limited container is charged its limit even while idle, because a grader or a check can grow to it at any time. The client labels its development container and its database with its trial's Docker Compose project, so a trial's containers are charged together. (Outside development mode a trial has no such label. Its database is then not in the plan and is charged by itself.) Charges for limited containers are limits the kernel enforces, so they cannot grow past what was planned. Containers without a limit, such as local services, are charged a current sample instead; the 1 GiB headroom absorbs their growth, and a reading that misses any running container is refused rather than counted as zero. While its client may run a development container, the adapter holds the trial's task container at 1 GiB (`TASK_CEILING_MB`) with `docker update`. It records the original limit first, and the trial stays charged at least that limit, so restoring it never reclaims memory another trial was admitted against. Before restoring the limit, the adapter waits for the client (killing it if Harbor cancelled the run), removes the trial's development container and database and confirms they are gone. If that cannot be confirmed, the limit stays lowered and the trial fails without grading. If the restore itself cannot be verified, the trial also fails. In an earlier offline matrix run, task containers used 13 to 29 MiB during that span. A trial therefore needs `max(development + database + 1 GiB, task limit)`: 6.5 GiB for Element Web and 4.5 GiB for NodeBB, or 6 and 4 GiB in a job without the Minsky arm. If the ceiling is not applied, the trial is charged both full limits, and admission waits or refuses instead of overcommitting. Each job then runs at most `min(requested, 4 per provider, trials that fit)` at once. The dry run reports this per job under `memory` and `concurrency.effective`. If not even one trial fits, both tools refuse before any session starts. The matrix re-checks memory before each job and may lower a job's concurrency, but never raises it. On a Mac with about 16 GiB for Docker, Element jobs run two trials at once and NodeBB jobs run three.
 
-`agent/development.py` also admits each development container under that daemon's admission lock. The container starts only if what it adds to its trial's charge fits beside what Docker already holds. Beside a task container held at the ceiling, that is its limit plus 1 GiB, less the task's restorable limit: 2 GiB for Element Web, nothing for NodeBB. Beside a task container that kept its full limit, it is the whole development limit. A container that belongs to no trial, such as a preflight's, also needs its whole limit. Otherwise it waits up to 15 minutes, counting any wait for the lock or for Docker to answer (one deadline covers every Docker call), then fails the trial as an infrastructure error. It is never admitted after that deadline. Creating the container is bounded at 2 minutes.
+`agent/development.py` also admits each development container under that daemon's admission lock. The container starts only if what it adds to its trial's charge fits beside what Docker already holds. Beside a task container held at the ceiling, that is its limit plus 1 GiB, less the task's restorable limit: 2 GiB for Element Web, nothing for NodeBB. Beside a task container that kept its full limit, it is the whole development limit. A container that belongs to no trial, such as a preflight's, also needs its whole limit. The container gets no swap beyond its memory limit, and it ends by itself after 40 minutes. Otherwise it waits up to 15 minutes, counting any wait for the lock or for Docker to answer (one deadline covers every Docker call), then fails the trial as an infrastructure error. It is never admitted after that deadline. Creating the container is bounded at 2 minutes.
 
-Harbor creates task containers itself, outside that lock. So every launcher reserves its whole peak before Harbor starts. A `pilot/matrix.py --execute` job reserves its concurrency times the trial need, as does `./dev-pilot`. A task preflight's Harbor controls reserve two task containers. Each reservation is a file in the Docker daemon's ledger, and its owner holds a lock on that file for as long as it runs. A file nobody holds belongs to a process that exited or crashed, and the next reader removes it. Every reservation is sized and granted under the admission lock, against the Docker reading and the live reservations taken together, so two launchers can never both spend the same memory. A reservation's own containers are found by its job directory, since Harbor names each trial's containers after the trial directory it creates first. They are charged once: the reservation or what they hold now, whichever is larger. Every other container is charged as above. Provider sessions are reserved the same way, at most 4 per provider across all reservations. So a matrix job, `./dev-pilot` and a task preflight run side by side when the budget and the caps hold all of them. Otherwise a matrix job is lowered, waits up to `--wait-s` (default 0, and it waits even when the host is full when it is planned) or refuses. `./dev-pilot` refuses, and a preflight is recorded `deferred`. Each job writes the reservations that overlapped it to `<job>.capacity.json` beside its config (under `pilot/matrix/` or `jobs/`, neither committed), and the ledger appends every acquire, release and removal to `activity.jsonl`. The ledger, the admission lock and the launch lock live under `~/.local/state/minsky-evals/docker/<daemon id>/` (`$XDG_STATE_HOME` if set). They are keyed to the Docker daemon, not the checkout, so every worktree on the machine shares them.
+Harbor creates task containers itself, outside that lock. So every launcher reserves its whole peak before Harbor starts. A `pilot/matrix.py --execute` job reserves its concurrency times the trial need, as does `./dev-pilot`. A task preflight's Harbor controls reserve two task containers. The harness preflight's `dev` command reserves its development container and database together. Each reservation is a file in the Docker daemon's ledger, and its owner holds a lock on that file for as long as it runs. A file nobody holds belongs to a process that exited or crashed, and the next reader removes it. Every reservation is sized and granted under the admission lock, against the Docker reading and the live reservations taken together, so two launchers can never both spend the same memory. A reservation's own containers are found by its job directory, since Harbor names each trial's containers after the trial directory it creates first. They are charged once: the reservation or what they hold now, whichever is larger. Every other container is charged as above. Provider sessions are reserved the same way, at most 4 per provider across all reservations. So a matrix job, `./dev-pilot` and a task preflight run side by side when the budget and the caps hold all of them. Otherwise a matrix job is lowered, waits up to `--wait-s` (default 0, and it waits even when the host is full when it is planned) or refuses. `./dev-pilot` refuses, and a preflight is recorded `deferred`. Each job writes the reservations that overlapped it to `<job>.capacity.json` beside its config (under `pilot/matrix/` or `jobs/`, neither committed), and the ledger appends every acquire, release and removal to `activity.jsonl`. The ledger, the admission lock and the launch lock live under `~/.local/state/minsky-evals/docker/<daemon id>/` (`$XDG_STATE_HOME` if set). They are keyed to the Docker daemon, not the checkout, so every worktree on the machine shares them.
 
 A launcher from an older checkout, which predates the ledger, holds the launch lock exclusively for its whole run. New launchers hold it shared, so while any of them runs an old launcher refuses at once. While an old launcher holds it, a new reservation refuses, as does a development container that belongs to no trial. Neither ever joins a job that planned its memory alone. Not handled yet: `./screen`, `./live` and a hand-run `harbor run` reserve nothing, and an old-code development container is admitted without reading the ledger. While such a Harbor job runs, `pilot/matrix.py` and `./dev-pilot` refuse, since its sessions are not counted.
 
 The launched Harbor process inherits its reservation's locks, so a reservation lasts as long as its job does, even if the launcher that reserved it dies first.
 
 The bridge reads each command's exit status and the container's cgroup memory counters (`memory.events`, `memory.peak`) before comparing output and before removing the container. If the whole container was killed, it reads the container's final `OOMKilled` state instead. A command killed by the out-of-memory killer or by a signal, or run against a container that is no longer running, is reported with that cause, even if it printed nothing. A client run with such a failure ends as `infra_error` and is not scored. That includes a refused admission or a failed baseline check before the model starts. `agent.verify_matrix_launch` fails any trial whose bridge recorded an OOM kill or has no readable counters. A refused matrix job reports a concurrency of 0 and writes no config.
+
+The Minsky arm also has a disposable Postgres, started by `agent/project.py`. It is limited to 512 MiB, swap included, and to one CPU. It ends by itself after 30 minutes, or shortly before the development container it serves if that is earlier; both times are read on Docker's clock when it starts. In development mode it is admitted under the same lock as the development container before it starts, so beside a task container that kept its full limit it waits or fails like that one. Its data files are on tmpfs, which counts against the same limit. After the session the client records the database's memory counters as `database_memory` in `session.metrics`. If the database was killed for memory, or no longer runs, `database_failure` says so, and the trial is an infrastructure error and is not scored, even when the session also failed for another reason. That reason stays in `error`; if the trial is cancelled during this reading, `error` holds the cancellation and `session_error` the reason. Counters that cannot be read are named under `unreadable`. The 512 MiB is the paired client's setting for the same image, not yet a measured peak of a trial.
 
 ## Original source-only trials
 

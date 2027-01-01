@@ -99,12 +99,14 @@ export function registerProvenanceCommands(
       },
     },
     async execute(params, context: CommandExecutionContext) {
-      log.warn("provenance.recompute is deprecated; use authorship.recompute");
+      const command = "provenance.recompute";
+      const replacement = "authorship.recompute";
+      log.warn(`${command} is deprecated; use ${replacement}`, { command, replacement });
 
       // Delegate to authorship.recompute at execute-time so the alias works
       // regardless of registration order. The authorship commands must be
       // registered before any invocation reaches this handler.
-      const authorshipRecompute = targetRegistry.getCommand("authorship.recompute");
+      const authorshipRecompute = targetRegistry.getCommand(replacement);
       if (!authorshipRecompute) {
         throw new Error(
           "provenance.recompute alias: authorship.recompute is not registered. " +

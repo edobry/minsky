@@ -498,7 +498,7 @@ const UNEXPECTED = "unexpected-command" as const;
 const NOW = Date.UTC(2026, 11, 21, 22, 40, 0);
 const OWNER = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const OTHER = "0193a3b4-5c6d-7e8f-9a0b-000000000000";
-function collect(account: string, fetchedAt?: number) {
+function collect(account: string, fetchedAt?: number, observedAt = NOW - 3 * 3_600_000) {
   return async (request: CapacityCollectRequest): Promise<CapacitySnapshot> => {
     const readings = [
       {
@@ -509,10 +509,10 @@ function collect(account: string, fetchedAt?: number) {
         durationMinutes: 10_080,
         source: CLAUDE_USAGE_SOURCE,
         usedPercent: 20,
-        // Old evidence: an enabled state must not imply a fresh reading.
-        observedAt: NOW - 3 * 3_600_000,
+        // Default to old evidence: an enabled state must not imply a fresh reading.
+        observedAt,
         resetAt: NOW + 48 * 3_600_000,
-        receivedAt: NOW - 3 * 3_600_000,
+        receivedAt: observedAt,
         share: null,
         epoch: 0,
       },
@@ -545,7 +545,8 @@ function ledger(over: Partial<RefreshPolicyState> = {}): RefreshPolicyState {
 function assessWith(
   state: RefreshPolicyState | "unreadable" | null | (() => never),
   signedIn = OWNER,
-  fetchedAt?: number
+  fetchedAt?: number,
+  observedAt?: number
 ): () => Promise<ProviderAssessment> {
   return () =>
     assessProviderCapacity(
@@ -553,7 +554,7 @@ function assessWith(
       {
         caller: { kind: "local", env: {} },
         claudeVersion: async () => "2.1.353",
-        collect: collect(signedIn, fetchedAt),
+        collect: collect(signedIn, fetchedAt, observedAt),
         refreshPolicy: async () => (typeof state === "function" ? state() : state),
         now: () => NOW,
       }
@@ -783,6 +784,98 @@ describe("eligibility for a fresh Claude reading on a visit", () => {
     ]) {
       expect(blocked(await from(state), true)).toEqual({ state: "unavailable", earliestAt: null });
     }
+  });
+
+  test("only a live bounded reservation changes the private display during a check", async () => {
+    const start = NOW - 1_000;
+    const active = ledger({ halted: "incomplete", checkedAt: start, attempts: [start] });
+    const payload = (over: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        ...active,
+        enrolled: undefined,
+        pin: ["/fixture/claude", "file", "2.1.353"],
+        outcome: "refreshed",
+        gate: "wait",
+        clientPid: 71521,
+        ...over,
+      });
+    let probes = 0;
+    const reading = async (
+      state: RefreshPolicyState,
+      raw: string,
+      signedIn = OWNER,
+      alive = true
+    ) =>
+      visitTiming(await assessWith(state, signedIn, NOW - 1000)(), state, NOW - 1000, {
+        raw,
+        alive: (pid) => {
+          probes++;
+          return pid === 71521 && alive;
+        },
+      });
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      assess: () => reading(active, payload()),
+      requestRefresh: noCheck,
+    });
+    const owner = fakeRes();
+    await handler(remoteReq() as never, owner.res);
+    expect(owner.out.status).toBe(200);
+    expect(owner.out.body).toMatchObject({
+      status: "ok",
+      automaticChecks: "unknown",
+      refresh: { state: "updating", earliestAt: null },
+    });
+    expect(JSON.stringify(owner.out.body)).not.toMatch(
+      /71521|clientPid|incomplete|attempts|fixture|0193a3b4/
+    );
+    expect(probes).toBe(1);
+    const denied = fakeRes();
+    await handler(
+      remoteReq({
+        headers: { ...remoteReq().headers, [LOGIN_HEADER]: "stranger@example.com" },
+      }) as never,
+      denied.res
+    );
+    expect(denied.out.status).toBe(403);
+    expect(probes).toBe(1);
+    const stale = NOW - 3600_000;
+    for (const [state, raw, who] of [
+      [active, "{", OWNER],
+      [active, payload({ clientPid: undefined }), OWNER],
+      [active, payload({ account: OTHER }), OWNER],
+      [active, payload(), OTHER],
+      [{ ...active, enabled: false }, payload({ enabled: false }), OWNER],
+      [{ ...active, enrolled: false }, payload(), OWNER],
+      [ledger({ halted: "auth" }), payload({ halted: "auth" }), OWNER],
+      [active, payload({ checkedAt: NOW - 2000 }), OWNER],
+      [
+        { ...active, attempts: [stale], checkedAt: stale },
+        payload({ attempts: [stale], checkedAt: stale }),
+        OWNER,
+      ],
+      [
+        { ...active, attempts: [NOW + 1], checkedAt: NOW + 1 },
+        payload({ attempts: [NOW + 1], checkedAt: NOW + 1 }),
+        OWNER,
+      ],
+    ] as const) {
+      const result = await reading(state, raw, who);
+      expect(blocked(result, true).state).toBe("unavailable");
+    }
+    expect(probes).toBe(1);
+    const ended = await reading(active, payload(), OWNER, false);
+    expect(projectClaudeReading(ended)).toMatchObject({ automaticChecks: "stopped" });
+    expect(blocked(ended, true).state).toBe("unavailable");
+    expect(probes).toBe(2);
+    expect(active.halted).toBe("incomplete");
+    // A new fetch time alone does not make the original three-hour-old counter fresh.
+    expect(blocked(await reading(ledger(), payload({ halted: null })), false).state).toBe(
+      "waiting"
+    );
+    const fresh = ledger({ observedAt: NOW - 1000 });
+    const assessment = await assessWith(fresh, OWNER, NOW - 1000, NOW - 1000)();
+    expect(blocked(visitTiming(assessment, fresh, NOW - 1000), false).state).toBe("current");
   });
 
   // mt#6546: a source-shaped directory can lack the collector or run inside a bundle.

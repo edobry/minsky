@@ -136,12 +136,37 @@ describe("scanAddedLine exemptions", () => {
       "package.json",
       "x.yml",
       "services/reviewer/eval/corpus/c.json",
+      "evals/parity/golden/profile.load.jsonl",
     ]) {
       expect(isNodeShimExemptPath(p)).toBe(true);
       expect(scanAddedLine(p, 3, BUILD)).toEqual([]);
     }
-    for (const p of ["src/a.ts", "scripts/x.ts", "evals/agent/profile.py", "nested/README.md.ts"]) {
+    for (const p of [
+      "src/a.ts",
+      "scripts/x.ts",
+      "evals/agent/profile.py",
+      "evals/parity/py/toml.ts",
+      "nested/README.md.ts",
+    ]) {
       expect(isNodeShimExemptPath(p)).toBe(false);
+    }
+  });
+
+  test("of the recorded answers' folder only the .jsonl files are exempt", () => {
+    const golden = "evals/parity/golden";
+    for (const p of [`${golden}/profile.load.jsonl`, `${golden}/agent/profile.load.jsonl`]) {
+      expect(isNodeShimExemptPath(p)).toBe(true);
+      expect(scanAddedLine(p, 3, NPX)).toEqual([]);
+    }
+    for (const p of [
+      `${golden}/replay.ts`,
+      `${golden}/run.py`,
+      `${golden}/profile.load.json`,
+      `${golden}/profile.load.jsonl.ts`,
+      "evals/parity/harness/sample.jsonl",
+    ]) {
+      expect(isNodeShimExemptPath(p)).toBe(false);
+      expect(scanAddedLine(p, 3, NPX)).toHaveLength(1);
     }
   });
 });

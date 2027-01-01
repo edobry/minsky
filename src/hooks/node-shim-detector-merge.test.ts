@@ -12,6 +12,7 @@ import { execFileSync } from "child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { runNodeShimCheck } from "./node-shim-detector";
 
 const MAIN_LINE = "test = ['sh', '-c', 'npx mocha']"; // node-shim-allow: fixture for the pattern under test
@@ -76,6 +77,27 @@ afterEach(() => {
 });
 
 describe("node-shim check during a merge (mt#4949)", () => {
+  // A single patch larger than executeCommand's 10 MiB stdout limit against
+  // each parent. The main branch's shim should still be ignored.
+  const largeSource = `"${"x".repeat(1024)}";\n`.repeat(11 * 1024);
+
+  test("an oversized staged merge passes when the only shim came from main", async () => {
+    expect(git("rev-parse", "MERGE_HEAD")).toBe(git("rev-parse", "main"));
+    expect(git("ls-files", "--unmerged")).toBe("");
+    write("z.ts", largeSource);
+    git("add", "z.ts");
+    expect(await runNodeShimCheck(repo)).toMatchObject({ success: true, exitCode: 0 });
+  });
+
+  test("a shim on the last line of an oversized merge still blocks", async () => {
+    write("z.ts", largeSource + NEW_LINE);
+    git("add", "z.ts");
+    expect(await runNodeShimCheck(repo)).toMatchObject({
+      success: false,
+      message: "Node.js shims found in 1 location(s)",
+    });
+  });
+
   test("a line the merged-in parent already has does not block the merge", async () => {
     // Precondition of the defect: the HEAD-only diff sees main's line as added.
     expect(git("diff", "--cached", "--", PROFILE)).toContain(`+${MAIN_LINE}`);
@@ -115,6 +137,26 @@ describe("node-shim check during a merge (mt#4949)", () => {
     git("add", PROFILE);
     expect((await runNodeShimCheck(repo)).success).toBe(false);
   });
+});
+
+test("a failed diff mentioning CONFLICT preserves Git's error with a resolved index", async () => {
+  expect(git("ls-files", "--unmerged")).toBe("");
+  await expect(
+    execGitWithTimeout("diff", "diff --cached CONFLICT-no-such-revision --", {
+      workdir: repo,
+      timeout: 15000,
+    })
+  ).rejects.toThrow(/Git diff failed:.*bad revision 'CONFLICT-no-such-revision'/s);
+});
+
+test("a failed second-parent diff blocks the check and reports the Git error", async () => {
+  // Force a bad revision after main's shim has been found against HEAD.
+  const missing = "a".repeat(git("rev-parse", "HEAD").trim().length);
+  write(".git/MERGE_HEAD", `${missing}\n`);
+  const result = await runNodeShimCheck(repo);
+  expect(result.success).toBe(false);
+  expect(result.message).toContain(missing);
+  expect(result.message).not.toContain("Merge Conflicts Detected");
 });
 
 describe("joined hunks in a merge (mt#4949 R1)", () => {

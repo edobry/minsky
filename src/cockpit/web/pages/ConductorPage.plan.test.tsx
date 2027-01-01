@@ -1,13 +1,18 @@
-import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterAll, afterEach, expect, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { ConductorPage } from "./ConductorPage";
+import { CLAUDE_NOW, codexSample } from "../lib/conductor-reading.fixtures";
+// These assertions exercise the original detail tools at their new URL.
+import { ConductorDetails } from "./conductor-page.fixtures";
 import { checkPaceRead, type PlanReading } from "../lib/conductor-plan";
 import { partFixtures } from "../lib/conductor-plan.parts.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import { createTestQueryClient } from "../test-utils/query-client";
 
 afterEach(cleanup);
+// Unmount queues async notifications and zero-delay query collection. Let that
+// last timer turn run before the shared leak check without clearing other work.
+afterAll(() => Bun.sleep(1));
 
 // The sentences checked here hold no clock time, so they read the same in every time zone.
 const BEHIND = "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%.";
@@ -15,7 +20,8 @@ const BEHIND = "Behind plan. Claude’s projected weekly use is 60–72% against
 function show(loadPlan: () => Promise<PlanReading>, now = fixtures.behind.now) {
   return render(
     <QueryClientProvider client={createTestQueryClient()}>
-      <ConductorPage
+      <ConductorDetails
+        loadGrok={null}
         loadAntigravity={null}
         loadClaude={async () => ({
           status: "ok",
@@ -58,10 +64,22 @@ const follows = (first: Element, second: Element) =>
 
 test("allowances precede the expandable plan and the calculators follow under one heading", async () => {
   show(reading("behind"));
-  // Quota comes first. Open the forecast to exercise its original document order.
+  // The open forecast now compares every subscription. Claude's history
+  // is a drill-down so its percentage used cannot replace the comparison.
   const overview = screen.getByRole("region", { name: "Remaining allowance" });
-  const toggle = screen.getByText("Claude usage forecast");
+  // The forecast control spans the aligned plots on wide screens, with the same keyboard behavior on mobile.
+  const forecast = await screen.findByRole("button", { name: /Forecast across providers/ });
+  expect(forecast.getAttribute("aria-expanded")).toBe("true");
+  expect(follows(forecast, overview)).toBe(true);
+  fireEvent.click(forecast);
+  expect(forecast.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("group", { name: "Forecast across providers" })).toBeNull();
+  fireEvent.click(forecast);
+  expect(forecast.getAttribute("aria-expanded")).toBe("true");
+  const toggle = screen.getByText("Claude budget and usage history");
   expect(follows(overview, toggle)).toBe(true);
+  expect(toggle.closest("details")?.open).toBe(false);
+  fireEvent.click(toggle);
   expect(toggle.closest("details")?.open).toBe(true);
   fireEvent.click(toggle);
   expect(toggle.closest("details")?.open).toBe(false);
@@ -179,7 +197,90 @@ test("a daily Claude stop explains which work should pause", async () => {
   );
 });
 
-test("an active roster without a usage target cannot confirm a Claude budget", async () => {
+// A plan can protect the final points without prescribing a pace. The measured
+// stop is distinct from both exhaustion and the scheduled weekly renewal.
+const weeklyReading = (kind: "range" | "open" | "renews" | "other-week") => {
+  const { read, now } = fixtures.behind;
+  const minute = 60_000;
+  const renewsAt = now + 60 * minute;
+  const known = (value: number) => ({ known: true, value });
+  const absent = { known: false, reason: "not-in-plan" };
+  const stop =
+    kind === "renews"
+      ? { state: "renews-first", renewsAt }
+      : {
+          state: "at",
+          earliest: now + 30 * minute,
+          latest: kind === "open" ? renewsAt : now + 45 * minute,
+          open: kind === "open",
+        };
+  return checkPaceRead({
+    ...read,
+    plan: {
+      ...read.plan,
+      validUntil: known(renewsAt),
+      dailySharePoints: absent,
+      pacePerHourNow: absent,
+      stopLinePercent: known(95),
+      reservePoints: known(5),
+      targets: [],
+    },
+    roster: { state: "none", reason: "not-in-plan" },
+    course: { state: "none", reason: "plan-states-no-course" },
+    today: { state: "unknown", reason: "no-day" },
+    levels: read.levels.map((level) =>
+      level.level === "five-hour"
+        ? { level: level.level, state: "unknown", reason: "no-reading" }
+        : { ...level, usedPercent: 50, renewsAt }
+    ),
+    verdict: { value: "no-pace-target", usedPercent: 50 },
+    forecast: {
+      ...read.forecast,
+      inputs: {
+        ...read.forecast.inputs,
+        readAt: known(now),
+        usedPercent: known(50),
+        renewsAt: known(kind === "other-week" ? renewsAt + minute : renewsAt),
+        stopLinePercent: known(95),
+        todayLimitPercent: absent,
+        paces: [kind === "renews" ? 10 : 90, kind === "range" ? 60 : 30].map((perHour, i) => ({
+          known: true,
+          perHour,
+          from: now - (i + 1) * 10 * minute,
+          to: now,
+          windowMs: (i + 1) * 10 * minute,
+          readings: 4,
+        })),
+      },
+      measured: {
+        ...read.forecast.measured,
+        withoutReset: { ...read.forecast.measured.withoutReset, newWorkStops: stop },
+      },
+    },
+  });
+};
+
+test.each([
+  ["range", "At this pace, weekly use reaches 95%"],
+  ["open", "The week could renew before use reaches 95%"],
+  ["renews", "At this pace, the week renews before use reaches 95%"],
+  ["other-week", "No time estimate for reaching 95% used"],
+] as const)(
+  "the Claude reserve uses only the matched measured window (%s)",
+  async (kind, expected) => {
+    const result = weeklyReading(kind);
+    expect(result).toMatchObject({ state: "read", read: { verdict: { value: "no-pace-target" } } });
+    show(async () => result);
+    const line = await screen.findByText(/Claude has 50% of its week left/);
+    expect(line.closest("figcaption")).toBeInstanceOf(HTMLElement);
+    expect(line.textContent).toContain("5 points reserved");
+    expect(line.textContent).toContain(expected);
+    expect(line.textContent).not.toMatch(/runs out|exhausted/i);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Claude has room");
+  }
+);
+
+test("a Claude plan based on a different reading cannot establish time for this balance", async () => {
   const { read, now } = fixtures.behind;
   show(
     async () => ({
@@ -188,10 +289,14 @@ test("an active roster without a usage target cannot confirm a Claude budget", a
     }),
     now
   );
-  await screen.findByText(/Claude budget/);
+  // The plan and the live meter disagree. Keep the quota and explain the missing time.
+  await screen.findByText("Claude budget · Even days");
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
-    "Claude has quota, budget unconfirmed"
+    "Claude has 50% of its week left"
   );
+  const row = screen.getByRole("row", { name: "Claude" });
+  expect(row.textContent).toContain("No time estimate for Claude.");
+  expect(row.textContent).not.toMatch(/Not counted|budget.*unconfirmed|Available/);
 });
 
 test("a single supported budget gap is shown once without inventing a range", async () => {
@@ -214,4 +319,62 @@ test("an impossible budget gap cannot imply a negative or inflated renewal balan
   await screen.findByText(/Claude’s shared weekly allowance/);
   expect(screen.queryByText(/left at renewal/)).toBeNull();
   expect(screen.queryByText(/vs 85% budget/)).toBeNull();
+});
+
+test("opening Estimate a workload leads straight to the calculation, with provider-specific comparisons below", async () => {
+  show(reading("behind"));
+  const toggle = await screen.findByText("Estimate a workload");
+  fireEvent.click(toggle);
+  const scenario = await screen.findByLabelText("All models weekly final review");
+  // The calculation used to be buried in a second collapsed question.
+  expect(scenario.closest("details")).toBe(toggle.closest("details"));
+  const rates = screen.getByText("Compare upcoming renewals and spending rates");
+  expect(follows(scenario, rates)).toBe(true);
+  expect(rates.closest("details")?.open).toBe(false);
+  expect(screen.getByText("Compare usage with elapsed time").closest("details")?.open).toBe(false);
+  expect(screen.getByText(/This calculation uses Claude limits only/)).toBeDefined();
+  expect(screen.queryByText(/which session is spending/)).toBeNull();
+});
+
+// Compare the forecast and the evidence when only the Codex plan has readings.
+test("shows weekly Codex alone with the forecast expanded", async () => {
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ConductorDetails
+        loadGrok={null}
+        loadAntigravity={null}
+        now={() => CLAUDE_NOW}
+        loadClaude={null}
+        loadCodex={async () => codexSample()}
+        loadPlan={async () => ({ state: "cant-tell", reason: "network", detail: null })}
+      />
+    </QueryClientProvider>
+  );
+  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
+  const codex = within(overview.getByRole("group", { name: "Codex" }));
+  await codex.findByText("83%");
+  expect(codex.queryByText("5 hours")).toBeNull();
+  // A weekly-only Codex reader also gets the open cross-provider forecast.
+  expect(
+    screen.getByRole("button", { name: /Forecast across providers/ }).getAttribute("aria-expanded")
+  ).toBe("true");
+  expect(screen.getByText("Claude budget and usage history").closest("details")?.open).toBe(false);
+});
+
+test("marks the last Codex balance stale separately from missing Claude data", async () => {
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ConductorDetails
+        loadGrok={null}
+        loadAntigravity={null}
+        now={() => CLAUDE_NOW}
+        loadClaude={null}
+        loadPlan={null}
+        loadCodex={async () => codexSample(17, CLAUDE_NOW - 120000)}
+      />
+    </QueryClientProvider>
+  );
+  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
+  expect((await overview.findByText(/Last reading ·/)).textContent).toMatch(/Dec/);
+  expect(overview.getByText("No reading")).toBeDefined();
 });

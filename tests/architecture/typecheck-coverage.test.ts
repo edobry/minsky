@@ -14,6 +14,12 @@ import {
   attributeTreesToProjects,
   compareCoverage,
   isAllowlisted,
+  pathFilterCovers,
+  pullRequestPathFilter,
+  resolveCiProjects,
+  resolveRunProjects,
+  resolveStandaloneProjects,
+  resolveWorkflowTypecheckProjects,
   treeOf,
   validateAllowlist,
   type AllowlistEntry,
@@ -181,5 +187,203 @@ describe("the shipped allowlist", () => {
         expect(entry.reason.toLowerCase()).toMatch(/by design|test data|excludes them/);
       }
     }
+  });
+});
+
+// A standalone package's type check lives in its own workflow. These are synthetic workflow
+// texts, so both directions are tested without touching the disk: with the workflow the
+// project is counted, and without it, or with any part of it missing, it is not.
+
+const workflow = (trigger: string, steps: string): string =>
+  [
+    "name: Package",
+    "on:",
+    trigger,
+    "jobs:",
+    "  check:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    steps,
+  ].join("\n");
+
+const ON_PULL_REQUEST_FOR_FOLDER = [
+  "  pull_request:",
+  "    paths:",
+  '      - "pkg/a/**"',
+  '      - ".github/workflows/a.yml"',
+].join("\n");
+
+const typecheckStep = (run: string, keys: readonly string[] = []): string =>
+  ["      - name: Typecheck", ...keys, `        run: ${run}`].join("\n");
+
+const ENTER_AND_CHECK = "cd pkg/a && bun run typecheck";
+const TYPECHECK_STEP = typecheckStep(ENTER_AND_CHECK);
+const DOCS_ONLY = '      - "docs/**"';
+
+const scripts =
+  (byFolder: Record<string, string>) =>
+  (dir: string): string | undefined =>
+    byFolder[dir];
+
+const RUNS_THE_COMPILER = scripts({
+  "pkg/a": "bun node_modules/typescript/bin/tsc -p tsconfig.json",
+});
+
+describe("resolveWorkflowTypecheckProjects", () => {
+  test("a pull-request workflow that enters a folder and runs its type check makes it a project", () => {
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ON_PULL_REQUEST_FOR_FOLDER, TYPECHECK_STEP)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual(["pkg/a/tsconfig.json"]);
+  });
+
+  test("without the workflow the project is not counted — the failure direction", () => {
+    expect(resolveWorkflowTypecheckProjects([], RUNS_THE_COMPILER)).toEqual([]);
+  });
+
+  test("a workflow that keeps its trigger but loses the type-check step stops counting", () => {
+    const testsOnly = ["      - name: Test", "        run: cd pkg/a && bun test"].join("\n");
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ON_PULL_REQUEST_FOR_FOLDER, testsOnly)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a workflow that does not run on pull requests is not coverage", () => {
+    const onPush = ["  push:", "    branches: [main]"].join("\n");
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(onPush, TYPECHECK_STEP)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a step that cannot run on a pull request is not coverage", () => {
+    const pushOnly = typecheckStep(ENTER_AND_CHECK, ["        if: github.event_name == 'push'"]);
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ON_PULL_REQUEST_FOR_FOLDER, pushOnly)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a paths filter that leaves the folder out is not coverage", () => {
+    const elsewhere = ["  pull_request:", "    paths:", DOCS_ONLY].join("\n");
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(elsewhere, TYPECHECK_STEP)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("no paths filter means every pull request, which is coverage", () => {
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow("  pull_request:", TYPECHECK_STEP)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual(["pkg/a/tsconfig.json"]);
+  });
+
+  test("a filter this cannot read is not coverage", () => {
+    const ignoring = ["  pull_request:", "    paths-ignore:", DOCS_ONLY].join("\n");
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ignoring, TYPECHECK_STEP)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a folder whose package has no script that runs the compiler is not coverage", () => {
+    const yaml = [workflow(ON_PULL_REQUEST_FOR_FOLDER, TYPECHECK_STEP)];
+    expect(resolveWorkflowTypecheckProjects(yaml, scripts({}))).toEqual([]);
+    expect(resolveWorkflowTypecheckProjects(yaml, scripts({ "pkg/a": "echo ok" }))).toEqual([]);
+  });
+
+  test("a differently named script is not taken for the type check", () => {
+    const other = typecheckStep(`${ENTER_AND_CHECK}:fast`);
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ON_PULL_REQUEST_FOR_FOLDER, other)],
+      RUNS_THE_COMPILER
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("a folder outside the repository is refused", () => {
+    const outside = typecheckStep("cd ../x && bun run typecheck");
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow("  pull_request:", outside)],
+      scripts({ "../x": "tsc -p tsconfig.json" })
+    );
+    expect(found).toEqual([]);
+  });
+
+  test("the script's own -p target names the project", () => {
+    const found = resolveWorkflowTypecheckProjects(
+      [workflow(ON_PULL_REQUEST_FOR_FOLDER, TYPECHECK_STEP)],
+      scripts({ "pkg/a": "tsgo --noEmit -p tsconfig.build.json" })
+    );
+    expect(found).toEqual(["pkg/a/tsconfig.build.json"]);
+  });
+});
+
+// The one test here that reads this repository itself, through the script's own functions.
+// `resolveCiProjects` is the discovery as it was before workflow folders were counted, so
+// this compares the list before and after: a change to the new source that added or
+// dropped any other project would fail here.
+describe("the projects counted for this repository", () => {
+  const BENCHMARK_PACKAGE = "deploy/benchmarks/tsconfig.json";
+
+  test("are the ones ci.yml runs, plus the benchmark package and nothing else", () => {
+    const fromCi = resolveCiProjects();
+    expect(fromCi.length).toBeGreaterThan(0);
+    expect(fromCi).not.toContain(BENCHMARK_PACKAGE);
+    expect(resolveStandaloneProjects()).toEqual([BENCHMARK_PACKAGE]);
+    expect(resolveRunProjects()).toEqual([...fromCi, BENCHMARK_PACKAGE].sort());
+  });
+});
+
+describe("pullRequestPathFilter", () => {
+  test("reads a block list and an inline list, without quotes or trailing comments", () => {
+    expect(pullRequestPathFilter(workflow(ON_PULL_REQUEST_FOR_FOLDER, ""))).toEqual([
+      "pkg/a/**",
+      ".github/workflows/a.yml",
+    ]);
+    const inline = ["  pull_request:", '    paths: ["pkg/a/**", docs/**] # two'].join("\n");
+    expect(pullRequestPathFilter(workflow(inline, ""))).toBe("unreadable");
+    const plain = ["  pull_request:", '    paths: ["pkg/a/**", docs/**]'].join("\n");
+    expect(pullRequestPathFilter(workflow(plain, ""))).toEqual(["pkg/a/**", "docs/**"]);
+    const commented = ["  pull_request:", "    paths:", "      - pkg/a/** # the package"].join(
+      "\n"
+    );
+    expect(pullRequestPathFilter(workflow(commented, ""))).toEqual(["pkg/a/**"]);
+  });
+
+  test("no filter is null, and a negated pattern is unreadable, not a pass", () => {
+    expect(pullRequestPathFilter(workflow("  pull_request:", ""))).toBeNull();
+    const negated = [
+      "  pull_request:",
+      "    paths:",
+      '      - "pkg/**"',
+      '      - "!pkg/a/**"',
+    ].join("\n");
+    expect(pullRequestPathFilter(workflow(negated, ""))).toBe("unreadable");
+  });
+
+  test("a later trigger's keys are not read as this one's", () => {
+    const two = ["  pull_request:", "  push:", "    paths:", DOCS_ONLY].join("\n");
+    expect(pullRequestPathFilter(workflow(two, ""))).toBeNull();
+  });
+});
+
+describe("pathFilterCovers", () => {
+  test("a pattern covers a folder only when it takes the whole folder", () => {
+    expect(pathFilterCovers(["pkg/a/**"], "pkg/a")).toBe(true);
+    expect(pathFilterCovers(["pkg/**"], "pkg/a")).toBe(true);
+    expect(pathFilterCovers(["**"], "pkg/a")).toBe(true);
+    expect(pathFilterCovers(["pkg/a/*.ts"], "pkg/a")).toBe(false);
+    expect(pathFilterCovers(["pkg/ab/**"], "pkg/a")).toBe(false);
+    expect(pathFilterCovers([], "pkg/a")).toBe(false);
   });
 });

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { isAllProjects } from "@minsky/domain/project/scope";
 import { ALL_PROJECTS_PARAM } from "../project-scope";
 import { buildQueryRows, type QueryRowsFn } from "../widgets/reviewer-bot-status";
+import { attachPasses } from "../reviewer-history/passes";
+import type { OptionalRead } from "../reviewer-queue/activity";
 import { loadEvidence } from "../reviewer-history/queries";
 import { historyRows, summarize, type HistoryRow } from "../reviewer-history/rows";
 
@@ -28,6 +30,13 @@ const filters = z
     limit: integer.pipe(z.number().positive().max(100)).default(50),
     provider: label.optional(),
     model: label.optional(),
+    passes: z.literal("1").optional(),
+    branch: label.optional(),
+    lens: z.enum(["initial", "verification"]).optional(),
+    observedProvider: label.optional(),
+    observedModel: label.optional(),
+    postedFrom: z.iso.datetime().optional(),
+    overview: z.string().length(64).optional(),
     outcome: z
       .enum(["approve", "request_changes", "comment", "unknown", "skipped", "failure"])
       .optional(),
@@ -37,10 +46,42 @@ const hour = 3600000;
 const day = 24 * hour;
 const periods = { "24h": day, "7d": 7 * day, "30d": 30 * day };
 
-export async function readReviewerHistory(input: unknown, query: QueryRowsFn, nowMs = Date.now()) {
+// A missing label is uncertain only if the rest of that same pass could match.
+// One confirmed match resolves the record even if another pass is unknown.
+function matchesObservedPass(row: HistoryRow, f: z.infer<typeof filters>): boolean | null {
+  if (!row.passes) return null;
+  let unknown = false;
+  for (const pass of row.passes) {
+    if (pass.outcome === "skipped" || !pass.calls) continue;
+    const labels = [
+      [f.lens, pass.mode],
+      [f.observedProvider, pass.provider],
+      [f.observedModel, pass.model],
+    ];
+    if (labels.some(([wanted, actual]) => wanted && actual && wanted !== actual)) continue;
+    if (labels.some(([wanted, actual]) => wanted && !actual)) unknown = true;
+    else return true;
+  }
+  return unknown ? null : false;
+}
+
+export async function readReviewerHistory(
+  input: unknown,
+  query: QueryRowsFn,
+  nowMs = Date.now(),
+  optional?: OptionalRead
+) {
   const f = filters.parse(input);
   const end = f.until ? Math.min(Date.parse(f.until), nowMs) : nowMs;
   const start = end - periods[f.period];
+  const width = f.period === "24h" ? hour : day;
+  const selected = f.postedFrom ? Date.parse(f.postedFrom) : null;
+  if (
+    selected !== null &&
+    (selected < start || selected >= end || (selected - start) % width !== 0)
+  ) {
+    throw new InvalidIntervalError("Invalid posting interval");
+  }
   const until = new Date(end).toISOString();
   const from = new Date(start).toISOString();
   const project = f.project === ALL_PROJECTS_PARAM ? undefined : f.project;
@@ -55,40 +96,68 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
   const unavailable = Object.entries(evidence)
     .filter(([, value]) => value === null)
     .map(([name]) => name);
-  if (!evidence.attempts) {
-    return {
-      snapshot: null,
-      status: "unavailable" as const,
-      from,
-      until,
-      unavailable,
-      rows: [] as HistoryRow[],
-      total: null,
-      totals: null,
-      buckets: [],
-    };
-  }
-  const rows = historyRows(
+  type Coverage = Awaited<ReturnType<typeof attachPasses>>;
+  const noData = (passes?: Coverage) => ({
+    enrichment: passes ? { passes, titles: false as const } : undefined,
+    snapshot: null,
+    status: "unavailable" as const,
+    from,
+    until,
+    unavailable,
+    rows: [] as HistoryRow[],
+    total: null,
+    totals: null,
+    buckets: [],
+  });
+  if (!evidence.attempts) return noData();
+  const population = historyRows(
     evidence.attempts,
     evidence.findings ?? [],
     evidence.failures ?? [],
     from,
     until
-  )
+  ).filter(
+    (r) =>
+      r.at >= from &&
+      r.at < until &&
+      (!project || r.repository === project) &&
+      (!f.repository || r.repository === f.repository) &&
+      (!f.pr || r.pr === f.pr) &&
+      (!f.sha || r.sha === f.sha)
+  );
+  const byPass = Boolean(f.lens || f.observedModel || f.observedProvider);
+  const passes = f.passes || byPass ? await attachPasses(population, query, optional) : undefined;
+  if (passes && passes !== "available") {
+    unavailable.push("passes");
+    if (byPass) return noData(passes);
+  }
+  const inBar = (r: HistoryRow) =>
+    selected === null ||
+    (r.source === "post" &&
+      r.outcome !== "unknown" &&
+      Date.parse(r.at) >= selected &&
+      Date.parse(r.at) < selected + width);
+  const uncertain: HistoryRow[] = [];
+  const rows = population
     .filter(
       (r) =>
-        r.at >= from &&
-        r.at < until &&
-        (!project || r.repository === project) &&
-        (!f.repository || r.repository === f.repository) &&
-        (!f.pr || r.pr === f.pr) &&
-        (!f.sha || r.sha === f.sha) &&
+        (!f.branch || r.branch?.toLowerCase().includes(f.branch.toLowerCase())) &&
         (!f.model || r.model === f.model) &&
         (!f.provider || r.provider === f.provider) &&
         (!f.outcome || r.outcome === f.outcome)
     )
-    .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
-  const snapshot = new Bun.CryptoHasher("sha256")
+    .sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id))
+    .filter((row) => {
+      if (!byPass) return true;
+      const match = matchesObservedPass(row, f);
+      if (match === null) uncertain.push(row);
+      return match === true;
+    });
+  const unclassified = uncertain.filter(inBar).length;
+  // Totals and buckets span the entire period even when the list is narrowed to one bar.
+  const periodUnclassified = uncertain.length;
+  if (periodUnclassified) unavailable.push("observed identity");
+  const overview = new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
         from,
@@ -100,13 +169,26 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
         f.model,
         f.provider,
         f.outcome,
+        f.branch,
+        f.lens,
+        f.observedProvider,
+        f.observedModel,
+        passes,
         unavailable,
+        uncertain,
         rows,
       ])
     )
     .digest("hex");
-  if (f.snapshot && f.snapshot !== snapshot) throw new HistoryChangedError("History changed");
-  const width = f.period === "24h" ? hour : day;
+  const snapshot = f.postedFrom
+    ? new Bun.CryptoHasher("sha256").update(JSON.stringify([overview, f.postedFrom])).digest("hex")
+    : overview;
+  if ((f.overview && f.overview !== overview) || (f.snapshot && f.snapshot !== snapshot)) {
+    throw new HistoryChangedError("History changed");
+  }
+  // Keep the full overview when drilling into a bar. A bar counts posted verdicts
+  // only. The list uses that very population, including across page boundaries.
+  const visible = rows.filter(inBar);
   const groups = Array.from({ length: (end - start) / width }, () => ({
     events: [] as HistoryRow[],
     timings: [] as HistoryRow[],
@@ -120,6 +202,8 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     evidence.failures !== null &&
     !f.model &&
     !f.provider &&
+    !byPass &&
+    !f.branch &&
     (!f.outcome || f.outcome === "failure");
   const buckets = groups.map((group, i) => ({
     from: new Date(start + i * width).toISOString(),
@@ -130,40 +214,90 @@ export async function readReviewerHistory(input: unknown, query: QueryRowsFn, no
     from,
     until,
     unavailable,
-    total: rows.length,
-    rows: rows.slice(f.offset, f.offset + f.limit),
+    enrichment: passes
+      ? {
+          passes,
+          titles: false as const,
+          ...(unclassified ? { unclassified } : {}),
+          ...(periodUnclassified ? { periodUnclassified } : {}),
+        }
+      : undefined,
+    total: visible.length,
+    rows: visible.slice(f.offset, f.offset + f.limit),
     snapshot,
     totals: summarize(rows, known, timings),
     buckets,
   };
 }
-export type ReviewerHistory = Awaited<ReturnType<typeof readReviewerHistory>>;
+type Result = Awaited<ReturnType<typeof readReviewerHistory>>;
+// Older servers and cached pages predate the opt-in pass source.
+type WithOptionalEvidence<T> = T extends Result
+  ? Omit<T, "enrichment"> & { enrichment?: T["enrichment"] }
+  : never;
+export type ReviewerHistory = WithOptionalEvidence<Result>;
+
+class InvalidIntervalError extends Error {}
 
 class HistoryChangedError extends Error {}
 
-// Match the status widget's DB deadline. One history request adds at most three
-// reads alongside the widget's four, leaving room in the 15-connection pool.
-function deadline() {
+// Match the status widget's DB deadline. The pass probe and lookup follow the
+// three base reads, leaving room for the other widgets in the 15-connection pool.
+const readDeadlineMs = 15_000;
+
+export function deadline(ms: number) {
   const elapsed = Promise.withResolvers<void>();
-  const timer = setTimeout(() => elapsed.resolve(), 15_000);
+  const timer = setTimeout(() => elapsed.resolve(), ms);
   return { elapsed: elapsed.promise, clear: () => clearTimeout(timer) };
 }
-export function createHistoryGate(start = deadline) {
+
+// Queue snapshots expire after one read window, including transport time.
+// Reserve the second half for delivery and display without shortening the base read.
+export function createQueueListGate(start = deadline) {
+  return createHistoryGate(start, readDeadlineMs / 2);
+}
+
+export function createHistoryGate(start = deadline, optionalBudgetMs?: number) {
   let busy = false;
-  return async function run<T>(read: () => Promise<T>) {
+  return async function run<T>(read: (optional: OptionalRead) => Promise<T>) {
     if (busy) return null;
     busy = true;
-    const timer = start();
-    // A caller timing out does not cancel SQL. Hold the slot until the work settles.
+    const timer = start(readDeadlineMs);
+    const early = optionalBudgetMs === undefined ? undefined : start(optionalBudgetMs);
+    let expired = false;
+    const deadlineReached = timer.elapsed.then(() => null);
+    const cutoff = early ? Promise.race([early.elapsed, timer.elapsed]) : timer.elapsed;
+    const optionalDone = cutoff.then(() => {
+      expired = true;
+    });
+    // Optional operations are sequential. Never start another one after expiry.
+    let pending: Promise<unknown> | undefined;
+    const optional: OptionalRead = async (operation) => {
+      if (!expired) {
+        const current = operation();
+        pending = current;
+        await Promise.race([current, optionalDone]);
+        if (!expired) return current;
+      }
+      throw new Error("Pass evidence timed out");
+    };
+    const release = () => {
+      busy = false;
+    };
     const work = Promise.resolve()
-      .then(read)
+      .then(() => read(optional))
       .finally(() => {
-        busy = false;
+        // A timeout releases the caller, not the running SQL. A late result
+        // never reaches the row assembler or mutates the response.
+        if (pending) void pending.then(release, release);
+        else release();
       });
     try {
-      return await Promise.race([work, timer.elapsed.then(() => null)]);
+      // Once the base is ready, let the optional query report its own
+      // timeout through the ordinary unavailable-source path.
+      return await Promise.race([work, deadlineReached.then(() => (pending ? work : null))]);
     } finally {
       timer.clear();
+      early?.clear();
     }
   };
 }
@@ -192,8 +326,8 @@ export function mountReviewerHistoryRoutes(
     }
     try {
       // Use the production clock for the upper bound unless paging with an earlier until.
-      const result = await runHistory(async () =>
-        readReviewerHistory(req.query, await load(), clock())
+      const result = await runHistory(async (optional) =>
+        readReviewerHistory(req.query, await load(), clock(), optional)
       );
       if (!result) {
         res.status(503).json({ error: "Reviewer history busy or timed out" });
@@ -201,6 +335,10 @@ export function mountReviewerHistoryRoutes(
       }
       res.json(result);
     } catch (err) {
+      if (err instanceof InvalidIntervalError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       if (err instanceof HistoryChangedError) {
         res.status(409).json({
           code: "history_changed",

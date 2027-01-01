@@ -7,8 +7,9 @@
  *
  * Files exempt from the `npm run` / `npx` patterns (documentation and config):
  * `*.md`, a top-level `README*`, `docs/**`, `package.json`, `*.lock`, `*.yaml`,
- * `*.yml`, `*.toml`, and the reviewer's mined benchmark corpus. Lines whose
- * trimmed start is `//`, `*` or `#` are comments and are skipped.
+ * `*.yml`, `*.toml`, the reviewer's mined benchmark corpus, and the recorded
+ * answers, the `*.jsonl` files under `evals/parity/golden/`. Lines whose trimmed
+ * start is `//`, `*` or `#` are comments and are skipped.
  *
  * Only ADDED lines are read (`git diff --cached -U0`), so a pre-existing line in
  * a file that is edited for another reason does not block. In a MERGE commit,
@@ -28,9 +29,8 @@
  * exempt every real violation in the commit.
  */
 
-import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
-import { keepViolationsAddedVsBothParents, readMergeHead } from "./doc-task-id-detector";
+import { scanPatchText, scanStagedPatch } from "./staged-patch";
 
 export interface NodeShimViolation {
   filePath: string;
@@ -59,7 +59,12 @@ export function isNodeShimExemptPath(filePath: string): boolean {
     lower.endsWith(".toml") ||
     // The reviewer benchmark corpus is verbatim-mined PR data that quotes these
     // idioms; it is data, not source.
-    lower.startsWith("services/reviewer/eval/corpus/")
+    lower.startsWith("services/reviewer/eval/corpus/") ||
+    // Python's recorded answers for the benchmark port. They quote the commands of the benchmark's
+    // repositories byte for byte, as JSON lines, which have no place for a comment. Every recording
+    // ends in `.jsonl` (`pathOf` in `evals/parity/harness/golden.ts`); any other file there is
+    // checked.
+    (lower.startsWith("evals/parity/golden/") && lower.endsWith(".jsonl"))
   );
 }
 
@@ -111,53 +116,14 @@ export function scanAddedLine(filePath: string, line: number, text: string): str
   return out;
 }
 
-function diffPath(header: string): string | null {
-  const target = header.slice(4).trim();
-  if (target === "/dev/null") return null;
-  const unquoted = target.startsWith('"') && target.endsWith('"') ? target.slice(1, -1) : target;
-  return unquoted.replace(/^b\//, "");
+function nodeShims(filePath: string, line: number, text: string): NodeShimViolation[] {
+  return scanAddedLine(filePath, line, text).map((message) => ({ filePath, line, message }));
 }
 
 /** Pure: scan a zero-context unified diff for Node idioms on added lines. */
 export function findAddedNodeShims(diffText: string): NodeShimViolation[] {
-  const violations: NodeShimViolation[] = [];
-  let currentPath: string | null = null;
-  let newLine = 0;
-  let inHunk = false;
-  for (const raw of diffText.split("\n")) {
-    if (raw.startsWith("diff --git")) {
-      inHunk = false;
-      continue;
-    }
-    if (!inHunk && raw.startsWith("+++ ")) {
-      currentPath = diffPath(raw);
-      continue;
-    }
-    if (!inHunk && raw.startsWith("--- ")) continue;
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
-    if (hunk) {
-      newLine = Number(hunk[1]);
-      inHunk = true;
-      continue;
-    }
-    if (raw.startsWith("+")) {
-      if (currentPath !== null) {
-        for (const message of scanAddedLine(currentPath, newLine, raw.slice(1))) {
-          violations.push({ filePath: currentPath, line: newLine, message });
-        }
-      }
-      newLine += 1;
-    } else if (inHunk && raw.startsWith(" ")) {
-      // A context line: present in both versions. `-U0` emits none by default,
-      // but `diff.interHunkContext` makes git join nearby hunks with context.
-      newLine += 1;
-    }
-  }
-  return violations;
+  return scanPatchText(diffText, nodeShims);
 }
-
-const NODE_SHIM_DIFF_ARGS =
-  "-U0 --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/";
 
 export interface NodeShimCheckResult {
   success: boolean;
@@ -169,23 +135,7 @@ export interface NodeShimCheckResult {
 export async function runNodeShimCheck(projectRoot: string): Promise<NodeShimCheckResult> {
   log.cli("🚫 Checking for Node.js shims in staged lines...");
   try {
-    const diff = await execGitWithTimeout("diff", `diff --cached ${NODE_SHIM_DIFF_ARGS}`, {
-      workdir: projectRoot,
-      timeout: 15000,
-    });
-    let violations = findAddedNodeShims(diff.stdout.toString());
-    const mergeHead = violations.length > 0 ? await readMergeHead(projectRoot) : null;
-    if (mergeHead) {
-      const vsMergeHead = await execGitWithTimeout(
-        "diff",
-        `diff --cached ${mergeHead} ${NODE_SHIM_DIFF_ARGS}`,
-        { workdir: projectRoot, timeout: 15000 }
-      );
-      violations = keepViolationsAddedVsBothParents(
-        violations,
-        findAddedNodeShims(vsMergeHead.stdout.toString())
-      );
-    }
+    const violations = await scanStagedPatch(projectRoot, nodeShims);
     if (violations.length === 0) {
       log.cli("✅ No Node.js shims in staged lines.");
       return { success: true, message: "Node shim check passed", exitCode: 0 };
