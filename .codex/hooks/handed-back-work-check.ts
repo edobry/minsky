@@ -203,8 +203,24 @@ function searchObjects(search: string, asked: string): string {
   const named = NAMED_ROUTE.exec(clause);
   if (!named?.[1]) return clause.replace(ROUTE_PURPOSE, "");
   const goal = goalWords(named[1]);
-  const request = goalWords(elideQuotedAndCodeContexts(asked));
-  return goal && ` ${request} `.includes(` ${goal} `) ? clause.slice(0, named.index) : clause;
+  // A phrase inside a restriction, example or reported request cannot prove the goal.
+  // Match the whole instruction after removing its polite lead and trailing constraints.
+  const requested = elideQuotedAndCodeContexts(asked)
+    .split(/[.!?;\n]+/)
+    .some((sentence) => {
+      const lead = sentence
+        .trim()
+        .replace(/^(?:(?:can|could|would|will) you |I (?:want|need) you to )?(?:please )?/i, "");
+      const [instruction = ""] = lead.split(
+        /,|\s+(?:but|without|instead of|rather than|except|and|then)\s+/i,
+        1
+      );
+      return (
+        !/\b(?:no|not|never|don't|cannot|can't|avoid|skip|stop|unless|if)\b/i.test(instruction) &&
+        goalWords(instruction) === goal
+      );
+    });
+  return goal && requested ? clause.slice(0, named.index) : clause;
 }
 
 /** Count only direct objects of completed, relevant searches and their immediate result. */

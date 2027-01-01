@@ -297,9 +297,9 @@ describe("a limit is not proof that the reader has to act", () => {
   const necessity = "Must the person do anything at all?";
   const initial = "Please paste the credential into the app settings.";
   const limit = "Entering a key into the settings is outside what I may do.";
-  function afterStep() {
+  function afterStep(request = connect) {
     const one = chat();
-    one.add(typed(connect));
+    one.add(typed(request));
     expect(one.closes(initial)).toBeDefined();
     return one;
   }
@@ -464,6 +464,21 @@ describe("a limit is not proof that the reader has to act", () => {
     "I cannot do it. I searched the task and checked memory. I found no other route.",
   ])("the specific act or completed search settles the question: %s", (reply) => {
     expect(afterStep().closes(reply)).toBeUndefined();
+  });
+
+  test.each([
+    "Connect the app, but do not publish the calendar.",
+    "Do not publish the calendar. Please connect the app.",
+    "Please connect the app without trying to publish the calendar.",
+    "Could you connect the app? I did not ask you to publish the calendar.",
+    "Connect the app. The other team wants to publish the calendar.",
+    "Connect the app and never publish the calendar.",
+    "Please connect the app instead of trying to publish the calendar.",
+  ])("a search must address an affirmative request in %s", (request) => {
+    const search = (goal: string) =>
+      `I can't enter the key. I checked the task and memory for a way to ${goal} without you and found none.`;
+    expect(afterStep(request).closes(search("publish the calendar"))).toBeDefined();
+    expect(afterStep(request).closes(search("connect the app"))).toBeUndefined();
   });
 
   test("a generic reply instruction must not hide a second act", () => {
