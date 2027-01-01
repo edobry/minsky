@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { verifyGeminiWrapper } from "./gemini-hook-observer";
-import { inspectHookSources, type DiscoverySource } from "./gemini-hook-sources";
+import {
+  HookDiscoveryRefused,
+  inspectHookSources,
+  sanitizedDiscoveryRefusal,
+  type DiscoverySource,
+} from "./gemini-hook-sources";
 
 const home = "/users/synthetic";
 const cwd = "/var/tmp/private";
@@ -179,6 +184,81 @@ test("unreadable or indirect settings cannot establish a clean observation", () 
     return headers;
   };
   expect(scan).toThrow();
+});
+
+const settingsCategory = "settings-shape";
+const unsupportedField = "unsupported-field";
+const incompatiblePolicy = "incompatible-policy";
+const mixed = "mixed";
+
+test("settings rejections identify the issue group without copying input", () => {
+  const marker = "synthetic-private";
+  const extra = { [marker]: { nested: marker } };
+  for (const [saved, settingsFailure] of [
+    [null, "non-object"],
+    [[], "non-object"],
+    [extra, unsupportedField],
+    [{ hideActiveItems: true }, unsupportedField],
+    [{ showThinking: marker }, "invalid-value"],
+    [{ usageIndicators: [marker] }, "invalid-value"],
+    [{ modelProvider: marker }, incompatiblePolicy],
+    [{ permissions: { allow: [marker] } }, incompatiblePolicy],
+    [{ plugins: [] }, incompatiblePolicy],
+    [{ hooks: {} }, incompatiblePolicy],
+    [{ ...extra, permissions: {} }, mixed],
+    [{ ...extra, verbosity: "medium" }, unsupportedField],
+    [{ useG1Credits: true }, incompatiblePolicy],
+    [{ enableTerminalSandbox: false }, incompatiblePolicy],
+    [{ allowNonWorkspaceAccess: true }, incompatiblePolicy],
+    [{ ...extra, useG1Credits: true }, mixed],
+    [{ ...extra, showThinking: marker }, mixed],
+  ] as const) {
+    const { source, put, scan } = fixture();
+    put(settings, "file");
+    source.manifest = () => saved;
+    let failure: unknown;
+    try {
+      scan();
+    } catch (error) {
+      // intentional-swallow: inspect only the bounded rejection.
+      failure = error;
+    }
+    expect(failure).toMatchObject({ category: settingsCategory, settingsFailure });
+    const exposed = JSON.stringify(failure);
+    expect(exposed).not.toContain(marker);
+    expect(exposed).not.toContain(home);
+    for (const key of Object.keys(saved ?? {})) expect(exposed).not.toContain(key);
+  }
+});
+
+test("the discovery rethrow keeps only authentic bounded settings details", () => {
+  const marker = "invented-source-label";
+  const { source, put, scan } = fixture();
+  put(settings, "file");
+  source.manifest = () => ({ useG1Credits: true });
+  let original: unknown;
+  try {
+    scan();
+  } catch (error) {
+    // intentional-swallow: exercise the observer's cleanup boundary with the actual error.
+    original = error;
+  }
+  if (!(original instanceof HookDiscoveryRefused)) throw new Error("Expected discovery refusal");
+  const clean = sanitizedDiscoveryRefusal(
+    Object.assign(original, { cause: marker, other: marker })
+  );
+  expect(clean).not.toBe(original);
+  expect(clean).toMatchObject({
+    category: settingsCategory,
+    settingsFailure: incompatiblePolicy,
+  });
+  expect(JSON.stringify(clean)).not.toContain(marker);
+  Object.assign(original, { settingsFailure: marker });
+  expect(sanitizedDiscoveryRefusal(original)).not.toHaveProperty("settingsFailure");
+  const spoof = Object.assign(new HookDiscoveryRefused(settingsCategory), {
+    settingsFailure: "invalid-value",
+  });
+  expect(sanitizedDiscoveryRefusal(spoof)).not.toHaveProperty("settingsFailure");
 });
 
 test("the operator can distinguish refused sources without exposing settings or paths", () => {
