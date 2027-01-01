@@ -358,7 +358,10 @@ The code identifies the first obstacle the guard could establish.
   overlap even if the separate outgoing file comparison fails (`push-check-failed`).
 - A skipped history check (`history-skipped`), an inconclusive read (`history-unknown`)
   and a checked upstream tip absent from local history (`main-not-integrated`) require
-  different investigations.
+  different investigations. An early ancestry check that exits one with diagnostic output
+  leaves the answer unknown. Only a clean negative establishes a missing upstream tip.
+- `deadline-reached` includes the deadline expiring while reading pending bytes in either
+  snapshot. An unrelated read failure remains a read failure even if time later runs out.
 - The integration proof also requires empty standard error. A code ending in `-warning`
   means Git exited zero with diagnostic output. `status-warning` and `index-warning`
   identify the initial snapshot. `advertisement-warning` identifies the remote listing.

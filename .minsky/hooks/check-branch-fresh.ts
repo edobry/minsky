@@ -861,15 +861,24 @@ export function localBranchContainsMain(
   mainRef: string,
   timeoutMs: number
 ): boolean | null {
-  const result = execWithPath(
-    ["git", "-C", repoDir, "merge-base", "--is-ancestor", mainRef, "HEAD"],
-    { timeout: timeoutMs }
-  );
-  // `--is-ancestor` documents exit 0 = yes, 1 = no. Any OTHER code is a real
-  // failure (bad ref, not a repo) and must not be read as a confident "no".
-  if (result.exitCode === 0) return true;
-  if (result.exitCode === 1) return false;
-  return null;
+  return readLocalHistory(repoDir, mainRef, timeoutMs).localHasMain;
+}
+
+/** Retain the early Git result separately from what it proves for a diagnostic. */
+export function readLocalHistory(
+  repoDir: string,
+  mainRef: string,
+  timeoutMs: number,
+  exec: typeof execWithPath = execWithPath
+) {
+  const result = exec(["git", "-C", repoDir, "merge-base", "--is-ancestor", mainRef, "HEAD"], {
+    timeout: timeoutMs,
+  });
+  const localHasMain = result.exitCode === 0 ? true : result.exitCode === 1 ? false : null;
+  // Keep the historical decision above. Only a clean negative proves absence.
+  const missingMainConfirmed =
+    result.exitCode === 1 && !result.timedOut && !result.stderr.trim() && !result.stdout.trim();
+  return { localHasMain, missingMainConfirmed };
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,10 +1219,11 @@ if (import.meta.main) {
   const checkedHistory = Boolean(
     result.mainRef && result.aheadCount > 0 && budgetAllows(hookStart, GIT_TIMEOUT_MS)
   );
-  const localHasMain =
+  const history =
     checkedHistory && result.mainRef
-      ? localBranchContainsMain(repoDir, result.mainRef, GIT_TIMEOUT_MS)
+      ? readLocalHistory(repoDir, result.mainRef, GIT_TIMEOUT_MS)
       : null;
+  const localHasMain = history?.localHasMain ?? null;
   const mergedEarlier =
     localHasMain === true &&
     callNamesWorkspace &&
@@ -1368,13 +1378,17 @@ if (import.meta.main) {
   // mt#3484 criterion 5: `localHasMain` names which of the two behind-states this is, so the
   // message can name the right remedy. `null` (probe failed or budget gone) renders the generic
   // session_update guidance rather than asserting the wrong one.
+  const uncertainNegative =
+    input.tool_name === "mcp__minsky__session_commit" &&
+    localHasMain === false &&
+    !history?.missingMainConfirmed;
   const message = formatBlockMessage(
     denialBranchName(result),
     mainRef,
     result.aheadCount,
     result.aheadSubjects,
     result.overlap,
-    localHasMain,
+    uncertainNegative ? null : localHasMain,
     fetchResult.ok,
     integration && !integration.verified ? integration.reason : undefined
   );
@@ -1412,6 +1426,7 @@ if (import.meta.main) {
     checkedPush,
     checkedHistory,
     localHasMain,
+    missingMainConfirmed: history?.missingMainConfirmed === true,
     integration,
   });
   // The client may shorten the middle. Put the same observation in the first line and the event.

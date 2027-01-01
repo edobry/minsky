@@ -114,12 +114,14 @@ function reader(request: ProofRequest, exec: typeof execWithPath, evidence: Read
   };
 }
 
-type FileIdentity = (path: string) => string | null;
+// An expired byte read is distinct from a file we could not verify for another reason.
+type FileRead = string | null | { timedOut: true };
+type FileIdentity = (path: string) => FileRead;
 
 const CHUNK_BYTES = 64 * 1024;
 
 /** Compare raw bytes in memory. Never follow a link, run a filter or write a Git object. */
-function workingFileIdentity(repoDir: string, path: string, deadline: number): string | null {
+function workingFileIdentity(repoDir: string, path: string, deadline: number): FileRead {
   try {
     const root = realpathSync(repoDir);
     const file = resolve(root, path);
@@ -139,7 +141,7 @@ function workingFileIdentity(repoDir: string, path: string, deadline: number): s
         hash.update(chunk.subarray(0, count));
         size += count;
       }
-      return null;
+      return { timedOut: true };
     } finally {
       closeSync(fd);
     }
@@ -151,7 +153,7 @@ function workingFileIdentity(repoDir: string, path: string, deadline: number): s
 
 // Porcelain records paths and staging state, not content. Include the staged
 // object IDs and modes and the bytes of every pending regular file.
-function pendingFiles(git: GitRead, identify: FileIdentity): string | null {
+function pendingFiles(git: GitRead, identify: FileIdentity): FileRead {
   const status = git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all");
   if (!status?.endsWith("\0") || status.includes("\ufffd")) return null;
   const index = git(
@@ -175,7 +177,7 @@ function pendingFiles(git: GitRead, identify: FileIdentity): string | null {
     paths.add(path);
     if (row.startsWith("D ") || row.startsWith(" D")) continue;
     const identity = identify(path);
-    if (identity === null) return null;
+    if (typeof identity !== "string") return identity;
     files.push(identity);
   }
   return JSON.stringify([status, index, files]);
@@ -211,6 +213,7 @@ function snapshot(
   if (!oneOrigin(git)) return "origin-unverified";
   const pending = pendingFiles(git, identify);
   if (!pending) return "pending-unverified";
+  if (typeof pending !== "string") return "deadline-reached";
   const branchRef = `origin/${branch}`;
   // Require the same refs the overlap check and the push-time marker will resolve.
   const names = git("rev-parse", "--symbolic-full-name", mainRef, branchRef);
@@ -255,6 +258,7 @@ interface DenialEvidence {
   checkedPush: boolean;
   checkedHistory: boolean;
   localHasMain: boolean | null;
+  missingMainConfirmed: boolean;
   integration: IntegrationProof | undefined;
 }
 
@@ -275,7 +279,7 @@ export function commitRefusal(e: DenialEvidence): FreshnessReason | undefined {
   if (!e.checkedPush) return "push-check-skipped";
   if (!e.checkedHistory) return "history-skipped";
   if (e.localHasMain === null) return "history-unknown";
-  if (!e.localHasMain) return "main-not-integrated";
+  if (!e.localHasMain) return e.missingMainConfirmed ? "main-not-integrated" : "history-unknown";
   if (!requestsAllFiles(e.input)) return "unsupported-commit";
   return e.integration && !e.integration.verified ? e.integration.code : "unknown";
 }
@@ -340,6 +344,7 @@ export function verifyIntegration(
     }
   }
   const after = snapshot(git, currentBranch, mainRef, identify);
+  if (after === "deadline-reached") return refuse(after);
   if (typeof after === "string") return failedRead("recheck-unavailable", "recheck-warning");
   if (
     after.head !== pins.head ||

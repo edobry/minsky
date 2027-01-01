@@ -5,10 +5,12 @@ import {
   verifyIntegration,
   refusalHeading,
 } from "./branch-freshness-integration";
-import { computeDiffOverlap } from "./check-branch-fresh";
+import { computeDiffOverlap, readLocalHistory } from "./check-branch-fresh";
 import type { ExecResult, ToolHookInput } from "./types";
 import type { FreshnessReason } from "./fire-log";
 
+const MISSING_MAIN = "main-not-integrated";
+const DEADLINE = "deadline-reached";
 const BRANCH = "task/correction";
 const MAIN = "origin/main";
 const DESTINATION = `origin/${BRANCH}`;
@@ -230,6 +232,7 @@ describe("the first observed reason for a refused commit", () => {
       pushStarted: true,
       checkedHistory: true,
       localHasMain: true,
+      missingMainConfirmed: false,
       integration: undefined,
       ...overrides,
     });
@@ -255,7 +258,7 @@ describe("the first observed reason for a refused commit", () => {
     expect(reason({ checkedPush: false, localHasMain: false })).toBe("push-check-failed");
     expect(reason({ checkedHistory: false, localHasMain: null })).toBe("history-skipped");
     expect(reason({ localHasMain: null })).toBe("history-unknown");
-    expect(reason({ localHasMain: false })).toBe("main-not-integrated");
+    expect(reason({ localHasMain: false, missingMainConfirmed: true })).toBe(MISSING_MAIN);
     expect(reason({ input: { ...call, tool_input: { all: false } } })).toBe("unsupported-commit");
     expect(
       reason({ input: { ...call, tool_name: "mcp__minsky__session_pr_create" } })
@@ -331,7 +334,7 @@ describe("the first observed reason for a refused commit", () => {
     ["advertisement-mismatch", "ls-remote", success(PUBLISHED.replace(TIP, HEAD))],
     ["ancestry-unknown", "merge-base", failure],
     ["tip-not-integrated", "merge-base", notAncestor],
-    ["deadline-reached", "merge-base", { ...failure, timedOut: true }],
+    [DEADLINE, "merge-base", { ...failure, timedOut: true }],
   ];
   for (const [expected, operation, response] of cases) {
     test(expected, () => {
@@ -347,6 +350,45 @@ describe("the first observed reason for a refused commit", () => {
       expect(code).toBe(expected);
       if (!code) throw new Error("missing refusal code");
       expect(refusalHeading(code)).not.toContain(failure.stderr);
+    });
+  }
+
+  test("early ancestry keeps the decision but reports a diagnostic on exit one as inconclusive", () => {
+    for (const stderr of ["", "private diagnostic"]) {
+      const observation = readLocalHistory("/fixture", MAIN, 1000, (cmd) => {
+        expect(cmd.slice(-4)).toEqual(["merge-base", "--is-ancestor", MAIN, "HEAD"]);
+        return { ...success(""), exitCode: 1, stderr };
+      });
+      expect(observation.localHasMain).toBe(false);
+      expect(reason(observation)).toBe(stderr ? "history-unknown" : MISSING_MAIN);
+    }
+  });
+
+  test("only a clean early negative proves main is absent", () => {
+    expect(reason({ localHasMain: false, missingMainConfirmed: false })).toBe("history-unknown");
+    expect(reason({ localHasMain: false, missingMainConfirmed: true })).toBe(MISSING_MAIN);
+  });
+
+  for (const second of [false, true]) {
+    test(`file deadline on the ${second ? "repeat" : "first"} snapshot is explicit`, () => {
+      for (const expired of [false, true]) {
+        const { request, read, marker, ancestry } = fixture();
+        const integration = verifyIntegration(
+          {
+            ...request,
+            identifyFile: (file) => {
+              if (second && !ancestry.length) return request.identifyFile(file);
+              return expired ? { timedOut: true } : null;
+            },
+          },
+          read
+        );
+        expect(integration.verified).toBe(false);
+        expect(marker).toEqual([]);
+        expect(ancestry).toHaveLength(second ? 2 : 0);
+        const failed = second ? "recheck-unavailable" : "pending-unverified";
+        expect(reason({ integration })).toBe(expired ? DEADLINE : failed);
+      }
     });
   }
 
@@ -366,7 +408,7 @@ describe("the first observed reason for a refused commit", () => {
   test("separates an expired deadline, incomplete comparison and failed marker", () => {
     const { request, read, marker } = fixture();
     const expired = verifyIntegration({ ...request, deadline: 0 }, read);
-    expect(reason({ integration: expired })).toBe("deadline-reached");
+    expect(reason({ integration: expired })).toBe(DEADLINE);
     const incomplete = verifyIntegration(
       { ...request, result: { ...request.result, branchRef: MAIN } },
       read
