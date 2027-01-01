@@ -751,7 +751,9 @@ test("an offer expired at the preview clock does not pin the feasible ceiling at
     status: "offered" as const,
     history: [],
   };
-  const journal = { revision: data.authority!.revision, state: { uses: [stale], last: null } };
+  const revision = data.authority?.revision;
+  if (revision === undefined) throw new Error("Expected authority revision");
+  const journal = { revision, state: { uses: [stale], last: null } };
   const snapshot = fleetSnapshot({ ...data, asOf: now, work: { ...work, journal } });
   if (!snapshot.fleet) throw new Error("Expected fleet projection");
   const ceiling = projectFleet(priceFleet(snapshot.fleet).input)?.fleetPace.outlook[0]
