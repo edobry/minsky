@@ -30,7 +30,6 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
-import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   ALL_DATABASE_ADDRESS_VARIABLES,
   DATABASE_ADDRESS_VARIABLES,
@@ -159,13 +158,19 @@ export function isNativeServiceInvocation(argv: readonly string[]): boolean {
   return first !== undefined && SERVICE_TOP_LEVEL.has(first) && second === "start";
 }
 
-/** True when a native service start must keep the service login. */
-export function shouldBypassLocalCliSelection(
-  argv: readonly string[],
-  env: Record<string, string | undefined>
-): boolean {
-  if (isTruthyEnvValue(env[HONOR_LOCAL_CLI_SELECTION_ENV])) return false;
-  return isNativeServiceInvocation(argv);
+/** Only the two stdio argument lists emitted by the one-shot CLI helpers opt in. */
+function isOneShotStdio(argv: readonly string[]): boolean {
+  if (argv[0] !== "mcp" || argv[1] !== "start") return false;
+  if (argv.length === 2) return true;
+  const repo = argv[3];
+  return argv.length === 4 && argv[2] === "--repo" && !!repo?.trim() && !repo.startsWith("-");
+}
+
+/** Consume the signal even on a hold, an absent selection or a different service start. */
+function takeOneShotSelection({ argv, env }: LocalCliSelectionDeps): boolean {
+  const marked = env[HONOR_LOCAL_CLI_SELECTION_ENV] === "1";
+  delete env[HONOR_LOCAL_CLI_SELECTION_ENV];
+  return marked && isOneShotStdio(argv);
 }
 
 /** Child env for `minsky mcp call` / `inspect` / `tools`, which spawn `mcp start`. */
@@ -518,16 +523,21 @@ function readEnvironmentRoute(
 /**
  * Apply the selection (if any) to `deps.env`, before configuration is loaded.
  * Throws {@link LocalCliMaintenanceHoldError} or {@link LocalCliSelectionError}
- * before any database socket exists, and never mutates `deps.env` on failure.
+ * before any database socket exists. Only the transient child signal is removed on failure.
  * Idempotent within one process.
  */
 export function applyLocalCliSelection(
   deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
 ): LocalCliSelectionResult {
+  if (!takeOneShotSelection(deps) && isNativeServiceInvocation(deps.argv)) {
+    return { status: "bypassed" };
+  }
+  return applySelection(deps);
+}
+
+function applySelection(deps: LocalCliSelectionDeps): LocalCliSelectionResult {
   const selectionPath = selectionPathFor(deps.env);
   if (!selectionPath) return { status: "absent" };
-  // Classify first: a native service start must never fail on the selection's inspectability.
-  if (shouldBypassLocalCliSelection(deps.argv, deps.env)) return { status: "bypassed" };
   const present = safeStat(deps, selectionPath, "selection file");
   if (!present) return { status: "absent" };
 
@@ -605,7 +615,8 @@ export function declareDatabaseService(): void {
 export function applyLocalCliSelectionForProgram(
   deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
 ): LocalCliSelectionResult {
-  if (databaseService || shouldBypassLocalCliSelection(deps.argv, deps.env)) {
+  const oneShot = takeOneShotSelection(deps);
+  if (databaseService || (!oneShot && isNativeServiceInvocation(deps.argv))) {
     return { status: "bypassed" };
   }
   const selectionPath = selectionPathFor(deps.env);
@@ -618,7 +629,7 @@ export function applyLocalCliSelectionForProgram(
   const complete =
     named.length > 0 && named.every((url) => databaseTarget(url, deps.env) === selected);
   if (complete && deps.env[POSTGRES_TLS_DIR_ENV]) return { status: "bypassed" };
-  return applyLocalCliSelection(deps);
+  return applySelection(deps);
 }
 
 /** One-line operator message for a thrown selection error, or `null` if unrelated. */

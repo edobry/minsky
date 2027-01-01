@@ -319,6 +319,46 @@ describe("local CLI selection (mt#5667)", () => {
       );
       expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
     });
+    test("a marked stdio process consumes the selection before another service inherits it", () => {
+      const argv = ["mcp", "start", "--repo", "/work/checkout"];
+      const deps = fixture(goodSelection, { argv });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+      expect(deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+      const child = fixture(goodSelection, { argv: ["mcp", "start"], env: deps.env });
+      expect(applyLocalCliSelection(child)).toEqual({ status: "bypassed" });
+    });
+
+    for (const argv of [
+      ["ops", "start"],
+      ["--non-interactive", "cockpit", "start"],
+      ["mcp", "start", "--http", "--local-daemon"],
+      ["mcp", "start", "--repo", "/work", "--http"],
+      ["mcp", "start", "--repo", "--http"],
+      ["mcp", "start", "--repo"],
+    ]) {
+      test(`ignores and clears a stray mark for ${argv.join(" ")}`, () => {
+        for (const apply of [applyLocalCliSelection, applyLocalCliSelectionForProgram]) {
+          const deps = fixture(goodSelection, { argv });
+          const original = { ...deps.env };
+          deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+          expect(apply(deps)).toEqual({ status: "bypassed" });
+          expect(deps.env).toEqual(original);
+        }
+      });
+    }
+
+    test("the program entry consumes the mark even with no selection or a hold", () => {
+      const marked = { argv: ["mcp", "start"], env: { MINSKY_HONOR_LOCAL_CLI_SELECTION: "1" } };
+      const absent = fixture(undefined, marked);
+      expect(applyLocalCliSelectionForProgram(absent)).toEqual({ status: "absent" });
+      expect(absent.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+
+      const held = fixture({ version: 1, mode: "hold" }, marked);
+      expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+      expect(held.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+    });
+
     test("a one-shot mcp start child honors local CLI selection when marked", () => {
       const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
       deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
