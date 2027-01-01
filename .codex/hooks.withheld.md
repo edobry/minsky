@@ -3,7 +3,10 @@
 # Claude hook entries that Codex does not run
 
 `.claude/settings.json` has 97 hook entries. `.codex/hooks.json` has 40 of them.
-These map to 42 registrations. Some checks use several tool matchers.
+The Codex list has 43 registrations. Some checks use several tool matchers.
+This includes 1 Codex-only registration outside the Claude count.
+- PreToolUse · `block-github-mcp-pr-writes` · `mcp__codex_apps__github__create_pull_request`, `mcp__codex_apps__github__convert_pull_request_to_draft`, `mcp__codex_apps__github__update_pull_request`, `mcp__codex_apps__github__merge_pull_request`, `mcp__codex_apps__github__add_review_to_pr`
+
 Listing is separate from trust. Review new entries in Codex with `/hooks`.
 The rest are below. Codex does not read this file.
 

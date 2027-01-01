@@ -210,6 +210,18 @@ belong to the page. It holds no account, subscription or binding identifier.
 
 ### Combined pace on the private read
 
+The default `liveFleetHost()` has no protected workload reader. Even with current Claude and
+Codex readings it returns native comparisons alone. The server needs a trusted
+`readWork(projectId, asOf)` that ties the queue, reservation journal, effective setting and
+exemption evidence to the same project, revision and time. The independent provider list must
+match the workload. A missing contributor leaves a subtotal unless the host verifies that the
+provider is outside this mix. An occupied slot or an already assigned job cannot fill a new
+placement. If there is no running or eligible work, the feasible rate can be zero even when
+provider capacity remains.
+
+Connecting the reader enables a private comparison. Only the scheduler can authorize a start
+after it rechecks the current assignment, reservations and allowance.
+
 When the service can identify a workload, the private HTTP response can also include
 `fleetPace` version 1. Its `asOf` matches `assembledAt`. The `mixId` identifies the same mix of
 accepted jobs throughout. A percentage point on one account may buy a different amount of work

@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { z } from "zod";
 import { observeRestrictedWorker, textDigest } from "@minsky/domain/session/worker-receipt";
 import { buildAgyInput } from "../../src/adapters/shared/commands/session/worker-handoff";
-import { observationFailure, openGeminiHookObserver } from "./gemini-hook-observer";
+import { observationDetails, openGeminiHookObserver } from "./gemini-hook-observer";
 
 type Packet = Parameters<typeof buildAgyInput>[0];
 type Profile = Omit<ReturnType<typeof openGeminiHookObserver>, "observedVersion">;
@@ -149,14 +149,14 @@ export async function checkRestrictedGemini(
 ) {
   let profile: Profile;
   let packet: Packet;
-  let failure: ReturnType<typeof observationFailure> | undefined;
+  let failure: ReturnType<typeof observationDetails> | undefined;
   // Only the observer can supply a discovery failure. No packet, launch or answer
   // error may impersonate a host observation. Keep the first failure during cleanup.
   function observe<T>(operation: () => T): T {
     try {
       return operation();
     } catch (error) {
-      failure ??= observationFailure(error);
+      failure ??= observationDetails(error);
       throw error;
     }
   }
@@ -242,6 +242,6 @@ export async function checkRestrictedGemini(
       };
     },
   });
-  if (result.state === "rejected" && failure) return { ...result, observationFailure: failure };
+  if (result.state === "rejected" && failure) return { ...result, ...failure };
   return result;
 }

@@ -85,6 +85,7 @@ import {
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
 import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
+import { liveFleetHost, type FleetHost } from "../adapters/shared/commands/conductor-fleet";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { getCachedPersistenceProvider } from "./db-providers";
@@ -534,6 +535,10 @@ export interface CockpitServerOptions {
    * the real route and its access rule without reading any local state. Never set in production.
    */
   overrideConductorPace?: ConductorPaceDeps["read"];
+  /** Trusted service composition. The default has no registered scheduling transaction. */
+  conductorFleet?: FleetHost;
+  /** Test-only replacement for the owner-checked service evidence. */
+  overrideConductorFleet?: ConductorPaceDeps["readFleet"];
   overrideAreaPriorities?: AreaPrioritySources;
   /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
@@ -765,9 +770,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      const fleetHost =
+        opts.conductorFleet ?? (opts.overrideConductorPace ? undefined : liveFleetHost());
       mountConductorPaceRoute(app, {
+        ...(fleetHost ? { fleetHost } : {}),
         identityPolicy,
         ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
+        ...(opts.overrideConductorFleet ? { readFleet: opts.overrideConductorFleet } : {}),
       });
     }
   }

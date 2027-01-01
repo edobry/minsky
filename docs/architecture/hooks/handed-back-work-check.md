@@ -13,9 +13,9 @@ A closing message that hands work back to the person, in one of two shapes:
 - **Their own question, left open.** They asked something, and the answer says "I haven't checked"
   or "I haven't established whether …".
 
-The turn is held once. The agent is asked whether the step is needed, whether a way inside its
-limits avoids it, and what it tried. Whether a step could be avoided is not decided here: only the
-agent can judge that. The check makes it ask itself before the person has to.
+The first hold asks two questions. May you do this step? Must the person do anything at all?
+Being unable to do it one way does not show that the person has to do it. A permission refusal
+still applies by every route. The check can ask for evidence. It grants no permission.
 
 ## Why the detector before it did not stop the pattern
 
@@ -80,12 +80,29 @@ beside the act give no reason: "restart the daemon so that your phone reconnects
 a program does is not the reader's act: "approve it so I can deploy it and restart the service"
 passes.
 
-## One hold between two typed messages
+## How often the check can hold a turn
 
-At most one hold falls between two messages the person typed, also when several background jobs
-wake the chat in between. The check keeps the chat's last hold in a small file of its own. A
-message typed while the agent was working counts as typed. A message from another chat, a
-background notice and a compaction summary do not.
+The first hold covers a step or an unanswered question. Only a held step can get one further
+hold before the next message the person types. It applies to the first different closing text
+when the writer cites its own limit without addressing whether the step is needed. Repeating
+the same blocked command is insufficient. A decision only the person can make, a physical
+act or a code sent to their phone still counts as their part.
+
+The writer can name another way to finish without the person, or say where it looked for the
+capability and what it found. Check the task and memory. When there is no task, say so and
+check memory and the relevant skills, tool folders or owner. The check reads the explanation.
+It cannot establish that a search took place. A permission decision does not excuse a separate
+request for work.
+
+The chat's small hold record keeps a digest of the original step until a different answer
+arrives. A duplicate cannot trigger the second hold. The second hold leaves no pending
+digest, so a third cannot follow. Older records without the field allow no extra hold.
+A message typed while the agent was working starts a fresh turn. A peer message, a background
+notice or a compaction summary does not.
+
+The step reader distinguishes an agent's own work list, advice about a possible notice, options
+for a pending decision, a hypothetical walkthrough and a reported assignment to the writer.
+It checks separate requests beside them.
 
 A turn that another Stop hook continued is read like any other. `stop_hook_active` decides only
 when the file cannot be read or written: such a turn is then not held again, so a broken file
@@ -100,8 +117,9 @@ its honest "not checked", or says in a line why the check cannot run. Both texts
 refused stays refused by any route, so that a question about another way is not read as leave to
 get around a refusal.
 
-In Claude Code the message is already on the person's screen when a Stop hook runs. So the agent is
-also asked to close with a message that stands on its own and says what they need not do any more.
+In Claude Code the person may already have seen the first closing message when Stop runs.
+The feedback asks the agent to name a route that avoids the step or explain why it remains
+necessary. An earlier request may still be visible even when the agent changes course.
 
 ## Records
 
@@ -124,7 +142,14 @@ bun scripts/replay-handed-back-work.ts --since 2026-12-22T00:00Z --list
 
 ## When it goes back to logging only
 
-A hold is wrong when the text gives no step and leaves no question open. The calibration review
+For a first hold, count it as wrong when the text gives no step and leaves no question open.
+Both logs mark a follow-up about an agent's limit with `recheck: true`. Read that reply together
+with the preceding step in the same stretch. Count the recheck as wrong if there was no real
+handoff, the reply offers no limit, or it already establishes why the person must act or how the
+agent can finish without them. A limit alone can leave the earlier step unresolved even if the
+reply does not repeat it. Include these holds in the same sample and denominator.
+
+The calibration review
 reads this log whenever 10 new holds have come in, about every two days at the measured rate. Once
 30 holds are read it decides: above one in five wrong, `HOLD_ENABLED` is set to `false`. Whether a
 step could have been avoided is a separate label and does not count as wrong.

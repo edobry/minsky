@@ -298,6 +298,17 @@
             "statusMessage": "Checking a cloud key call..."
           }
         ]
+      },
+      {
+        "matcher": "mcp__codex_apps__github__create_pull_request|mcp__codex_apps__github__convert_pull_request_to_draft|mcp__codex_apps__github__update_pull_request|mcp__codex_apps__github__merge_pull_request|mcp__codex_apps__github__add_review_to_pr",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/block-github-mcp-pr-writes.ts\"",
+            "timeout": 30,
+            "statusMessage": "Checking GitHub connector pull request writes..."
+          }
+        ]
       }
     ],
     "PostToolUse": [

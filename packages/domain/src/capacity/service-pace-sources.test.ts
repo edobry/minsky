@@ -269,6 +269,8 @@ test("a successful client read alone cannot bind an owner, a trial, or permitted
     checksForSubscription({ ...captured, plan: grok(payAsYouGo) })[0]?.holds.includes(
       "billing-unverified"
     );
+  const capped = { mode: "limited", usedCents: 0, limitCents: 100 };
+  expect(held(capped)).toBe(true);
   expect(held({ mode: "enabled" })).toBe(true);
   expect(held({ mode: "unlimited", usedCents: 1 })).toBe(true);
   expect(held({ mode: "unlimited", usedCents: 0 })).toBe(false);

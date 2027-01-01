@@ -4,6 +4,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { claudeHookFile } from "../../../packages/domain/src/compile/targets/codex-hook-manifest";
 
 const HOOKS_DIR = join(import.meta.dir, "..");
 const SETTINGS_PATH = join(HOOKS_DIR, "..", "..", ".claude", "settings.json");
@@ -34,7 +35,7 @@ export function registrationsIn(settings: SettingsFile): Registration[] {
         event,
         matcher: block.matcher ?? "*",
         command: entry.command,
-        hook: entry.command.split("/").pop() ?? entry.command,
+        hook: claudeHookFile(event, entry.command),
       }))
     )
   );

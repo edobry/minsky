@@ -95,8 +95,6 @@ def run_container(image: str, files: dict, script: str, collect: list, timeout: 
         docker_bytes('rm', '-f', cid, check=False)
 
 
-# ---- scripts ------------------------------------------------------------------------------------------------------
-
 def setup_script(spec: dict) -> str:
     """Replay of the pinned task's LV1 image setup, then the baseline tree id (mirrors mt5546/bin/trial.py)."""
     paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
@@ -136,6 +134,9 @@ echo "EXIT_{ph.upper()}=$?"
 cp /tmp/blindreport.py /tmp/blind/blindreport.py
 git ls-tree -r -z --name-only "$tree" >/tmp/baseline.files
 /opt/miniconda3/bin/python -IS /tmp/blind_submission.py /testbed /tmp
+submission_rc=$?
+printf '\\nSUBMISSION_RC=%d\\n' "$submission_rc"
+if [ "$submission_rc" -ne 0 ]; then exit "$submission_rc"; fi
 source /opt/miniconda3/bin/activate testbed
 sha256sum -c /tmp/gold.tests >/dev/null 2>&1
 echo "GOLD_TESTS_RC=$?"
@@ -143,24 +144,57 @@ export PYTHONPATH=/tmp/blind PYTHONDONTWRITEBYTECODE=1
 {runs}'''
 
 
-# ---- collection ---------------------------------------------------------------------------------------------------
-
 def marker(log: bytes, key: str):
     m = re.findall(rb'^' + key.encode() + rb'=(\S*)\s*$', log, re.M)
     return m[-1].decode() if m else None
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate submission field')
+    return fields
+
+
 def submission_record(log: bytes) -> dict:
-    """What the grading container applied, left out and ignored. The record is printed before submitted code runs, so
-    exactly one line may exist: none means the step did not finish, a second one was printed by something else."""
-    found = re.findall(rb'^SUBMISSION=(\S*)\s*$', log, re.M)
+    """Only the trusted protection process supplies the record. Count malformed repeats too."""
+    lines = [line for line in log.splitlines() if line.lstrip().startswith(b'SUBMISSION=')]
     try:
-        record, = [json.loads(base64.b64decode(x, validate=True)) for x in found]
-        return {k: [str(p) for p in record[k]] for k in ('graded', 'leftOut', 'ignored', 'replaced')}
-    except (ValueError, KeyError, TypeError) as e:
-        why = re.search(rb'^\w*Error: .*$', log, re.M)
-        raise bg.EvidenceError(f'no single valid record of the applied submission ({len(found)} found; '
-                               f'{why[0].decode("utf-8", "replace")[:200] if why else "no error shown"})') from e
+        line, = lines
+        if not line.startswith(b'SUBMISSION='):
+            raise ValueError('unexpected prefix')
+        raw = base64.b64decode(line.removeprefix(b'SUBMISSION='), validate=True)
+        record = json.loads(raw, object_pairs_hook=unique_fields)
+        if (not isinstance(record, dict) or set(record) != {'graded', 'leftOut', 'ignored', 'replaced'}
+                or any(not isinstance(paths, list) or any(not isinstance(p, str) for p in paths)
+                       for paths in record.values())):
+            raise ValueError('unexpected submission record')
+        return record
+    except (ValueError, RecursionError) as exc:
+        raise bg.EvidenceError('no single valid record of the applied submission') from exc
+
+
+def protected_submission(result: dict) -> dict:
+    """Require independent shell success before interpreting any candidate-controlled test evidence."""
+    log = result['log']
+    lines = log.splitlines()
+    status = [line for line in lines if line.lstrip().startswith(b'SUBMISSION_RC=')]
+    if status != [b'SUBMISSION_RC=0']:
+        if len(status) == 1 and re.fullmatch(rb'SUBMISSION_RC=[1-9][0-9]{0,2}', status[0]):
+            code = int(status[0].split(b'=')[1])
+            raise bg.EvidenceError(f'submission protection failed (exit {code})')
+        raise bg.EvidenceError('missing or ambiguous submission protection status')
+    record = submission_record(log)
+    before = lines[:lines.index(status[0])]
+    if not any(line.startswith(b'SUBMISSION=') for line in before):
+        raise bg.EvidenceError('late submission record')
+    if any(line.startswith((b'GOLD_TESTS_RC=', b'EXIT_')) for line in before):
+        raise bg.EvidenceError('late submission protection status')
+    for phase in bg.PHASES:
+        output = result['files'].get(f'{OUT}/{phase}.out') or b''
+        if any(line.lstrip().startswith(b'SUBMISSION=') for line in output.splitlines()):
+            raise bg.EvidenceError('unexpected submission record in test output')
+    return record
 
 
 def pytest_summary(out: bytes) -> dict:
@@ -245,7 +279,7 @@ def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: byte
     marks = {k: marker(result['log'], k) for k in ('HEAD', 'TREE', 'APPLY_RC', 'CANONICAL_RC', 'GOLD_TESTS_RC')}
     if not marks['TREE']:
         raise bg.EvidenceError('setup did not complete (no baseline tree)')
-    submission = submission_record(result['log'])
+    submission = protected_submission(result)
     try:
         observed, reasons = collect(result, secret, blind_id)
     except bg.EvidenceError as e:
