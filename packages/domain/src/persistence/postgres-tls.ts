@@ -39,6 +39,8 @@ export interface PostgresTlsDeps {
   env?: Record<string, string | undefined>;
   isDirectory?: (path: string) => boolean;
   readFile?: (path: string) => string;
+  /** Config source name (`user`, `environment`, …). Never a DSN. */
+  connectionStringSource?: string;
 }
 
 export interface PostgresTlsSslOptions {
@@ -206,6 +208,13 @@ function decodeComponent(value: string): string {
  * Resolve the verified-TLS connection for `connectionString`, or `null` when the
  * opt-in is absent. Throws {@link PostgresTlsConfigError} for anything invalid.
  */
+function withConnectionStringSource(error: unknown, source: string | undefined): unknown {
+  if (!(error instanceof PostgresTlsConfigError) || !source) return error;
+  if (error.message.includes("connection string source:")) return error;
+  const reason = error.message.replace(/^Postgres TLS configuration is invalid: /, "");
+  return new PostgresTlsConfigError(`${reason}; connection string source: ${source}`);
+}
+
 export function resolvePostgresTlsConnection(
   connectionString: string,
   deps: PostgresTlsDeps = {}
@@ -217,24 +226,28 @@ export function resolvePostgresTlsConnection(
   const rawDir = env[POSTGRES_TLS_DIR_ENV];
   if (rawDir === undefined) return null;
 
-  const dir = resolveTlsDirectory(rawDir, deps.isDirectory ?? defaultIsDirectory);
-  const parsed = parseStrictDsn(connectionString);
-  const readFile = deps.readFile ?? defaultReadFile;
-  const ca = readMaterial(dir, CA_FILE, readFile, PEM_PATTERN);
-  const cert = readMaterial(dir, CERT_FILE, readFile, PEM_PATTERN);
-  const key = readMaterial(dir, KEY_FILE, readFile, PEM_PATTERN);
+  try {
+    const dir = resolveTlsDirectory(rawDir, deps.isDirectory ?? defaultIsDirectory);
+    const parsed = parseStrictDsn(connectionString);
+    const readFile = deps.readFile ?? defaultReadFile;
+    const ca = readMaterial(dir, CA_FILE, readFile, PEM_PATTERN);
+    const cert = readMaterial(dir, CERT_FILE, readFile, PEM_PATTERN);
+    const key = readMaterial(dir, KEY_FILE, readFile, PEM_PATTERN);
 
-  const { servername, ...endpoint } = parsed;
-  return {
-    ...endpoint,
-    ssl: {
-      ca,
-      cert,
-      key,
-      rejectUnauthorized: true,
-      servername,
-    },
-  };
+    const { servername, ...endpoint } = parsed;
+    return {
+      ...endpoint,
+      ssl: {
+        ca,
+        cert,
+        key,
+        rejectUnauthorized: true,
+        servername,
+      },
+    };
+  } catch (error) {
+    throw withConnectionStringSource(error, deps.connectionStringSource);
+  }
 }
 
 /**

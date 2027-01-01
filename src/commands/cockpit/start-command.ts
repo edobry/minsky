@@ -46,7 +46,6 @@ import {
 import { startWakePendingRetentionSweeper } from "../../cockpit/wake-pending-retention-sweeper";
 // mt#6195: the hourly look at the main goals, a sweep of its own for the same reason.
 import { startStandingGoalsSweeper } from "../../cockpit/standing-goals-sweeper";
-import { startClaudeEnrollmentSweeper } from "../../cockpit/claude-enrollment-sweeper";
 import { installDaemonFileLogging } from "../../cockpit/daemon-file-log";
 import {
   classifyUncaughtException,
@@ -78,6 +77,7 @@ import {
   resolveIncumbentDisposition,
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
+import { startAntigravityCapture } from "../../cockpit/antigravity-capture";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
 import { startTranscriptSaveDelayMeter } from "../../cockpit/transcript-save-delay";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
@@ -814,9 +814,6 @@ export function createStartCommand(): Command {
       // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
       // goal has not moved for three hours, and keep the list the first page shows.
       const stopStandingGoalsSweeper = startStandingGoalsSweeper();
-      // Claude cloud machines that ask for a Tailnet key (mt#7028). A pass does
-      // nothing while `claudeCloud.enrollment.enabled` is not true.
-      const stopClaudeEnrollmentSweeper = startClaudeEnrollmentSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
       const stopProdStateSweeper = startProdStateRefreshSweeper();
@@ -858,6 +855,8 @@ export function createStartCommand(): Command {
         new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL),
         { tails: chatTails }
       );
+      // Antigravity's chats, if `transcriptCapture.antigravity` is on.
+      const stopAntigravityCapture = startAntigravityCapture();
       // Embedding backfill (mt#4601): its OWN sweep, no longer Phase 2 of the
       // tick above. A ~45s job was queued behind a ~12-minute ingest inside a
       // daemon whose median lifetime is 13.4 minutes, and was skipped outright
@@ -955,7 +954,6 @@ export function createStartCommand(): Command {
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
         stopStandingGoalsSweeper();
-        stopClaudeEnrollmentSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();
         stopAskStateSweeper();
@@ -963,6 +961,7 @@ export function createStartCommand(): Command {
         stopTranscriptWatcher();
         stopTranscriptSaveDelayMeter();
         stopTranscriptSweep();
+        stopAntigravityCapture();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
         stopConversationTitleSweeper();

@@ -3,6 +3,15 @@
  * post are one source. Even a public execution report says nothing about a local allowance.
  */
 import { z } from "zod";
+import {
+  civil,
+  creditWords,
+  dayWords,
+  hedgeWords,
+  promotionWords,
+  readResetDay,
+  resetDaySchema,
+} from "./reset-day";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -172,6 +181,8 @@ export const resetNoticeStateSchema = z.strictObject({
   cursor: epoch.nullable(),
   notice: notice.nullable(),
   archive: z.array(archived).max(HISTORY_LIMIT),
+  // Absent in older records, and whenever the schedule names no day.
+  resetDay: resetDaySchema.optional(),
 });
 
 export type ResetNoticeState = z.infer<typeof resetNoticeStateSchema>;
@@ -214,31 +225,10 @@ function validPost(item: Post | null, generated: number) {
   );
 }
 
-const pacific = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles",
-  year: "numeric",
-  month: "numeric",
-  day: "numeric",
-  hour: "numeric",
-  minute: "numeric",
-  hourCycle: "h23",
-});
-
-/** Calendar fields encoded on the UTC scale solely for local date arithmetic. */
-function civil(ms: number) {
-  const parts = pacific.formatToParts(ms);
-  const part = (name: string) => Number(parts.find(({ type }) => type === name)?.value);
-  return {
-    day: Date.UTC(part("year"), part("month") - 1, part("day")),
-    minute: part("hour") * 60 + part("minute"),
-  };
-}
-
 const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
 const subject = /^(?:(?:another|second|a second|new) )?(?:codex )?reset\b/i;
 const timing =
   /^(?: (?:lands|landing|will land|coming|is coming))?(?: (?:today|tomorrow))? (?:before|by|at)\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])m\s*(pst|pdt|pt|pacific(?: time)?)(?: (?:today|tomorrow))?$/i;
-const dayWords = /\b(?:today|tomorrow)\b/gi;
 const clockWords = /\b\d+(?::\d+)?\s*[ap]m\b/gi;
 
 // Only resolve “another one” when a completed reset is the sole possible referent.
@@ -288,13 +278,15 @@ const completion =
   /(?:^|[.!]\s+)(?:mostly propagated|(?:codex )?reset (?:has )?(?:completed|landed|propagated|is complete))(?=[.!]|$)/i;
 const cancellation = /(?:^|[.!]\s+)(?:codex )?reset (?:is |was |has been )?cancell?ed(?=[.!]|$)/i;
 
+// An announcement to everyone names everyone's limits. A reply speaks to one person.
+const everyonesLimits = /\byour (?:(?:codex|rate|usage|weekly) )*(?:limits?|usage)\b/gi;
+
 function nonPromise(item: Post) {
-  if (item.reset_type === "banked" || /\b(?:banked|saved|credits?)\b/i.test(item.text))
-    return "banked";
-  if (/\b(?:your|my|personal|rollover)\b/i.test(item.text)) return "personal";
-  if (/\b(?:double|promo\w*|boost\w*)\b/i.test(item.text)) return "promotion";
-  if (/\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely)\b|\?/i.test(item.text))
-    return "hint";
+  if (item.reset_type === "banked" || creditWords.test(item.text)) return "banked";
+  const text = item.text.startsWith("@") ? item.text : item.text.replace(everyonesLimits, "");
+  if (/\b(?:your|my|personal|rollover)\b/i.test(text)) return "personal";
+  if (promotionWords.test(item.text)) return "promotion";
+  if (hedgeWords.test(item.text)) return "hint";
   return null;
 }
 
@@ -622,6 +614,7 @@ export function updateResetNotice(
     ...(previous?.bulletin ? { bulletin: previous.bulletin } : {}),
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
+    ...(previous?.resetDay && { resetDay: previous.resetDay }),
   };
   if (input.kind === "error") return failed(state, input);
   const parsed = envelope.safeParse(input.payload);
@@ -651,6 +644,12 @@ export function updateResetNotice(
     const observed = pending?.source.type === "observed" || latest?.source.type === "observed";
     uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
   }
+  const day = readResetDay(pending);
+  // Keep a stated hour while the tracker still files that instant for this announcement.
+  const known = previous?.resetDay;
+  const kept = known?.id === day?.id && known?.hour?.at === pending?.scheduled_for;
+  if (day) state.resetDay = { ...day, ...(kept && known?.hour && { hour: known.hour }) };
+  else delete state.resetDay;
   if (!previous || generated !== previous.cursor) return state;
 
   // Only a newer generation can add evidence. The reducer reuses unchanged references,
@@ -662,8 +661,35 @@ export function updateResetNotice(
   };
   delete replay.corroboration;
   delete replay.corroboratedUntil;
+  if (day?.id !== previous.resetDay?.id || day?.date !== previous.resetDay?.date)
+    delete replay.resetDay;
+  else if (state.resetDay?.hour?.at !== previous.resetDay?.hour?.at)
+    replay.resetDay = state.resetDay;
   if (state.notice !== previous.notice || state.archive !== previous.archive) {
     uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
   }
   return replay;
+}
+
+/**
+ * The announced day, while the last good public reading behind it is current. A failed check
+ * does not extend that reading. A dispute about some other, timed post does not hide the day.
+ */
+export function currentResetDay(state: ResetNoticeState | null, now: number) {
+  const day = state?.resetDay;
+  if (
+    !day ||
+    state.cursor === null ||
+    now < state.checkedAt ||
+    now - state.cursor >= RESET_NOTICE_FRESH_MS ||
+    now >= day.endsAt
+  )
+    return;
+  return {
+    date: day.date,
+    endsAt: day.endsAt,
+    announcedAt: day.announcedAt,
+    sourceUrl: `${SOURCE}${day.id}`,
+    ...(day.hour && { at: day.hour.at, hourSourceUrl: `${SOURCE}${day.hour.id}` }),
+  };
 }

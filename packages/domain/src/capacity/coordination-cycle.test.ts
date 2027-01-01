@@ -810,16 +810,21 @@ test("a lost result remains recoverable after another decision, with all counter
   expect(readAdmission(journal)?.state.report?.proposals).toBe(0);
 });
 
-test("only an appointed exemption can cross the ordinary pace for its exact period", async () => {
-  const input = sample();
+function directAssignment(reference: string) {
   const projectId = id(73);
   const subject = {
     area: "core",
     app: "codex" as const,
     conversation,
-    binding: { kind: "direct" as const, reference: "request-1" },
+    binding: { kind: "direct" as const, reference },
   };
   const work = { ...subject, projectId, scope: "delivery", eligibility: "eligible" as const };
+  return { projectId, subject, work };
+}
+
+test("only an appointed exemption can cross the ordinary pace for its exact period", async () => {
+  const input = sample();
+  const { projectId, subject, work } = directAssignment("request-1");
   const resource = one(input.queue.input.resources);
   const window = one(resource.windows);
   const period = window.period;
@@ -1280,4 +1285,211 @@ test("a fresh proposal on the next job uses its own new rate after the prior ret
     (69 * HOUR_MS) / (6 * HOUR_MS - 5000)
   );
   expect(snapshot?.offerPace?.pending.map((c) => c.useId)).toEqual([nextUse.useId]);
+});
+
+const predecessor = { id: "database-order", revision: "migration-7" };
+const required = { ...one(sample().queue.requirements), prerequisite: predecessor };
+const pending = {
+  jobId: required.jobId,
+  owner: required.owner,
+  tenure: required.tenure,
+  evidenceId: "original",
+  ...predecessor,
+  observedAt: start,
+  validUntil: start + minute,
+  state: "pending",
+} as const;
+const cleared = { ...pending, state: "satisfied" } as const;
+const heldReply = {
+  key: "work:merge",
+  reference: id(70),
+  identity,
+  operationId: "one",
+  at: start,
+  outcome: "held",
+  tokens: { fresh: 5, cached: 8, output: 3 },
+  credited: false,
+} as const;
+
+function waitingForDatabase(input = sample()) {
+  return { ...input, queue: { ...input.queue, requirements: [required] } };
+}
+
+test("a pending predecessor holds only its own operation in a mixed reply", async () => {
+  using db = new Database(":memory:");
+  const input = waitingForDatabase();
+  const job = one(input.queue.input.jobs);
+  const independent = { ...job, jobId: "check", priorityRank: 1 };
+  const queue = {
+    ...input.queue,
+    requirements: [required, { ...one(sample().queue.requirements), jobId: independent.jobId }],
+    input: { ...input.queue.input, jobs: [job, independent] },
+  };
+  const request = {
+    ...input,
+    queue,
+    prerequisiteEvidence: [pending],
+    incumbent: [
+      heldReply,
+      { ...heldReply, key: "work:check", reference: id(71), outcome: "offered" as const },
+    ],
+  };
+  const journal = open(db);
+  const result = await compareCoordination({ journal, interchat: null }, request);
+  expect(result).toMatchObject({
+    kind: "recorded",
+    report: { proposals: 1, missedHolds: 0, measured: 2 },
+  });
+  if (result.kind !== "recorded") throw new Error("Expected the mixed comparison");
+  expect(result.report.obligations.slice(0, 2)).toMatchObject([
+    { key: "work:merge", outcome: "held", matches: true, credited: false },
+    { key: "work:check", outcome: "offered", matches: true },
+  ]);
+  expect(one(readAdmission(journal)?.state.schedule.uses ?? []).requirement.jobId).toBe("check");
+  using fresh = new Database(":memory:");
+  const host = { journal: open(fresh), interchat: null };
+  const prerequisiteEvidence = [{ ...pending, jobId: independent.jobId }];
+  const stray = await compareCoordination(host, { ...request, prerequisiteEvidence });
+  expect(stray).toMatchObject({ report: { proposals: 1, measured: 1 } });
+  expect(one(readAdmission(host.journal)?.state.schedule.uses ?? []).requirement.jobId).toBe(
+    "check"
+  );
+});
+
+test("only one current observation on the same operation can establish a hold or clearance", async () => {
+  const input = waitingForDatabase();
+  for (const evidence of [
+    undefined,
+    [],
+    [pending, cleared],
+    [cleared, cleared],
+    [{ ...cleared, jobId: "other" }],
+    [{ ...cleared, owner: "other" }],
+    [{ ...cleared, tenure: "t2" }],
+    [{ ...cleared, scope: "other" }],
+    [{ ...cleared, id: "other" }],
+    [{ ...cleared, revision: "previous" }],
+    [{ ...cleared, evidenceId: "older" }],
+    [{ ...cleared, observedAt: start + 1 }],
+    [{ ...cleared, validUntil: start }],
+    [{ ...cleared, validUntil: NaN }],
+  ]) {
+    using db = new Database(":memory:");
+    const journal = open(db);
+    const request = {
+      ...input,
+      prerequisiteEvidence: evidence,
+      incumbent: [{ ...heldReply, credited: true }],
+    };
+    const result = await compareCoordination({ journal, interchat: null }, request);
+    expect(result).toMatchObject({
+      kind: "recorded",
+      report: { proposals: 0, measured: 0, credited: null, tokens: null },
+    });
+    if (result.kind !== "recorded") throw new Error("Expected an unscored comparison");
+    expect(result.report.obligations[0]).toMatchObject({
+      key: heldReply.key,
+      outcome: "missing",
+      matches: null,
+      tokens: null,
+      credited: null,
+    });
+    expect(readAdmission(journal)?.state.schedule.uses).toEqual([]);
+  }
+});
+
+test("an outstanding offer needs its original prerequisite on acceptance after restart", async () => {
+  const original = { ...waitingForDatabase(), prerequisiteEvidence: [cleared] };
+  const revised = { ...predecessor, revision: "migration-8" };
+  for (const changes of [
+    { prerequisiteEvidence: [] },
+    { prerequisiteEvidence: [pending] },
+    { prerequisiteEvidence: [{ ...cleared, validUntil: start + 4 }] },
+    { queue: sample(start + 4).queue, prerequisiteEvidence: [] },
+    {
+      queue: { ...original.queue, requirements: [{ ...required, prerequisite: revised }] },
+      prerequisiteEvidence: [{ ...cleared, ...revised }],
+    },
+  ]) {
+    using db = new Database(":memory:");
+    const { submit, acceptance } = await offerThenReopen(db, original);
+    const request = { ...acceptance, ...changes };
+    // Preserve the actual acceptance clock even when the declared prerequisite changes.
+    const queue = { ...request.queue, input: acceptance.queue.input };
+    const outcome = await submit({ ...request, queue });
+    expect(outcome).toMatchObject({ kind: "recorded", report: { refusedEvents: 2, proposals: 0 } });
+    expect(one(readAdmission(open(db))?.state.schedule.uses ?? []).status).toBe("offered");
+  }
+});
+
+test("a repeated hold stays quiet and clearance cannot undo a pause or create readiness", async () => {
+  using db = new Database(":memory:");
+  const run = (input: CoordinationInput) =>
+    compareCoordination({ journal: open(db), interchat: null }, input);
+  const initial = {
+    ...waitingForDatabase(),
+    prerequisiteEvidence: [pending],
+    incumbent: [heldReply],
+  };
+  const first = await run(initial);
+  if (first.kind !== "recorded") throw new Error("Expected a hold");
+  expect(first.report.obligations[0]).toMatchObject({ outcome: "held", matches: true });
+  expect(await run(initial)).toEqual({ kind: "replayed", report: first.report });
+  const repeated = await run(later(initial, "again", start + 1));
+  if (repeated.kind !== "recorded") throw new Error("Expected a fresh comparison");
+  expect(repeated.report).toMatchObject({ changed: 0, proposals: 0, admission: "unchanged" });
+  expect(repeated.report.obligations[0]).toMatchObject({ outcome: "held", matches: null });
+  const expired = { ...initial, prerequisiteEvidence: [{ ...pending, validUntil: start + 1 }] };
+  const unknown = await run(later(expired, "expired", start + 1));
+  expect(unknown).toMatchObject({ report: { changed: 1, measured: 0 } });
+  const repeat = await run(later(expired, "still-missing", start + 2));
+  expect(repeat).toMatchObject({ report: { changed: 0, proposals: 0 } });
+  const released = { ...waitingForDatabase(), prerequisiteEvidence: [cleared] };
+  const { queue } = released;
+  const jobs = queue.input.jobs.map((job) => ({ ...job, ready: false }));
+  const paused = { ...released, queue: { ...queue, pace: "paused" as const } };
+  const unready = { ...released, queue: { ...queue, input: { ...queue.input, jobs } } };
+  const waiting = { ...paused, prerequisiteEvidence: [] };
+  const check = async (input: CoordinationInput, op: string) => run(later(input, op, start + 3));
+  expect(await check(waiting, "pause")).toMatchObject({ report: { proposals: 0 } });
+  expect(await check(paused, "clear")).toMatchObject({ report: { changed: 1, proposals: 0 } });
+  expect(await check(paused, "stay")).toMatchObject({ report: { changed: 0, proposals: 0 } });
+  expect(await check(unready, "unready")).toMatchObject({ report: { proposals: 0 } });
+  expect(readAdmission(open(db))?.state.schedule.uses).toEqual([]);
+  expect(await run(later(released, "eligible", start + 4))).toMatchObject({
+    report: { proposals: 1 },
+  });
+});
+
+test("loss of prerequisite evidence never prevents a confirmed return of the original use", async () => {
+  using db = new Database(":memory:");
+  const offered = { ...waitingForDatabase(rollingOffer()), prerequisiteEvidence: [cleared] };
+  const { submit, acceptance, event } = await offerThenReopen(db, offered);
+  expect(await submit(acceptance)).toMatchObject({ report: { refusedEvents: 0 } });
+  const input = later(offered, "complete", start + minute);
+  const result = await submit({
+    ...input,
+    prerequisiteEvidence: [],
+    events: [{ ...event, kind: "returned", at: input.pace.now, confirmedExit: true }],
+  });
+  expect(result).toMatchObject({ report: { proposals: 0, returns: 1, refusedEvents: 0 } });
+  expect(one(readAdmission(open(db))?.state.schedule.uses ?? []).status).toBe("returned");
+});
+
+test("agreement on an old delegation cannot score a hold on the new owner", async () => {
+  using db = new Database(":memory:");
+  const input = waitingForDatabase();
+  const { queue } = input;
+  const { work } = directAssignment(required.tenure);
+  const jobs = [{ ...one(queue.input.jobs), work }];
+  const requirements = [{ ...required, scope: work.scope }];
+  const host = { journal: open(db), interchat: null };
+  const result = await compareCoordination(host, {
+    ...input,
+    queue: { ...queue, requirements, input: { ...queue.input, jobs } },
+    prerequisiteEvidence: [{ ...pending, scope: work.scope }],
+    incumbent: [{ ...heldReply, credited: true }],
+  });
+  const report = { proposals: 0, measured: 0, tokens: null, credited: null };
+  expect(result).toMatchObject({ report });
 });

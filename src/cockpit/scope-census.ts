@@ -177,6 +177,12 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
       "not project-attributable: single-agent detail/live-tail by id, not a project-wide list.",
   },
   {
+    id: "cloud-worker",
+    reason:
+      "not project-attributable: passes one tool call on to the local Minsky server, which " +
+      "resolves the project itself.",
+  },
+  {
     id: "context-inspector",
     reason:
       "not project-attributable: single-conversation snapshot addressed by ?sessionId=, not a list.",

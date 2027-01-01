@@ -220,6 +220,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "session.review",
   "session.search",
   "session.start",
+  "session.tailnet_key",
   "session.update",
   "setup",
   "setup.db",

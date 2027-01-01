@@ -429,7 +429,8 @@ const RESTATEMENTS: Array<{
     name,
     content: () => text,
     openMarker: "These are his to decide:",
-    closeMarker: "Still a question, whatever else holds",
+    // Was "Still a question, whatever else holds": that line now opens with these words.
+    closeMarker: "Ask about any refusal outside",
   })),
   {
     name: SKILL_SOURCE,

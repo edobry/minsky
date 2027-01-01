@@ -446,7 +446,8 @@ export function checkExecutionEvidence(
     `Run the artifact and paste passing output under an \`Execution evidence\` section ` +
     `(any accepted form above) in ` +
     `the PR body (use mcp__minsky__session_pr_edit to update the body).\n` +
-    `Read the stored body and rerun every gate for at most one ordinary recheck. Stop on doubt or repeat. ` +
+    `Read the stored body. With unchanged scope and valid unspent authority, retry without asking and ` +
+    `rerun every original check on fresh facts. Stop on permission denial or doubt. Diagnose repeats. ` +
     `The separate \`[unverified-tests]\` exception requires permission and a follow-up ` +
     `verification task.`;
 
@@ -1175,14 +1176,16 @@ function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
   return checkExecutionEvidence([newTest], prTitle, prBody).blocked;
 }
 
+const LOOKUP_RECOVERY =
+  "Reconcile first. Merge again once GitHub answers only if you verify nothing was written, no other " +
+  "effect occurred and authority remains valid and unspent. With unchanged scope, retry without asking " +
+  "and rerun every original check on fresh facts. Stop on permission denial or doubt. Diagnose repeats.";
+
 function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
   return (
     `Merge blocked: the execution-evidence gate could not look at which files PR #${prNumber} ` +
     `changes, so it does not know whether the PR adds tests or scripts.\n\n` +
-    `Reason (asked twice): ${reason}\n\n` +
-    `Reconcile first. Merge again once GitHub answers and only with separate permission for ` +
-    `the refused step. A PR body with an \`Execution evidence:\` block, or the ` +
-    `\`[unverified-tests]\` title tag with its follow-up task, passes without the list.`
+    `Reason (asked twice): ${reason}\n\n${LOOKUP_RECOVERY}`
   );
 }
 
@@ -1193,8 +1196,7 @@ function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
     `Reason (asked twice): ${reason}\n\n` +
     `The only way through is that GitHub answers: this gate has no override, and it cannot ` +
     `read an \`Execution evidence:\` block or an \`[unverified-tests]\` title tag without the ` +
-    `pull request. Reconcile first. Merge again once GitHub answers and only with separate ` +
-    `permission for the refused step (\`gh auth status\` shows whether gh can ask).`
+    `pull request. ${LOOKUP_RECOVERY}`
   );
 }
 

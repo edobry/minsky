@@ -226,6 +226,53 @@ class Matrix(unittest.TestCase):
             self.assertTrue(any(expect in r for r in out['preflight_blockers']['global']), out['preflight_blockers'])
             self.assertEqual(launch.calls, [])
 
+    def test_gemini_plans_both_arms_in_its_own_pool(self):
+        """mt#7119"""
+        models = ['--models', 'gemini-4-neon', '--efforts', 'medium', '--repeats', '1']
+        rc, out, _ = self.main('gemini', *models)
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        cells = {c for j in out['jobs'] for c in j['per_cell']}
+        self.assertEqual(cells, {'GeminiStock/gemini-4-neon/medium', 'GeminiMinsky/gemini-4-neon/medium'})
+        config = json.loads(next((self.fx.tmp/'matrix').glob('*.yaml')).read_text())
+        self.assertEqual({a['concurrency_group'] for a in config['agents']}, {'gemini'})
+        from agent import adapter, offline
+        for arm in ('Stock', 'Minsky'):
+            self.assertEqual(getattr(adapter, f'Gemini{arm}').name(), f'gemini-{arm.lower()}')
+            self.assertEqual(getattr(offline, f'OfflineGemini{arm}').name(), f'offline_gemini-{arm.lower()}')
+
+    def test_gemini_refuses_a_model_or_effort_agy_does_not_have(self):
+        for model, effort in (('gemini-4-carbon', 'xhigh'), ('gemini-9', 'low'), ('gemini-4-neon', 'max')):
+            with self.subTest((model, effort)), self.assertRaises(SystemExit):
+                self.main('gemini', '--models', model, '--efforts', effort)
+
+    def test_the_offline_client_plans_gemini_with_its_placeholder_model(self):
+        """agent.verify_matrix_launch names its model 'offline'."""
+        rc, out, _ = self.main('gemini', '--models', 'offline', '--efforts', 'high', '--repeats', '1', '--offline-client')
+        self.assertEqual(rc, 0, out['preflight_blockers'])
+        self.assertEqual({c for j in out['jobs'] for c in j['per_cell']}, {'OfflineGeminiStock/offline/high', 'OfflineGeminiMinsky/offline/high'})
+
+    def test_each_provider_is_judged_by_its_own_setup_report(self):
+        evidence = matrix.Evidence()
+        with mock.patch.object(hp, 'gate', lambda path, provider=None: [f'{path.name} for {provider}']):
+            self.assertEqual(evidence.harness_reasons('gemini'), ['harness: report-gemini.json for gemini'])
+            for covered in hp.PROVIDERS:
+                self.assertEqual(evidence.harness_reasons(covered), [f'harness: report.json for {covered}'])
+
+    def test_the_container_report_asked_for_is_the_providers_own(self):
+        evidence = matrix.Evidence(hashes=lambda task: None, load=lambda task: None, controls=lambda: 'All controls passed')
+        evidence.record = lambda task: dict(status='supported', suite_commit=evidence.suite_commit, hook_typecheck=True)
+        with mock.patch.object(hp, 'dev_gate', lambda task, provider=None: [f'{task} for {provider}']):
+            for provider in ('gemini', *hp.PROVIDERS):
+                self.assertEqual(evidence.task('t', provider)[0], [f'development harness: t for {provider}'])
+
+    def test_gemini_needs_the_plans_sign_in_and_no_key(self):
+        from agent import gemini
+        for env, signed_in, expect in (({}, True, None), ({}, False, 'agy is not signed in'), ({'GEMINI_API_KEY': 'x'}, True, 'GEMINI_API_KEY is set')):
+            with self.subTest(expect), mock.patch.object(gemini, 'signed_in', lambda env: signed_in):
+                problems = matrix.preflight('gemini', env=env, unmanaged=lambda: [])
+                self.assertEqual(len(problems), 0 if expect is None else 1, problems)
+                self.assertTrue(expect is None or expect in problems[0])
+
     def test_valid_evidence_launches_each_job_in_development_mode_one_after_another(self):
         launch = Launches()
         rc, out, _ = self.main('codex', '--execute', launch=self.finish(launch, 24))
