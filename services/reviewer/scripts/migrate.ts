@@ -46,19 +46,48 @@ import {
   resolveLocalMigrationLogin,
 } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  reportReviewerMigrationApprovalRequired,
+  type TerminationMessageSink,
+} from "@minsky/domain/persistence/migration-approval-message";
 import { tlsDirectoryDeps } from "@minsky/domain/persistence/postgres-tls";
-import { createMigrationDb } from "../src/db/client";
+import { createMigrationDb, type ReviewerDb } from "../src/db/client";
 import { applyMigrations } from "../src/db/migrate";
 
-async function main(): Promise<number> {
+export interface ReviewerMigrateScriptDeps {
+  env: NodeJS.ProcessEnv;
+  argv: readonly string[];
+  databaseFromEnvironment: typeof databaseFromEnvironment;
+  resolveLocalMigrationLogin: typeof resolveLocalMigrationLogin;
+  databaseTarget: typeof databaseTarget;
+  createMigrationDb: typeof createMigrationDb;
+  applyMigrations: (db: ReviewerDb) => Promise<void>;
+  terminationSink?: TerminationMessageSink;
+  log: (line: string) => void;
+  logError: (line: string) => void;
+}
+
+export async function runReviewerMigrationScript(
+  overrides: Partial<ReviewerMigrateScriptDeps> = {}
+): Promise<number> {
+  const env = overrides.env ?? process.env;
+  const argv = overrides.argv ?? process.argv;
+  const readDbEnv = overrides.databaseFromEnvironment ?? databaseFromEnvironment;
+  const resolveLogin = overrides.resolveLocalMigrationLogin ?? resolveLocalMigrationLogin;
+  const resolveTarget = overrides.databaseTarget ?? databaseTarget;
+  const makeDb = overrides.createMigrationDb ?? createMigrationDb;
+  const runApply = overrides.applyMigrations ?? applyMigrations;
+  const log = overrides.log ?? console.log;
+  const logError = overrides.logError ?? console.error;
+
   // Every name that Minsky reads counts here. With one overlooked, a command that names a
   // test database would look like one that names none, and change the selected database.
-  const named = databaseFromEnvironment(process.env);
+  const named = readDbEnv(env);
   // On the managed local database only this login can change tables, so it replaces a
   // service's own login there and stands in when no variable names a database.
-  const login = resolveLocalMigrationLogin(named?.address);
+  const login = resolveLogin(named?.address);
   if (!named && !login) {
-    console.error(
+    logError(
       `[reviewer migrate] No database is named. Set one of ${ALL_DATABASE_ADDRESS_VARIABLES.join(", ")} ` +
         "to the address with the DDL-capable `postgres` role before invoking this script. " +
         "Refusing to fall back to a default — this script is meant to run only against an " +
@@ -67,25 +96,26 @@ async function main(): Promise<number> {
     return 1;
   }
   const from = named?.variable ?? "the local selection";
-  const target = named?.target ?? databaseTarget(login?.url ?? "", process.env);
-  console.log(`[reviewer migrate] Database: ${target} (from ${from})`);
+  const target = named?.target ?? resolveTarget(login?.url ?? "", env);
+  log(`[reviewer migrate] Database: ${target} (from ${from})`);
 
-  console.log(
-    "[reviewer migrate] Applying reviewer migrations (services/reviewer/migrations/pg)..."
-  );
+  log("[reviewer migrate] Applying reviewer migrations (services/reviewer/migrations/pg)...");
 
-  if (login) console.log(`[reviewer migrate] Login: ${LOCAL_MIGRATION_ROLE}`);
-  const db = login
-    ? createMigrationDb(login.url, tlsDirectoryDeps(login.tlsDir))
-    : createMigrationDb(named?.address);
+  if (login) log(`[reviewer migrate] Login: ${LOCAL_MIGRATION_ROLE}`);
+  const db = login ? makeDb(login.url, tlsDirectoryDeps(login.tlsDir)) : makeDb(named?.address);
+
+  let survivingError: unknown;
+  let hasError = false;
+  let exitCode = 1;
   try {
-    await applyMigrations(db);
-    console.log("[reviewer migrate] Migrations applied and post-migration self-check passed.");
-    return 0;
+    await runApply(db);
+    log("[reviewer migrate] Migrations applied and post-migration self-check passed.");
+    exitCode = 0;
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`[reviewer migrate] FAILED: ${message}`);
-    return 1;
+    survivingError = err;
+    hasError = true;
+    logError(`[reviewer migrate] FAILED: ${getLoggableErrorSummary(err)}`);
+    exitCode = 1;
   } finally {
     // Best-effort pool shutdown so the process doesn't hang on an open
     // connection. Wrapped in a real try/catch rather than a trailing
@@ -99,14 +129,32 @@ async function main(): Promise<number> {
     try {
       await db.$client?.end({ timeout: 5 });
     } catch {
-      /* ignore — pool-close failure is not a migration failure */
+      // intentional-swallow: pool-close failure is not a migration failure
     }
   }
+
+  if (hasError) {
+    try {
+      reportReviewerMigrationApprovalRequired(survivingError, {
+        namedVariable: named?.variable,
+        hasLocalLogin: Boolean(login),
+        env,
+        argv,
+        sink: overrides.terminationSink,
+      });
+    } catch {
+      // intentional-swallow: delivery failure must never alter the migration exit code
+    }
+  }
+
+  return exitCode;
 }
 
-const exitCode = await main().catch((error: unknown) => {
-  // The address or the local selection was refused. Nothing was connected or changed.
-  console.error(`[reviewer migrate] FAILED: ${getLoggableErrorSummary(error)}`);
-  return 1;
-});
-process.exit(exitCode);
+if (import.meta.main) {
+  const exitCode = await runReviewerMigrationScript().catch((error: unknown) => {
+    // The address or the local selection was refused. Nothing was connected or changed.
+    console.error(`[reviewer migrate] FAILED: ${getLoggableErrorSummary(error)}`);
+    return 1;
+  });
+  process.exit(exitCode);
+}

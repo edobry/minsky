@@ -37,7 +37,14 @@ import {
   type MigrationJudgment,
   type StatementKind,
 } from "./migration-rule";
+import {
+  MigrationApprovalRequiredError,
+  MigrationRefusedError,
+  validateMigrationApprovalTags,
+} from "./migration-approval-message";
 import type { MigrationTree } from "./unmerged-migration-guard";
+
+export { MigrationApprovalRequiredError, MigrationRefusedError };
 
 /** Starting values (mt#6081). The Database supervisor measured the live tables against them. */
 export const MIGRATION_LIMITS = {
@@ -271,14 +278,6 @@ export function formatHowToApprove(needing: MigrationFile[], applyCommand: strin
   ];
 }
 
-/** Thrown before anything was changed. The message says what to do. */
-export class MigrationRefusedError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "MigrationRefusedError";
-  }
-}
-
 interface Approval {
   tag: string;
   hash: string;
@@ -405,6 +404,8 @@ export interface GuardedMigrateOptions {
   limits?: Partial<MigrationLimits>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Injectable migration tree reader for fixture tests. Defaults to `readMigrationTree`. */
+  readTree?: (migrationsFolder: string) => MigrationFile[];
 }
 
 export interface GuardedMigrateResult {
@@ -460,7 +461,7 @@ export async function applyMigrationsGuarded(
   const limits = { ...MIGRATION_LIMITS, ...options.limits };
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now ?? Date.now;
-  const files = readMigrationTree(options.migrationsFolder);
+  const files = (options.readTree ?? readMigrationTree)(options.migrationsFolder);
   const ledgerName = `"drizzle"."${tree.ledgerTable}"`;
   /** When the run first held the run lock. The limit counts from here, across all tries. */
   let startedAt: number | undefined;
@@ -622,20 +623,24 @@ export async function applyMigrationsGuarded(
           const missing = asking.filter((entry) => approvalOf(entry.file).length === 0);
           if (missing.length > 0) {
             const needing = missing.map((entry) => entry.file);
-            throw new MigrationRefusedError(
+            const message =
               `Refused to change the database ${target}: ${nameList(needing)} ` +
-                `${needing.length === 1 ? "needs" : "need"} the operator's yes, and this counts ` +
-                `as a live database because ${whyLive}. Nothing was applied, also not the ` +
-                `migrations that need no yes: all pending ones go in together.\n\n${
-                  whyNotNew
-                }Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n${
-                  unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
-                }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
-                `A service that applies its migrations when it starts does not start its new ` +
-                `version until then.\n\n` +
-                `Only if this is a disposable test database: start its server with ` +
-                `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`
-            );
+              `${needing.length === 1 ? "needs" : "need"} the operator's yes, and this counts ` +
+              `as a live database because ${whyLive}. Nothing was applied, also not the ` +
+              `migrations that need no yes: all pending ones go in together.\n\n${
+                whyNotNew
+              }Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n${
+                unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
+              }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
+              `A service that applies its migrations when it starts does not start its new ` +
+              `version until then.\n\n` +
+              `Only if this is a disposable test database: start its server with ` +
+              `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`;
+            const validatedTags = validateMigrationApprovalTags(needing.map((file) => file.tag));
+            if (validatedTags) {
+              throw new MigrationApprovalRequiredError(message, validatedTags);
+            }
+            throw new MigrationRefusedError(message);
           }
           for (const entry of judged) {
             for (const approval of approvalOf(entry.file)) {
