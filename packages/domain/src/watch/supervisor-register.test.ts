@@ -61,6 +61,12 @@ function chatFor(area: string): string {
 }
 
 describe("supervisor register chat map", () => {
+  test("registeredChat rejects partial slug-like names", () => {
+    expect(registeredChat("Rules")).toBe(false);
+    expect(registeredChat("hooks")).toBe(false);
+    expect(registeredChat("supervisor-supervisor")).toBe(false);
+  });
+
   test("registeredChat accepts legacy and live titles for renamed supervisors", () => {
     expect(registeredChat("Product design supervisor")).toBe(true);
     expect(registeredChat(chatFor("product-design"))).toBe(true);
@@ -79,6 +85,23 @@ describe("supervisor register chat map", () => {
     for (const chat of Object.values(CHAT_BY_AREA)) {
       expect(registeredChat(chat)).toBe(true);
     }
+  });
+
+  test("goalOwner resolves grok holders for hooks mesh and remote", () => {
+    const register = {
+      hooks: activeRow("41acaad3-4b4f-4035-b461-b6565e1cb89b"),
+      mesh: activeRow("515e25e3-43af-4e8f-961f-a4527f283208"),
+      remote: activeRow("f48686df-84d3-4382-a519-c6d9d0b368f9"),
+    };
+    expect(goalOwner(register, chatFor("hooks"), NOW)?.holder).toBe(
+      "41acaad3-4b4f-4035-b461-b6565e1cb89b"
+    );
+    expect(goalOwner(register, chatFor("mesh"), NOW)?.holder).toBe(
+      "515e25e3-43af-4e8f-961f-a4527f283208"
+    );
+    expect(goalOwner(register, chatFor("remote"), NOW)?.holder).toBe(
+      "f48686df-84d3-4382-a519-c6d9d0b368f9"
+    );
   });
 
   test("goalOwner resolves supervisor-supervisor holder from register", () => {
