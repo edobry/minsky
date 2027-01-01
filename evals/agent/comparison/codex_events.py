@@ -100,17 +100,20 @@ def scripts(records):
         got = body(record, 'response_item') or {}
         kind = str(got.get('type'))
         if kind.endswith('_call') and got.get('call_id'):
-            begun[got['call_id']] = dict(at=when(record), done=None, text='')
+            begun[got['call_id']] = dict(id=got['call_id'], at=when(record), done=None, text='')
         elif kind.endswith('_call_output') and got.get('call_id') in begun:
             begun[got['call_id']].update(done=when(record), text=text_in(got.get('output')))
     return list(begun.values())
 
 
+def during(script, time):
+    """Whether TIME lies in SCRIPT: a call happens inside its script, and the next one starts only after it."""
+    return script['done'] is not None and script['at'] - ROUNDING <= time <= script['done'] + ROUNDING
+
+
 def rejected(at, unresolved, sent):
     """(when, text) for a patch tried at AT that left no item: the answer of the one script that ran then, when the
     script tried no other such patch and its answer says that the approval settings rejected it. Else (None, '')."""
-    def during(script, time):  # a call happens inside its script, and the next script starts only after this one
-        return script['done'] is not None and script['at'] - ROUNDING <= time <= script['done'] + ROUNDING
     ran = [s for s in sent if during(s, at)]
     if len(ran) != 1 or sum(during(ran[0], t) for t in unresolved) != 1:
         return None, ''
@@ -119,7 +122,8 @@ def rejected(at, unresolved, sent):
 
 def calls(records, log):
     """The attempted calls in order: id, name, input, when it began (`at`) and ended (`done`), the answer's text,
-    `ok` (None when no record says how it ended) and `denied` (refused by the approval settings)."""
+    `ok` (None when no record says how it ended), `denied` (refused by the approval settings) and `script`, the id
+    of the one script it ran in (None when no record, or more than one, fits)."""
     done = items(records)
     stopped = {}
     for entry in log:
@@ -143,8 +147,9 @@ def calls(records, log):
             # A rejected patch is no item. Only the answer to the script that tried it carries the reason.
             end, text = rejected(at, unresolved, sent_by_model)
             ok, denied = (False, True) if end is not None else (None, False)
+        ran = [s['id'] for s in sent_by_model if during(s, at)]
         found.append(dict(id=call, name='Edit' if name == 'apply_patch' else name, input=sent, at=at, done=end,
-                          text=text, ok=ok, denied=denied))
+                          text=text, ok=ok, denied=denied, script=ran[0] if len(ran) == 1 else None))
     return found
 
 
@@ -203,19 +208,22 @@ def told(call, changed=()):
             for n, path in enumerate(paths)] or [(call['id'], call['input'])]
     end = call['done'] if call['done'] is not None else call['at']
     for use, sent in uses:
-        yield call['at'], use_event(use, call['name'], sent)
+        yield call['at'], use_event(use, call['name'], sent, call['script'])
         if call['denied']:
             yield end, dict(type='system', subtype='permission_denied', tool_use_id=use, tool_name=call['name'], message=call['text'])
         if call['ok'] is not None:
             yield end, result_event(use, call['text'], not call['ok'])
     for n, path in enumerate(changed):
         use = f"{call['id']}#changed-{n}"
-        yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')))
+        yield end, use_event(use, 'Write', dict(file_path=path, by_command=call['input'].get('command')), call['script'])
         yield end, result_event(use, 'The command above changed this file.', False)
 
 
-def use_event(use, name, sent):
-    return dict(type='assistant', message=dict(role='assistant', content=[dict(type='tool_use', id=use, name=name, input=sent)]))
+def use_event(use, name, sent, script):
+    """A call as Claude's stream tells it. `script` says which calls the model sent together, as the message id
+    does there; it is no message id, because the count of tokens takes each of those for a request."""
+    return dict(type='assistant', **(dict(script=script) if script else {}),
+                message=dict(role='assistant', content=[dict(type='tool_use', id=use, name=name, input=sent)]))
 
 
 def result_event(use, text, wrong):

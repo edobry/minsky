@@ -37,10 +37,16 @@
  * @see ./driven-session-host.ts — the registry + spawn/parse/input logic this attaches to
  * @see ./auth.ts — mt#2538 auth primitives consumed here
  */
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
+import { DEFAULT_DEADLINE_MS, nodeLocalFs } from "@minsky/domain/capacity/live";
+import { findCodexRollout } from "@minsky/domain/capacity/local-sources";
 import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { isHostAllowed, isRequestOriginAllowed, isValidCockpitAuth } from "./auth";
 import {
   drivenSessionRegistry,
@@ -51,7 +57,7 @@ import {
   type DrivenSessionRegistry,
   type DrivenSessionSubscriber,
 } from "./driven-session-host";
-import { orchestrateDrivenSessionResume } from "./driven-session-launch";
+import { isResumableCrash, orchestrateDrivenSessionResume } from "./driven-session-launch";
 
 /** Matches `/api/driven-session/<id>/ws` (id is a path segment — no further slashes). */
 const WS_PATH_PATTERN = /^\/api\/driven-session\/([^/]+)\/ws$/;
@@ -65,6 +71,8 @@ export interface AttachDrivenSessionWebSocketOptions {
   trustedHttpsOrigins?: ReadonlySet<string>;
   /** Override the registry (tests use a hermetic instance; production uses the shared singleton). */
   registry?: DrivenSessionRegistry;
+  /** Isolate fixture rollouts from the service account's Codex home. */
+  codexSessionsRoot?: string;
   /** Override the restart-recovery orchestration (tests avoid a real Postgres round-trip). */
   orchestrateResume?: typeof orchestrateDrivenSessionResume;
 }
@@ -87,6 +95,23 @@ export function attachDrivenSessionWebSocket(
   const registry = opts.registry ?? drivenSessionRegistry;
   const orchestrateResume = opts.orchestrateResume ?? orchestrateDrivenSessionResume;
   const wss = new WebSocketServer({ noServer: true });
+  // Opening Codex takes seconds. A second view that met the resume lock would run out of retries
+  // before that, so views of one drive wait for the same attempt. The lock is for other processes.
+  const attempts = new Map<string, Promise<UpgradeResolution>>();
+  const resolveShared = (sessionId: string): Promise<UpgradeResolution> => {
+    const running = attempts.get(sessionId);
+    if (running) return running;
+    const attempt = resolveDrivenSessionForUpgrade(sessionId, registry, orchestrateResume)
+      .catch((err): UpgradeResolution => {
+        log.error(`[driven-session] resume failed: ${getLoggableErrorSummary(err)}`);
+        // A drive that crashed in this process can still be read.
+        const crashed = isResumableCrash(registry.get(sessionId));
+        return crashed ? { kind: "attach", record: crashed } : { kind: "locked" };
+      })
+      .finally(() => attempts.delete(sessionId));
+    attempts.set(sessionId, attempt);
+    return attempt;
+  };
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const pathname = (req.url ?? "").split("?")[0] ?? "";
@@ -121,27 +146,25 @@ export function attachDrivenSessionWebSocket(
     }
 
     const sessionId = decodeURIComponent(match[1] ?? "");
-    void resolveDrivenSessionForUpgrade(sessionId, registry, orchestrateResume).then(
-      (resolution) => {
-        if (resolution.kind === "gone") {
-          socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-          socket.destroy();
-          return;
-        }
-        if (resolution.kind === "locked") {
-          // Another process is already resuming this conversation (R1 delta
-          // #1's cross-process lock lost the race) — a transient condition,
-          // NOT "gone forever". 503 + Retry-After tells the client to retry
-          // shortly rather than treating this as a dead session.
-          socket.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n\r\n");
-          socket.destroy();
-          return;
-        }
-        wss.handleUpgrade(req, socket, head, (ws) => {
-          wireDrivenSessionSocket(ws, resolution.record);
-        });
+    void resolveShared(sessionId).then((resolution) => {
+      if (resolution.kind === "gone") {
+        socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.destroy();
+        return;
       }
-    );
+      if (resolution.kind === "locked") {
+        // Another process is already resuming this conversation (R1 delta
+        // #1's cross-process lock lost the race) — a transient condition,
+        // NOT "gone forever". 503 + Retry-After tells the client to retry
+        // shortly rather than treating this as a dead session.
+        socket.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wireDrivenSessionSocket(ws, resolution.record, opts.codexSessionsRoot);
+      });
+    });
   });
 
   return wss;
@@ -154,7 +177,7 @@ type UpgradeResolution =
 
 /**
  * Resolve what to attach the incoming WS upgrade to (mt#3038 restart
- * recovery — RFC minimal-first-slice step 3). Three cases:
+ * recovery — RFC minimal-first-slice step 3). Four cases:
  *
  *   - The in-memory registry already has a LIVE (non-`"reconnecting"`)
  *     record — the common case, attach directly, no persistence lookup.
@@ -162,6 +185,9 @@ type UpgradeResolution =
  *     at boot (R1 delta #6) — consult persistence via
  *     `orchestrateDrivenSessionResume`, which acquires the cross-process
  *     resume lock (R1 delta #1) before spawning `claude --resume`.
+ *   - The registry has a Codex record that crashed with its conversation known.
+ *     Reopening it is how the operator retries after repairing the sign-in, so
+ *     it resumes too. If that fails, the old record stays for the next try.
  *   - The persisted row is `"unrecoverable"` (R1 delta #2 — deleted cwd,
  *     spawn-died-before-init, policy-blocked respawn) — attach anyway so the
  *     client gets the buffered transcript history, but mark/keep the
@@ -175,7 +201,8 @@ async function resolveDrivenSessionForUpgrade(
   orchestrateResume: typeof orchestrateDrivenSessionResume = orchestrateDrivenSessionResume
 ): Promise<UpgradeResolution> {
   const existing = registry.get(sessionId);
-  if (existing && existing.status !== "reconnecting") {
+  const crashed = isResumableCrash(existing);
+  if (existing && existing.status !== "reconnecting" && !crashed) {
     return { kind: "attach", record: existing };
   }
 
@@ -183,9 +210,40 @@ async function resolveDrivenSessionForUpgrade(
   switch (outcome.outcome) {
     case "resumed":
       return { kind: "attach", record: outcome.record };
-    case "locked":
-      return { kind: "locked" };
+    case "locked": {
+      // Another process is reopening it. Show what is there. The next reload tries again.
+      const now = crashed && registry.get(sessionId);
+      return now ? { kind: "attach", record: now } : { kind: "locked" };
+    }
     case "unrecoverable": {
+      if (outcome.retryable) {
+        // Only this socket sees the failure, so reopening the drive tries again. A crash, not
+        // "unrecoverable", which the view labels as not resumable.
+        const base = registry.get(sessionId);
+        // The host keeps a resumable drive registered. Without one there is nothing to subscribe to.
+        if (!base) return { kind: "locked" };
+        const payload = {
+          type: "minsky_error",
+          message: outcome.reason,
+          ...(base.harnessSessionId ? { sessionId: base.harnessSessionId } : {}),
+        };
+        const failure = {
+          seq: base.eventLog.length,
+          receivedAt: new Date().toISOString(),
+          payload,
+        };
+        const record: DrivenSessionRecord = {
+          ...base,
+          status: "crashed",
+          crashError: outcome.reason,
+          eventLog: [...base.eventLog, failure],
+          // Without a verified sign-in the saved history stays on disk.
+          needsHistoryReplay: false,
+          // The registered record's own subscribers, so a later good resume redials this view too.
+          subscribers: base.subscribers,
+        };
+        return { kind: "attach", record };
+      }
       // A persisted row genuinely IS unrecoverable — but there may be no
       // in-memory record at all yet (boot reconciliation never loaded this
       // ROW specifically — e.g. persistence was transiently unreachable at
@@ -253,19 +311,41 @@ function rawDataToString(data: unknown): string {
  * failure is logged — "this conversation has no transcript" and "we could not
  * find it" render identically, so they must be distinguishable in the log.
  */
-async function sendReplayHistory(ws: WebSocket, conversationId: string): Promise<void> {
+async function sendReplayHistory(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  codexSessionsRoot?: string
+): Promise<void> {
+  const { harnessSessionId: conversationId, harnessKind } = record;
+  if (!conversationId) return;
   try {
-    const { locateConversationTranscript } = await import("./driven-session-launch");
-    const located = await locateConversationTranscript(conversationId);
-    if (!located) {
+    let path: string | undefined;
+    if (harnessKind === HARNESS_KIND_CODEX) {
+      if (!(await record.transport.readyForReplay?.(record.proc))) return;
+      const root =
+        codexSessionsRoot ?? join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+      path = await findCodexRollout(
+        root,
+        conversationId,
+        nodeLocalFs,
+        AbortSignal.timeout(DEFAULT_DEADLINE_MS)
+      );
+    } else {
+      const { locateConversationTranscript } = await import("./driven-session-launch");
+      path = (await locateConversationTranscript(conversationId))?.jsonlPath;
+    }
+    if (!path) {
       log.info(
         `[driven-session] replay: no on-disk transcript found for ${conversationId}; opening without history`
       );
       return;
     }
 
-    const { buildDrivenReplayBlocks } = await import("./driven-session-replay");
-    const blocks = await buildDrivenReplayBlocks(located.jsonlPath, conversationId);
+    const { buildDrivenReplayBlocks, savedBeforeResume } = await import("./driven-session-replay");
+    const blocks = savedBeforeResume(
+      await buildDrivenReplayBlocks(path, conversationId, { harnessKind }),
+      record
+    );
     if (blocks.length === 0) return;
 
     // The socket can close during the read (an operator navigating away from a
@@ -294,7 +374,11 @@ async function sendReplayHistory(ws: WebSocket, conversationId: string): Promise
  *     posture on the outbound side).
  *   - `{"type": "stop"}` — graceful stop (closes stdin / SIGTERM fallback).
  */
-function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): void {
+function wireDrivenSessionSocket(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  codexSessionsRoot?: string
+): void {
   // mt#3453 — on-disk history, for the two cases where the in-process event log
   // cannot supply it: an ATTACHED conversation Minsky never spawned (mt#3095),
   // and a record rehydrated after a daemon restart (mt#3038). Both open with an
@@ -318,7 +402,10 @@ function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): vo
   // into a separate slot rather than appending it, so ordering does not corrupt
   // the block list. See `foldDrivenSessionEvent`'s `minsky_history` case.
   if (record.needsHistoryReplay && record.harnessSessionId) {
-    void sendReplayHistory(ws, record.harnessSessionId);
+    // First of all, so a page that was open across a daemon restart knows that its old turns are
+    // now part of the saved history.
+    ws.send(JSON.stringify({ type: "minsky_driver", generation: record.driverGeneration }));
+    void sendReplayHistory(ws, record, codexSessionsRoot);
   }
 
   for (const event of record.eventLog) {
@@ -381,6 +468,13 @@ function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): vo
   };
   record.subscribers.add(subscriber);
 
+  // A page sends what was typed during a reconnect as soon as the socket opens, which can be to a
+  // drive that failed to resume. Give the text back instead of dropping it.
+  const deliver = (text: string) => {
+    if (sendDrivenSessionInput(record, text) || !text.trim() || ws.readyState !== ws.OPEN) return;
+    ws.send(JSON.stringify({ type: "minsky_input_refused", text }));
+  };
+
   ws.on("message", (data: Buffer | ArrayBuffer | Buffer[]) => {
     const text = rawDataToString(data);
 
@@ -388,7 +482,7 @@ function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): vo
     try {
       parsed = JSON.parse(text);
     } catch {
-      sendDrivenSessionInput(record, text);
+      deliver(text);
       return;
     }
 
@@ -399,12 +493,12 @@ function wireDrivenSessionSocket(ws: WebSocket, record: DrivenSessionRecord): vo
         return;
       }
       if (typeof obj["text"] === "string") {
-        sendDrivenSessionInput(record, obj["text"]);
+        deliver(obj["text"]);
         return;
       }
     }
     // Unrecognized JSON shape — forward the raw text as best-effort input.
-    sendDrivenSessionInput(record, text);
+    deliver(text);
   });
 
   ws.on("close", () => {

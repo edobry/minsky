@@ -54,10 +54,9 @@ const review = (...nodes: (typeof posted)[]) => ({
   reviews: { ...pull.reviews, nodes },
 });
 
-function list(nodes: unknown[], nameWithOwner = slug, more = false) {
-  return {
-    repository: { nameWithOwner, pullRequests: { nodes, pageInfo: { hasNextPage: more } } },
-  };
+function list(nodes: unknown[], nameWithOwner = slug, more = false, endCursor?: string) {
+  const pageInfo = { hasNextPage: more, endCursor };
+  return { repository: { nameWithOwner, pullRequests: { nodes, pageInfo } } };
 }
 
 const empty = {
@@ -86,6 +85,12 @@ function sources(nodes: unknown[], evidence: Record<string, unknown> = {}): Queu
     query: async () => async () => [{ ...empty, ...evidence }],
   };
 }
+
+// One empty activity record per requested head, however many pages supplied them.
+const echoKeys: QueueSources["query"] = async () => async (_sql, params) => {
+  const keys = JSON.parse(String(params?.[0])) as Record<string, unknown>[];
+  return keys.map((item) => ({ ...empty, ...item }));
+};
 
 async function queue(deps: QueueSources) {
   return readQueue(selector, scope, deps, now);
@@ -745,7 +750,8 @@ describe("Reviewer queue", () => {
       deliveries: 1,
       iteration: 1,
     });
-    expect(result.unavailable).toEqual(["earlier deliveries"]);
+    // Both heads have evidence of their own, so the cutoff hides nothing from the reader.
+    expect(result.unavailable).toEqual([]);
   });
 
   test("minute offsets and repeated local hours use the supplied zone", async () => {
@@ -810,15 +816,44 @@ describe("Reviewer queue", () => {
     expect(requestedSince).toBe(since);
     expect(result.unavailable).toContain("earlier deliveries");
     expect(result.rows[0]).toMatchObject({ state: "unknown", deliverySince: since });
-    const older = { ...posted, submittedAt: at(25 * 60), state: "CHANGES_REQUESTED" };
-    deps.github = async () => async () => list([{ ...review(older), createdAt: at(30 * 24 * 60) }]);
-    expect((await queue(deps)).rows[0]).toMatchObject({
+  });
+
+  test("a verdict on the current commit stands at any age until newer evidence contradicts it", async () => {
+    // mt#7167: the delivery window limits what the queue reads, not how long a review counts.
+    const since = at(24 * 60);
+    const createdAt = at(30 * 24 * 60);
+    for (const [state, verdict] of [
+      ["CHANGES_REQUESTED", "changes_requested"],
+      ["APPROVED", "approved"],
+    ] as const) {
+      const older = { ...review({ ...posted, submittedAt: at(25 * 60), state }), createdAt };
+      const result = await queue(sources([older], { since }));
+      expect(result.rows[0]).toMatchObject({
+        state: "posted",
+        verdict,
+        reviewed: sha,
+        reviewUrl: posted.url,
+        deliverySince: since,
+      });
+      expect(result.unavailable).toEqual([]);
+
+      const failed = await queue(sources([older], { since, failure: at(24 * 60 + 5) }));
+      expect(failed.rows[0]).toMatchObject({ state: "failed", verdict });
+    }
+  });
+
+  test("an old review without a commit marker stays unconfirmed for that reason alone", async () => {
+    const unmarked = {
+      ...review({ ...posted, submittedAt: at(25 * 60), body: "Approved" }),
+      createdAt: at(30 * 24 * 60),
+    };
+    const result = await queue(sources([unmarked], { since: at(24 * 60) }));
+    expect(result.rows[0]).toMatchObject({
       state: "unknown",
-      verdict: "changes_requested",
-      reviewed: sha,
-      reviewUrl: posted.url,
-      deliverySince: since,
+      reason: "Standing bot review unconfirmed",
+      verdict: null,
     });
+    expect(result.unavailable).toEqual(["bot reviews"]);
   });
 
   test("a successful retry supersedes old failures and a later failure retains the standing decision", async () => {
@@ -906,6 +941,78 @@ describe("Reviewer queue", () => {
     await expect(queue(deps)).rejects.toThrow();
     deps.github = async () => null;
     await expect(queue(deps)).rejects.toThrow();
+  });
+
+  test("every page of open PRs is read, and a failed page keeps the ones before it", async () => {
+    const deps = sources([]);
+    const cursors: unknown[] = [];
+    let broken = false;
+    deps.github = async () => async (_document, variables) => {
+      cursors.push(variables.after);
+      if (!variables.after) return list([pull], slug, true, "second");
+      if (broken) throw new Error("private forge diagnostic");
+      return list([{ ...pull, number: 8 }]);
+    };
+    deps.query = echoKeys;
+    const complete = await queue(deps);
+    expect(complete.rows.map((row) => row.pr).sort()).toEqual([7, 8]);
+    expect(complete.unavailable).toEqual([]);
+    expect(cursors).toEqual([undefined, "second"]);
+
+    broken = true;
+    const clipped = await queue(deps);
+    expect(clipped.rows.map((row) => row.pr)).toEqual([7]);
+    expect(clipped.unavailable).toEqual(["pull requests"]);
+    expect(JSON.stringify(clipped)).not.toContain("private");
+  });
+
+  test("a further page that hangs gives up at its own limit and keeps the queue usable", async () => {
+    const deps = sources([]);
+    const waiting = Promise.withResolvers<void>();
+    const cutoff = Promise.withResolvers<void>();
+    let requests = 0;
+    let cleared = 0;
+    deps.github = async () => async (_document, variables) => {
+      requests++;
+      if (!variables.after) return list([pull], slug, true, "second");
+      waiting.resolve();
+      return Promise.withResolvers<unknown>().promise;
+    };
+    deps.query = echoKeys;
+    const limits: number[] = [];
+    const reading = readQueue(selector, scope, deps, now, undefined, (ms) => {
+      limits.push(ms);
+      return { elapsed: cutoff.promise, clear: () => cleared++ };
+    });
+    await waiting.promise;
+    cutoff.resolve();
+    const result = await reading;
+    expect(result.rows.map((row) => row.pr)).toEqual([7]);
+    expect(result.unavailable).toEqual(["pull requests"]);
+    expect(limits).toHaveLength(1);
+    // The pass details stop at half the window. Paging has to end before that.
+    expect(limits[0]).toBeLessThan(queueFreshMs / 2);
+    expect({ requests, cleared }).toEqual({ requests: 2, cleared: 1 });
+  });
+
+  test("further pages share one budget across repositories and stop when it is spent", async () => {
+    const deps = sources([]);
+    let requests = 0;
+    deps.github = async (repo) => async () => {
+      requests++;
+      return list([{ ...pull, number: requests }], `team/${repo.repo}`, true, `page-${requests}`);
+    };
+    deps.query = echoKeys;
+    const single = await queue(deps);
+    expect(requests).toBe(9);
+    expect(single.rows).toHaveLength(9);
+    expect(single.unavailable).toEqual(["pull requests"]);
+
+    requests = 0;
+    deps.projects = async () => [project, { ...project, slug: otherSlug, id: "other" }];
+    const both = await readQueue({}, ALL_PROJECTS, deps, now);
+    expect(requests).toBe(10);
+    expect(both.unavailable).toEqual(["pull requests"]);
   });
 
   test("26 heads, another refresh and one push cost three list requests and zero detail reads", async () => {

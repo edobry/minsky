@@ -166,6 +166,7 @@ async function main(): Promise<number> {
         question: "Choose one of these two made-up options.",
         whyOperator: "This checks a preference reserved to the mock operator.",
         whyNow: "The background wait fixture needs a choice before it can finish.",
+        whyNotCovered: "A made-up question has no request behind it. Searched this script.",
         options: [
           { label: "First", value: "made-up-answer" },
           { label: "Second", value: "other" },
