@@ -184,7 +184,9 @@ export async function confirmUpdateTarget(
   return record;
 }
 
-export async function confirmFallbackTarget(
+// Rolling back to a known failure may span a merge conflict. It still requires
+// the same branch, origin and exact HEAD, and can never mark a workspace ready.
+export async function confirmFallbackHead(
   repo: string,
   input: WorkspaceIdentity,
   git = readGit(repo)
@@ -192,6 +194,14 @@ export async function confirmFallbackTarget(
   if ((await workspaceHead(input, git)) !== input.commit) {
     throw new Error("Unexpected fallback checkout revision");
   }
+}
+
+export async function confirmFallbackTarget(
+  repo: string,
+  input: WorkspaceIdentity,
+  git = readGit(repo)
+) {
+  await confirmFallbackHead(repo, input, git);
   await confirmNoMerge(git);
 }
 

@@ -10,7 +10,7 @@ import {
 } from "./storage";
 import { isManagedPath, type PathProbe } from "../../utils/managed-workspace-path";
 import { generationPaths } from "./seed";
-import { mapWorkspacePath, type WorkspacePathProbe } from "./workspace-path";
+import { mapWorkspacePath, workspaceWasReleased, type WorkspacePathProbe } from "./workspace-path";
 import { volumePaths } from "./volume";
 
 const STATE = "/state";
@@ -93,6 +93,38 @@ describe("mounted workspace path lookup", () => {
   };
   const lookup = (path: string, override: Partial<WorkspacePathProbe> = {}) =>
     mapWorkspacePath(path, SESSIONS, { ...probe, ...override });
+
+  test("only a complete release retires both names without making either usable", () => {
+    const released = JSON.stringify({ ...MARKER, state: "released" });
+    const gone = { ...probe, read: () => released };
+    const retired = (path: string, changed: Partial<WorkspacePathProbe> = {}) =>
+      workspaceWasReleased(path, SESSIONS, { ...gone, ...changed });
+
+    for (const path of [repo, LOGICAL, `${repo}/src/a.ts`, `${LOGICAL}/src/a.ts`]) {
+      expect(retired(path)).toBe(true);
+      expect(mapWorkspacePath(path, SESSIONS, gone)).toBeUndefined();
+      for (const entry of [
+        LOGICAL,
+        `${LOGICAL}.deleting`,
+        MOUNT.mountPath,
+        `${PATHS.state}/clones/${ID}`,
+        `${MOUNT.recordPath}.next`,
+        `${MOUNT.recordPath}.released`,
+      ]) {
+        expect(retired(path, { exists: (candidate) => candidate === entry })).toBe(false);
+      }
+    }
+    for (const state of ["mounted", "attaching", "reserved", "releasing", "quarantined"]) {
+      expect(retired(repo, { read: () => JSON.stringify({ ...MARKER, state }) })).toBe(false);
+    }
+    for (const path of [MOUNT.mountPath, `${repo}-old`, `${LOGICAL}/../${OTHER}`, "/elsewhere"]) {
+      expect(retired(path)).toBe(false);
+    }
+    let reads = 0;
+    expect(retired(repo, { read: () => (reads++ === 0 ? released : "") })).toBe(false);
+    expect(retired(repo, { read: () => released.replace(ID, OTHER) })).toBe(false);
+    expect(retired(LOGICAL, { reserved: () => false })).toBe(false);
+  });
 
   test("maps a private checkout and descendants to the logical path in either spelling", () => {
     expect(lookup(repo)).toBe(LOGICAL);

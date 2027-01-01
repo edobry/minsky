@@ -5,7 +5,12 @@ import { safeShellQuote } from "@minsky/shared/exec";
 import type { GitServiceInterface } from "../../git";
 import type { FallbackPin } from "./checkout";
 import { absent, create, owned, read, replaceOwner } from "./host";
-import { compareLiveCloveInputs, confirmFallbackTarget, confirmRevision } from "./completion";
+import {
+  compareLiveCloveInputs,
+  confirmFallbackHead,
+  confirmFallbackTarget,
+  confirmRevision,
+} from "./completion";
 import { CloveStartError, type WorkspaceIdentity, type WorkspaceSetup } from "./workspace";
 
 const ORDINARY = "ordinary";
@@ -85,12 +90,14 @@ export function readFallbackSetup(
 
 export interface FallbackChecks {
   files: FallbackFiles;
+  verifyHead(dir: string, target: WorkspaceIdentity): Promise<void>;
   verifyTarget(dir: string, target: WorkspaceIdentity): Promise<void>;
   verify(dir: string, target: WorkspaceIdentity): Promise<void>;
 }
 
 const checks: FallbackChecks = {
   files: local,
+  verifyHead: confirmFallbackHead,
   verifyTarget: confirmFallbackTarget,
   verify: confirmRevision,
 };
@@ -149,7 +156,7 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
         },
         async finishUnready(commit: string) {
           await confirmOwner();
-          await io.verifyTarget(dir, { ...input, commit });
+          await io.verifyHead(dir, { ...input, commit });
           files.replace(path, pending, previous);
         },
         async complete(commit: string) {

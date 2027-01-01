@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { refuseUnauthorizedImplementationHold } from "@minsky/domain/session/implementation-hold";
+import { offlineDispatchInput } from "./clove-start/workflow";
 import { checks, options, result } from "./verify-clove-start";
 
 const binary = "/opt/bin/clove";
@@ -6,6 +8,18 @@ const execute = "--execute";
 const flag = "--clove";
 
 describe("isolated Clove start verification", () => {
+  test("the offline dispatch supplies no authorization to withhold publication", () => {
+    const request = offlineDispatchInput(binary);
+    expect(request.type).toBe("implementation");
+    expect(request.cloveBinary).toBe(binary);
+    expect(Object.hasOwn(request, "principalHoldQuote")).toBe(true);
+    expect(request.principalHoldQuote).toBeUndefined();
+    expect(() => refuseUnauthorizedImplementationHold(request)).not.toThrow();
+    expect(() =>
+      refuseUnauthorizedImplementationHold({ ...request, instructions: "Do not push." })
+    ).toThrow(/principal-quoted authorization/);
+  });
+
   test("previews without a binary and with an explicit binary", () => {
     expect(options([]).execute).toBe(false);
     expect(options([flag, binary])).toEqual({ execute: false, clove: binary });

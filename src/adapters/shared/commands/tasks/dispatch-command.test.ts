@@ -1222,3 +1222,31 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
     expect(await taskService.listTasks()).toEqual([]);
   });
 });
+
+describe("tasks_dispatch refuses unauthorized implementation holds before side effects (mt#6886)", () => {
+  const HOLD = "Do not commit, push, or open a pull request. Leave the workspace dirty.";
+
+  test("new-task mode refuses a hold before creating a task", async () => {
+    const cmd = makeCommand();
+    await expect(
+      cmd.execute({
+        title: "t",
+        instructions: HOLD,
+        type: "implementation",
+        ...validPremise,
+      } as never)
+    ).rejects.toThrow(/withhold/i);
+  });
+
+  test("existing-task mode refuses a hold before walking status or starting a workspace", async () => {
+    const cmd = makeCommand();
+    await expect(
+      cmd.execute({
+        taskId: "mt#6886",
+        instructions: HOLD,
+        type: "implementation",
+        ...validPremise,
+      } as never)
+    ).rejects.toThrow(/withhold/i);
+  });
+});

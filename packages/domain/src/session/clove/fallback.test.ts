@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { confirmFallbackTarget } from "./completion";
+import { confirmFallbackHead, confirmFallbackTarget } from "./completion";
 import { beginFallback, readFallbackSetup, type FallbackFiles } from "./fallback";
 
 const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
@@ -72,14 +72,25 @@ describe("ordinary repair target", () => {
     "rev-parse --revs-only MERGE_HEAD": "",
     "ls-files --unmerged -z": "",
   };
-  function verify(changed?: string) {
-    return confirmFallbackTarget(dir, target, async (...args: string[]) => {
+  function verify(changed?: string, check = confirmFallbackTarget) {
+    return check(dir, target, async (...args: string[]) => {
       const key = args.join(" ") as keyof typeof clean;
       if (!(key in clean)) throw new Error("Unexpected git read");
       const value = key === changed ? "b".repeat(40) : clean[key];
       return value ? `${value}\n` : "";
     });
   }
+  test.each(Object.keys(clean))(
+    "rollback still checks the checkout identity for %s",
+    async (key) => {
+      const check = verify(key, confirmFallbackHead);
+      if (key.includes("MERGE_HEAD") || key.includes("--unmerged")) {
+        await expect(check).resolves.toBeUndefined();
+      } else {
+        await expect(check).rejects.toThrow(/workspace|fallback/);
+      }
+    }
+  );
   test("accepts the expected branch and exact checkout", async () => {
     await expect(verify()).resolves.toBeUndefined();
   });

@@ -44,7 +44,7 @@ function matchesWeek(read: PaceRead | null, row: PlanRow | undefined, now: numbe
 
 // These are two conditional continuations of measured rates. They neither update
 // the meter nor imply a probability or permission to assign more work.
-export function recentRange(
+export function recentEstimate(
   row: PlanRow,
   item: { entry: { route: WorkRoute; rows: PlanRow[] }; lane: Pick<WorkLane, "state"> },
   read: PaceRead | null,
@@ -107,9 +107,12 @@ export function recentRange(
   const low = Math.min(...amounts);
   const high = Math.max(...amounts);
   if (plan.stopLinePercent.known && low <= 100 - plan.stopLinePercent.value) return;
-  return `${
-    fmt(low) === fmt(high) ? percent(low) : `${fmt(low)}–${percent(high)}`
-  } now if recent rates held`;
+  const amount = fmt(low) === fmt(high) ? percent(low) : `${fmt(low)}–${percent(high)}`;
+  return { amount, description: `${amount} now if recent rates held` };
+}
+
+export function recentRange(...args: Parameters<typeof recentEstimate>) {
+  return recentEstimate(...args)?.description;
 }
 
 export function reserveFor(week: PlanRow | undefined, read: PaceRead | null, now: number) {

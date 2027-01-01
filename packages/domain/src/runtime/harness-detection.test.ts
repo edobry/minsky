@@ -29,21 +29,26 @@ const CLAUDE_AND_CURSOR_ENV_VARS = [
   "CURSOR_SESSION_ID",
   "CURSOR_TRACE_ID",
   "VSCODE_PID",
+  "MOLTEN_GLASS_SESSION_ID",
 ];
+
+function moltenGlassEnvKeys(): string[] {
+  return Object.keys(process.env).filter((key) => key.startsWith("MOLTEN_GLASS_"));
+}
 
 function withCleanEnv(envVars: string[]) {
   let savedEnv: Record<string, string | undefined>;
 
   beforeEach(() => {
     savedEnv = {};
-    for (const v of envVars) {
+    for (const v of [...envVars, ...moltenGlassEnvKeys()]) {
       savedEnv[v] = process.env[v];
       delete process.env[v];
     }
   });
 
   afterEach(() => {
-    for (const v of envVars) {
+    for (const v of Object.keys(savedEnv)) {
       if (savedEnv[v] === undefined) {
         delete process.env[v];
       } else {
@@ -60,7 +65,7 @@ function withCleanEnv(envVars: string[]) {
  */
 function withEnv(overrides: Record<string, string | undefined>, fn: () => void): void {
   const saved: Record<string, string | undefined> = {};
-  for (const v of CLAUDE_AND_CURSOR_ENV_VARS) {
+  for (const v of [...CLAUDE_AND_CURSOR_ENV_VARS, ...moltenGlassEnvKeys()]) {
     saved[v] = process.env[v];
     delete process.env[v];
   }
@@ -71,7 +76,7 @@ function withEnv(overrides: Record<string, string | undefined>, fn: () => void):
   try {
     fn();
   } finally {
-    for (const v of CLAUDE_AND_CURSOR_ENV_VARS) {
+    for (const v of Object.keys(saved)) {
       if (saved[v] === undefined) delete process.env[v];
       else process.env[v] = saved[v];
     }
@@ -125,6 +130,19 @@ describe("detectAgentHarness", () => {
   test("returns 'cursor' when VSCODE_PID is set", () => {
     process.env.VSCODE_PID = "1234";
     expect(detectAgentHarness()).toBe("cursor");
+  });
+
+  test("returns 'grok' when MOLTEN_GLASS_SESSION_ID is set, even with Cursor-compat env", () => {
+    process.env.MOLTEN_GLASS_SESSION_ID = "glass-session";
+    process.env.VSCODE_PID = "1234";
+    process.env.CURSOR_SESSION_ID = "abc123";
+    expect(detectAgentHarness()).toBe("grok");
+  });
+
+  test("claude-code takes priority over grok when both are set", () => {
+    process.env.CLAUDECODE = "1";
+    process.env.MOLTEN_GLASS_SESSION_ID = "glass-session";
+    expect(detectAgentHarness()).toBe("claude-code");
   });
 
   test("returns 'standalone' when no relevant env vars are set", () => {
@@ -190,6 +208,7 @@ describe("detectInstalledClients", () => {
       "junie",
       "codex",
       "openhands",
+      "grok",
     ]);
     const clients = detectInstalledClients();
     for (const c of clients) {
@@ -208,6 +227,18 @@ describe("detectInstalledClients", () => {
     test("does not report claude-code when ~/.claude/ is absent", () => {
       const clients = detectInstalledClients({ pathExists: () => false });
       expect(clients).not.toContain("claude-code");
+    });
+
+    test("reports grok when ~/.grok/ exists", () => {
+      const clients = detectInstalledClients({
+        pathExists: (p) => p.endsWith(`${path.sep}.grok`),
+      });
+      expect(clients).toContain("grok");
+    });
+
+    test("does not report grok when ~/.grok/ is absent", () => {
+      const clients = detectInstalledClients({ pathExists: () => false });
+      expect(clients).not.toContain("grok");
     });
 
     test("ambiguous case: reports both claude-code and cursor when both directories exist", () => {
@@ -286,6 +317,11 @@ describe("resolveInitClient (mt#5153)", () => {
         client: "cursor",
         source: "env",
       });
+      expect(resolveInitClient({ harness: "grok", installedClients: ["cursor"] })).toEqual({
+        kind: "resolved",
+        client: "grok",
+        source: "env",
+      });
     });
   });
 
@@ -332,6 +368,7 @@ describe("resolveInitClient (mt#5153)", () => {
       expect(clientFromAgentId(CLAUDE_PROC)).toBe("claude-code");
       expect(clientFromAgentId(CURSOR_PROC)).toBe("cursor");
       expect(clientFromAgentId("com.openai.codex:proc:0123456789abcdef")).toBe("codex");
+      expect(clientFromAgentId("com.spacex.grok:proc:0123456789abcdef")).toBe("grok");
     });
 
     test("walks a native subagent to its parent's harness", () => {
@@ -361,6 +398,9 @@ describe("resolveInitClient (mt#5153)", () => {
       withEnv({ CLAUDECODE: "1" }, () => {
         expect(resolveAgentHarness({ callerAgentId: UNKNOWN_PROC })).toBe("standalone");
         expect(resolveAgentHarness({ callerAgentId: CURSOR_PROC })).toBe("cursor");
+        expect(
+          resolveAgentHarness({ callerAgentId: "com.spacex.grok:proc:0123456789abcdef" })
+        ).toBe("grok");
       });
     });
 

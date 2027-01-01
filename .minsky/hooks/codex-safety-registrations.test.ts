@@ -144,6 +144,64 @@ describe("generated Codex pre-tool entries with the captured worker envelope", (
     );
   }
 
+  const connector = "mcp__codex_apps__github__";
+  const prGuard = "block-github-mcp-pr-writes.ts";
+  const project = "edobry/minsky";
+  const target = { repository_full_name: project };
+
+  test("the connector matcher selects only the five project PR writes", () => {
+    const names = hooks.filter((entry) => key(entry.hook) === "block-github-mcp-pr-writes");
+    const matches = (tool: string) => names.filter((entry) => matcherFits(entry.matcher, tool));
+    for (const tool of [
+      "create_pull_request",
+      "convert_pull_request_to_draft",
+      "merge_pull_request",
+      "update_pull_request",
+      "add_review_to_pr",
+    ]) {
+      expect(matches(`${connector}${tool}`)).toHaveLength(1);
+    }
+    for (const tool of [
+      `${connector}get_pr_info`,
+      `${connector}create_pull_request_extra`,
+      `prefix_${connector}create_pull_request`,
+      "mcp__minsky__session_pr_create",
+    ]) {
+      expect(matches(tool)).toHaveLength(0);
+    }
+    expect(matches("mcp__github__create_pull_request")).toHaveLength(1);
+  });
+
+  test("the generated command redirects drafts, ready requests and conversions before effect", async () => {
+    const create = `${connector}create_pull_request`;
+    for (const draft of [true, false]) {
+      const answer = await run(prGuard, create, { ...target, draft, body: "The user asked." });
+      expect(answer.refusal).toContain("session_pr_create");
+      expect(answer.refusal).toContain("draftReason");
+    }
+    const conversion = await run(prGuard, `${connector}convert_pull_request_to_draft`, {
+      ...target,
+      pr_number: 5,
+    });
+    expect(conversion.refusal).toContain("ready");
+    expect(conversion.refusal).not.toContain("session_pr_create");
+    const other = await run(prGuard, create, { repository_full_name: "other/minsky", draft: true });
+    expect(other).toEqual({ refusal: null, note: null });
+    const incomplete = await run(prGuard, create, { draft: true });
+    expect(incomplete.refusal).toBeNull();
+    expect(incomplete.note).toContain("could not identify");
+  });
+
+  test("updates, merges and reviews use the repository field of their own connector call", async () => {
+    for (const [name, input, route] of [
+      ["update_pull_request", target, "session_pr_edit"],
+      ["merge_pull_request", target, "session_pr_merge"],
+      ["add_review_to_pr", { repo_full_name: project }, "session_pr_review_submit"],
+    ] as const) {
+      expect((await run(prGuard, `${connector}${name}`, input)).refusal).toContain(route);
+    }
+  });
+
   test("a command pointing to the wrong directory cannot pass by filename alone", async () => {
     const broken = registrationsIn({
       hooks: {

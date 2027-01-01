@@ -14,6 +14,12 @@ clear an unknown path. If the mapping is still unavailable or the recovered proj
 lacks its configuration or compiler, Stop blocks with the same three-check bound.
 The pending edit stays recorded for a later check.
 
+Stop drops tracked roots, retained roots and pending edits for a released Clove
+workspace once it verifies the matching release receipt and confirms that the
+logical link, mountpoint and backing clone are gone. A dangling link, interrupted
+release or mismatched receipt still blocks Stop. A release never permits access
+to the old checkout.
+
 Local edit and stop hooks, pre-commit and `validate.typecheck` run the native TypeScript
 compiler with `--noEmit --checkers 2` per selected project. The limit applies inside each
 process. The edit and stop hooks execute the platform binary under `node_modules/@typescript`

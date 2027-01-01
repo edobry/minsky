@@ -169,6 +169,12 @@ const tasksDispatchParams = {
       "like 'plus tests' or 'do NOT convert the render sites'.",
     required: false,
   },
+  principalHoldQuote: {
+    schema: z.string().optional(),
+    description:
+      "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+    required: false,
+  },
   intent: {
     schema: z.enum(["read-only", "implementation", "parent-publishes"]).optional(),
     description:
@@ -455,11 +461,16 @@ export function createTasksDispatchCommand(
       // Validated before the harness check (like the evidence gate above) so input-shape errors
       // are deterministic regardless of environment/harness capability.
       validateDispatchMode(p);
+      const { refuseUnauthorizedImplementationHold, generateSubagentPrompt, parseScopeFileList } =
+        await import("@minsky/domain/session/prompt-generation");
+      refuseUnauthorizedImplementationHold({
+        instructions: p.instructions,
+        intent: p.intent,
+        type: p.type,
+        principalHoldQuote: p.principalHoldQuote,
+      });
       const isExistingTaskMode = Boolean(p.taskId);
       const plan = explicitWorker(p) ? await preparePlan(p, context?.interface) : undefined;
-      const { generateSubagentPrompt, parseScopeFileList } = await import(
-        "@minsky/domain/session/prompt-generation"
-      );
       // Validate before walking task status, creating a task, or starting a workspace.
       if (plan || !isExistingTaskMode) parseScopeFileList(p.scope, "/");
       // A process can identify the client without identifying a conversation.
@@ -773,6 +784,7 @@ export function createTasksDispatchCommand(
         scope,
         scopeNotes: p.scopeNotes,
         intent: p.intent,
+        principalHoldQuote: p.principalHoldQuote,
         model: p.model,
         directions,
         // mt#5413: the caller-resolved harness, not the daemon's environment —

@@ -14,6 +14,7 @@ import type OpenAI from "openai";
 import type { ReviewerToolContext } from "./tools";
 import type { ReviewToolCall } from "./output-tools";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
+import { createLogger, LogMode, type LogContext } from "./logger";
 
 /**
  * Output-tool literals shared across describe blocks. Module-scoped rather than
@@ -2807,6 +2808,42 @@ describe("post-loop forced findings pass (mt#2926)", () => {
       restore();
     }
   }
+
+  test("keeps the supplied review logger through forced findings and output tools", async () => {
+    const rows: LogContext[] = [];
+    const logger = createLogger(LogMode.STRUCTURED, "info", (_level, _message, fields) => {
+      rows.push(fields ?? {});
+    }).child({ review_attempt: "first", pr_number: 17, delivery_id: "fixture" });
+    const { client } = makeCountingClient([
+      withToolCalls([toolCall("s1", TOOL_SPEC_VERIFICATION, SPEC_VERIFICATION)]),
+      withText("Done reviewing."),
+      withToolCalls([toolCall("d1", TOOL_DOC_IMPACT, DOC_IMPACT)]),
+      withToolCalls([toolCall("c1", "conclude_review", REQUEST_CHANGES)]),
+      withToolCalls([
+        toolCall("f1", "submit_findings", {
+          findings: [
+            {
+              severity: "BLOCKING",
+              file: "src/example.ts",
+              line: 8,
+              summary: "Missing input",
+              details: "Fail closed.",
+            },
+          ],
+        }),
+      ]),
+    ]);
+    await callOpenAIWithClient(client, MODEL, "system", "user", tools, { logger });
+    expect(rows.find((row) => row.event === EVENT_FORCED_FINDINGS_PASS)).toMatchObject({
+      fired: true,
+      review_attempt: "first",
+      pr_number: 17,
+      delivery_id: "fixture",
+    });
+    expect(rows.find((row) => row.event === "reviewer.output_tool_call")).toMatchObject({
+      review_attempt: "first",
+    });
+  });
 
   test("fires on the incident shape and lands the model's own findings in the structured channel", async () => {
     const { client, calls } = makeCountingClient([

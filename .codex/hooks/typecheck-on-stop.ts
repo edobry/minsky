@@ -25,7 +25,10 @@
 
 import { createHash } from "node:crypto";
 import { getSessionsDir } from "@minsky/shared/paths";
-import { mapWorkspacePath } from "@minsky/domain/session/clove/workspace-path";
+import {
+  mapWorkspacePath,
+  workspaceWasReleased,
+} from "@minsky/domain/session/clove/workspace-path";
 import { trackedProjects } from "./edited-file-paths";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { readInput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
@@ -330,15 +333,15 @@ async function main(): Promise<void> {
   // Never run a compiler via an unverified alias. Keep the pending record
   // through the usual bounded Stop retries until ownership and a check agree.
   const ownershipError = "Cannot verify workspace ownership. No type check ran.";
-  const failures: RootFailure[] = pending.unverified.map((root) => ({
-    root,
-    output: ownershipError,
-  }));
+  // A verified release can retire a stale check, never supply a compiler root.
+  const failures: RootFailure[] = pending.unverified
+    .filter((file) => !workspaceWasReleased(file, sessions))
+    .map((root) => ({ root, output: ownershipError }));
   const inconclusive: string[] = [];
 
   for (const [index, root] of roots.entries()) {
     if (!mapWorkspacePath(root, sessions)) {
-      failures.push({ root, output: ownershipError });
+      if (!workspaceWasReleased(root, sessions)) failures.push({ root, output: ownershipError });
       continue;
     }
     // Keep ordinary non-project roots optional. A pending edit that has

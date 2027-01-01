@@ -89,34 +89,44 @@ const local: WorkspacePathProbe = {
   entryDevice: (path) => entry(path)?.dev,
 };
 
+const RELEASED = Symbol("released workspace");
+type PathObservation = string | typeof RELEASED | undefined;
+
 /**
  * Read-only attribution. No CLI, directory enumeration, mount or repair. Reuse the
  * lifecycle's exact marker validation, then bind the link to the mounted device,
  * backing inode and carrier registration. Never authorizes reuse or disposal.
  */
-function mountedPath(
+function managedPath(
   root: string,
   id: string,
   suffix: string,
   probe: WorkspacePathProbe
-): string | undefined {
+): PathObservation {
   const { recordPath, repoPath, mountPath } = volumePaths(root, id);
   for (const dir of [dirname(root), root, dirname(recordPath)]) probe.directoryDevice(dir);
   const raw = probe.read(recordPath);
   const owner = checkOwner(JSON.parse(raw), root, id);
   const { logicalPath, profile, generation } = owner;
-  if (
-    owner.state !== "mounted" ||
-    probe.exists(`${recordPath}.next`) ||
-    probe.exists(`${recordPath}.released`)
-  ) {
-    return;
-  }
+  if (probe.exists(`${recordPath}.next`) || probe.exists(`${recordPath}.released`)) return;
   probe.directoryDevice(dirname(logicalPath));
+  if (probe.exists(`${logicalPath}${DELETING_SUFFIX}`)) return;
+  if (owner.state === "released") {
+    // A released receipt outlives both names. A dangling link still counts as an entry.
+    probe.directoryDevice(dirname(mountPath));
+    if (
+      probe.exists(logicalPath) ||
+      probe.exists(mountPath) ||
+      probe.exists(dirname(owner.backingPath)) ||
+      probe.read(recordPath) !== raw
+    )
+      return;
+    return RELEASED;
+  }
+  if (owner.state !== "mounted") return;
   const device = probe.device(owner.device);
   const { carrier } = generationPaths(root, profile, generation);
   if (
-    probe.exists(`${logicalPath}${DELETING_SUFFIX}`) ||
     probe.link(logicalPath) !== repoPath ||
     probe.canonical(logicalPath) !== repoPath ||
     probe.directoryDevice(dirname(mountPath)) === device ||
@@ -148,12 +158,11 @@ function mountedPath(
   return logicalPath + suffix;
 }
 
-/** Preserve ordinary paths verbatim. Undefined means a managed alias failed proof. */
-export function mapWorkspacePath(
+function inspectWorkspacePath(
   path: string,
-  sessionsDir: string = getSessionsDir(),
-  probe: WorkspacePathProbe = local
-): string | undefined {
+  sessionsDir: string,
+  probe: WorkspacePathProbe
+): PathObservation {
   const sessions = sessionsDir.replace(/\/+$/, "");
   const state = dirname(sessions);
   const root = join(state, CLOVE);
@@ -196,11 +205,30 @@ export function mapWorkspacePath(
     const prefix = physical ? volumePaths(root, id).repoPath : join(sessions, id);
     const value = path.replace(/\/+$/, "");
     if (resolve(value) !== value || (value !== prefix && !value.startsWith(`${prefix}/`))) return;
-    return mountedPath(root, id, value.slice(prefix.length), probe);
+    return managedPath(root, id, value.slice(prefix.length), probe);
   } catch {
     // intentional-swallow: missing, unreadable or inconsistent evidence gives no identity.
     return undefined;
   }
+}
+
+/** Preserve ordinary paths verbatim. Undefined means a managed alias failed proof. */
+export function mapWorkspacePath(
+  path: string,
+  sessionsDir: string = getSessionsDir(),
+  probe: WorkspacePathProbe = local
+): string | undefined {
+  const observed = inspectWorkspacePath(path, sessionsDir, probe);
+  return observed === RELEASED ? undefined : observed;
+}
+
+/** Only for retiring stale typecheck records. This can never authorize workspace access. */
+export function workspaceWasReleased(
+  path: string,
+  sessionsDir: string,
+  probe: WorkspacePathProbe = local
+): boolean {
+  return inspectWorkspacePath(path, sessionsDir, probe) === RELEASED;
 }
 
 /** Match the configured root on a component boundary, including legacy workspace names. */

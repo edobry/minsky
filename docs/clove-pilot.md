@@ -44,8 +44,10 @@ correct the cause, then run `session_update` with `noPush: true` in that
 workspace. The update checks the branch, origin and revision, repeats the
 root and nested installs even on an unchanged revision, restores the edits
 and checks compilation. Verify `setup.ready` and any `stashRestore` result
-before dispatch. An interrupted start or uncertain target requires inspection
-and cannot use this repair.
+before dispatch. If that update stops on a merge conflict, the original
+setup failure remains recorded when the branch, origin and commit still
+match. Finish the merge before running the repair again. An interrupted
+start or uncertain target requires inspection and cannot use this repair.
 
 When preparing a project worker, both direct prompt generation and task
 dispatch check the copy again. If the check fails, neither returns a prompt.

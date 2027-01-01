@@ -373,7 +373,7 @@ describe("managed workspace dependency refresh", () => {
     }
   );
 
-  function failedFallback(reason: string, end = true) {
+  function failedFallback(reason: string, end = true, checkTarget = async () => {}) {
     const { gitService, deps } = workspace();
     let stored: string | undefined;
     const files: FallbackFiles = {
@@ -388,10 +388,11 @@ describe("managed workspace dependency refresh", () => {
     };
     const finish = beginFallback(sessionId, WORKDIR, files);
     if (end) finish({ source: "ordinary", ready: false, reason });
-    const target = mock(async () => {});
+    const target = mock(checkTarget);
     const verify = mock(async () => {});
     deps.isManaged = () => false;
-    deps.fallback = { files, verifyTarget: target, verify };
+    const verifyHead = mock(async () => {});
+    deps.fallback = { files, verifyHead, verifyTarget: target, verify };
     gitService.smartSessionUpdate = async () => ({
       workdir: WORKDIR,
       updated: false,
@@ -413,6 +414,7 @@ describe("managed workspace dependency refresh", () => {
       deps,
       gitService,
       target,
+      verifyHead,
       verify,
       installer,
       status: () => readFallbackSetup(sessionId, WORKDIR, files),
@@ -446,6 +448,45 @@ describe("managed workspace dependency refresh", () => {
       expect(status()).toMatchObject({ ready: false, reason });
     }
   );
+
+  test("an ordinary repair stays retryable across a reported merge conflict", async () => {
+    let merging = false;
+    const checkTarget = async () => {
+      if (merging) throw new Error("Resolve and commit the pending merge");
+    };
+    const { deps, gitService, target, verifyHead, status, installer } = failedFallback(
+      "install",
+      true,
+      checkTarget
+    );
+    const healthy = gitService.smartSessionUpdate;
+    gitService.smartSessionUpdate = async () => {
+      merging = true;
+      return {
+        workdir: WORKDIR,
+        updated: false,
+        skipped: false,
+        conflictedFiles: ["package.json"],
+        conflictDetails: "merge conflict",
+      };
+    };
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow(/conflict/i);
+    expect(status()).toMatchObject({ ready: false, reason: "install" });
+    expect(verifyHead).toHaveBeenCalledTimes(1);
+    // The update reports a public verification error when the target rejects the open merge.
+    const priorChecks = target.mock.calls.length;
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow(
+      /Cannot verify managed workspace/
+    );
+    expect(target).toHaveBeenCalledTimes(priorChecks + 1);
+    expect(status()).toMatchObject({ ready: false, reason: "install" });
+    expect(installer.installDependencies).not.toHaveBeenCalled();
+
+    merging = false;
+    gitService.smartSessionUpdate = healthy;
+    expect((await updateSessionImpl(params, deps)).setup?.ready).toBe(true);
+    expect(status()?.ready).toBe(true);
+  });
 
   test("a failed repair stays unavailable and can be repaired later", async () => {
     const { deps, status } = failedFallback("compile");

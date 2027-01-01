@@ -41,6 +41,36 @@ const BUN = "bun";
 const CLOVE = "clove";
 const RETRY = "retry";
 
+// A synthetic harness identity selects prompt generation only. There is no launcher or tracker.
+export function offlineDispatchInput(binary: string) {
+  return {
+    taskId: DISPATCH,
+    type: "implementation" as const,
+    cloveBinary: binary,
+    instructions: "Inspect the generated offline workspace files.",
+    callerActorId: `com.anthropic.claude-code:conv:${crypto.randomUUID()}`,
+    premiseClaim: "The local origin has a newer main with the same install inputs.",
+    premiseFalsifier: "Compare the advertised main and fixture source commit with the seed.",
+    premiseEvidence: "The new source commit was published and read back from the private origin.",
+    title: undefined,
+    description: undefined,
+    parentTaskId: undefined,
+    scope: undefined,
+    scopeNotes: undefined,
+    principalHoldQuote: undefined,
+    intent: undefined,
+    model: undefined,
+    json: false,
+    targetClient: undefined,
+    reasoningEffort: undefined,
+    workerContext: undefined,
+    workerCatalog: undefined,
+    workerNewFiles: undefined,
+    workerTestFiles: undefined,
+    billingRoute: undefined,
+  };
+}
+
 export function workflow(state: string, binary: string, project: Project) {
   const { source, remote, workspacePath, service: gitService } = project;
   const sessionDB = new FakeSessionProvider();
@@ -179,36 +209,7 @@ export function workflow(state: string, binary: string, project: Project) {
         return checked;
       }
     );
-    // A synthetic harness identity selects prompt generation only. There is no launcher or tracker.
-    const response = await command.execute(
-      {
-        taskId: DISPATCH,
-        type: "implementation",
-        cloveBinary: binary,
-        instructions: "Inspect the generated offline workspace files.",
-        callerActorId: `com.anthropic.claude-code:conv:${crypto.randomUUID()}`,
-        premiseClaim: "The local origin has a newer main with the same install inputs.",
-        premiseFalsifier: "Compare the advertised main and fixture source commit with the seed.",
-        premiseEvidence:
-          "The new source commit was published and read back from the private origin.",
-        title: undefined,
-        description: undefined,
-        parentTaskId: undefined,
-        scope: undefined,
-        scopeNotes: undefined,
-        intent: undefined,
-        model: undefined,
-        json: false,
-        targetClient: undefined,
-        reasoningEffort: undefined,
-        workerContext: undefined,
-        workerCatalog: undefined,
-        workerNewFiles: undefined,
-        workerTestFiles: undefined,
-        billingRoute: undefined,
-      },
-      { interface: "cli" }
-    );
+    const response = await command.execute(offlineDispatchInput(binary), { interface: "cli" });
     ensure(
       response.success && "prompt" in response && typeof response.prompt === "string" && verified
     );
