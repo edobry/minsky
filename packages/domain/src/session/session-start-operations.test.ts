@@ -155,6 +155,7 @@ describe("reconcile the planning workspace", () => {
       sessionWorkdir: root,
     });
     const taskService = new FakeTaskService({
+      workspaceSnapshot: () => sessionDB.workspaceSnapshot(),
       initialTasks: [
         {
           id: task,
@@ -310,7 +311,39 @@ describe("reconcile the planning workspace", () => {
       expect(f.remove).not.toHaveBeenCalled();
     });
 
-    it.each([now, checkpoint])("checks the stored attachment refreshed at %s", async (refresh) => {
+    it("records the planner at creation and reuses the same workspace after the checkpoint ages", async () => {
+      setSystemTime(new Date(checkpoint));
+      const f = setup({ fresh: true });
+      const first = await startSessionImpl(
+        request({
+          sessionId: undefined,
+          noStatusUpdate: true,
+          skipInstall: true,
+          callerActorId: caller,
+        }),
+        f.deps
+      );
+      setSystemTime(new Date(now));
+      f.deps.resolveActor = async (id) => (id === first.sessionId ? recent : notLiveActor());
+
+      const result = await startSessionImpl(
+        request({ sessionId: first.sessionId, callerActorId: caller }),
+        f.deps
+      );
+
+      expect((await f.sessionDB.getSession(first.sessionId))?.agentId).toBe(caller);
+      expect(result).toMatchObject({ sessionId: first.sessionId, reused: true });
+      expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+      expect(f.clone).toHaveBeenCalledTimes(1);
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { refresh: now, peerFirst: false },
+      { refresh: checkpoint, peerFirst: false },
+      { refresh: now, peerFirst: true },
+      { refresh: checkpoint, peerFirst: true },
+    ])("checks the caller's stored attachment %p", async ({ refresh, peerFirst }) => {
       const f = setup({ record });
       const attachment = {
         actorId: caller,
@@ -319,11 +352,12 @@ describe("reconcile the planning workspace", () => {
         claimedAt: new Date(checkpoint),
         lastRefreshedAt: new Date(refresh),
       };
+      const peer = { ...attachment, actorId: other, lastRefreshedAt: new Date(now) };
       // Exercise the service's database path with the real activity reader.
       const db = {
         select: () => ({
           from: () => ({
-            where: () => ({ orderBy: async () => [attachment] }),
+            where: () => ({ orderBy: async () => (peerFirst ? [peer, attachment] : [attachment]) }),
           }),
         }),
       };
@@ -491,6 +525,52 @@ describe("reconcile the planning workspace", () => {
     await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
     expect(await f.taskService.getTaskStatus(task)).toBe("READY");
   });
+
+  it.each(["delete", "close", "reassign", "duplicate", "replace", "open PR", "actor drift"])(
+    "keeps READY when the final workspace binding changes (%s)",
+    async (change) => {
+      const f = setup();
+      const read = f.taskService.getTaskStatus.bind(f.taskService);
+      f.taskService.getTaskStatus = async (id) => {
+        const observed = await read(id);
+        if (observed !== "READY") return observed;
+        switch (change) {
+          case "delete":
+            await f.sessionDB.deleteSession(sessionId);
+            break;
+          case "close":
+            await f.sessionDB.updateSession(sessionId, { status: SessionStatus.CLOSED });
+            break;
+          case "reassign":
+            await f.sessionDB.updateSession(sessionId, { taskId: "mt#7000" });
+            break;
+          case "duplicate":
+            await f.sessionDB.addSession(buildExistingSession({ taskId: task }));
+            break;
+          case "replace":
+            await f.sessionDB.updateSession(sessionId, { createdAt: "2026-12-19T20:59:59Z" });
+            break;
+          case "actor drift": {
+            // A provider can reuse a record. Keep the actor seen by the last inspection.
+            const row = await f.sessionDB.getSession(sessionId);
+            if (!row) throw new Error("Missing planning workspace");
+            row.agentId = "new-owner";
+            break;
+          }
+          case "open PR":
+            await f.sessionDB.updateSession(sessionId, { prBranch: branch });
+            break;
+        }
+        return observed;
+      };
+
+      const result = startSessionImpl(request(), f.deps);
+
+      await expect(result).rejects.toThrow(/IN-PROGRESS/);
+      expect(await read(task)).toBe("READY");
+      expect(f.remove).not.toHaveBeenCalled();
+    }
+  );
 
   it("keeps a competing close that lands immediately after the last READY read", async () => {
     const f = setup();

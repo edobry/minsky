@@ -34,6 +34,7 @@ import {
   taskIdToBranchName,
 } from "../tasks/task-id";
 import { deriveSessionLiveness, SessionStatus } from "./types";
+import { PlanningWorkspaceCondition } from "./planning-workspace-condition";
 import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
@@ -387,19 +388,23 @@ async function resolveSessionIdentity(args: {
   return { repoUrl: decision.repoUrl, backendType };
 }
 
-function workspaceActorResolver(deps: StartSessionDependencies) {
+function workspaceActorResolver(deps: StartSessionDependencies, actorId?: string) {
   if (deps.resolveActor) return deps.resolveActor;
   return async (id: string) => {
     const { resolveSessionActor, presenceRepositoryFromProvider } = await import("./session-actor");
-    return resolveSessionActor(id, {
-      getRepository: async () => {
-        const viaProvider = await presenceRepositoryFromProvider(deps.persistenceProvider);
-        if (viaProvider) return viaProvider;
-        if (!deps.db) return null;
-        const { buildPresenceClaimRepository } = await import("../presence/index");
-        return buildPresenceClaimRepository(deps.db);
+    return resolveSessionActor(
+      id,
+      {
+        getRepository: async () => {
+          const viaProvider = await presenceRepositoryFromProvider(deps.persistenceProvider);
+          if (viaProvider) return viaProvider;
+          if (!deps.db) return null;
+          const { buildPresenceClaimRepository } = await import("../presence/index");
+          return buildPresenceClaimRepository(deps.db);
+        },
       },
-    });
+      { actorId }
+    );
   };
 }
 
@@ -492,7 +497,7 @@ async function inspectWorkspace(
     if (!callerActorId || callerActorId !== row.agentId) {
       cannotReuse("Cannot confirm the caller's activity in the older workspace.");
     }
-    const activity = await workspaceActorResolver(deps)(row.sessionId);
+    const activity = await workspaceActorResolver(deps, callerActorId)(row.sessionId);
     if (activity.verdict !== "live" || activity.actorId !== callerActorId) {
       cannotReuse("Cannot confirm recent matching activity in the older workspace.");
     }
@@ -558,6 +563,7 @@ async function advanceExistingWorkspace(
     cannotReuse("The checkout changed during validation.");
   }
   const projectId = current.existing.projectId ?? null;
+  const planningWorkspace = new PlanningWorkspaceCondition(current.existing);
   if ((await deps.taskService.getTaskStatus(taskId)) !== TASK_STATUS.READY) {
     cannotReuse("The task is no longer READY.");
   }
@@ -568,7 +574,12 @@ async function advanceExistingWorkspace(
   // Only the caller that changed the matching READY task may report success.
   const outcome = await deps.taskService.setTaskStatusIfUnchanged(
     taskId,
-    { status: TASK_STATUS.READY, kind: "implementation", projectId },
+    {
+      status: TASK_STATUS.READY,
+      kind: "implementation",
+      projectId,
+      planningWorkspace,
+    },
     TASK_STATUS.IN_PROGRESS
   );
   if (
@@ -1150,6 +1161,8 @@ async function executeMutations(
     lastActivityAt: new Date().toISOString(),
     status: SessionStatus.CREATED,
     projectId: resolvedProjectId,
+    // The initial MCP presence write can happen before this workspace exists.
+    ...(noStatusUpdate && params.callerActorId ? { agentId: params.callerActorId } : {}),
   };
 
   checkTarget();
