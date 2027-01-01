@@ -84,6 +84,7 @@ import {
   runDocTaskIdCheck as runDocTaskIdCheckImpl,
   DOC_TASK_ID_CHECK_OVERRIDE_ENV,
 } from "./doc-task-id-detector";
+import { runTemporaryMechanismCheck as runTemporaryMechanismCheckImpl } from "./temporary-mechanism-detector";
 import { runRelatedTestsCheck } from "./related-tests-check";
 import { runNodeShimCheck as runNodeShimCheckImpl } from "./node-shim-detector";
 import {
@@ -226,7 +227,7 @@ export function runInstrumentedStep(
     const overridden = result.overridden === true && overrideEnvVar !== undefined;
     recordFireLog({
       guardName,
-      decision: result.success ? "allow" : "deny",
+      decision: !result.success ? "deny" : result.warned ? "warn" : "allow",
       durationMs,
       ...(overridden
         ? {
@@ -266,6 +267,12 @@ export interface HookResult {
    * actually overridden."
    */
   overridden?: boolean;
+  /**
+   * Set to `true` by a warn-only pre-commit step (e.g. `temporary-mechanism-check`)
+   * when it emitted advisory findings while allowing the commit (`success: true`).
+   * `runInstrumentedStep` records `decision: "warn"` in `pre-commit-fire-log.ts`.
+   */
+  warned?: boolean;
 }
 
 export class PreCommitHook {
@@ -575,6 +582,14 @@ export class PreCommitHook {
         DOC_TASK_ID_CHECK_OVERRIDE_ENV
       );
       if (!docTaskIdResult.success) return docTaskIdResult;
+
+      // Step 3j (mt#7168): temporary-mechanism-check (warn-only) — warns and logs
+      // decision="warn" when an added code comment calls its code temporary without
+      // naming both a retiring task ID and an escalation limit. Never blocks.
+      const temporaryMechanismResult = await this.instrumented("temporary-mechanism-check", () =>
+        runTemporaryMechanismCheckImpl(this.projectRoot)
+      );
+      if (!temporaryMechanismResult.success) return temporaryMechanismResult;
 
       // Step 3e: Deploy-domain ownership check (mt#2208, live successor to
       // mt#2193). Verify every domain ASSERTED as a deployment target in
@@ -2714,6 +2729,7 @@ export function compileCheckTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  if (present.hooks) targets.push("cursor-hooks");
   if (present.codex) {
     if (present.hooks) targets.push("codex-hooks");
     if (present.agents) targets.push("codex-agents");

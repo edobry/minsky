@@ -26,6 +26,49 @@ const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 const PRE = "PreToolUse";
 const EDIT_MATCHER = "Edit|Write";
 
+describe("the local prompt lookup route", () => {
+  const bare = "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts";
+  const marked = `${bare} --minsky-claude-entry`;
+  function script(command: string, event = "UserPromptSubmit") {
+    const [entry] = claudeHookEntries({ [event]: [{ hooks: [{ command, timeout: 250 }] }] });
+    if (!entry) throw new Error("Missing hook entry");
+    return entry;
+  }
+
+  test("only the exact Claude entry loses its private argument when compiling another client", () => {
+    expect(script(marked)).toEqual(script(bare));
+    expect(script(marked)?.script).toBe("dispatch-userpromptsubmit");
+    expect(script(marked, "Stop")).not.toEqual(script(bare, "Stop"));
+    expect(script(`${marked} extra`)).not.toEqual(script(bare));
+    expect(script(marked.replace("CLAUDE_PROJECT_DIR", "OTHER"))).not.toEqual(script(bare));
+    expect(script(marked.replace("userpromptsubmit", "pretooluse"))?.script).not.toBe(
+      "dispatch-pretooluse"
+    );
+  });
+
+  test("the tracked list marks only the prompt dispatcher and leaves generated commands unchanged", () => {
+    const { hooks } = JSON.parse(
+      readFileSync(join(REPO_ROOT, "./.claude/settings.json"), "utf-8")
+    ) as { hooks: ClaudeHooksBlock };
+    const matches = Object.entries(hooks).flatMap(([event, groups]) =>
+      groups.flatMap((group) =>
+        group.hooks
+          .filter((hook) => hook.command?.includes("--minsky-claude-entry"))
+          .map(({ command }) => ({ event, command }))
+      )
+    );
+    expect(matches).toEqual([{ event: "UserPromptSubmit", command: marked }]);
+    const unmarked = structuredClone(hooks);
+    for (const group of unmarked.UserPromptSubmit ?? []) {
+      for (const hook of group.hooks) {
+        if (hook.command === marked) hook.command = bare;
+      }
+    }
+    expect(claudeHookEntries(hooks)).toEqual(claudeHookEntries(unmarked));
+    expect(buildCodexHookManifest(hooks)).toEqual(buildCodexHookManifest(unmarked));
+  });
+});
+
 /** One Claude entry in its own group, as `.claude/settings.json` writes it. */
 function group(script: string, matcher?: string, extra: Record<string, unknown> = {}) {
   return {

@@ -18,7 +18,11 @@ import {
   askWaitForResponse,
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
-import { BLOCKING_WAIT_KEY, EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
+import {
+  BLOCKING_WAIT_KEY,
+  EDIT_HISTORY_METADATA_KEY,
+  REPLACED_RECEIPTS_METADATA_KEY,
+} from "@minsky/domain/ask/edit";
 import { isTerminal } from "@minsky/domain/ask/state-machine";
 import type { Ask } from "@minsky/domain/ask/types";
 import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
@@ -26,16 +30,24 @@ import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
 import { PENDING_PRESENTATION } from "./asks-packaging-reminder";
 
-export const ASKS_WAIT_DESCRIPTION =
-  "Block until an Ask reaches responded/closed (returns the response payload), " +
-  "or a cancelled/expired terminal state, or the timeout elapses. " +
-  "Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). " +
-  "Caller-managed gating: does NOT mutate task status. " +
+export const READ_FULL_ANSWER =
+  "Read the entire response.payload and response.note together before summarizing or acting. " +
+  "Keep the choice, written reply and any limits together. A note can narrow or redirect the work " +
+  "and never grants extra authority. On conflict, stop the broader action. " +
+  "For a numbered chat reply read only this Ask's response.inChat.part. Otherwise read the relevant " +
+  "words in response.inChat.message. The recorder's inChat.note is separate.";
+
+export const ASKS_WAIT_DESCRIPTION = [
+  "Wait for an answer, cancellation, expiry or timeout. A wake or ready signal carries no decision.",
+  "With a waiterId, only the owner may act once on a successful claim.",
+  READ_FULL_ANSWER,
+  "This command does not change task status.",
   "A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the " +
-  "background and is woken when that wait ends, even hours later. The wait ends with the app that " +
-  "started it, and pauses while the computer sleeps. " +
+    "background and is woken when that wait ends, even hours later. The wait ends with the app that " +
+    "started it, and pauses while the computer sleeps.",
   "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-  "or an `ask#N` short id (mt#2965).";
+    "or an `ask#N` short id (mt#2965).",
+].join(" ");
 
 /**
  * Parameters for `asks.wait-for-response`. The registration adds `callerActorId`.
@@ -72,7 +84,9 @@ export const asksWaitParams = {
   claim: {
     schema: z.boolean(),
     required: false,
-    description: "Only after ready, claim the recorded operator decision once with its waiterId.",
+    description:
+      "Only after ready, claim the recorded operator decision once with its waiterId. " +
+      "Read response.payload and response.note together. The approval flag alone is insufficient.",
   },
   waiterId: {
     schema: z.string().uuid(),
@@ -116,11 +130,15 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
-const APPROVED = "Claimed approval: this chat may act on it once.";
-const NOT_A_YES =
-  "Claimed, not a plain yes: do not act as if approved; read the response for a refusal or condition.";
-const CLAIMED_ANSWER =
-  "Claimed answer: do what it says, once; it approves nothing beyond its own words.";
+const CLAIM_LIMITS = "Notes add no authority. Stop on conflict.";
+const READ_BOTH = "Read payload and note together.";
+const APPROVED = `Claimed approval. This chat may act on it once. ${CLAIM_LIMITS}`;
+const APPROVED_WITH_CONTEXT = `${READ_BOTH} Act once within the stated limits. ${CLAIM_LIMITS}`;
+const NOT_A_YES = `${READ_BOTH} Claimed, not a plain yes. No approval. ${CLAIM_LIMITS}`;
+const CLAIMED_ANSWER = `${READ_BOTH} This approves nothing beyond its own words. ${CLAIM_LIMITS}`;
+const UNKNOWN_QUESTION = `${READ_BOTH} Type unknown. Do not act on this as approval. ${CLAIM_LIMITS}`;
+const READ_AFTER_EDIT =
+  "Unverified current receipt — do not act or refile. Need a successful claim or separate explicit operator confirmation.";
 const NOT_CLAIMED =
   "Not claimed yet: do not act until claim: true returns the decision. A timeout is no yes.";
 const NO_ANSWER = "No answer to act on: do not act. A timeout is no yes.";
@@ -146,16 +164,16 @@ async function mayActOn(
   if (!("status" in result)) {
     if (!result.resolved) return NO_ANSWER;
     if (result.response.responder !== "operator") return NOT_THE_OPERATOR;
-    return typeof result.ask.metadata[BLOCKING_WAIT_KEY] === "string" ? NOT_CLAIMED : undefined;
+    return unclaimedAnswer(result.ask);
   }
   switch (result.status) {
     case "answered": {
-      if (result.approved && result.response.note) {
-        return "Claimed approval. Read the operator's note and respect any limits before acting once.";
+      if (result.approved) {
+        return result.response.note || result.response.inChat ? APPROVED_WITH_CONTEXT : APPROVED;
       }
-      if (result.approved) return APPROVED;
       const ask = await readAsk(id, repo);
-      return ask?.kind === "authorization.approve" ? NOT_A_YES : CLAIMED_ANSWER;
+      if (!ask || ask.id !== id) return UNKNOWN_QUESTION;
+      return ask.kind === "authorization.approve" ? NOT_A_YES : CLAIMED_ANSWER;
     }
     case "ready":
       return NOT_CLAIMED;
@@ -195,6 +213,15 @@ function editedSinceFiled(ask: Ask): boolean {
   );
 }
 
+function unclaimedAnswer(ask: Ask): string | undefined {
+  if (typeof ask.metadata[BLOCKING_WAIT_KEY] !== "string") return undefined;
+  if (!editedSinceFiled(ask)) return NOT_CLAIMED;
+  // A filer can receive a replacement on edit. A read cannot prove this caller holds
+  // it or that it still matches. Only ready followed by a successful claim can do so.
+  const replaced = ask.metadata[REPLACED_RECEIPTS_METADATA_KEY];
+  return Array.isArray(replaced) && replaced.length > 0 ? READ_AFTER_EDIT : EDITED;
+}
+
 /**
  * The same rule for an Ask that is only read (`asks.get`, mt#6189). Nothing where the
  * answer is not the operator's to give, where none is shown, or for an operator's answer on
@@ -205,9 +232,7 @@ export function mayActOnRead(ask: Ask): string | undefined {
   const receipt = typeof ask.metadata[BLOCKING_WAIT_KEY] === "string";
   if (ask.response) {
     if (ask.response.responder !== "operator") return NOT_THE_OPERATOR;
-    if (!receipt) return undefined;
-    // An edit of what the receipt was made over leaves nothing to claim.
-    return editedSinceFiled(ask) ? EDITED : NOT_CLAIMED;
+    return unclaimedAnswer(ask);
   }
   return receipt && isTerminal(ask.state) ? NO_ANSWER : undefined;
 }
@@ -232,6 +257,14 @@ export async function runAsksWait(
 ) {
   const result = await waitForAsk(params, ctx, deps);
   const mayAct = await mayActOn(result, params.id, deps.repo);
+  if ("response" in result && result.response.responder === "operator") {
+    // Keep the complete, original response and its limits ahead of a long Ask or a bare
+    // approval flag in text clients. Do not copy any answer into a wake or an error.
+    const { response, ...rest } = result;
+    // A typed limit can live only in the chat message or the numbered part, even on a claim.
+    const answer = { answerGuidance: READ_FULL_ANSWER, response, ...rest };
+    return mayAct ? { mayAct, ...answer } : answer;
+  }
   return mayAct ? { ...result, mayAct } : result;
 }
 
