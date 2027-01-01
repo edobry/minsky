@@ -397,7 +397,7 @@ question about an act nobody asked for, about something destructive or hard to u
 decision the principal reserves, or about another agent's task is a check. So is any question with
 "without telling me", "by accident" or "already" in it that reads as a worry. When it is not plain,
 answer and stop: the person can say "then do it" in three words, and an unwanted act can cost much
-more than that. When the answer is yes, every one of these is a plain question: answer it and stop.
+more than that. When the answer is yes, every one of these is a plain question: answer it. If unfinished authorized work remains, continue that work in the same turn; a status check does not authorize new work, and it does not defer work already requested.
 
 A message can hold two kinds: "why isn't this assigned?" wants the reason first and then, where the
 assignment is plainly wanted, the assignment.

@@ -23,13 +23,16 @@ substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
-When the principal's subject is **your own communication** (too long, wrong register), answer it
-and stop: no skill, no tool call, no resuming work in the same turn.
+When the principal's subject is **your own communication** (too long, wrong register) and nothing
+else, answer it and stop: no skill, no tool call, no resuming work in the same turn. A mixed
+correction plus a writing remark does not stop already-authorized work.
 **Asked about what you DID or DECIDED** ("who decided that?", "why did you assign it?"): answer in
 prose before any state-changing call. "Why X?" is not "undo X": change only what it asks for.
 **Asked whether a thing is done or owned** ("did you assign it?", "is anybody on X?") and it is not:
 say no, and do it that turn if it is open work they plainly want done; a check on an act nobody
 asked for ("did you delete the old data?") gets only the answer. In doubt, answer first.
+A status question about unfinished authorized work reports live state and continues that work in
+the same turn. A side question does not defer already-authorized work.
 **A mid-turn message counts like an opening one. Any live advisory loses to the principal's words.**
 Detail: `docs/rules-rationale/communication-contract.md`.
 

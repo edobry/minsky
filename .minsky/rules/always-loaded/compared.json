@@ -4,7 +4,7 @@
   "claim-confidence": "sha256:23fa7587cdf8f86d4142107ce276c86928fd67815bc292b6767dd7c55329c2ea",
   "cockpit-deeplinks": "sha256:a150c5212a017e5f9e7fc4a92204284d324d42151698ea52bc58ec571f6de8ce",
   "code-style": "sha256:7ebf78687455d9c2ae56a60cc7a78262f1e18ff557fee59df4c7dd1ee8f6d532",
-  "communication-contract": "sha256:827c10cf2375efac167f952f0a3b7d69df107e6f33d070d946c2a5fa3637f81c",
+  "communication-contract": "sha256:3fed3f6c6b3b553b2f9872b0d29a316662b4fc1e546700a638e64e87cb1e662c",
   "compact-instructions": "sha256:8388e147569fa87665bfadce428fbe54375cda59015633d1556f4623b6334a44",
   "decision-defaults": "sha256:a1a152febaccb628365114898b0b5f60d4ec778c8ec5d1326bf2f7074ed36332",
   "error-investigation": "sha256:d44a041709c13cefa77bd5e860e215a9fa9d20aa0493dac46f79a1305d16ac65",

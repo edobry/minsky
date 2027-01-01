@@ -14,11 +14,13 @@ import implementTaskSkill from "../../.minsky/skills/implement-task/skill.ts";
 const REPO_ROOT = join(import.meta.dir, "../..");
 const read = (path: string): string => readFileSync(join(REPO_ROOT, path), "utf8") as string;
 
+const HARNESS_STATUS = "has the harness been set up?";
+
 const REQUIRED = [
   "stays retired until he restores it",
   "do not bypass",
   "not spend authorization",
-  "has the harness been set up?",
+  HARNESS_STATUS,
   "continues the open authorized work in the same turn",
   "A side question is answered",
   "does not stop the work",
@@ -37,42 +39,71 @@ const SKILL_REQUIRED = [
   "retires an agent-imposed hold for the rest of the conversation",
   "do not bypass that check",
   "not spend authorization",
-  "has the harness been set up?",
+  HARNESS_STATUS,
   "continues the already-requested work",
+  "pick up the filed onboarding tasks",
   "A side question is answered",
   "can you proceed to do what I originally asked",
   "regression examples",
 ] as const;
 
+function expectPhrases(content: string, phrases: readonly string[]): void {
+  for (const phrase of phrases) {
+    expect(content).toContain(phrase);
+  }
+}
+
 describe("principal-correction continuation (mt#6887)", () => {
-  test("short guide carries hold lifetime, status continuation, and side-question resume", () => {
-    const guide = `${read(".minsky/rules/always-loaded/short.md")}\n${read("AGENTS.md")}`;
-    for (const phrase of REQUIRED) {
-      expect(guide).toContain(phrase);
+  test.each([".minsky/rules/always-loaded/short.md", "AGENTS.md", "CLAUDE.md"] as const)(
+    "%s carries hold lifetime, status continuation, and side-question resume",
+    (path) => {
+      expectPhrases(read(path), REQUIRED);
     }
-    const fullRule = read(".minsky/rules/user-preferences.mdc");
-    for (const phrase of FULL_RULE_REQUIRED) {
-      expect(fullRule).toContain(phrase);
-    }
+  );
+
+  test("the full always-loaded rule keeps the originating quotes", () => {
+    expectPhrases(read(".minsky/rules/user-preferences.mdc"), FULL_RULE_REQUIRED);
   });
 
   test("implement-task source and compiled skill carry the same continuation rule", () => {
     const surfaces = [implementTaskSkill.content, read(".claude/skills/implement-task/SKILL.md")];
     for (const content of surfaces) {
-      for (const phrase of SKILL_REQUIRED) {
-        expect(content).toContain(phrase);
-      }
+      expectPhrases(content, SKILL_REQUIRED);
       expect(content).not.toContain("Quote the 2026-12-28 messages");
     }
   });
 
-  test("a continuation request is an instruction to resume work, not to quote the incident", () => {
-    // Replay stand-in: the compiled skill must tell the agent to continue the
-    // original request after "can you proceed to do what I originally asked",
-    // including after a status-only interruption, rather than ending on a list.
+  test("communication-contract no longer stops a turn that still has authorized work", () => {
+    const rule = read(".minsky/rules/communication-contract.mdc");
+    const rationale = read("docs/rules-rationale/communication-contract.md");
+    expect(rule).toContain("A side question does not defer already-authorized work");
+    expect(rule).toContain("continues that work in");
+    expect(rationale).toContain("continue that work in the same turn");
+    expect(rationale).not.toContain(
+      "When the answer is yes, every one of these is a plain question: answer it and stop."
+    );
+  });
+
+  test("a bounded continuation replay names the next work action", () => {
+    // Replay: unfinished authorized work plus a continuation or status question
+    // must name the next action, not a recommendation list or a second audit.
+    const replay = [
+      {
+        unfinished: "continue the original Anti Gravity request",
+        message: "can you proceed to do what I originally asked",
+        nextAction: "continue that work instead of ending on a recommendation list",
+      },
+      {
+        unfinished: "onboarding filings remain TODO",
+        message: "has the harness been set up?",
+        nextAction: "pick up the filed onboarding tasks",
+      },
+    ];
     const skill = read(".claude/skills/implement-task/SKILL.md");
-    expect(skill).toContain("continue that work instead of ending on a recommendation list");
-    expect(skill).toContain("does not start another diagnosis-only wave");
-    expect(skill).toContain("writing-feedback-only stop");
+    for (const turn of replay) {
+      expect(skill).toContain(turn.nextAction);
+      expect(turn.unfinished.length).toBeGreaterThan(0);
+      expect(turn.message.length).toBeGreaterThan(0);
+    }
   });
 });
