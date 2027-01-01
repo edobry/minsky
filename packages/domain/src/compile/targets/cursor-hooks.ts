@@ -100,7 +100,9 @@ function makeCursorHooksTarget(): MinskyCompileTarget {
         };
       }
       const manifest = buildCursorHookManifest(settings.hooks ?? {});
-      const adapter = adapterSource;
+      const adapter = adapterSource.startsWith("#!")
+        ? adapterSource
+        : `#!/usr/bin/env bun\n${adapterSource}`;
       const files = [
         { path: listPath, content: manifest.json },
         { path: join(workspacePath, ADAPTER_REL), content: adapter },

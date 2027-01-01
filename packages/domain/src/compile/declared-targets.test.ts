@@ -244,7 +244,8 @@ test("embedded Grok adapter text matches the runnable adapter source", () => {
     join(REPO, "packages/domain/src/compile/grok-hook-adapter.txt"),
     "utf8"
   );
-  expect(embedded).toBe(source);
+  // Updating expectation: the embeddable copy omits the shebang so the compile import walk can parse it.
+  expect(embedded).toBe(source.replace(/^#!\/usr\/bin\/env bun\n/, ""));
 });
 
 describe("this repository, with its generated outputs removed", () => {
