@@ -20,7 +20,8 @@ const target = {
   environmentId: "env-one",
   initialLaunchId: "setup-one",
 };
-const confirmed = { ...target, conversationId };
+const pendingIdentity = { ...target, conversationId, setup: "pending" as const };
+const confirmed = { ...target, conversationId, setup: "ready" as const };
 const start = { target, directory, setupBrief: "setup only" };
 const send = { workspaceId: target.workspaceId, directory, launchId: "assignment-one" };
 const marker = "private fixture text";
@@ -40,7 +41,9 @@ function receipt(launchId: string): CodexWorkspaceTurnResult {
   };
 }
 
-function fixture(saved: ConfirmedCloudWorkspace | null = null) {
+type Stored = ConfirmedCloudWorkspace & { setup: "pending" | "ready" };
+
+function fixture(saved: Stored | null = null) {
   const calls: string[] = [];
   const provider: CodexWorkspaceProvider = {
     provider: "codex-cloud",
@@ -79,7 +82,14 @@ function fixture(saved: ConfirmedCloudWorkspace | null = null) {
     },
     async confirm(workspace) {
       calls.push("confirm");
-      saved = { ...workspace };
+      saved = { ...workspace, setup: "pending" };
+      return true;
+    },
+    async markReady(workspace) {
+      calls.push("ready");
+      if (saved?.setup !== "pending") return false;
+      expect(saved).toEqual({ ...workspace, setup: "pending" });
+      saved = { ...workspace, setup: "ready" };
       return true;
     },
     async load(id) {
@@ -114,7 +124,7 @@ test("only one controller may start the setup when proposed IDs differ", async (
   ]);
   expect(one.status).toBe("confirmed");
   expect(two).toEqual({ status: "existing", workspaceId: target.workspaceId });
-  expect(calls).toEqual(["start", "confirm", "load"]);
+  expect(calls).toEqual(["start", "confirm", "load", "ready"]);
 });
 
 test("persist the conversation before setup returns, once, ignoring late callbacks", async () => {
@@ -124,7 +134,7 @@ test("persist the conversation before setup returns, once, ignoring late callbac
     late.push(callback);
     const event = { launchId, conversationId };
     await Promise.all([callback(event), callback(event)]);
-    expect(saved()).toEqual(confirmed);
+    expect(saved()).toEqual(pendingIdentity);
     return receipt(launchId);
   };
   const result = await startCloudWorkspace(start, deps);
@@ -132,7 +142,71 @@ test("persist the conversation before setup returns, once, ignoring late callbac
   expect(late).toHaveLength(1);
   await late[0]?.({ launchId: target.initialLaunchId, conversationId: otherId });
   expect(saved()).toEqual(confirmed);
-  expect(calls).toEqual(["reserve", "confirm", "load"]);
+  expect(calls).toEqual(["reserve", "confirm", "load", "ready"]);
+});
+
+test("a second controller cannot dispatch during setup", async () => {
+  const first = fixture();
+  const identitySaved = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  first.provider.start = async ({ launchId }, announce) => {
+    await announce({ launchId, conversationId });
+    identitySaved.resolve();
+    await finish.promise;
+    return receipt(launchId);
+  };
+  const setup = startCloudWorkspace(start, first.deps);
+  await identitySaved.promise;
+  const second = fixture(first.saved());
+  const answer = await sendCloudWorkspaceAssignment(send, second.deps);
+  finish.resolve();
+  expect((await setup).status).toBe("confirmed");
+  expect(answer).toEqual({ status: "withheld" });
+  expect(second.calls).toEqual(["load"]);
+  expect(first.saved()).toEqual(confirmed);
+});
+
+test("withdrawn readiness prevents sending after verification", async () => {
+  const { deps, calls } = fixture(confirmed);
+  let reads = 0;
+  deps.load = async () => (++reads === 1 ? confirmed : pendingIdentity);
+  expect(await sendCloudWorkspaceAssignment(send, deps)).toEqual({ status: "withheld" });
+  expect(calls).toEqual(["admit", "connect", "verify"]);
+});
+
+test("a lost readiness reply requires exact authoritative confirmation", async () => {
+  for (const drift of [false, true]) {
+    const { deps, calls } = fixture();
+    const markReady = deps.markReady;
+    const load = deps.load;
+    deps.markReady = async (workspace) => {
+      await markReady(workspace);
+      throw new Error(marker);
+    };
+    deps.load = async (id) => {
+      const row = await load(id);
+      return drift && row?.setup === "ready" ? { ...row, conversationId: otherId } : row;
+    };
+    const result = await startCloudWorkspace(start, deps);
+    expect(result.status).toBe(drift ? "uncertain" : "confirmed");
+    expect(calls).toEqual(["reserve", "start", "confirm", "load", "ready", "load"]);
+    expect(JSON.stringify(result)).not.toContain(marker);
+  }
+});
+
+test.each(["denied", "interrupted"])("withhold work after a setup error (%s)", async (fault) => {
+  const { deps, saved } = fixture();
+  deps.markReady = async () => {
+    if (fault === "interrupted") throw new Error(marker);
+    return false;
+  };
+  const result = await startCloudWorkspace(start, deps);
+  expect(result.status).toBe("uncertain");
+  expect(JSON.stringify(result)).not.toContain(marker);
+  expect(saved()).toEqual(pendingIdentity);
+  const second = fixture(saved());
+  expect(await sendCloudWorkspaceAssignment(send, second.deps)).toEqual({ status: "withheld" });
+  expect(second.calls).toEqual(["load"]);
 });
 
 test("resume through fresh collaborators and recheck the target after live verification", async () => {
@@ -178,18 +252,22 @@ test.each(["busy", "different", "lost", "provider", "directory", "environment"] 
 test.each(["lost", "different", "denied", "absent"] as const)(
   "confirm a lost reply only for an exact binding (%s)",
   async (caseName) => {
-    const { deps, calls } = fixture();
+    const { deps, calls } = fixture(caseName === "lost" ? pendingIdentity : null);
     deps.confirm = async () => {
       if (caseName === "denied") return false;
       throw new Error(marker);
     };
     deps.load = async () => {
       if (caseName === "absent") return null;
-      return caseName === "different" ? { ...confirmed, initialLaunchId: "other" } : confirmed;
+      return caseName === "different"
+        ? { ...pendingIdentity, initialLaunchId: "other" }
+        : pendingIdentity;
     };
     const result = await startCloudWorkspace(start, deps);
     expect(result.status).toBe(caseName === "lost" ? "confirmed" : "uncertain");
-    expect(calls).toEqual(["reserve", "start"]);
+    expect(calls).toEqual(
+      caseName === "lost" ? ["reserve", "start", "ready"] : ["reserve", "start"]
+    );
     expect(JSON.stringify(result)).not.toContain(marker);
   }
 );
@@ -197,7 +275,7 @@ test.each(["lost", "different", "denied", "absent"] as const)(
 test.each(["wrong launch", "malformed", "conflict", "missing", "failed", "interrupted"] as const)(
   "incomplete setup (%s) never establishes an assignment",
   async (fault) => {
-    const { deps, calls, provider } = fixture();
+    const { deps, calls, provider, saved } = fixture();
     provider.start = async ({ launchId }, callback) => {
       if (fault !== "missing") {
         await callback({
@@ -215,6 +293,10 @@ test.each(["wrong launch", "malformed", "conflict", "missing", "failed", "interr
       ["missing", "wrong launch", "malformed"].includes(fault) ? 0 : 1
     );
     expect(calls).not.toContain("send");
+    expect(calls).not.toContain("ready");
+    const second = fixture(saved());
+    expect(await sendCloudWorkspaceAssignment(send, second.deps)).toEqual({ status: "withheld" });
+    expect(second.calls).toEqual(["load"]);
     expect(JSON.stringify(result)).not.toContain(marker);
   }
 );
@@ -374,8 +456,27 @@ test("a provider receipt cannot replace an early identity", async () => {
   };
   const result = await startCloudWorkspace(start, deps);
   expect(result.status).toBe("uncertain");
-  expect(saved()).toEqual(confirmed);
+  expect(saved()).toEqual(pendingIdentity);
+  const second = fixture(saved());
+  expect(await sendCloudWorkspaceAssignment(send, second.deps)).toEqual({ status: "withheld" });
+  expect(second.calls).toEqual(["load"]);
 });
+
+test.each(["\n", "\r", "\r\n", "\u2028", "\u2029"])(
+  "reject a trailing line break %j",
+  async (end) => {
+    const { deps, calls } = fixture(confirmed);
+    for (const key of ["workspaceId", "initialLaunchId", "environmentId"] as const) {
+      const input = { ...start, target: { ...target, [key]: target[key] + end } };
+      expect(await startCloudWorkspace(input, deps)).toEqual({ status: "invalid" });
+    }
+    for (const key of ["workspaceId", "launchId"] as const) {
+      const input = { ...send, [key]: send[key] + end };
+      expect(await sendCloudWorkspaceAssignment(input, deps)).toEqual({ status: "withheld" });
+    }
+    expect(calls).toEqual([]);
+  }
+);
 
 test.each(["load", "admit", "connect", "verify", "send"] as const)(
   "a thrown %s never exposes private text or repeats submission",

@@ -21,6 +21,8 @@ export interface ConfirmedCloudWorkspace extends CloudWorkspaceTarget {
   readonly conversationId: string;
 }
 
+type StoredWorkspace = ConfirmedCloudWorkspace & { readonly setup: "pending" | "ready" };
+
 type Reservation = { kind: "busy" } | { kind: "existing" | "reserved"; workspaceId: string };
 
 interface Assignment {
@@ -39,10 +41,12 @@ export interface CloudWorkspaceLaunchDeps {
   provider: AnyCloudWorkspaceProvider;
   /** Only the committed winner may return reserved. */
   reserve(target: CloudWorkspaceTarget): Promise<Reservation>;
-  /** Compare and set the identity of the original launch. */
+  /** Save the early identity as pending. This cannot authorize dispatch. */
   confirm(workspace: ConfirmedCloudWorkspace): Promise<boolean>;
-  /** A fresh authoritative read. Return null for an unconfirmed or unrelated row. */
-  load(workspaceId: string): Promise<ConfirmedCloudWorkspace | null>;
+  /** Atomically promote this exact pending binding after a matching terminal receipt. */
+  markReady(workspace: ConfirmedCloudWorkspace): Promise<boolean>;
+  /** Read identity and setup state together. Return null for an unrelated or missing row. */
+  load(workspaceId: string): Promise<StoredWorkspace | null>;
   /** Claim a new assignment once. A persisted conversation alone is never permission. */
   admit(workspace: ConfirmedCloudWorkspace, launchId: string): Promise<boolean>;
   /** Check live access and checkout on the connected machine before releasing the brief. */
@@ -85,7 +89,7 @@ export type CloudWorkspaceDispatchResult =
   | NotDelivered;
 
 function identifier(value: unknown): value is string {
-  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(value);
+  return typeof value === "string" && /^[a-zA-Z0-9]/.test(value) && !/[^a-zA-Z0-9._:-]/.test(value);
 }
 
 function text(value: unknown): value is string {
@@ -128,7 +132,26 @@ async function save(workspace: ConfirmedCloudWorkspace, deps: CloudWorkspaceLaun
   } catch {
     // intentional-swallow: the reply may have been lost after commit. Read back once below.
   }
-  return matches(workspace, await deps.load(workspace.workspaceId));
+  const row = await deps.load(workspace.workspaceId);
+  return row?.setup === "pending" && matches(workspace, row);
+}
+
+function ready(workspace: ConfirmedCloudWorkspace, row: StoredWorkspace | null) {
+  return row?.setup === "ready" && matches(workspace, row);
+}
+
+async function finishSetup(workspace: ConfirmedCloudWorkspace, deps: CloudWorkspaceLaunchDeps) {
+  try {
+    return (await deps.markReady(workspace)) === true;
+  } catch {
+    // intentional-swallow: a lost commit reply permits one read, never a second promotion.
+    try {
+      return ready(workspace, await deps.load(workspace.workspaceId));
+    } catch {
+      // intentional-swallow: no authoritative result is available.
+      return false;
+    }
+  }
 }
 
 /** The callback and the terminal receipt must independently identify the same launch. */
@@ -250,7 +273,8 @@ export async function startCloudWorkspace(
     !workspace ||
     !saved ||
     workspace.conversationId !== evidence.conversationId ||
-    (evidence.outcome !== "created" && evidence.outcome !== "turn_completed")
+    (evidence.outcome !== "created" && evidence.outcome !== "turn_completed") ||
+    !(await finishSetup(workspace, deps))
   ) {
     return { status: "uncertain", evidence };
   }
@@ -271,7 +295,7 @@ export async function sendCloudWorkspaceAssignment(
   try {
     const row = await deps.load(workspaceId);
     if (
-      !row ||
+      row?.setup !== "ready" ||
       row.workspaceId !== workspaceId ||
       row.initialLaunchId === launchId ||
       !valid(row, provider.provider) ||
@@ -295,7 +319,7 @@ export async function sendCloudWorkspaceAssignment(
     }
     request = { launchId, conversationId, directory, brief: assignment.brief };
     if (
-      !matches(workspace, await deps.load(workspaceId)) ||
+      !ready(workspace, await deps.load(workspaceId)) ||
       provider.provider !== workspace.provider
     ) {
       return { status: "withheld" };
