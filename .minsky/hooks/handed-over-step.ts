@@ -362,7 +362,12 @@ function addressedStep(clause: string): FoundStep | undefined {
     !ASKS_FOR_AN_ANSWER.test(clause)
   ) {
     const first = { verb: asked[1], words: asked[1] };
-    return { kind: "asked", clause, acts: actsOf(first, rest, clause.slice(0, asked.index)) };
+    const acts = actsOf(first, rest, clause.slice(0, asked.index));
+    // A walkthrough describes why the reader would open the view. Retain any later work.
+    if (/^you(?:'d|\s+would)\s+/i.test(clause) && DESCRIBES_VIEW.test(acts[0]?.words ?? "")) {
+      acts.shift();
+    }
+    return { kind: "asked", clause, acts };
   }
   const owned = OWNED_ACT.exec(clause);
   const verb = owned?.slice(1).find((group) => group !== undefined);
@@ -378,6 +383,29 @@ function addressedStep(clause: string): FoundStep | undefined {
     };
   }
   return undefined;
+}
+
+// Read the subject of this instruction, not the whole paragraph. A request in
+// the next sentence is still a request, even on the same list item.
+const WORK_LEFT = /\bstill\s+to\s+do\s*:?\s*$/i;
+const REPORTED_JOB =
+  /\b(?:hand(?:ed|ing)?\s+me\s+(?:a|the)\s+(?:job|task)|asked\s+me\s+to)\b[^.!?]*:\s*$/i;
+const WAITING_CHOICE =
+  /\b(?:waiting\s+(?:on|for)|awaiting)\s+your\s+(?:choice|decision|pick|call)\s*:\s*$/i;
+const CONDITIONAL_NOTICE =
+  /^(?:if\b[^,.;!?]{0,90}\b(?:pop-?up|dialog|notice|warning|prompt|alert|window)\b[^,.;!?]{0,60}\b(?:appears?|returns?|comes?\s+back|shows?\s+up|pops?\s+up|still\s+there)\b[^,.;!?]*,|(?:press|click|tap|select|dismiss|close)\b[^,.;!?]{0,60}\bif\s+you\s+(?:ever\s+)?(?:see|get|encounter)\s+(?:one|it|another|a|the)\b)/i;
+// A walkthrough of a view is different from "You'd open Settings and paste the key".
+const DESCRIBES_VIEW =
+  /^open\s+(?:the\s+)?(?:log|page|view|report|dashboard)\s+to\s+(?:trust|understand|inspect|read|review|see|check)\b/i;
+
+function describedWork(lead: string, clause: string, listOfWork: boolean): boolean {
+  if (CONDITIONAL_NOTICE.test(clause)) return true;
+  if (WAITING_CHOICE.test(lead) && /\bor\b/i.test(clause)) return true;
+  if (REPORTED_JOB.test(lead)) return true;
+  return (
+    (WORK_LEFT.test(lead) || listOfWork) &&
+    /\b(?:bring|show|give|tell|send|report\s+to)\s+you\b/i.test(clause)
+  );
 }
 
 /** "Open …": an imperative, which the block has to address to the reader. */
@@ -401,6 +429,14 @@ function reasonToPass(act: Act): StepPassReason | undefined {
   if (isAYes(act)) return "approval";
   const own = act.words.replace(SIDE_CLAUSE, " ");
   if (PERSON_ONLY.test(own)) return "person-only";
+  if (
+    /^(?:plug|unplug|connect|disconnect)$/i.test(act.verb) &&
+    /\b(?:plug(?: in)?|unplug|connect|disconnect) (?:your |the |a )?physical (?:token|key|switch)\b/i.test(
+      own
+    )
+  ) {
+    return "person-only";
+  }
   if (MONEY_OR_USAGE.test(own)) return "money-or-usage";
   return undefined;
 }
@@ -441,6 +477,7 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
       const depth = isItem(line) ? indentOf(line) : -1;
       if (depth <= approvedBelow) approvedBelow = Infinity;
       const isChoice = choices.has(depth);
+      const listOfWork = depth >= 0 && WORK_LEFT.test(plain(first));
       // … or the rest of its sentence.
       let approvedFrom = Infinity;
       for (const piece of clausesOf(line)) {
@@ -467,7 +504,8 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
           if (addressed.acts.length > 0) steps.push(quoted(addressed, piece));
           continue;
         }
-        const step = isChoice ? undefined : toldStep(clause);
+        if (isChoice || describedWork(plain(line.slice(0, at)), clause, listOfWork)) continue;
+        const step = toldStep(clause);
         if (step?.acts.length) told.push(quoted(step, piece));
       }
     }
