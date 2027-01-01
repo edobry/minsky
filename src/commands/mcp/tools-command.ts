@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { spawn } from "child_process";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "@minsky/domain/errors/index";
+import { envForOneShotMcpStart } from "@minsky/domain/configuration/local-cli-selection";
 import { resolveMinskyServerSpawn } from "../../mcp/resolve-server-command";
 import { exit } from "@minsky/shared/process";
 // mt#5029 SC4: this `clientInfo` names the PRODUCT (`minsky-cli`) acting as an
@@ -42,7 +43,7 @@ export function createToolsCommand(): Command {
           const child = spawn(spawnCommand, spawnArgs, {
             stdio: ["pipe", "pipe", "pipe"],
             cwd: options.repo || process.cwd(),
-            env: { ...process.env },
+            env: envForOneShotMcpStart(process.env),
           });
 
           // Send initialization and tools/list requests
