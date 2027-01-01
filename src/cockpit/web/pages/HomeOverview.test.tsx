@@ -189,6 +189,26 @@ describe("Home decisions and workspace activity", () => {
     expect(calls[0]?.searchParams.get("project")).toBe(PEEZOMBIE_PROJECT.slug);
     expect(calls[0]?.searchParams.get("limit")).toBe("100");
   });
+  test("does not draw unsampled time as silence when the event cap is reached", async () => {
+    const events = Array.from({ length: 100 }, (_, index) => ({
+      relatedSessionId: "1",
+      createdAt: new Date(Date.now() - (index % 10) * minute).toISOString(),
+    }));
+    show({
+      agents: [run("1", "Busy index", "healthy", 1), run("2", "Quiet copy", "idle", 4)],
+      events,
+    });
+    await fleet().findByText(/Sample capped ·/);
+    const quiet = fleet().getByRole("link", { name: /Quiet copy/ });
+    expect(within(quiet).getByRole("img").getAttribute("aria-label")).toMatch(
+      /capped.*not sampled/i
+    );
+    expect(within(quiet).getByRole("img").getAttribute("aria-label")).not.toMatch(
+      /over 90 minutes/
+    );
+    expect(fleet().getByText((_, node) => node?.textContent === "−9m")).toBeDefined();
+    expect(fleet().queryByText((_, node) => node?.textContent === "−90m")).toBeNull();
+  });
   test("marks a project's partial history even when the task-scoped feed has no matches", async () => {
     // The server drops workspace events with no project task. No matching
     // event in the response is not evidence that this workspace was silent.

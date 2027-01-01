@@ -10,7 +10,12 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { formatRelative } from "../lib/format";
-import { HISTORY_MINUTES, type HomeFleetReading, type Work } from "./home-activity";
+import {
+  HISTORY_EVENT_CAP,
+  HISTORY_MINUTES,
+  type HomeFleetReading,
+  type Work,
+} from "./home-activity";
 
 const previewCount = 5;
 const status = {
@@ -31,15 +36,19 @@ function eventTime(minutes: number) {
 }
 
 function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
-  const { events } = reading;
+  const { events, sample } = reading;
   const points = events?.get(work.id) ?? [];
   const scope = reading.project ? "Partial history, events with a project task only. " : "";
+  const spanMinutes = sample ? Math.max(1, Math.round(sample.spanMs / 60_000)) : HISTORY_MINUTES;
+  const cap = sample?.capped
+    ? ` Sample capped at ${HISTORY_EVENT_CAP} events; older time in the ${HISTORY_MINUTES}-minute window was not sampled.`
+    : "";
   const count = points.length
     ? `${points.length} ${points.length === 1 ? "event" : "events"}`
     : "No matching events";
   const positions = points.map(({ age }) => eventTime(age)).join(", ");
   const summary = events
-    ? `${scope}${count} in the latest 100 over ${HISTORY_MINUTES} minutes.${positions ? " " + positions : ""}`
+    ? `${scope}${count} in the latest ${HISTORY_EVENT_CAP} over ${spanMinutes} minutes.${cap}${positions ? " " + positions : ""}`
     : reading.loadingHistory
       ? "Loading activity"
       : "Activity unavailable";
@@ -181,7 +190,9 @@ function AgentIndex({ reading }: { reading: HomeFleetReading }) {
 
 export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
   const [expanded, setExpanded] = useState(false);
-  const { fleet, loading, events, loadingHistory } = reading;
+  const { fleet, loading, events, loadingHistory, sample } = reading;
+  const spanMinutes = sample ? Math.max(1, Math.round(sample.spanMs / 60_000)) : HISTORY_MINUTES;
+  const midMinutes = Math.max(1, Math.round(spanMinutes / 2));
   const index = <AgentIndex reading={reading} />;
   if (loading) return <p className="py-2 text-sm text-muted-foreground">Loading agents…</p>;
   if (!fleet)
@@ -216,8 +227,8 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
       >
         <span>Work</span>
         <span className="flex justify-between tabular-nums">
-          <span>−{HISTORY_MINUTES}m</span>
-          <span className="hidden sm:inline">−45m</span>
+          <span>−{spanMinutes}m</span>
+          <span className="hidden sm:inline">−{midMinutes}m</span>
           <span>Now</span>
         </span>
         <span className="text-right">Activity or creation</span>
@@ -244,10 +255,15 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
         {events ? (
           <span className="inline-flex items-center gap-1.5">
             <span aria-hidden="true" className="h-3 w-0.5 bg-primary" />
-            Activity · latest 100 events
+            Activity · latest {HISTORY_EVENT_CAP} events
           </span>
         ) : (
           <span>{loadingHistory ? "Loading activity…" : "Activity unavailable"}</span>
+        )}
+        {events && reading.sample?.capped && (
+          <span className="basis-full">
+            Sample capped · older time in the {HISTORY_MINUTES}-minute window was not sampled
+          </span>
         )}
         {events && reading.project && (
           <span className="basis-full">Partial history · events with a project task only</span>

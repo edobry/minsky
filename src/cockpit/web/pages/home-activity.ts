@@ -7,6 +7,7 @@ import type { SystemEvent } from "./ActivityPage";
 
 export const STALE_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const HISTORY_MINUTES = 90;
+export const HISTORY_EVENT_CAP = 100;
 const HISTORY_MS = HISTORY_MINUTES * 60_000;
 
 type State = "working" | "idle" | "stale";
@@ -97,12 +98,33 @@ export function countFleet(data: WidgetData | undefined, now = Date.now()) {
 
 /** Percentage along the time axis only. An old or unknown observation is
  * never pinned to either end and cannot be mistaken for a recent event. */
-function position(stamp: number | null, now: number) {
-  if (stamp === null || stamp < now - HISTORY_MS || stamp > now) return null;
-  return Math.round((1 - (now - stamp) / HISTORY_MS) * 1000) / 10;
+function position(stamp: number | null, now: number, spanMs: number) {
+  if (stamp === null || stamp < now - spanMs || stamp > now) return null;
+  return Math.round((1 - (now - stamp) / spanMs) * 1000) / 10;
 }
 
-function marks(events: SystemEvent[] | undefined, now: number) {
+/** When the feed hits the event cap, older time in the 90-minute window was
+ * not sampled. Shrink the axis to the oldest returned event so that gap is
+ * not drawn as silence. */
+export function historySample(
+  events: SystemEvent[] | undefined,
+  now: number,
+  total?: number
+): { capped: boolean; spanMs: number } {
+  if (!Array.isArray(events)) return { capped: false, spanMs: HISTORY_MS };
+  const capped =
+    events.length >= HISTORY_EVENT_CAP || (typeof total === "number" && total > events.length);
+  if (!capped) return { capped: false, spanMs: HISTORY_MS };
+  let oldest = now;
+  for (const event of events) {
+    const at = time(event?.createdAt, now);
+    if (at !== null && at < oldest) oldest = at;
+  }
+  const spanMs = Math.max(60_000, Math.min(HISTORY_MS, now - oldest));
+  return { capped: true, spanMs };
+}
+
+function marks(events: SystemEvent[] | undefined, now: number, spanMs: number) {
   if (!Array.isArray(events)) return null;
   const byWorkspace = new Map<string, { x: number; age: number }[]>();
   for (const event of events) {
@@ -110,7 +132,7 @@ function marks(events: SystemEvent[] | undefined, now: number) {
     if (typeof id !== "string" || !id) continue;
     const at = time(event.createdAt, now);
     if (at === null) continue;
-    const x = position(at, now);
+    const x = position(at, now, spanMs);
     if (x === null) continue;
     const mark = { x, age: Math.floor((now - at) / 60_000) };
     const existing = byWorkspace.get(id);
@@ -147,7 +169,7 @@ export function useHomeFleet() {
     queryKey: ["activity", "home", HISTORY_MINUTES, selectedSlug],
     queryFn: () =>
       apiFetchJson<{ events: SystemEvent[]; total: number; limit: number }>("/api/activity", {
-        limit: "100",
+        limit: String(HISTORY_EVENT_CAP),
         since: new Date(Date.now() - HISTORY_MS).toISOString(),
         ...queryParam,
       }),
@@ -156,13 +178,18 @@ export function useHomeFleet() {
     refetchInterval: 30_000,
   });
   const clock = Math.max(now, history.dataUpdatedAt);
+  const sample =
+    history.isError || history.isPaused || history.failureCount
+      ? null
+      : historySample(history.data?.events, clock, history.data?.total);
   const events =
     history.isError || history.isPaused || history.failureCount
       ? null
-      : marks(history.data?.events, clock);
+      : marks(history.data?.events, clock, sample?.spanMs ?? HISTORY_MS);
   return {
     fleet,
     events,
+    sample,
     loading: agents.isLoading,
     loadingHistory: history.isLoading,
     project: selectedSlug,

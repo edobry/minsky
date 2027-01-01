@@ -216,11 +216,13 @@ there is no such record, the service supplies the workspace creation time
 instead. That value never draws a mark on the track. Neither reading
 measures how much work is finished.
 
-Home samples the latest 100 events across the current view. Under a project
-filter the history is partial. Only events linked to a task in that project
-qualify, so an event linked only to the workspace drops out. **No matching
-events** means none in that sample. **Activity unavailable** means the
-feed could not be read.
+Home samples the latest 100 events across the current view. When that cap
+is reached, the track covers only the sampled span, not the full 90 minutes,
+so unsampled time is not drawn as silence. Under a project filter the
+history is partial. Only events linked to a task in that project qualify, so
+an event linked only to the workspace drops out. **No matching events**
+means none in that sample. **Activity unavailable** means the feed could
+not be read.
 
 On phones the decisions come first. Main goals and service health below
 the overview can still need attention when the Ask queue is empty.
