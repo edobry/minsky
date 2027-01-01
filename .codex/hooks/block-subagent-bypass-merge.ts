@@ -15,7 +15,7 @@
 // ## Scope
 //
 // Matches every tool in `SHELL_COMMAND_TOOL_NAMES` — same surface as `block-git-gh-cli.ts`
-// per CLAUDE.md "§session_exec is not a git/gh escape hatch" (mt#1196).
+// (mt#1196: `session_exec` is not a git/gh escape hatch).
 //
 // Only blocks `gh api -X PUT .../pulls/.../merge` (the raw REST bypass). Other `gh api`
 // calls (GETs, PATCH refs, etc.) are allowed through — this hook has a single narrow
@@ -36,7 +36,7 @@
 // @see mt#1869 — bypass-merge retirement task
 // @see mt#1671 — original subagent-only tracking task
 // @see feedback_self_authored_pr_merge_constraints — when bypass is warranted
-// @see CLAUDE.md §Hook Files §Subagent bypass-merge guard
+// @see hook-files.mdc §Hook Files — the Bypass-merge guard entry
 // @see block-git-gh-cli.ts — sibling hook (enforces merge_method; complementary, not redundant)
 
 import { isSubagentContext, readInput, runsShellCommand, writeOutput } from "./types";
@@ -199,8 +199,7 @@ function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
 
 const SUBAGENT_DENIAL_MESSAGE =
   "Subagents cannot bypass-merge PRs via `gh api PUT /merge`. " +
-  "Merge handling is the main agent's responsibility per CLAUDE.md " +
-  "`## Verification surfaces`. " +
+  "Merge handling is the main agent's responsibility. " +
   "Report the PR URL + bot status to the parent and exit.";
 
 const MAIN_AGENT_DENIAL_MESSAGE =

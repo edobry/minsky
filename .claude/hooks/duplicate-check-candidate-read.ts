@@ -141,7 +141,7 @@ export function extractCandidateIds(
  * tripped it, one imperative directive, and the branch under which not acting is
  * correct. Deliberately carries no task ids, no memory ids and no override
  * string — the agent cannot look those up from inside an injection, and the
- * override's reader is the operator, who has `CLAUDE.md §Hook Observers`.
+ * override's reader is the operator, who has `hook-observers.mdc §Hook Observers`.
  */
 export function buildCandidateReadWarning(unread: readonly string[]): string {
   const shown = unread.slice(0, MAX_RENDERED_IDS);

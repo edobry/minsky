@@ -8,7 +8,7 @@ import { type CommandExecutionContext, type InferParams } from "../../command-re
 import { ValidationError } from "@minsky/domain/errors/index";
 import { getTaskSpecContentFromParams } from "@minsky/domain/tasks";
 import { BaseTaskCommand } from "./base-task-command";
-import { tasksSpecParams } from "./task-parameters";
+import { CODEX_SPEC_READ_HELP, tasksSpecParams } from "./task-parameters";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
@@ -41,7 +41,7 @@ function specPage(text: string, number: number) {
 export class TasksSpecCommand extends BaseTaskCommand<typeof tasksSpecParams, unknown> {
   readonly id = "tasks.spec.get";
   readonly name = "get";
-  readonly description = "Get task specification content";
+  readonly description = `Get task specification content. ${CODEX_SPEC_READ_HELP}`;
   readonly parameters = tasksSpecParams;
 
   constructor(

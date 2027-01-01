@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { ArrowDownToLine, Flag, Gauge, Milestone, RefreshCcw, Target, Timer } from "lucide-react";
 import { WEEK, localDateTime } from "../lib/conductor-allowance";
 import {
@@ -48,7 +48,9 @@ function Observations({
   series,
   scale,
   balance,
+  children,
 }: {
+  children: ReactNode;
   series: Series;
   scale: Scale;
   balance: boolean;
@@ -63,7 +65,13 @@ function Observations({
   const y = (value: number) => 98 - (value / max) * 94;
   const projection = series.projection;
   const measured = balance ? points.length : rates.length;
-  return (
+  const below = !balance && targets.length > 0;
+  const notice = !measured && (
+    <p className={below ? "mt-1" : "absolute inset-y-0 left-1 flex w-[43%] items-center"}>
+      No {balance ? "earlier balances" : "pace history"} in this range
+    </p>
+  );
+  const plot = (
     <div className="relative h-28">
       <div className="absolute inset-y-0 left-1/2 right-0 bg-foreground/[0.025]" />
       <div className="absolute inset-y-0 left-1/2 border-l border-foreground/40" />
@@ -151,12 +159,16 @@ function Observations({
         {balance ? "%" : ""}
       </span>
       <span className="absolute -left-1 bottom-0 -translate-x-full">0</span>
-      {measured === 0 && !targets.length && (
-        <span className="absolute inset-y-0 left-1 flex w-[43%] items-center">
-          No {balance ? "earlier balances" : "measured rate"} in this range
-        </span>
-      )}
+      {!below && notice}
     </div>
+  );
+  // Event stems reach up exactly one plot height from the marker strip.
+  return (
+    <>
+      {plot}
+      {children}
+      {below && notice}
+    </>
   );
 }
 
@@ -448,10 +460,11 @@ export function PaceChart({
           <span className="text-foreground">Now</span>
           <span className="text-right">{ranges[1]}</span>
         </div>
-        <Observations series={series} scale={scale} balance={balance} />
-        {!!events.length && (
-          <Markers events={events} scale={scale} selected={selected} select={pick} />
-        )}
+        <Observations series={series} scale={scale} balance={balance}>
+          {!!events.length && (
+            <Markers events={events} scale={scale} selected={selected} select={pick} />
+          )}
+        </Observations>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1">
         <span className="inline-flex items-center gap-1">

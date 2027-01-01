@@ -105,8 +105,10 @@ import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typech
 import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
 import {
   allTargetsUpToDate,
+  assertStagedCompileInputsMatchWorktree,
   commitCanChangeOutputs,
   commitCompileTargets,
+  partitionIgnoredUntrackedTargets,
 } from "./compile-check-scope";
 
 /**
@@ -547,16 +549,6 @@ export class PreCommitHook {
       );
       if (!migrationGuardResult.success) return migrationGuardResult;
 
-      // Step 3g (mt#3299): duplicate-generated-content — a repeated
-      // top-level block in staged AGENTS.md/CLAUDE.md/compiled
-      // skills/completion-manifest.json.
-      const dupContentResult = await this.instrumented(
-        "duplicate-generated-content-check",
-        () => runDuplicateGeneratedContentCheckImpl(this.projectRoot),
-        DUPLICATE_GENERATED_CONTENT_CHECK_OVERRIDE_ENV
-      );
-      if (!dupContentResult.success) return dupContentResult;
-
       // Step 3h (mt#3613): ADR-numbering-collision — a new/renamed
       // `docs/architecture/adr-NNN-*.md` file reusing a number an existing
       // ADR already holds. Nothing in pre-commit inspected `docs/architecture/`
@@ -691,6 +683,17 @@ export class PreCommitHook {
       if (!compileCheckResult.success) {
         return compileCheckResult;
       }
+
+      // Step 9b (moved after compile-check in mt#7032): duplicate-generated-content —
+      // runs AFTER runCompileCheck so freshly regenerated on-disk (gitignored)
+      // CLAUDE.md and AGENTS.md are scanned in the same commit run alongside
+      // staged compiled skills and completion-manifest.json.
+      const dupContentResult = await this.instrumented(
+        "duplicate-generated-content-check",
+        () => runDuplicateGeneratedContentCheckImpl(this.projectRoot),
+        DUPLICATE_GENERATED_CONTENT_CHECK_OVERRIDE_ENV
+      );
+      if (!dupContentResult.success) return dupContentResult;
 
       log.cli("✅ All checks passed! Commit proceeding...");
       return {
@@ -2289,13 +2292,12 @@ export class PreCommitHook {
 
     let selection: Awaited<ReturnType<typeof selectTargets>>;
     let targetsToCheck: string[];
+    const inspectPath = (path: string) => fsp.lstat(`${this.projectRoot}/${path}`);
+    const runGit = (args: string[]) => this.runGitArgv(args);
     try {
+      await assertStagedCompileInputsMatchWorktree(inspectPath, runGit);
       selection = await selectTargets();
-      targetsToCheck = await commitCompileTargets(
-        selection.targets,
-        (path) => fsp.lstat(`${this.projectRoot}/${path}`),
-        (args) => this.runGitArgv(args)
-      );
+      targetsToCheck = await commitCompileTargets(selection.targets, inspectPath, runGit);
     } catch (error) {
       const message = getErrorMessage(error);
       log.cli(`❌ ${message}`);
@@ -2326,6 +2328,32 @@ export class PreCommitHook {
     if (targetsToCheck.length === 0) {
       log.cli("✅ No new-compile-system outputs detected — skipping compile check.");
       return { success: true, message: "No compile targets to check", exitCode: 0 };
+    }
+
+    // mt#7032: regenerate untracked, gitignored rules/agent targets on disk BEFORE
+    // running `allTargetsUpToDate`. `cursor-rules-ts` and `claude-rules` share their
+    // output directories and do not report every deleted path-scoped rule as stale in
+    // `--check`, so short-circuiting ahead of in-place compilation would leave obsolete
+    // rule files active on disk after a rule deletion.
+    const { inPlaceTargets } = await partitionIgnoredUntrackedTargets(targetsToCheck, runGit);
+    if (inPlaceTargets.length > 0) {
+      log.cli(
+        `🔄 Regenerating untracked compile outputs on disk (${inPlaceTargets.join(", ")})...`
+      );
+      for (const target of inPlaceTargets) {
+        try {
+          await this.exec(`bun run src/cli.ts compile --target ${target}`, {
+            cwd: this.projectRoot,
+            timeout: COMPILE_CHECK_TIMEOUT_MS,
+          });
+        } catch (error) {
+          const result = classifyCompileCheckError(error, target);
+          for (const line of result.logLines) {
+            log.cli(line);
+          }
+          return { success: false, message: result.message, exitCode: 1 };
+        }
+      }
     }
 
     // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
@@ -2686,6 +2714,7 @@ export function compileCheckTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  if (present.hooks) targets.push("cursor-hooks");
   if (present.codex) {
     if (present.hooks) targets.push("codex-hooks");
     if (present.agents) targets.push("codex-agents");

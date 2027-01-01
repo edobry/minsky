@@ -294,6 +294,7 @@ export function minskyCompileTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  if (present.hooks) targets.push("cursor-hooks");
   // Codex targets need BOTH the opt-in directory and their own source tree —
   // `.codex/` present with no `.minsky/hooks` would otherwise emit an empty
   // hooks directory and, with orphan detection on, report every existing file

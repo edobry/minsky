@@ -17,7 +17,7 @@
  *      lives here, on the single provider mounted by `Layout`.
  *
  * Thin wrapper over `useStartDrivenSession` (mt#2752) rather than a second
- * launch path: it fixes the input to `{}` (untasked — daemon repo cwd, no
+ * launch path: it leaves the drive untasked (daemon repo cwd, no
  * task binding) and drops a launch requested while one is already in flight.
  * Navigation to `/driven/:id` and the `["agents"]` cache invalidation stay the
  * underlying mutation's job.
@@ -27,11 +27,12 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useStartDrivenSession } from "./useStartDrivenSession";
-import { matchesNewConversationShortcut } from "../lib/new-conversation";
+import { CODEX_SUBSCRIPTION, matchesNewConversationShortcut } from "../lib/new-conversation";
 
 export interface NewConversationValue {
   /** Launch an untasked conversation. No-op while a launch is in flight. */
   start: () => void;
+  startCodex: () => void;
   isPending: boolean;
   isError: boolean;
   error: Error | null;
@@ -48,6 +49,11 @@ export function NewConversationProvider({ children }: { children: ReactNode }) {
     mutate({});
   }, [mutate, isPending]);
 
+  const startCodex = useCallback(() => {
+    if (isPending) return;
+    mutate(CODEX_SUBSCRIPTION);
+  }, [mutate, isPending]);
+
   // The single global shortcut registration. `matchesNewConversationShortcut`
   // owns both the chord and the text-entry guard, so the shortcut can be
   // changed (or made a bare key) without touching this listener.
@@ -62,8 +68,8 @@ export function NewConversationProvider({ children }: { children: ReactNode }) {
   }, [start]);
 
   const value = useMemo<NewConversationValue>(
-    () => ({ start, isPending, isError, error }),
-    [start, isPending, isError, error]
+    () => ({ start, startCodex, isPending, isError, error }),
+    [start, startCodex, isPending, isError, error]
   );
 
   return (

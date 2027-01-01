@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { log } from "@minsky/shared/logger";
+import { envForOneShotMcpStart } from "@minsky/domain/configuration/local-cli-selection";
 import { resolveMinskyCommand } from "../../mcp/resolve-server-command";
 
 /**
@@ -125,7 +126,7 @@ export async function runInspectorCli(
     const child = spawn("npx", inspectorArgs, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: options.cwd || process.cwd(),
-      env: { ...process.env },
+      env: envForOneShotMcpStart(process.env),
     });
 
     child.stdout?.on("data", (data) => {

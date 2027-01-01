@@ -317,6 +317,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "cloud-key-tool",
+    {
+      description:
+        "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
+      failureClasses: ["secret-exposure"],
+      provenance: [hook("cloud-key-tool")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "compose-step",
     {
       description:

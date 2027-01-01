@@ -64,7 +64,7 @@ afterAll(() => {
 });
 
 describe("ClaudeStreamJsonTransport.spawn — auth_mode env resolution (mt#4935)", () => {
-  test('"subscription" (default) leaves env exactly as given — no ANTHROPIC_API_KEY added', () => {
+  test('"subscription" strips ambient billing credentials on launch', () => {
     const { spawnFn, calls } = makeFakeSpawnFn();
     const transport = new ClaudeStreamJsonTransport({
       spawnFn,
@@ -76,7 +76,12 @@ describe("ClaudeStreamJsonTransport.spawn — auth_mode env resolution (mt#4935)
       permissionMode: BYPASS_PERMISSIONS,
       authMode: "subscription",
       mcpConfig: null,
-      env: { PATH: "/usr/bin" },
+      env: {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "ambient",
+        ANTHROPIC_AUTH_TOKEN: "ambient",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
     });
 
     expect(result.ok).toBe(true);
@@ -95,7 +100,12 @@ describe("ClaudeStreamJsonTransport.spawn — auth_mode env resolution (mt#4935)
       cwd: TEST_CWD,
       permissionMode: BYPASS_PERMISSIONS,
       mcpConfig: null,
-      env: { PATH: "/usr/bin" },
+      env: {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "ambient",
+        ANTHROPIC_AUTH_TOKEN: "ambient",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
     });
 
     expect(first(calls).options.env).toEqual({ PATH: "/usr/bin" });
@@ -154,7 +164,12 @@ describe("ClaudeStreamJsonTransport.spawn — auth_mode env resolution (mt#4935)
         permissionMode: BYPASS_PERMISSIONS,
         authMode: "api-key",
         mcpConfig: null,
-        env: { PATH: "/usr/bin" },
+        env: {
+          PATH: "/usr/bin",
+          ANTHROPIC_API_KEY: "ambient",
+          ANTHROPIC_AUTH_TOKEN: "ambient",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+        },
       })
     ).toThrow(MissingAnthropicApiKeyError);
     expect(calls.length).toBe(0);
@@ -175,7 +190,12 @@ describe("ClaudeStreamJsonTransport.spawnResume — auth_mode env resolution (mt
       authMode: "api-key",
       harnessSessionId: "harness-1",
       mcpConfig: null,
-      env: { PATH: "/usr/bin" },
+      env: {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "ambient",
+        ANTHROPIC_AUTH_TOKEN: "ambient",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
     });
 
     const env = first(calls).options.env;
@@ -198,13 +218,18 @@ describe("ClaudeStreamJsonTransport.spawnResume — auth_mode env resolution (mt
         authMode: "api-key",
         harnessSessionId: "harness-1",
         mcpConfig: null,
-        env: { PATH: "/usr/bin" },
+        env: {
+          PATH: "/usr/bin",
+          ANTHROPIC_API_KEY: "ambient",
+          ANTHROPIC_AUTH_TOKEN: "ambient",
+          CLAUDE_CODE_USE_BEDROCK: "1",
+        },
       })
     ).toThrow(MissingAnthropicApiKeyError);
     expect(calls.length).toBe(0);
   });
 
-  test('"subscription" on resume leaves env untouched', () => {
+  test('"subscription" strips ambient billing credentials on resume', () => {
     const { spawnFn, calls } = makeFakeSpawnFn();
     const transport = new ClaudeStreamJsonTransport({
       spawnFn,
@@ -217,7 +242,12 @@ describe("ClaudeStreamJsonTransport.spawnResume — auth_mode env resolution (mt
       authMode: "subscription",
       harnessSessionId: "harness-1",
       mcpConfig: null,
-      env: { PATH: "/usr/bin" },
+      env: {
+        PATH: "/usr/bin",
+        ANTHROPIC_API_KEY: "ambient",
+        ANTHROPIC_AUTH_TOKEN: "ambient",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+      },
     });
 
     expect(first(calls).options.env).toEqual({ PATH: "/usr/bin" });

@@ -34,7 +34,16 @@
 // @see .minsky/hooks/dispatcher.ts — the primary integration point (runDispatcher's guard loop)
 // @see .minsky/hooks/known-override-env-vars.ts — the override-classification oracle
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type {
@@ -49,6 +58,57 @@ import { KNOWN_OVERRIDE_ENV_VARS } from "./known-override-env-vars";
 
 /** The guarded operation's outcome as seen by the calling code — the tri-state RFC schema. */
 export type FireLogDecision = FireDecision;
+
+// This shared log never accepts free text as a commit refusal reason.
+const FRESHNESS_REASONS = [
+  "workspace-unnamed",
+  "refresh-failed",
+  "comparison-skipped",
+  "branch-diff-failed",
+  "main-diff-failed",
+  "working-tree-failed",
+  "snapshot-warning",
+  "status-warning",
+  "index-warning",
+  "advertisement-warning",
+  "main-ancestry-warning",
+  "topic-ancestry-warning",
+  "recheck-warning",
+  "overlap-unknown",
+  "push-check-skipped",
+  "push-check-failed",
+  "comparison-incomplete",
+  "history-skipped",
+  "history-unknown",
+  "main-not-integrated",
+  "unsupported-commit",
+  "checkout-unverified",
+  "origin-unverified",
+  "pending-unverified",
+  "refs-unverified",
+  "advertisement-unavailable",
+  "advertisement-mismatch",
+  "ancestry-unknown",
+  "tip-not-integrated",
+  "recheck-unavailable",
+  "checkout-changed",
+  "deadline-reached",
+  "marker-failed",
+  "unknown",
+] as const;
+export type FreshnessReason = (typeof FRESHNESS_REASONS)[number];
+const allowedReasons: ReadonlySet<string> = new Set(FRESHNESS_REASONS);
+
+function validFreshnessReason(entry: RecordFireLogInput): boolean {
+  return (
+    entry.freshnessReason !== undefined &&
+    entry.guardName === "check-branch-fresh" &&
+    entry.event === "PreToolUse" &&
+    entry.toolName === "mcp__minsky__session_commit" &&
+    entry.decision === "deny" &&
+    allowedReasons.has(entry.freshnessReason)
+  );
+}
 
 /**
  * RFC Part 1 override classification, computed against
@@ -127,6 +187,8 @@ export interface FireLogEntry {
    * all-clear.
    */
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  /** First observed obstacle for a refused all-files commit check. */
+  freshnessReason?: FreshnessReason;
   /** Milliseconds spent evaluating this guard (per-fire cost, not cumulative). */
   durationMs: number;
   /**
@@ -273,6 +335,8 @@ export interface RecordFireLogInput {
   decision: FireLogDecision;
   /** mt#3892 — see {@link FireLogEntry.guardOutcome}. */
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  /** First observed obstacle for a refused all-files commit check. */
+  freshnessReason?: FreshnessReason;
   durationMs: number;
   /** mt#3757 — see {@link FireLogEntry.budgetExceededMs}. */
   budgetExceededMs?: number;
@@ -315,6 +379,7 @@ export function recordFireLogEntry(
       event: input.event,
       decision: input.decision,
       ...(input.guardOutcome !== undefined ? { guardOutcome: input.guardOutcome } : {}),
+      ...(validFreshnessReason(input) ? { freshnessReason: input.freshnessReason } : {}),
       durationMs: input.durationMs,
       ...(input.budgetExceededMs !== undefined ? { budgetExceededMs: input.budgetExceededMs } : {}),
       ...(input.overrideEnvVar !== undefined ? { overrideEnvVar: input.overrideEnvVar } : {}),
@@ -385,6 +450,28 @@ function isValidEntry(item: unknown): item is FireLogEntry {
   );
 }
 
+/** The complete read and the backward scan accept exactly the same records. */
+export function parseFireLogEntries(raw: string): FireLogEntry[] {
+  const entries: FireLogEntry[] = [];
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isValidEntry(parsed)) {
+        // Keep the original decision in totals even for a newer or malformed reason.
+        if ("freshnessReason" in parsed && !validFreshnessReason(parsed)) {
+          delete parsed.freshnessReason;
+        }
+        entries.push(parsed);
+      }
+    } catch {
+      // Skip malformed line.
+    }
+  }
+  return entries;
+}
+
 /** Read + parse the JSONL log. Malformed lines are skipped. Missing file/read error -> []. */
 export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[] {
   try {
@@ -392,20 +479,107 @@ export function readFireLogEntries(options?: FireLogReadOptions): FireLogEntry[]
     const logPath = options?.logPath ?? getFireLogPath(options?.env);
     if (!fs.existsSync(logPath)) return [];
     const raw = fs.readFileSync(logPath, "utf-8");
-    const entries: FireLogEntry[] = [];
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (isValidEntry(parsed)) entries.push(parsed);
-      } catch {
-        // Skip malformed line.
-      }
-    }
-    return entries;
+    return parseFireLogEntries(raw);
   } catch {
     return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backward scan — the newest clean decisions without reading the whole log
+// ---------------------------------------------------------------------------
+
+export const FIRE_LOG_BLOCK_BYTES = 256 * 1024;
+
+export interface FireLogSource {
+  /** Tells this file from another one later put in its place. */
+  id: number;
+  size: number;
+  read(start: number, length: number): Buffer;
+}
+
+/**
+ * Asked after each block: `latest` holds the newest clean decision found per
+ * guard, `oldestMs` the time of the oldest row read so far. True ends the scan.
+ */
+export type ScanEnough = (latest: ReadonlyMap<string, number>, oldestMs: number) => boolean;
+
+/** The newest clean decision per named guard, as far back as `enough` allows. */
+export type DecisionScan = (
+  guardNames: readonly string[],
+  enough: ScanEnough
+) => Map<string, number>;
+
+/**
+ * Read the log in blocks from its end. The log is never rotated and passes
+ * 1 GB, while what a prompt needs to know lies near the end. Only a
+ * `"decided"` row counts as a clean run (mt#3892). Rows that begin before
+ * `floor` are not read.
+ */
+export function scanDecisionsBackward(
+  source: FireLogSource,
+  guardNames: readonly string[],
+  enough: ScanEnough,
+  floor = 0
+): Map<string, number> {
+  const wanted = new Set(guardNames);
+  // The writer uses JSON.stringify, so a row without one of these strings
+  // cannot name a wanted guard and need not be parsed.
+  const names = Array.from(wanted, (name) => JSON.stringify(name));
+  const latest = new Map<string, number>();
+  let oldestMs = Infinity;
+  // The first part of a block belongs to a row that begins in the block before.
+  let rowEnd: Buffer = Buffer.alloc(0);
+  for (let end = source.size; end > floor; ) {
+    const start = Math.max(floor, end - FIRE_LOG_BLOCK_BYTES);
+    const data = Buffer.concat([source.read(start, end - start), rowEnd]);
+    end = start;
+    const firstRow = start === 0 ? 0 : data.indexOf("\n") + 1;
+    if (start > 0 && firstRow === 0) {
+      rowEnd = data;
+      continue;
+    }
+    rowEnd = data.subarray(0, firstRow);
+
+    const lines = data.toString("utf8", firstRow).split("\n");
+    const naming = lines.filter((line) => names.some((name) => line.includes(name)));
+    for (const row of parseFireLogEntries(naming.join("\n"))) {
+      if (row.guardOutcome !== "decided" || !wanted.has(row.guardName)) continue;
+      const at = Date.parse(row.timestamp);
+      if (at > (latest.get(row.guardName) ?? -Infinity)) latest.set(row.guardName, at);
+    }
+    for (const line of lines) {
+      const at = Date.parse(parseFireLogEntries(line)[0]?.timestamp ?? "");
+      if (Number.isNaN(at)) continue;
+      oldestMs = Math.min(oldestMs, at);
+      break;
+    }
+    if (enough(latest, oldestMs)) break;
+  }
+  return latest;
+}
+
+/** Use the log file as it is now. Undefined if it is missing or cannot be read. */
+export function withFireLog<T>(use: (source: FireLogSource) => T): T | undefined {
+  try {
+    const fd = openSync(getFireLogPath(), "r");
+    try {
+      const read = (start: number, length: number): Buffer => {
+        const block = Buffer.alloc(length);
+        if (readSync(fd, block, 0, length, start) !== length) {
+          throw new Error("The fire log ended before its measured size");
+        }
+        return block;
+      };
+      // Rows appended after this point belong to the next prompt.
+      const { ino, size } = fstatSync(fd);
+      return use({ id: ino, size, read });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // intentional-swallow: part of a log proves nothing, and no evidence keeps the warning.
+    return undefined;
   }
 }
 

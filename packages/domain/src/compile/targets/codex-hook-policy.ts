@@ -1,7 +1,7 @@
 /**
  * Which of Claude's hook entries run on Codex (mt#4431)
  *
- * `.codex/hooks.json` holds exactly the entries in {@link CODEX_TURNED_ON}. An entry of
+ * `.codex/hooks.json` holds exactly the entries in {@link CODEX_REGISTRATIONS}. An entry of
  * `.claude/settings.json` that is in neither list here is NOT given to Codex; the compile reports
  * it as "not turned on". To turn one on, add it here after checking that its script does its job
  * with what Codex sends.
@@ -41,6 +41,21 @@ export interface TurnedOnEntry extends ClaudeEntryKey {
   finishesWithinSessionEndLimit?: true;
 }
 
+/** A literal Codex matcher. It has no counterpart in Claude's tool list. */
+export interface CodexToolEntry
+  extends Pick<TurnedOnEntry, "script" | "timeout" | "statusMessage"> {
+  event: "PreToolUse" | "PostToolUse";
+  codexTools: readonly [string, ...string[]];
+  claudeMatcher?: never;
+  leaveOut?: never;
+}
+
+export type CodexRegistration = TurnedOnEntry | CodexToolEntry;
+
+export function fromClaude(entry: CodexRegistration): entry is TurnedOnEntry {
+  return !("codexTools" in entry);
+}
+
 export interface LeftOutEntry extends ClaudeEntryKey {
   reason: string;
   /** What would have to exist for the entry to work on Codex. */
@@ -58,7 +73,7 @@ const TASKS_CREATE = "^mcp__.+__tasks_create$";
 const SESSION_START = "^mcp__.+__session_start$";
 
 /** In the order they are written. See the note above before changing it. */
-export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
+export const CODEX_REGISTRATIONS: readonly CodexRegistration[] = [
   {
     event: PRE,
     script: "block-subagent-merge-without-grant",
@@ -226,6 +241,80 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 30,
     statusMessage: "Checking for an unanswered main goal...",
   },
+  // Only the seven reviewed refusals run in the Codex dispatcher. Its other checks share
+  // these Claude matchers but depend on different inputs or send advisory text.
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher: SHELL,
+    timeout: 46,
+    statusMessage: "Running guard dispatcher (PreToolUse)...",
+  },
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher: TASKS_CREATE,
+    timeout: 70,
+    statusMessage: "Running guard dispatcher (PreToolUse)...",
+  },
+  {
+    event: PRE,
+    script: "dispatch-pretooluse",
+    claudeMatcher:
+      "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
+    timeout: 10,
+    statusMessage: "Checking for a read of a key file...",
+  },
+  // The original generated-file entry already covers patch, replace, edit and write.
+  {
+    event: PRE,
+    script: "check-generated-file-edit",
+    claudeMatcher:
+      "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_edit-file|mcp__.+__session_write_file|mcp__.+__session_move_file|mcp__.+__session_rename_file|mcp__.+__session_delete_file|Edit|Write)$",
+    leaveOut: [
+      "mcp__.+__session_search_replace",
+      "mcp__.+__session_edit_file",
+      "mcp__.+__session_write_file",
+      "Edit",
+      "Write",
+    ],
+    timeout: 10,
+    statusMessage: "Checking for generated file edit...",
+    edits: "reads-path",
+  },
+  // This gate can check a known worker's declared intent on a resolved workspace.
+  // It cannot authenticate a caller or constrain a shell.
+  {
+    event: PRE,
+    script: "dispatch-intent-write-gate",
+    claudeMatcher:
+      "^(?:mcp__.+__session_apply_post_merge_state_sync|mcp__.+__session_cleanup|mcp__.+__session_commit|mcp__.+__session_delete|mcp__.+__session_edit-file|mcp__.+__session_migrate|mcp__.+__session_migrate-backend|mcp__.+__session_repair|mcp__.+__session_start|mcp__.+__session_update|mcp__.+__session_pr_approve|mcp__.+__session_pr_check_run_submit|mcp__.+__session_pr_close|mcp__.+__session_pr_create|mcp__.+__session_pr_edit|mcp__.+__session_pr_review_dismiss|mcp__.+__session_pr_review_thread_resolve|mcp__.+__session_write_file|mcp__.+__session_delete_file|mcp__.+__session_create_directory|mcp__.+__session_edit_file|mcp__.+__session_search_replace|mcp__.+__session_move_file|mcp__.+__session_rename_file)$",
+    timeout: 30,
+    statusMessage: "Checking dispatch-intent write gate...",
+  },
+  // Codex gets the local refusal only. The cloud join belongs to Claude.
+  {
+    event: PRE,
+    script: "cloud-key-tool",
+    claudeMatcher: "^mcp__.+__session_tailnet_key$",
+    timeout: 15,
+    statusMessage: "Checking a cloud key call...",
+  },
+  // The Codex GitHub connector names its own tools. Keep the existing GitHub
+  // server matcher at its original position, even when the script is shared.
+  {
+    event: PRE,
+    script: "block-github-mcp-pr-writes",
+    codexTools: [
+      "mcp__codex_apps__github__create_pull_request",
+      "mcp__codex_apps__github__convert_pull_request_to_draft",
+      "mcp__codex_apps__github__update_pull_request",
+      "mcp__codex_apps__github__merge_pull_request",
+      "mcp__codex_apps__github__add_review_to_pr",
+    ],
+    timeout: 30,
+    statusMessage: "Checking GitHub connector pull request writes...",
+  },
   {
     event: POST,
     script: "typecheck-on-edit",
@@ -327,6 +416,9 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
   },
 ];
 
+/** The Claude-backed subset. Antigravity inherits only these event/script pairs. */
+export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = CODEX_REGISTRATIONS.filter(fromClaude);
+
 const AGENT_REASON =
   "Whether an `Agent` matcher fires when Codex starts a subagent is not known. If it does, the " +
   "script can check nothing: Codex sends the prompt encrypted and no `subagent_type`, and those " +
@@ -336,6 +428,14 @@ const AGENT_NEEDS =
 
 /** Entries of the earlier hand-made Codex list that cannot do their job there. */
 export const CODEX_LEFT_OUT: readonly LeftOutEntry[] = [
+  {
+    event: POST,
+    script: "cloud-key-tool",
+    claudeMatcher: "^mcp__.+__session_tailnet_key$",
+    reason:
+      "Only a Claude cloud machine uses the reply. Codex must refuse the call before it runs.",
+    needs: "A cloud environment with a verified way to keep the key out of the conversation.",
+  },
   ...["check-prompt-watermark", "block-nested-fork-dispatch", "warn-bare-prohibition-dispatch"].map(
     (script) => ({
       event: PRE,

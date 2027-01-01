@@ -291,6 +291,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
       [
         "ask-routing-deferral-detector",
         "block-bulk-process-kill",
+        "block-codex-app-open",
         "block-live-cluster-deletion",
         "block-secret-file-read",
         // mt#4002: the five calibration-first guards now produce measurable text
@@ -304,6 +305,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "truncated-outcome-read",
         "check-guessed-session-path",
         "cli-mcp-substitution",
+        "cloud-reconnect",
         "code-mechanism-assertion-detector",
         "constructed-identifier-batch-detector",
         "context-fill-gauge",
@@ -312,6 +314,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "duplicate-check-candidate-read",
         "flakiness-control-detector",
         "guard-health-escalation-detector",
+        "handed-back-work-check",
         "inject-ask-responses",
         "inject-current-time",
         "inject-dispatch-watchdog",
@@ -426,7 +429,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // Fixed body plus at most six PIDs (`pids.slice(0, 6)` then `…`) — the cap is
   // in `buildDenialReason`, so the message cannot grow with the kill's size.
   "block-bulk-process-kill": "capped",
-  // Fixed body around one command segment cut at 160 characters.
+  // Fixed body around one command segment cut at 160 characters, for both.
+  "block-codex-app-open": "capped",
   "block-live-cluster-deletion": "capped",
   "block-secret-file-read": "fixed",
   // The five calibration-first guards, newly visible to this receipt (mt#4002).
@@ -444,6 +448,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
   "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
   "turn-end-unwaited-ask-check": "capped", // at most 5 asks (MAX_NAMED_ASKS), fixed-length commands
+  "handed-back-work-check": WORST_CASE_CANARY, // at most 3 quotes, each cut at MAX_QUOTE_CHARS
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer
@@ -490,6 +495,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "criterion-reconciliation-scan": "capped",
   "guard-health-escalation-detector": WORST_CASE_CANARY, // two capped sections + a truncated interpolation
   "inject-ask-responses": "capped", // MAX_ENUMERATED_ASKS x (MAX_TITLE_CHARS + MAX_CHOSEN_RENDER_CHARS) (mt#3564)
+  "cloud-reconnect": "fixed", // one text; only the session's id varies (mt#7045)
   "inject-current-time": "fixed",
   "inject-dispatch-watchdog": "capped", // MAX_ENUMERATED_FLAGS (mt#3485)
   "inject-git-state": "fixed",

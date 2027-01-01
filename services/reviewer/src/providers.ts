@@ -25,7 +25,7 @@ import {
   type ReviewToolCall,
 } from "./output-tools";
 import { withTimeout, TimeoutError } from "./with-timeout";
-import { log } from "./logger";
+import { log, currentLogger, withLogger, type ReviewerLogger } from "./logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -177,23 +177,24 @@ export async function callToolloopWithRetry<T>(
   op: string,
   round: number,
   primaryTimeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>
+  fn: (signal: AbortSignal) => Promise<T>,
+  logger: ReviewerLogger = currentLogger()
 ): Promise<ToolloopRetryResult<T>> {
   try {
-    const result = await withTimeout(op, primaryTimeoutMs, fn);
+    const result = await withTimeout(op, primaryTimeoutMs, fn, logger);
     return { result, retriedOnTimeout: false };
   } catch (err) {
     if (!(err instanceof TimeoutError)) throw err;
     const { enabled, retryTimeoutMs } = resolveToolloopRetryConfig();
     if (!enabled) throw err;
-    log.warn("toolloop.timeout_retry", {
+    logger.warn("toolloop.timeout_retry", {
       event: "toolloop.timeout_retry",
       op,
       round,
       primary_timeout_ms: primaryTimeoutMs,
       retry_timeout_ms: retryTimeoutMs,
     });
-    const result = await withTimeout(`${op}.retry`, retryTimeoutMs, fn);
+    const result = await withTimeout(`${op}.retry`, retryTimeoutMs, fn, logger);
     return { result, retriedOnTimeout: true };
   }
 }
@@ -417,6 +418,7 @@ export interface ToolLoopDiagnostics {
  * output and usually succeeds.
  */
 export interface CallReviewerOptions {
+  logger?: ReviewerLogger;
   reasoningEffort?: ReasoningEffort;
 }
 
@@ -492,14 +494,16 @@ export async function callReviewer(
   tools?: ReviewerToolContext,
   options?: CallReviewerOptions
 ): Promise<ReviewOutput> {
-  switch (config.provider) {
-    case "openai":
-      return callOpenAI(config, systemPrompt, userPrompt, tools, options);
-    case "google":
-      return callGoogle(config, systemPrompt, userPrompt, tools);
-    case "anthropic":
-      return callAnthropic(config, systemPrompt, userPrompt, tools);
-  }
+  return withLogger(options?.logger, () => {
+    switch (config.provider) {
+      case "openai":
+        return callOpenAI(config, systemPrompt, userPrompt, tools, options);
+      case "google":
+        return callGoogle(config, systemPrompt, userPrompt, tools);
+      case "anthropic":
+        return callAnthropic(config, systemPrompt, userPrompt, tools);
+    }
+  });
 }
 
 /** Maximum number of tool-use rounds before forcing the model to finalize. */
@@ -750,7 +754,8 @@ export async function executeFileTool(
   tools: ReviewerToolContext,
   fnName: string,
   args: Record<string, unknown>,
-  timeoutMs: number
+  timeoutMs: number,
+  logger: ReviewerLogger = currentLogger()
 ): Promise<string> {
   const path = typeof args.path === "string" ? args.path : "";
 
@@ -762,8 +767,11 @@ export async function executeFileTool(
     // only short-circuited locally). The signal flows:
     //   withTimeout → tools.readFile → readFileAtRef.callerSignal
     //   → Octokit `request: { signal }`.
-    const content = await withTimeout("tools.read_file", timeoutMs, (signal) =>
-      tools.readFile(path, signal)
+    const content = await withTimeout(
+      "tools.read_file",
+      timeoutMs,
+      (signal) => tools.readFile(path, signal),
+      logger
     );
     // mt#3544: the model may pass a 1-based offset to continue reading a
     // previously windowed file. A non-numeric or absent value degrades to
@@ -783,7 +791,7 @@ export async function executeFileTool(
     // length, which is not comparable to `preCapChars` and would have
     // silently corrupted the reduction ratio this log exists to measure.
     const windowed = "window" in envelope && envelope.window !== undefined;
-    log.info("reviewer.read_file_result", {
+    logger.info("reviewer.read_file_result", {
       event: "reviewer.read_file_result",
       path,
       offset,
@@ -797,8 +805,11 @@ export async function executeFileTool(
     });
     return resultContent;
   } else if (fnName === "list_directory") {
-    const entries = await withTimeout("tools.list_directory", timeoutMs, (signal) =>
-      tools.listDirectory(path, signal)
+    const entries = await withTimeout(
+      "tools.list_directory",
+      timeoutMs,
+      (signal) => tools.listDirectory(path, signal),
+      logger
     );
     return JSON.stringify(buildListDirectoryEnvelope(entries));
   } else {
@@ -1472,6 +1483,21 @@ export async function callOpenAIWithClient(
   // below) pass `config.modelTimeoutMs`.
   timeoutMs: number = DEFAULT_MODEL_TIMEOUT_MS
 ): Promise<ReviewOutput> {
+  return withLogger(options?.logger, () =>
+    runChatLoop(client, model, systemPrompt, userPrompt, tools, options, timeoutMs)
+  );
+}
+
+async function runChatLoop(
+  client: ReviewerChatClient,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string,
+  tools: ReviewerToolContext | undefined,
+  options: CallReviewerOptions | undefined,
+  timeoutMs: number
+): Promise<ReviewOutput> {
+  const logger = currentLogger();
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: systemPrompt },
     { role: "user", content: userPrompt },
@@ -1665,7 +1691,8 @@ export async function callOpenAIWithClient(
               ...(isLastRound ? {} : { tools: ALL_TOOL_DEFINITIONS, tool_choice: "auto" }),
             },
             { signal }
-          )
+          ),
+        logger
       );
       response = retryResult.result;
       retriedOnTimeout = retryResult.retriedOnTimeout;
@@ -1888,7 +1915,7 @@ export async function callOpenAIWithClient(
         // Read-only tool (read_file, list_directory) or unknown tool.
         try {
           const args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
-          resultContent = await executeFileTool(tools, fnName, args, timeoutMs);
+          resultContent = await executeFileTool(tools, fnName, args, timeoutMs, logger);
         } catch (err: unknown) {
           resultContent = JSON.stringify({
             ok: false,
@@ -2489,6 +2516,13 @@ async function callGoogle(
  */
 const CLAUDE_CLI_REVIEW_TIMEOUT_MS = 30 * 60 * 1000;
 
+/** Bind before crossing the CLI relay so nested reads and timeout callbacks keep this attempt. */
+export function claudeFileTools(tools: ReviewerToolContext, timeoutMs: number) {
+  const logger = currentLogger();
+  return (name: string, args: Record<string, unknown>) =>
+    withLogger(logger, () => executeFileTool(tools, name, args, timeoutMs, logger));
+}
+
 async function callAnthropic(
   config: ReviewerConfig,
   systemPrompt: string,
@@ -2506,8 +2540,7 @@ async function callAnthropic(
         ? {
             // Per-call bound, the same value the OpenAI loop passes for each tool call
             // (REVIEWER_MODEL_TIMEOUT_MS). The whole CLI run has its own, longer backstop.
-            fileTools: (name: string, args: Record<string, unknown>) =>
-              executeFileTool(tools, name, args, config.modelTimeoutMs),
+            fileTools: claudeFileTools(tools, config.modelTimeoutMs),
           }
         : {}),
     });
