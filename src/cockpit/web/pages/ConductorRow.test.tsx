@@ -10,7 +10,7 @@ import { ConductorRow } from "./ConductorRow";
 afterEach(cleanup);
 
 // Keep a small positive contribution distinct from a measured zero, as in the chart subtotal.
-test.each([
+const examples: [number, string][] = [
   [0, "0 jobs/h"],
   [0.004, "<0.01 jobs/h"],
   [0.008, "<0.01 jobs/h"],
@@ -22,7 +22,9 @@ test.each([
   [1.01, "1.01 jobs/h"],
   [10 / 3, "3.33 jobs/h"],
   [5, "5 jobs/h"],
-])("a rate of %s reads as %s", (jobsPerHour, text) => {
+];
+
+test.each(examples)("a rate of %s reads as %s", (jobsPerHour, text) => {
   const lane: WorkLane = {
     route: "claude",
     state: "unknown",
@@ -49,10 +51,7 @@ test.each([
   expect(screen.getByText(text)).toBeDefined();
 });
 
-test.each([
-  [0.004, "<0.01 jobs/h"],
-  [1.004, "1 job/h"],
-])("the sole priced provider and its subtotal agree at %s", (value, label) => {
+test.each(examples)("the sole priced provider and its subtotal agree at %s", (value, label) => {
   const data = incompleteFleet();
   const interval = data.outlook[0];
   const codex = interval?.sources.find((s) => s.route === "codex");
