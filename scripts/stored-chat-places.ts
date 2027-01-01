@@ -306,6 +306,7 @@ const tables = (reason: string, names: string): Record<string, string> =>
 
 /** Tables that are not chats, with the reason. The script does not read them. */
 export const OTHER_TABLES: Record<string, string> = {
+  task_conversation_owners: "Task and conversation identifiers, project, harness and claim time.",
   ...tables(
     "Conductor scheduling IDs, times, outcomes and evidence references. Message text stays in Interchat.",
     "conductor_decisions conductor_work_events conductor_message_refs"
