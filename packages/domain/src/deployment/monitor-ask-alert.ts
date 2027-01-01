@@ -164,7 +164,7 @@ const noticeList = z.object({
       kind: z.literal(MONITOR_ALERT_ASK_KIND),
       state: z.enum(ALL_ASK_STATES),
       projectId: projectIdSchema,
-      metadata: z.record(z.string(), z.unknown()),
+      metadata: z.record(z.string(), z.unknown()).default({}),
     })
   ),
 });
@@ -180,6 +180,10 @@ function parseListingText(text: string): unknown {
 
 function sameTarget(left: Target, right: Target): boolean {
   return left.platform === right.platform && left.id === right.id;
+}
+
+function hasTargetStamp(metadata: Record<string, unknown>): boolean {
+  return "monitorPlatform" in metadata || "monitorTargetId" in metadata;
 }
 
 function couldMatch(value: unknown, expected: string): boolean {
@@ -211,7 +215,7 @@ function incidentNotices(input: ScopedListing) {
     const sameKey = metadata[COALESCE_KEY_FIELD] === key;
     // A missing field cannot rule out a competing monitor notice.
     const possible =
-      metadata.source === MONITOR_SOURCE &&
+      (metadata.source === MONITOR_SOURCE || hasTargetStamp(metadata)) &&
       couldMatch(metadata.service, input.service) &&
       couldMatch(metadata.failureClass, input.failureClass);
     if (!sameKey && !sameIncident && !possible) continue;
@@ -288,10 +292,7 @@ function openIncident(input: AskLookup, purpose: "alert" | "recovery") {
   const key = buildCoalesceKey(input.service, input.failureClass);
   return input.openAsks.find(
     ({ state, metadata }) =>
-      isOpenAsk(state) &&
-      metadata?.[COALESCE_KEY_FIELD] === key &&
-      !("monitorPlatform" in metadata) &&
-      !("monitorTargetId" in metadata)
+      isOpenAsk(state) && metadata?.[COALESCE_KEY_FIELD] === key && !hasTargetStamp(metadata)
   );
 }
 

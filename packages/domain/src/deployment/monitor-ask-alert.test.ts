@@ -420,6 +420,43 @@ describe("monitor notices for a particular deployed target", () => {
     }
   });
 
+  test("a notification without metadata leaves the confirmed incident visible", () => {
+    const unrelated = { ...former, metadata: undefined };
+    for (const rows of [
+      [unrelated, replacement],
+      [replacement, unrelated],
+    ]) {
+      const response = listing(rows);
+      const input = { ...INCIDENT, target: CURRENT, listing: response };
+      expect(decideAskAlert(input)).toEqual({
+        action: "skip",
+        reason: "already-open",
+        existingAskId: ASK_UUID,
+      });
+      expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
+      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(NO_CHANGE);
+    }
+  });
+
+  test("an unattributed target stamp can compete even without a monitor source", () => {
+    const stamp = { monitorPlatform: PREVIOUS.platform, monitorTargetId: PREVIOUS.id };
+    for (const metadata of [
+      stamp,
+      { monitorPlatform: PREVIOUS.platform },
+      { monitorTargetId: PREVIOUS.id },
+    ]) {
+      const partial = { ...replacement, metadata };
+      for (const rows of [
+        [former, partial],
+        [partial, former],
+      ]) {
+        expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+      }
+    }
+    const other = { ...replacement, metadata: { ...stamp, service: "another" } };
+    expect(previewAskRetirement({ ...CHANGE, listing: listing([other]) })).toEqual(NO_CHANGE);
+  });
+
   test("a partly identified monitor notice can compete with the former target", () => {
     const partial = {
       ...replacement,
