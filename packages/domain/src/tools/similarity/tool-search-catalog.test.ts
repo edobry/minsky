@@ -244,3 +244,57 @@ test("duplicate and malformed declarations cannot supply or redirect a seed", ()
   expect(repeated.resolve(readId)).toBeUndefined();
   expect(repeated.resolve(readKey)).toBeUndefined();
 });
+
+test("an empty index still finds the server replacement of a shared definition", async () => {
+  const registry = hiddenRegistry();
+  const description = "Current zircon";
+  const catalog = new ToolSearchCatalog(
+    [{ id: hiddenId, description, keys: [hiddenId] }],
+    registry
+  );
+  const queries: string[] = [];
+  const service = new ToolSimilarityService(new FakePersistenceProvider(), {
+    registry,
+    catalog,
+    scoring: {
+      embedding: {
+        generateEmbedding: async (query) => {
+          queries.push(query);
+          return [1, 0];
+        },
+      },
+      storage: { cosineScores: async () => [] },
+    },
+  });
+  expect(await service.searchByText(zircon, 1)).toEqual([{ id: hiddenId, score: 0.5 }]);
+  expect(await service.searchByText("private", 1)).toEqual([]);
+  expect(queries).toEqual([zircon, "private"]);
+});
+
+test("rank lexical and keyword matches together before limiting local results", async () => {
+  // Short words match the first definition only through lexical tokens.
+  // The second gets the weaker task intent match for "to" in "todo".
+  const go = "native.go";
+  const catalog = new ToolSearchCatalog([
+    { id: taskId, description: "List items", keys: [taskId] },
+    { id: go, description: "Go to", keys: [go] },
+  ]);
+  for (const scoring of [
+    undefined,
+    {
+      embedding: { generateEmbedding: async () => [1, 0] },
+      storage: { cosineScores: async () => [] },
+    },
+  ]) {
+    const service = new ToolSimilarityService(new FakePersistenceProvider(), {
+      registry: hiddenRegistry(),
+      catalog,
+      scoring,
+    });
+    const query = "go to";
+    const page = await service.searchByText(query, 2);
+    expect(page.map((hit) => hit.id)).toEqual([go, taskId]);
+    expect(page[0]?.score).toBeGreaterThan(page[1]?.score ?? 0);
+    expect(await service.searchByText(query, 1)).toEqual(page.slice(0, 1));
+  }
+});

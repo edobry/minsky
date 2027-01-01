@@ -266,6 +266,8 @@ test("search, similarity and use keep the distinct edits scoped to each connecti
   };
   try {
     registry.registerCommand({
+      // These synthetic definitions use an injected provider and no developer checkout.
+      requiresSetup: false,
       id: search.id,
       name: search.name,
       description: search.description,
@@ -274,6 +276,7 @@ test("search, similarity and use keep the distinct edits scoped to each connecti
       execute: (params, ctx) => search.execute(params, ctx),
     });
     registry.registerCommand({
+      requiresSetup: false,
       id: similar.id,
       name: similar.name,
       description: similar.description,

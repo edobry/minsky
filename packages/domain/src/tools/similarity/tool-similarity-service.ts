@@ -1,5 +1,9 @@
 import { EMBEDDINGS_BACKEND_NAME } from "../../similarity/backends/embeddings-backend";
-import type { SearchTool, ToolSearchCatalog } from "./tool-search-catalog";
+import {
+  matchesSharedDefinition,
+  type SearchTool,
+  type ToolSearchCatalog,
+} from "./tool-search-catalog";
 import { injectable } from "tsyringe";
 import {
   createToolSimilarityCore,
@@ -126,29 +130,35 @@ export class ToolSimilarityService {
       scoring: this.config.scoring,
       disableEmbeddings: localOnly,
     });
-    const response = await core.search({ queryText, limit });
-    const results = response.items.map(({ id, score }) => ({ id, score }));
-    if (results.length >= limit) return results;
-
-    // A successful embeddings query may have no row for a direct registration.
-    // Append positive local matches after semantic hits, without comparing scales.
+    const query = { queryText, limit: candidates.length };
+    const response = await core.search(query);
     const semantic = response.backend === EMBEDDINGS_BACKEND_NAME;
-    const remaining = new Set(
-      candidates
-        .filter((tool) => !semantic || !this.registry.getCommand(tool.id))
-        .map((tool) => tool.id)
+    const hits = semantic ? response.items.map(({ id, score }) => ({ id, score })) : [];
+    if (hits.length >= limit) return hits.slice(0, limit);
+
+    // An empty index result is authoritative for the shared definition only.
+    // A replacement under the same ID has its own searchable description.
+    const remaining = candidates.filter(
+      (tool) => !semantic || !matchesSharedDefinition(tool, this.registry.getCommand(tool.id))
     );
-    for (const { id } of results) remaining.delete(id);
-    const local = semantic ? ["tool-keywords", "lexical"] : ["lexical"];
-    for (const name of local) {
-      if (!remaining.size || results.length >= limit) break;
-      const matches = await core.getBackend(name)?.search({ queryText, limit: candidates.length });
+    const ids = new Set(remaining.map((tool) => tool.id));
+    for (const { id } of hits) ids.delete(id);
+    if (!ids.size) return hits;
+
+    // Use each candidate's strongest positive local signal. Both text backends
+    // score in [0, 1]. Semantic hits keep their own order and take priority.
+    const best = new Map<string, number>();
+    const local = semantic ? ["tool-keywords", "lexical"] : [response.backend, "lexical"];
+    for (const name of new Set(local)) {
+      const matches =
+        name === response.backend ? response.items : await core.getBackend(name)?.search(query);
       for (const { id, score } of matches ?? []) {
-        if (score > 0 && remaining.delete(id)) results.push({ id, score });
-        if (results.length >= limit) break;
+        if (ids.has(id) && score > (best.get(id) ?? 0)) best.set(id, score);
       }
     }
-    return results;
+    const textHits = Array.from(best, ([id, score]) => ({ id, score }));
+    textHits.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return [...hits, ...textHits.slice(0, limit - hits.length)];
   }
 
   /**
@@ -161,7 +171,7 @@ export class ToolSimilarityService {
       const candidates = this.config.catalog.candidates(seed.id);
       // Only an unchanged shared ID was a valid embedding input before MCP discovery.
       const shared = seed.id === toolId ? this.registry.getCommand(toolId) : undefined;
-      if (shared?.id === toolId && shared.description === seed.description) {
+      if (matchesSharedDefinition(seed, shared)) {
         return this.searchCandidates(this.seedText(shared), candidates, limit);
       }
       return this.searchCandidates(this.seedText(seed), candidates, limit, true);

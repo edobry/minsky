@@ -18,10 +18,17 @@ function validKey(key: unknown): key is string {
   return typeof key === "string" && key.length > 0 && !/\s/.test(key);
 }
 
+export function matchesSharedDefinition(
+  method: Pick<SearchTool, "id" | "description">,
+  shared?: SharedCommand
+): shared is SharedCommand {
+  return shared?.id === method.id && shared.description === method.description;
+}
+
 function describe(method: DiscoveredMethod, shared?: SharedCommand): SearchTool {
   // Names and categories are not implied by the ID (for example, asks.list is TOOLS).
   // Only reuse these public labels for an exact match to the registered definition.
-  if (shared?.id === method.id && shared.description === method.description) {
+  if (matchesSharedDefinition(method, shared)) {
     return {
       id: method.id,
       name: shared.name,
