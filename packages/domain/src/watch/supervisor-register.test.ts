@@ -62,8 +62,37 @@ function chatFor(area: string): string {
 }
 
 describe("supervisor register chat map", () => {
-  test("registeredChat accepts emoji-prefixed live session titles", () => {
-    expect(registeredChat("🪝 Hooks supervisor")).toBe(true);
+  const LIVE_EMOJI_TITLES = [
+    "📜 Rules supervisor",
+    "🧪 Tests and CI supervisor",
+    "🐙 GitOps supervisor",
+    "🎼 Conductor supervisor",
+    "🧭 Conductor coordinator",
+    "🖥️ Conductor UI",
+    "📋 Conductor service planning — pace and priorities",
+    "🚀 Local production supervisor",
+    "🗄️ Database supervisor",
+    "🔎 Reviewer supervisor",
+    "⏱️ Benchmarks supervisor",
+    "🎨 Design supervisor",
+    "🧩 Product design experiment",
+    "📐 Engineering review supervisor",
+    "🧬 Change provenance",
+    "🤝 Handover supervisor",
+    "☁️ Remote supervisor",
+    "🕸️ Mesh Supervisor",
+    "🪝 Hooks supervisor",
+    "💬 Asks supervisor",
+    "🧠 Memory supervisor",
+    "🪙 Token efficiency supervisor",
+    "🎛️ Supervisor supervisor",
+  ] as const;
+
+  test("registeredChat accepts every emoji-prefixed live session title", () => {
+    expect(LIVE_EMOJI_TITLES).toHaveLength(23);
+    for (const title of LIVE_EMOJI_TITLES) {
+      expect(registeredChat(title)).toBe(true);
+    }
     expect(goalOwner({ hooks: activeRow(HOOKS_HOLDER) }, "🪝 Hooks supervisor", NOW)?.app).toBe(
       "grok"
     );
