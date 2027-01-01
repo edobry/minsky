@@ -57,6 +57,7 @@ export async function verifyNativeShim(
     stdout: "pipe",
     stderr: "ignore",
   });
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const reader = shim.stdout.getReader();
     const initialize = JSON.stringify({
@@ -73,8 +74,12 @@ export async function verifyNativeShim(
     shim.stdin.flush();
     let line = "";
     const decoder = new TextDecoder();
-    const timeout = Bun.sleep(RESPONSE_DEADLINE_MS).then(() => {
-      throw new Error("native shim response timed out");
+    // One deadline covers the whole line, including a partial reply that stalls.
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("native shim response timed out")),
+        RESPONSE_DEADLINE_MS
+      );
     });
     while (!line.includes("\n")) {
       const chunk = await Promise.race([reader.read(), timeout]);
@@ -87,6 +92,7 @@ export async function verifyNativeShim(
     }
     console.log(`Native shim initialize: ${response.result.serverInfo.name}`);
   } finally {
+    clearTimeout(timer);
     shim.kill();
     await shim.exited;
   }
