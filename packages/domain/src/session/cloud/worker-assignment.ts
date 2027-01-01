@@ -28,7 +28,8 @@ export function writeWorkerAssignment({ taskId, title, instructions }: WorkerAss
       `\`${type}(${taskId}): <what>\` and ends with ` +
       "`Co-Authored-By: Claude <noreply@anthropic.com>`.",
     `Then call session_update with {"task":"${taskId}","branch":"${branch}"}, and after it ` +
-      "session_pr_create with `task`, `title` (no prefix, no number, at most 80 characters) and " +
+      "session_pr_create with `task`, `type` (feat, fix, docs, refactor, test or chore), " +
+      "`title` (no prefix, no number, at most 80 characters) and " +
       "`body`: Summary, Key changes, Testing with an `Execution evidence` part, " +
       "`Deploy verification:` where a deploy file changed, and the line " +
       "`🤖 Generated with [Claude Code](https://claude.com/claude-code)`.",

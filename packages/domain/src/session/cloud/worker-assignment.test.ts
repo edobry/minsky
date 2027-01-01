@@ -29,6 +29,7 @@ describe("the assignment of a cloud worker", () => {
     ["the commit message", "Co-Authored-By: Claude <noreply@anthropic.com>"],
     ["the workspace", 'session_update with {"task":"mt#4242","branch":"claude/mt-4242"}'],
     ["the pull request", "session_pr_create"],
+    ["the pull request's type", "`type` (feat, fix, docs, refactor, test or chore)"],
     ["the report", "## Worker report, <UTC time>"],
     ["its length", "at most 15 lines"],
     ["an early stop", "also when you stop early"],

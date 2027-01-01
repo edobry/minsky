@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  latestWorkerReport,
   readWorkerRecord,
   workerReports,
   writeWorkerRecord,
@@ -61,11 +62,59 @@ describe("the cloud worker's line in a task's text", () => {
     expect(readWorkerRecord(quoted)).toEqual({ kind: "none" });
   });
 
+  test("follows code fence rules for character, length and trailing text", () => {
+    const fourTicks =
+      `${SPEC}\n\n\`\`\`\`md\n\`\`\`\n\`\`\`\`ts\n~~~~\n` +
+      `## Cloud worker\n\n${LINE}\n\`\`\`\`\n`;
+    const tildes = `${SPEC}\n\n~~~\n\`\`\`\n~~~ still open\n## Cloud worker\n\n${LINE}\n~~~~\n`;
+    const afterClose = `${fourTicks}\n## Cloud worker\n\n${LINE}\n`;
+
+    expect(readWorkerRecord(fourTicks)).toEqual({ kind: "none" });
+    expect(readWorkerRecord(tildes)).toEqual({ kind: "none" });
+    expect(readWorkerRecord(afterClose)).toEqual({ kind: "record", record: RECORD });
+  });
+
   test("that cannot be read is told apart from none", () => {
     expect(readWorkerRecord(SPEC)).toEqual({ kind: "none" });
     expect(readWorkerRecord(`${SPEC}\n\n## Cloud worker\n\nsomething else\n`)).toEqual({
       kind: "unreadable",
     });
+  });
+
+  test("is unreadable when there is more than one section or more than one line of ours", () => {
+    const twoSections = `${writeWorkerRecord(SPEC, RECORD)}\n## Cloud worker\n\n${LINE}\n`;
+    const twoLines = `${SPEC}\n\n## Cloud worker\n\n${LINE}\n${LINE}\n`;
+    const mixedLines =
+      `${SPEC}\n\n## Cloud worker\n\n` +
+      `- Claude session starting · workspace ${RECORD.workspaceId} · since 2026-12-31T20:00:00.000Z\n` +
+      `${LINE}\n`;
+
+    expect(readWorkerRecord(twoSections)).toEqual({ kind: "unreadable" });
+    expect(readWorkerRecord(twoLines)).toEqual({ kind: "unreadable" });
+    expect(readWorkerRecord(mixedLines)).toEqual({ kind: "unreadable" });
+  });
+
+  test("round-trips starting and not-started states and replaces them in place", () => {
+    const starting = {
+      kind: "starting" as const,
+      workspaceId: RECORD.workspaceId,
+      startedAt: "2026-12-31T20:00:00.000Z",
+    };
+    const notStarted = { kind: "not-started" as const, workspaceId: RECORD.workspaceId };
+
+    const withStarting = writeWorkerRecord(SPEC, starting);
+    expect(readWorkerRecord(withStarting)).toEqual(starting);
+
+    const withNotStarted = writeWorkerRecord(withStarting, notStarted);
+    expect(readWorkerRecord(withNotStarted)).toEqual(notStarted);
+
+    const withSession = writeWorkerRecord(withNotStarted, { kind: "record", record: RECORD });
+    expect(readWorkerRecord(withSession)).toEqual({ kind: "record", record: RECORD });
+    expect(
+      readWorkerRecord(
+        `${SPEC}\n\n## Cloud worker\n\n- Claude session starting · workspace ${RECORD.workspaceId} · since nope\n`
+      )
+    ).toEqual({ kind: "unreadable" });
   });
 });
 
@@ -79,5 +128,22 @@ describe("workerReports", () => {
       "## Worker report, 2026-12-31T20:00:00Z\n\nFirst.",
       "## Worker report, 2026-12-31T22:00:00Z\n\n### Detail\n\nSecond.",
     ]);
+  });
+
+  test("latestWorkerReport picks the latest time in the heading, or the last when unreadable", () => {
+    const reverse = [
+      "## Worker report, 2026-12-31T22:00:00Z\n\nNewer.",
+      "## Worker report, 2026-12-31T20:00:00Z\n\nOlder.",
+    ];
+    const unreadable = [
+      "## Worker report, 2026-12-31T20:00:00Z\n\nFirst.",
+      "## Worker report, later\n\nSecond.",
+    ];
+    const numbered = ["## Worker report 2\n\nEarlier.", "## Worker report 1\n\nLast."];
+
+    expect(latestWorkerReport(reverse)).toContain("Newer.");
+    expect(latestWorkerReport(unreadable)).toContain("Second.");
+    expect(latestWorkerReport(numbered)).toContain("Last.");
+    expect(latestWorkerReport([])).toBeUndefined();
   });
 });

@@ -25,6 +25,8 @@ import {
 
 const CLAUDE_LIMIT_MS = 120_000;
 const STATUS_LIMIT_MS = 10_000;
+/** Three pings of at most five seconds each, matching `claude-tailnet-connect.ts`. */
+const PING_LIMIT_MS = 20_000;
 const NO_TAG = "No worker tag is set (claudeCloud.workerTag). Nothing was sent";
 
 export interface ClaudeProviderDeps {
@@ -171,9 +173,24 @@ export function realClaudeCloudProvider({
   });
 }
 
-/** Whether this Mac sees the machine online; null when its client gives no status. */
-export async function isMachineOnline(machine: string, workerTag: string): Promise<boolean | null> {
-  const { stdout } = await runOwnTailscale(["status", "--json"], STATUS_LIMIT_MS);
+/**
+ * Whether any online device of this name and tag answers a ping; null when this Mac's
+ * Tailscale client gives no status. Same ping command and limit as `claude-tailnet-connect.ts`.
+ */
+export async function isMachineOnline(
+  machine: string,
+  workerTag: string,
+  tailscale: ConnectDeps["tailscale"] = runOwnTailscale
+): Promise<boolean | null> {
+  const { stdout } = await tailscale(["status", "--json"], STATUS_LIMIT_MS);
   const addresses = onlineAddresses(stdout, machine, workerTag);
-  return addresses === null ? null : addresses.length > 0;
+  if (addresses === null) return null;
+  for (const address of addresses) {
+    const reply = await tailscale(
+      ["ping", "--until-direct=false", "--c", "3", address],
+      PING_LIMIT_MS
+    );
+    if (/^pong from /m.test(reply.stdout)) return true;
+  }
+  return false;
 }
