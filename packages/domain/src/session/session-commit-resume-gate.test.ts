@@ -9,7 +9,7 @@
  */
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- real git repositories are the thing under test */
-import { chmod, cp, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { basename, join } from "path";
 import { execFileSync, execSync } from "child_process";
@@ -146,7 +146,25 @@ function privateCheckouts(prepare: () => Promise<{ repo: string; bare: string }>
 }
 
 const makeRepoWithRemote = privateCheckouts(preparePushedBranch);
-const copyInitialBranch = privateCheckouts(() => prepareBranchFromMain(FILE_COUNT));
+async function objectFileCount(repo: string, bare: string): Promise<number> {
+  const options = { recursive: true, withFileTypes: true } as const;
+  const local = await readdir(join(repo, ".git", "objects"), options);
+  const remote = await readdir(join(bare, "objects"), options);
+  return [...local, ...remote].filter((entry) => entry.isFile()).length;
+}
+
+let seedObjectFiles: number;
+const copyInitialBranch = privateCheckouts(async () => {
+  const seed = await prepareBranchFromMain(FILE_COUNT);
+  // The seed is private to this factory. Count it before repacking so the comparison
+  // uses the exact same commits and remote without building a second test repository.
+  seedObjectFiles = await objectFileCount(seed.repo, seed.bare);
+  // Pack once before copying. Each case still owns every object, including its remote.
+  for (const dir of [seed.repo, seed.bare]) {
+    git(dir, "repack -ad");
+  }
+  return seed;
+});
 
 /** `BRANCH`, never pushed, cut from a pushed `main` that holds `fileCount` made-up files. */
 async function makeBranchFromMain(fileCount: number): Promise<string> {
@@ -271,6 +289,13 @@ describe("copies of the initial Git history", () => {
     const first = await makeBranchFromMain(FILE_COUNT);
     const second = await makeBranchFromMain(FILE_COUNT);
     const initial = localHead(first);
+    // Count loose objects in both private stores before the first case writes new ones.
+    const stores = [first, join(first, "..", "origin.git")] as const;
+    expect(await objectFileCount(first, stores[1])).toBeLessThan(seedObjectFiles);
+    expect(stores.map((dir) => git(dir, "count-objects -v").split("\n")[0])).toEqual([
+      "count: 0",
+      "count: 0",
+    ]);
     const assertFresh = (repo: string) => {
       expect(localHead(repo)).toBe(initial);
       expect(git(repo, "rev-parse refs/heads/main")).toBe(initial);

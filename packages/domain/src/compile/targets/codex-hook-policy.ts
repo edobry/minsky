@@ -1,7 +1,7 @@
 /**
  * Which of Claude's hook entries run on Codex (mt#4431)
  *
- * `.codex/hooks.json` holds exactly the entries in {@link CODEX_TURNED_ON}. An entry of
+ * `.codex/hooks.json` holds exactly the entries in {@link CODEX_REGISTRATIONS}. An entry of
  * `.claude/settings.json` that is in neither list here is NOT given to Codex; the compile reports
  * it as "not turned on". To turn one on, add it here after checking that its script does its job
  * with what Codex sends.
@@ -41,6 +41,21 @@ export interface TurnedOnEntry extends ClaudeEntryKey {
   finishesWithinSessionEndLimit?: true;
 }
 
+/** A literal Codex matcher. It has no counterpart in Claude's tool list. */
+export interface CodexToolEntry
+  extends Pick<TurnedOnEntry, "script" | "timeout" | "statusMessage"> {
+  event: "PreToolUse" | "PostToolUse";
+  codexTools: readonly [string, ...string[]];
+  claudeMatcher?: never;
+  leaveOut?: never;
+}
+
+export type CodexRegistration = TurnedOnEntry | CodexToolEntry;
+
+export function fromClaude(entry: CodexRegistration): entry is TurnedOnEntry {
+  return !("codexTools" in entry);
+}
+
 export interface LeftOutEntry extends ClaudeEntryKey {
   reason: string;
   /** What would have to exist for the entry to work on Codex. */
@@ -58,7 +73,7 @@ const TASKS_CREATE = "^mcp__.+__tasks_create$";
 const SESSION_START = "^mcp__.+__session_start$";
 
 /** In the order they are written. See the note above before changing it. */
-export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
+export const CODEX_REGISTRATIONS: readonly CodexRegistration[] = [
   {
     event: PRE,
     script: "block-subagent-merge-without-grant",
@@ -285,6 +300,21 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 15,
     statusMessage: "Checking a cloud key call...",
   },
+  // The Codex GitHub connector names its own tools. Keep the existing GitHub
+  // server matcher at its original position, even when the script is shared.
+  {
+    event: PRE,
+    script: "block-github-mcp-pr-writes",
+    codexTools: [
+      "mcp__codex_apps__github__create_pull_request",
+      "mcp__codex_apps__github__convert_pull_request_to_draft",
+      "mcp__codex_apps__github__update_pull_request",
+      "mcp__codex_apps__github__merge_pull_request",
+      "mcp__codex_apps__github__add_review_to_pr",
+    ],
+    timeout: 30,
+    statusMessage: "Checking GitHub connector pull request writes...",
+  },
   {
     event: POST,
     script: "typecheck-on-edit",
@@ -385,6 +415,9 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     statusMessage: "Final type check...",
   },
 ];
+
+/** The Claude-backed subset. Antigravity inherits only these event/script pairs. */
+export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = CODEX_REGISTRATIONS.filter(fromClaude);
 
 const AGENT_REASON =
   "Whether an `Agent` matcher fires when Codex starts a subagent is not known. If it does, the " +
