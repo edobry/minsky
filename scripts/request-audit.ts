@@ -33,11 +33,13 @@
  *
  * Exit codes: 0 finished, 1 not finished, 2 the check could not run.
  */
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { parseRolloutName } from "@minsky/domain/capacity/local-sources";
 import {
   AntigravityInputError,
@@ -58,7 +60,11 @@ import {
   type AuditMessage,
   type ChatLines,
 } from "@minsky/domain/request-audit/messages";
-import { hasCodexPeerDelivery, isCodexRollout } from "@minsky/domain/transcripts/codex-rollout";
+import {
+  hasCodexPeerDelivery,
+  isCodexAuditQuestion,
+  isCodexRollout,
+} from "@minsky/domain/transcripts/codex-rollout";
 import { claudeChatFiles } from "@minsky/domain/principal-words/chat-file";
 import { parseJsonlLine, readField } from "@minsky/domain/transcripts/transcript-line-fields";
 
@@ -103,9 +109,47 @@ export interface AuditIo {
 /** Something the caller has to correct before the audit can run. */
 class AuditInputError extends Error {}
 
+// Pin the decoded text, so moving a rollout to the archive or compressing
+// it needs no exception. The active part may grow between extract and check.
+interface CodexPart {
+  length: number;
+  digest: string;
+}
+
+function fingerprint(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 interface Found {
   messages: AuditMessage[];
-  chats: (AuditChat & { antigravity?: AntigravityAudit })[];
+  chats: (AuditChat & { antigravity?: AntigravityAudit; codexParts?: CodexPart[] })[];
+}
+
+function priorParts(chats: unknown): Map<string, CodexPart[]> {
+  const previous = new Map<string, CodexPart[]>();
+  if (!Array.isArray(chats)) throw new AuditInputError("Missing chat inventory.");
+  for (const chat of chats) {
+    const id = readField(chat, "id");
+    const parts = readField(chat, "codexParts");
+    if (parts === undefined) continue;
+    if (
+      typeof id !== "string" ||
+      previous.has(id) ||
+      !Array.isArray(parts) ||
+      !parts.length ||
+      parts.length !== readField(chat, "files") ||
+      !parts.every(
+        (part) =>
+          Number.isSafeInteger(part?.length) &&
+          part.length > 0 &&
+          typeof part.digest === "string" &&
+          /^[0-9a-f]{64}$/.test(part.digest)
+      )
+    )
+      throw new AuditInputError("Invalid Codex continuation inventory.");
+    previous.set(id, parts);
+  }
+  return previous;
 }
 
 /** Codex compresses the logs of older chats. */
@@ -143,13 +187,19 @@ interface OrdinaryChat {
   unbound?: boolean;
 }
 
-function findChat(source: string, io: AuditIo): (OrdinaryChat & { full?: StepSource }) | undefined {
+function findChat(
+  source: string,
+  io: AuditIo,
+  previous?: ReadonlyMap<string, CodexPart[]>
+): (OrdinaryChat & { full?: StepSource }) | undefined {
   if (isTranscript(source)) {
     const full = antigravitySource(source, io, false);
     if (full) return { id: full.id, files: [full.path], full };
     const id = codexChatOf(source) ?? basename(source, ".jsonl");
     const files = codexFiles(id, io);
-    return files.includes(source) ? { id, files } : { id, files: [source], unbound: true };
+    // A previously verified path may now have an archived or renamed copy.
+    if (files.includes(source) || (files.length && previous?.has(id))) return { id, files };
+    return { id, files: [source], unbound: true };
   }
   const claude = claudeChatFiles(source, io);
   const codex = codexFiles(source, io);
@@ -166,10 +216,15 @@ function findChat(source: string, io: AuditIo): (OrdinaryChat & { full?: StepSou
 function* openChats(
   chats: readonly OrdinaryChat[],
   io: AuditIo,
-  peerEvidence: Map<string, boolean>
+  peerEvidence: Map<string, boolean>,
+  previous: ReadonlyMap<string, CodexPart[]>,
+  current: Map<string, CodexPart[]>
 ): Generator<ChatLines> {
   for (const { id, files, unbound } of chats) {
     const codex = files.every((path) => codexChatOf(path) === id);
+    const expected = previous.get(id) ?? [];
+    const parts: CodexPart[] = [];
+    let matched = 0;
     const lines = files.flatMap((path) => {
       const text = io.read(path);
       if (text === null) throw new AuditInputError(`Cannot read ${path}.`);
@@ -196,13 +251,30 @@ function* openChats(
       ) {
         throw new AuditInputError(`Codex identity mismatch for ${id}.`);
       }
+      if (codex && !unbound) {
+        const digest = fingerprint(text);
+        parts.push({ length: text.length, digest });
+        // Match in order and at most once, allowing more parts to arrive.
+        const prior = expected[matched];
+        if (prior && prior.length <= text.length) {
+          const prefix =
+            prior.length === text.length
+              ? digest
+              : fingerprint(safeTruncate(text, prior.length, "head"));
+          if (prefix === prior.digest) matched++;
+        }
+      }
       return rows;
     });
+    if (matched !== expected.length)
+      throw new AuditInputError(`Missing or changed Codex continuation for ${id}.`);
+    if (parts.length) current.set(id, parts);
     if (codex) peerEvidence.set(id, !unbound && hasCodexPeerDelivery(lines));
     // A continued Codex chat can include a rollout with only metadata. Check
     // for real messages across that chat, never across different chats.
     if (
       !peerEvidence.get(id) &&
+      !(codex && !unbound && lines.some(isCodexAuditQuestion)) &&
       !lines.some(
         (row) =>
           row?.type === "user" ||
@@ -218,26 +290,35 @@ function* openChats(
 function readMessages(
   sources: readonly string[],
   io: AuditIo,
-  reviews: Record<string, unknown> = {}
+  reviews: Record<string, unknown> = {},
+  previous = new Map<string, CodexPart[]>()
 ): Found {
   const ordinary: OrdinaryChat[] = [];
   const complete = new Map<string, StepSource>();
   for (const source of sources) {
-    const chat = findChat(source, io);
+    const chat = findChat(source, io, previous);
     if (!chat) throw new AuditInputError(`No transcript found for chat ${source}.`);
     const { id, full } = chat;
-    const previous = ordinary.find((entry) => entry.id === id);
-    if (complete.has(id) || (previous && (full || !Bun.deepEquals(previous.files, chat.files)))) {
+    const duplicate = ordinary.find((entry) => entry.id === id);
+    if (complete.has(id) || (duplicate && (full || !Bun.deepEquals(duplicate.files, chat.files)))) {
       throw new AuditInputError("Ambiguous repeated conversation.");
     }
-    if (previous) continue;
+    if (duplicate) continue;
     if (full) complete.set(id, full);
     else ordinary.push(chat);
   }
   // Each Codex chat must supply its own evidence. Claude and Antigravity
   // retain their own checks. Forked copies are already counted in the chain.
   const peerEvidence = new Map<string, boolean>();
-  const found: Found = readChats(openChats(ordinary, io, peerEvidence));
+  const current = new Map<string, CodexPart[]>();
+  const found: Found = readChats(openChats(ordinary, io, peerEvidence, previous, current));
+  for (const id of previous.keys()) {
+    if (!current.has(id)) throw new AuditInputError(`Missing Codex conversation ${id}.`);
+  }
+  for (const chat of found.chats) {
+    const parts = current.get(chat.id);
+    if (parts) chat.codexParts = parts;
+  }
   const represented = new Set(found.messages.map((message) => message.chat));
   for (const { id, leftOut } of found.chats) {
     if (!represented.has(id) && !leftOut.copy && peerEvidence.get(id) === false)
@@ -357,7 +438,18 @@ async function check(
   const { sources, chats } = readJson(join(folder, MESSAGES), io);
   if (!Array.isArray(sources)) throw new AuditInputError(`${folder} holds no request audit.`);
   const reviews = io.list(folder).includes(REVIEW) ? readJson(join(folder, REVIEW), io) : {};
-  const found = readMessages(sources.map(String), io, reviews);
+  const found = readMessages(sources.map(String), io, reviews, priorParts(chats));
+  // Old inventories predate fingerprints. Do not accept fewer parts on
+  // the first check, which upgrades them to the stronger content check.
+  if (Array.isArray(chats)) {
+    for (const chat of found.chats) {
+      if (!chat.codexParts) continue;
+      const old = chats.find((row) => readField(row, "id") === chat.id);
+      const count = readField(old, "files");
+      if (typeof count === "number" && count > chat.files)
+        throw new AuditInputError(`Missing Codex continuation for ${chat.id}.`);
+    }
+  }
   const objections = checkSnapshots(chats, found.chats, reviews);
   save(folder, sources, found, io);
 

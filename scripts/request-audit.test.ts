@@ -400,6 +400,95 @@ describe("Codex audits without personal input", () => {
     payload: { type: "function_call_output", name: "send_message_to_thread", output },
   });
 
+  const followUp = CODEX_PATH.replace("09-00-00", "10-00-00");
+  const choice = "Choose the colour";
+  const card = {
+    type: "response_item",
+    timestamp: at(),
+    payload: {
+      type: "function_call",
+      id: "only-question",
+      name: "request_user_input_async",
+      arguments: JSON.stringify({ questions: [{ title: choice }] }),
+    },
+  };
+
+  test("an unanswered question alone is readable and requires a judgment", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "chat", text: choice }]);
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("unknown events and responses cannot hide behind a recognized delivery", async () => {
+    const raw = jsonl(meta, peer(), { type: "event_msg", payload: { type: "token_count" } });
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(await audit.check()).toBe(0);
+    for (const item of [
+      { type: "event_msg" },
+      { type: "event_msg", payload: { type: "item_completed" } },
+      { type: "event_msg", payload: { type: "unknown_event", text: choice } },
+      { type: "response_item", payload: { type: "unknown_response", content: choice } },
+      { type: "response_item", payload: { type: "function_call" } },
+      { type: "response_item", payload: { type: "function_call_output" } },
+    ]) {
+      fake.disk.set(CODEX_PATH, raw + jsonl(item));
+      expect(await audit.check()).toBe(2);
+      expect(await runRequestAudit(["extract", CODEX_CHAT], fake.io)).toBe(2);
+    }
+  });
+
+  test("a missing or replaced continuation cannot erase an unanswered question", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer()), [followUp]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "chat", text: choice }]);
+    const saved = `${audit.folder}/messages.json`;
+    const before = fake.disk.get(saved);
+    if (!before) throw new Error("Expected a saved audit before removing the continuation.");
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    expect(await audit.check()).toBe(2);
+    fake.disk.set(followUp, jsonl(meta, peer()));
+    expect(await audit.check()).toBe(2);
+    expect(fake.disk.get(saved)).toBe(before);
+    fake.disk.set(followUp, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("an older audit with only a file count still detects a lost part", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer()), [followUp]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    const path = `${audit.folder}/messages.json`;
+    const old = JSON.parse(fake.disk.get(path) ?? "{}");
+    delete old.chats[0].codexParts;
+    const legacy = JSON.stringify(old);
+    fake.disk.set(path, legacy);
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    expect(fake.disk.get(path)).toBe(legacy);
+    fake.disk.set(followUp, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("each reread remembers new parts and appended questions across archive moves", async () => {
+    const raw = jsonl(meta, peer());
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_PATH);
+    const archived = `${CODEX_PATH.replace("/sessions/", "/archived_sessions/")}.zst`;
+    fake.disk.delete(CODEX_PATH);
+    fake.disk.set(archived, raw);
+    fake.disk.set(followUp, jsonl(meta));
+    expect(await audit.check()).toBe(0);
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    const renamed = followUp.replace("10-00-00", "11-00-00");
+    fake.disk.set(renamed, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+    fake.disk.set(renamed, jsonl(meta));
+    expect(await audit.check()).toBe(2);
+  });
+
   test("checks a peer delivery alone and notices a new request on reread", async () => {
     const raw = jsonl(meta, peer());
     const fake = fakeIo({ [CODEX_PATH]: raw });
@@ -423,7 +512,7 @@ describe("Codex audits without personal input", () => {
         payload: {
           type: "function_call",
           id: "card-one",
-          name: "request_user_input_async",
+          name: card.payload.name,
           arguments: JSON.stringify({ questions: [{ title }] }),
         },
       };
@@ -467,7 +556,7 @@ describe("Codex audits without personal input", () => {
       { type: "response_item", payload: { type: "message", role: "unknown" } },
       {
         type: "response_item",
-        payload: { type: "function_call", name: "request_user_input_async", arguments: "{" },
+        payload: { type: "function_call", name: card.payload.name, arguments: "{" },
       },
     ]) {
       const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer(), unexpected) });

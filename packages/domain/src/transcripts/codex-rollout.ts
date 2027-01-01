@@ -212,38 +212,111 @@ function publicQuestion(input: unknown) {
   return questions.length ? { questions } : null;
 }
 
-/** A peer-only audit needs a real delivery. A tool name alone can also accompany
- * an acknowledgement, a malformed envelope or a control message. */
+/** Only a supported, complete question can stand in for a message row. */
+export function isCodexAuditQuestion(record: unknown): boolean {
+  const payload = readField(record, "payload");
+  if (
+    readField(record, "type") !== "response_item" ||
+    readField(payload, "type") !== "function_call" ||
+    readField(payload, "name") !== CODEX_QUESTION_TOOL
+  )
+    return false;
+  const args = parseJsonlLine(String(readField(payload, "arguments")));
+  const questions = list(readField(args, "questions"));
+  return (
+    questions.length > 0 &&
+    questions.every((q) => {
+      const title = readField(q, "question") ?? readField(q, "title");
+      return typeof title === "string" && title.trim() !== "";
+    })
+  );
+}
+
+// Completion notifications repeat work already recorded in response items.
+// A user event without a readable request must never justify an empty audit.
+const NON_INPUT_ITEMS: readonly unknown[] = [
+  "AgentMessage",
+  "CommandExecution",
+  "Reasoning",
+  "McpToolCall",
+  "FileChange",
+  "Extension",
+  "FunctionCallOutput",
+  "SubAgentActivity",
+  "ContextCompaction",
+];
+
+function nonInputEvent(payload: unknown): boolean {
+  switch (readField(payload, "type")) {
+    case "thread_settings_applied":
+    case "task_started":
+    case "task_complete":
+    case "token_count":
+    case "agent_reasoning":
+    case "agent_message":
+    case "turn_aborted":
+      return true;
+    case "item_completed":
+      return NON_INPUT_ITEMS.includes(readField(readField(payload, "item"), "type"));
+    default:
+      return false;
+  }
+}
+
+/** For a zero count, account for every record as well as finding a delivery.
+ * This narrow allowlist does not change which personal messages we collect. */
 export function hasCodexPeerDelivery(records: readonly unknown[]): boolean {
   let delivered = false;
   for (const record of records) {
     const kind = readField(record, "type");
     const payload = readField(record, "payload");
-    const type = readField(payload, "type");
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
     if (kind === "session_meta" || kind === "turn_context" || kind === "compacted") continue;
     if (kind === "event_msg") {
-      // A user event alone cannot establish what the person said. Real requests
-      // are read from their response items and never need the empty-chat rule.
-      if (type === "user_message") return false;
+      if (!nonInputEvent(payload)) return false;
       continue;
     }
-    if (kind !== "response_item" || typeof type !== "string") return false;
+    if (kind !== "response_item") return false;
     const tool = readField(payload, "name");
-    if (type === "message") {
-      const role = readField(payload, "role");
-      if (role === "developer" || role === "system") continue;
-      if (role !== "user" && role !== "assistant") return false;
-      if (!partsOf(payload).length) return false;
+    switch (readField(payload, "type")) {
+      case "message": {
+        const role = readField(payload, "role");
+        if (role !== "developer" && role !== "system" && role !== "user" && role !== "assistant")
+          return false;
+        if (!partsOf(payload).length) return false;
+        break;
+      }
+      case "function_call":
+        if (
+          typeof tool !== "string" ||
+          !tool ||
+          typeof readField(payload, "arguments") !== "string"
+        )
+          return false;
+        if (tool === CODEX_QUESTION_TOOL && !isCodexAuditQuestion(record)) return false;
+        break;
+      case "function_call_output": {
+        const output = readField(payload, "output");
+        if (TOOLS_OF_OTHER_CHATS.includes(tool)) {
+          if (typeof output !== "string" || !PEER_ENVELOPE.test(output) || !peerText(output))
+            return false;
+          delivered = true;
+        } else if (typeof readField(payload, "call_id") !== "string" || output === undefined) {
+          return false;
+        }
+        break;
+      }
+      case "additional_tools":
+      case "configuration_update":
+      case "custom_tool_call":
+      case "custom_tool_call_output":
+      case "reasoning":
+      case "agent_message":
+      case "web_search_call":
+        break;
+      default:
+        return false;
     }
-    if (type === "function_call" && tool === CODEX_QUESTION_TOOL) {
-      const args = parseJsonlLine(String(readField(payload, "arguments")));
-      if (!publicQuestion(args)?.questions.every(({ title }) => title.trim())) return false;
-    }
-    if (type !== "function_call_output" || !TOOLS_OF_OTHER_CHATS.includes(tool)) continue;
-    const output = readField(payload, "output");
-    if (typeof output !== "string" || !PEER_ENVELOPE.test(output) || !peerText(output))
-      return false;
-    delivered = true;
   }
   return delivered;
 }
