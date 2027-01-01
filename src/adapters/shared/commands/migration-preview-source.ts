@@ -40,6 +40,10 @@ function objectReader(repo: string): ReadGit {
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
+        // A borrowed commit graph can outlive a layer in the reference checkout.
+        // Read the actual objects and keep rejecting every Git diagnostic.
+        "-c",
+        "core.commitGraph=false",
         ...args,
       ],
       {

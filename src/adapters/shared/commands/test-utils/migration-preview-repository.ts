@@ -11,6 +11,13 @@ const format = (entries: (typeof first)[]) =>
   JSON.stringify({ version: "7", dialect: "postgresql", entries });
 const nextFile = `${migrations}/${next.tag}.sql`;
 
+/** Model a borrowed layer retired by maintenance while all Git objects remain readable. */
+export function referenceMissingGraphLayer(repo: string): void {
+  const dir = join(repo, ".git", "objects", "info", "commit-graphs");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "commit-graph-chain"), `${"1".repeat(40)}\n`);
+}
+
 export async function withMigrationRepo(
   run: (fixture: {
     root: string;

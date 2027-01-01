@@ -1,8 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { readMigrationSources } from "./migration-preview-source";
-import { withMigrationRepo } from "./test-utils/migration-preview-repository";
+import {
+  referenceMissingGraphLayer,
+  withMigrationRepo,
+} from "./test-utils/migration-preview-repository";
 
 describe("migration source reader", () => {
+  test("reads the pinned commits when a borrowed commit graph layer is gone", async () => {
+    await withMigrationRepo(async (repo) => {
+      referenceMissingGraphLayer(repo.repo);
+      const { before, after, verify } = await readMigrationSources(repo);
+      expect(before.sql.size).toBe(1);
+      expect(after.sql.get("0001_new_table.sql")).toBe("CREATE TABLE additions (name text);\n");
+      expect(await verify()).toBeUndefined();
+      await expect(readMigrationSources({ ...repo, head: repo.base })).rejects.toThrow();
+    }, true);
+  });
+
   test("reads committed blobs and ignores working files without changing the checkout", async () => {
     await withMigrationRepo(async (repo) => {
       const { before, after, verify } = await readMigrationSources(repo);
