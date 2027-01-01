@@ -1,6 +1,35 @@
 import { describe, expect, test } from "bun:test";
 import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-message-correlation";
-import { buildMessageNetwork } from "./message-network";
+import { buildMessageNetwork, contactsFor } from "./message-network";
+
+import { projectPeerNetwork } from "@minsky/domain/transcripts/peer-network-projection";
+import { decodePeerHistory } from "@minsky/domain/transcripts/peer-message-history";
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const A = "22222222-2222-4222-8222-222222222222";
+const B = "33333333-3333-4333-8333-333333333333";
+const CUTOFF = "2026-12-26T19:52:03.000Z";
+const RECEIVED = "2026-12-26T19:42:56.000Z";
+const ITEM = `fco_${"z".repeat(36)}`;
+const native = { kind: "codex", senderId: A, recipientId: B, itemId: ITEM, receivedAt: RECEIVED };
+const mailbox = {
+  kind: "antigravity",
+  requestId: `${Date.parse(RECEIVED) + 465}-abcd1234`,
+  senderId: A,
+  senderApp: "claude",
+  recipientId: B,
+  step: 31,
+  receivedAt: RECEIVED,
+  acceptedAt: "2026-12-26T19:42:56.919Z",
+};
+const manifest = { version: 1, projectId: PROJECT, cutoff: CUTOFF, receipts: [native, mailbox] };
+
+function audit(available = true) {
+  const { messages, attempts } = decodePeerHistory(manifest, PROJECT);
+  return projectPeerNetwork(
+    messages.map((m, i) => ({ message: m, attempt: attempts[i] ?? null })),
+    available ? [{ id: A, projectId: PROJECT, harness: "claude_code", title: "Alpha" }] : []
+  );
+}
 
 const BEFORE = "2026-12-24T23:59:59.000Z";
 const AFTER = "2026-12-25T00:00:01.000Z";
@@ -152,5 +181,95 @@ describe("buildMessageNetwork", () => {
     expect(buildMessageNetwork(rows).days).toEqual([]);
     expect(buildMessageNetwork(rows, "2026-12-25").receipts).toEqual([]);
     expect(buildMessageNetwork([]).links).toEqual([]);
+  });
+});
+
+describe("stored network history", () => {
+  test("uses conversation ids to distinguish duplicate titles", () => {
+    const history = audit();
+    for (const endpoint of history.endpoints) {
+      if (endpoint.app === "codex") endpoint.title = "Review";
+    }
+    const network = buildMessageNetwork([], "", history, "codex-receipt");
+    expect(network.nodes.map((node) => node.name).sort()).toEqual([
+      "Review · 222222",
+      "Review · 333333",
+    ]);
+  });
+
+  test("counts distinct native observations with the same attempt id when receipt ids are absent", () => {
+    const decoded = decodePeerHistory(
+      { ...manifest, receipts: [native, { ...native, itemId: `fco_${"y".repeat(36)}` }] },
+      PROJECT
+    );
+    const rows = decoded.messages.map((message, i) => {
+      const attempt = decoded.attempts[i];
+      if (!attempt) throw new Error("Expected one attempt for each test message");
+      return { message, attempt: { ...attempt, id: "first", receiptId: null } };
+    });
+    const snapshot = projectPeerNetwork([...rows, ...rows], []);
+    const graph = buildMessageNetwork([], "", snapshot);
+    expect(snapshot.receipts.map((r) => r.requestId)).toEqual([null, null]);
+    expect(graph.receipts).toHaveLength(2);
+    expect(new Set(graph.receipts.map((r) => r.key)).size).toBe(2);
+    expect(graph.links.map((link) => link.count)).toEqual([2]);
+  });
+
+  test("joins only an available Claude transcript and never invents a feed row or message body", () => {
+    const entries = pair("original", A, B, "Waves");
+    const graph = buildMessageNetwork(entries, "", audit());
+    expect(graph.receipts).toHaveLength(3);
+    expect(graph.nodes).toHaveLength(5);
+    expect(graph.sources).toEqual({
+      claude: 1,
+      "codex-receipt": 1,
+      "antigravity-mailbox": 1,
+      minsky: 0,
+    });
+    expect(graph.nodes.find((x) => x.id === A)?.sent).toBe(2);
+    expect(graph.nodes.filter((x) => x.endpoint?.app === "codex")).toHaveLength(2);
+    expect(graph.nodes.filter((x) => x.endpoint?.available)).toHaveLength(1);
+    expect(graph.receipts.filter((r) => r.body)).toEqual([entries[1]]);
+    expect(buildMessageNetwork(entries, "", audit(false)).nodes).toHaveLength(6);
+    expect(
+      contactsFor(graph, A)
+        .flatMap((c) => c.byKind)
+        .map((k) => k.kind)
+        .sort()
+    ).toEqual(["agent", "sender-call"]);
+  });
+
+  test("filters receipts and directions by day and origin, even when the feed has no entries", () => {
+    const entries = pair("original", A, B, "Waves");
+    const history = audit();
+    const native = buildMessageNetwork(entries, "", history, "codex-receipt");
+    expect(native.nodes).toHaveLength(2);
+    expect(native.receipts).toHaveLength(1);
+    expect(native.days).toEqual(["2026-12-26", "2026-12-25"]);
+    const later = buildMessageNetwork(entries, "2026-12-26", history);
+    expect(later.receipts).toHaveLength(2);
+    expect(later.sources.claude).toBe(0);
+    expect(buildMessageNetwork(entries, "", history, "claude").links).toHaveLength(1);
+    expect(buildMessageNetwork([], "", history).receipts).toHaveLength(2);
+  });
+
+  test("counts repeated evidence once per destination, omits invalid references and cross-project edges", () => {
+    const history = audit();
+    const first = history.receipts[0];
+    if (!first) throw new Error("Expected receipt fixture");
+    const copy = {
+      ...history,
+      receipts: [...history.receipts, ...history.receipts, { ...first, from: -1 }],
+    };
+    const network = buildMessageNetwork([], "", copy);
+    expect(network.receipts).toHaveLength(2);
+    expect(network.excluded.incomplete).toBe(1);
+    const cross = {
+      ...history,
+      endpoints: history.endpoints.map((e, i) =>
+        i === first.from ? { ...e, projectId: "elsewhere" } : e
+      ),
+    };
+    expect(buildMessageNetwork([], "", cross).receipts).toHaveLength(1);
   });
 });

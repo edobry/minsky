@@ -30,6 +30,8 @@ import { agentToolCallProjectionTable } from "@minsky/domain/storage/schemas/age
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
+import { projectPeerNetwork } from "@minsky/domain/transcripts/peer-network-projection";
+import { ALL_PROJECTS } from "@minsky/domain/project/scope";
 import type { WidgetContext } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -547,5 +549,81 @@ describe("messagesWidget — queued peer records", () => {
       peerTurns: 0,
       envelopesMissing: 0,
     });
+  });
+});
+
+describe("messagesWidget network history", () => {
+  const withHistory = (project?: string) => ({
+    ...ctx(project),
+    query: { ...ctx(project).query, view: "network" },
+  });
+
+  test("reads the history only for an explicit network request and scopes an otherwise empty feed", async () => {
+    const scopes: unknown[] = [];
+    const network = projectPeerNetwork([], []);
+    const widget = createMessagesWidget(
+      async () => makeDb({}),
+      async () => makeScopeResolverDb([{ id: PROJECT_A_ID, slug: PROJECT_A_SLUG }]),
+      async (_db, scope) => {
+        scopes.push(scope);
+        return network;
+      }
+    );
+    const feed = await widget.fetch(ctx(PROJECT_A_SLUG));
+    expect(feed.state).toBe("ok");
+    if (feed.state === "ok") expect(feed.payload).not.toHaveProperty("network");
+    expect(scopes).toEqual([]);
+    const result = await widget.fetch(withHistory(PROJECT_A_SLUG));
+    expect(result).toMatchObject({ state: "ok", payload: { status: "no-data", network } });
+    expect(scopes).toEqual([PROJECT_A_ID]);
+  });
+
+  test("rejects missing and unresolved projects before reading any private history", async () => {
+    let calls = 0;
+    const widget = createMessagesWidget(
+      async () => makeDb(pairedFixture()),
+      async () => makeScopeResolverDb([]),
+      async () => {
+        calls++;
+        return projectPeerNetwork([], []);
+      }
+    );
+    for (const project of [undefined, "", "unknown/project"]) {
+      const result = await widget.fetch(withHistory(project));
+      expect(result).toMatchObject({
+        state: "degraded",
+        reason: "Choose a known project to view message history.",
+      });
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("permits the explicit all-projects choice and keeps the Claude feed alongside history", async () => {
+    const scopes: unknown[] = [];
+    const widget = createMessagesWidget(
+      async () => makeDb(pairedFixture()),
+      undefined,
+      async (_db, scope) => {
+        scopes.push(scope);
+        return projectPeerNetwork([], [], true);
+      }
+    );
+    expect(await widget.fetch(withHistory("all"))).toMatchObject({
+      state: "ok",
+      payload: { status: "ok", feed: { counts: { paired: 2 } }, network: { truncated: true } },
+    });
+    expect(scopes).toEqual([ALL_PROJECTS]);
+  });
+
+  test("reports a failed history query instead of silently rendering a partial graph", async () => {
+    const widget = createMessagesWidget(
+      async () => makeDb(pairedFixture()),
+      undefined,
+      async () => {
+        throw new Error("history query failed");
+      }
+    );
+    expect((await widget.fetch(withHistory("all"))).state).toBe("degraded");
+    expect((await widget.fetch(ctx("all"))).state).toBe("ok");
   });
 });

@@ -1,6 +1,16 @@
 import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-message-correlation";
 
+import type {
+  PeerNetworkEndpoint,
+  PeerNetworkReceipt,
+  PeerNetworkSnapshot,
+} from "@minsky/domain/transcripts/peer-network-projection";
+
+type Source = "claude" | PeerNetworkReceipt["source"];
+export type MessageSourceFilter = "all" | Source;
+
 export interface ConversationTraffic {
+  endpoint?: PeerNetworkEndpoint;
   id: string;
   name: string;
   sent: number;
@@ -12,15 +22,29 @@ export interface TrafficLink {
   from: string;
   to: string;
   count: number;
-  senders: Record<(typeof SENDER_KINDS)[number], number>;
+  senders: Partial<Record<(typeof SENDER_KINDS)[number], number>>;
 }
 
-type Receipt = PeerMessageFeedEntry & { counterpartSessionId: string };
+type FeedReceipt = PeerMessageFeedEntry & { counterpartSessionId: string };
+
+// A network observation never masquerades as a row of the transcript feed.
+interface StoredReceipt {
+  history: PeerNetworkReceipt;
+  key: string;
+  at: string | null;
+  agentSessionId: string;
+  counterpartSessionId: string;
+  origin?: never;
+  fromKind?: never;
+  body?: never;
+}
+type Receipt = FeedReceipt | StoredReceipt;
 
 export interface MessageNetwork {
   nodes: ConversationTraffic[];
   links: TrafficLink[];
   receipts: Receipt[];
+  sources: Record<Source, number>;
   pairs: number;
   mutual: number;
   uncertainAgents: number;
@@ -29,11 +53,20 @@ export interface MessageNetwork {
   excluded: { unmatched: number; ambiguous: number; incomplete: number };
 }
 
-const SENDER_KINDS = ["session", "agent", "uncertainAgent", "unknown"] as const;
+const SENDER_KINDS = [
+  "session",
+  "agent",
+  "uncertainAgent",
+  "unknown",
+  "native-envelope",
+  "sender-call",
+  "recorded",
+] as const;
 
 // A mixed-version Cockpit can still receive a Desktop address marked as a worker.
 // Flag the conflict without inferring an identity or changing the upstream classification.
-export function reportedSender(row: PeerMessageFeedEntry) {
+export function reportedSender(row: PeerMessageFeedEntry | StoredReceipt) {
+  if ("history" in row) return row.history.evidence;
   if (row.fromKind === "agent" && /^local_/i.test(row.origin?.from ?? "")) return "uncertainAgent";
   return row.fromKind ?? "unknown";
 }
@@ -60,6 +93,10 @@ export function contactsFor(network: MessageNetwork, selectedId: string) {
     .sort((a, b) => b.out + b.incoming - a.out - a.incoming);
 }
 
+export function formatTrafficCount(count: number, noun: string): string {
+  return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 export function volume(node: ConversationTraffic): number {
   return node.sent + node.received;
 }
@@ -73,7 +110,7 @@ function byId(a: string, b: string): number {
 function isReceipt(
   row: PeerMessageFeedEntry,
   byKey: Map<string, PeerMessageFeedEntry | null>
-): row is Receipt {
+): row is FeedReceipt {
   if (row.direction !== "received" || row.correlation.state !== "paired") return false;
   const send = byKey.get(row.correlation.counterpartKey);
   return Boolean(
@@ -98,7 +135,9 @@ function nameConversations(nodes: ConversationTraffic[]): void {
   const used = new Set<string>();
   for (const node of nodes) {
     const label = node.name;
-    if ((counts.get(label) ?? 0) > 1) node.name = `${label} · ${node.id.slice(-6)}`;
+    // A stored node's own id can be a JSON key. Show the end of the endpoint's id instead.
+    const id = node.endpoint?.id ?? node.id;
+    if ((counts.get(label) ?? 0) > 1) node.name = `${label} · ${id.slice(-6)}`;
     let index = 2;
     while (used.has(node.name)) node.name = `${label} · ${index++}`;
     used.add(node.name);
@@ -108,7 +147,9 @@ function nameConversations(nodes: ConversationTraffic[]): void {
 /** One directed observation per matched receipt. No second pass at matching. */
 export function buildMessageNetwork(
   entries: readonly PeerMessageFeedEntry[],
-  day = ""
+  day = "",
+  snapshot?: PeerNetworkSnapshot,
+  filter: MessageSourceFilter = "all"
 ): MessageNetwork {
   const byKey = new Map<string, PeerMessageFeedEntry | null>();
   const excluded = { unmatched: 0, ambiguous: 0, incomplete: 0 };
@@ -120,12 +161,68 @@ export function buildMessageNetwork(
 
   const days = new Set<string>();
   const receipts: Receipt[] = [];
+  const sources: Record<Source, number> = {
+    claude: 0,
+    "codex-receipt": 0,
+    "antigravity-mailbox": 0,
+    minsky: 0,
+  };
+  function include(row: Receipt, source: Source) {
+    const date = row.at?.slice(0, 10);
+    if (date) days.add(date);
+    if (day && day !== date) return;
+    sources[source]++;
+    if (filter === "all" || filter === source) receipts.push(row);
+  }
+
   for (const row of entries) {
     if (!isReceipt(row, byKey)) continue;
     excluded.incomplete -= 2;
-    const date = row.at?.slice(0, 10);
-    if (date) days.add(date);
-    if (!day || day === date) receipts.push(row);
+    include(row, "claude");
+  }
+
+  const endpoints = new Map<string, PeerNetworkEndpoint>();
+  function register(entry: PeerNetworkEndpoint) {
+    // Only the same scoped Claude transcript can share the existing feed key.
+    const id =
+      entry.app === "claude" && entry.available
+        ? entry.id
+        : JSON.stringify([entry.projectId, entry.app, entry.id]);
+    endpoints.set(id, entry);
+    return id;
+  }
+  const seen = new Set<string>();
+  if (snapshot) {
+    for (const history of snapshot.receipts) {
+      const from = snapshot.endpoints[history.from];
+      const to = snapshot.endpoints[history.to];
+      if (
+        !from ||
+        !to ||
+        from.projectId !== to.projectId ||
+        (from.app === to.app && from.id === to.id)
+      ) {
+        excluded.incomplete++;
+        continue;
+      }
+      const target = register(to);
+      const key = JSON.stringify([
+        target,
+        history.receiptId ?? [history.requestId, history.attemptId, history.observationId],
+      ]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      include(
+        {
+          history,
+          key,
+          at: history.at,
+          agentSessionId: target,
+          counterpartSessionId: register(from),
+        },
+        history.source
+      );
+    }
   }
   receipts.sort((a, b) => byId(b.at ?? "", a.at ?? "") || byId(a.key, b.key));
 
@@ -135,6 +232,12 @@ export function buildMessageNetwork(
     let node = participants.get(id);
     if (!node) {
       node = { id, name: "", sent: 0, received: 0, contacts: 0 };
+      const endpoint = endpoints.get(id);
+      if (endpoint) {
+        const provider = endpoint.app.charAt(0).toUpperCase() + endpoint.app.slice(1);
+        node.endpoint = endpoint;
+        node.name = endpoint.title?.trim() || `${provider} · ${endpoint.id.slice(-6)}`;
+      }
       participants.set(id, node);
     }
     return node;
@@ -178,7 +281,7 @@ export function buildMessageNetwork(
     }
     link.count++;
     const kind = reportedSender(receipt);
-    link.senders[kind]++;
+    link.senders[kind] = (link.senders[kind] ?? 0) + 1;
     if (kind === "uncertainAgent") uncertainAgents++;
   }
 
@@ -191,6 +294,7 @@ export function buildMessageNetwork(
     nodes,
     links,
     receipts,
+    sources,
     pairs,
     mutual,
     uncertainAgents,

@@ -25,13 +25,44 @@ import { MessagesPage } from "./MessagesPage";
 import type { MessagesPayload } from "../../widgets/messages";
 import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-message-correlation";
 
+import { projectPeerNetwork } from "@minsky/domain/transcripts/peer-network-projection";
+import { decodePeerHistory } from "@minsky/domain/transcripts/peer-message-history";
+const PROJECT = "11111111-1111-4111-8111-111111111111";
+const A = "22222222-2222-4222-8222-222222222222";
+const B = "33333333-3333-4333-8333-333333333333";
+const CUTOFF = "2026-12-26T19:52:03.000Z";
+const RECEIVED = "2026-12-26T19:42:56.000Z";
+const ITEM = "fco_" + "z".repeat(36);
+const native = { kind: "codex", senderId: A, recipientId: B, itemId: ITEM, receivedAt: RECEIVED };
+const mailbox = {
+  kind: "antigravity",
+  requestId: Date.parse(RECEIVED) + 465 + "-abcd1234",
+  senderId: A,
+  senderApp: "claude",
+  recipientId: B,
+  step: 31,
+  receivedAt: RECEIVED,
+  acceptedAt: "2026-12-26T19:42:56.919Z",
+};
+const manifest = { version: 1, projectId: PROJECT, cutoff: CUTOFF, receipts: [native, mailbox] };
+
+function audit(available = true) {
+  const { messages, attempts } = decodePeerHistory(manifest, PROJECT);
+  return projectPeerNetwork(
+    messages.map((m, i) => ({ message: m, attempt: attempts[i] ?? null })),
+    available ? [{ id: A, projectId: PROJECT, harness: "claude_code", title: "Alpha" }] : []
+  );
+}
+
 const originalFetch = global.fetch;
+const requests: string[] = [];
 
 // Keep the map's layout frame and query timers local to each render.
 beforeEach(startFakeClock);
 
 afterEach(() => {
   cleanup();
+  requests.length = 0;
   stopFakeClock();
   global.fetch = originalFetch;
 });
@@ -41,6 +72,7 @@ function mockWidgetData(
 ) {
   global.fetch = (async (url: string) => {
     if (String(url).startsWith("/api/widget/messages/data")) {
+      requests.push(String(url));
       return { ok: true, json: async () => response } as Response;
     }
     // Every other request (the entity-label index EntityRef consults) resolves
@@ -665,5 +697,184 @@ describe("MessagesPage — communication network", () => {
     expect(screen.queryByText(next.body!)).toBeNull();
     expect(screen.queryByRole("button", { name: "Inspect third" })).toBeNull();
     expect(screen.getByRole("button", { name: "Inspect minsky-64" })).toBeDefined();
+  });
+});
+
+describe("MessagesPage with stored receipts", () => {
+  test("shows the network with an empty Claude feed, filters by source and explains a Codex receipt without a transcript", async () => {
+    mockWidgetData({
+      state: "ok",
+      payload: { status: "no-data", coverage: COVERAGE, network: audit() },
+    });
+    renderPage("/messages?view=network");
+    await waitFor(() => expect(requests.length).toBe(1));
+    const params = new URL(requests[0]!, "http://localhost").searchParams;
+    expect(params.get("view")).toBe("network");
+    expect(params.get("project")).toBe("all");
+    expect((await screen.findByTestId("network-totals")).textContent).toContain("2 receipts");
+    expect(screen.queryByTestId("messages-empty")).toBeNull();
+    const coverage = screen.getByTestId("network-coverage").textContent;
+    expect(coverage).toContain("Codex · 1 receiver record · 2026-12-26 UTC");
+    expect(coverage).toContain(
+      "Antigravity · 1 message · 1 recorded attempt · 1 received · 2026-12-26 UTC"
+    );
+    expect(screen.getByTestId("network-totals").textContent).toContain("2 arrows");
+    expect(screen.getByTestId("messages-coverage").textContent).not.toContain(
+      "Local transcripts only"
+    );
+    const codex = screen.getByRole("button", { name: "Codex 1" });
+    fireEvent.click(codex);
+    expect(codex.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("network-totals").textContent).toContain(
+      "1 receipt · 2 conversations"
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Codex · 222222" }));
+    expect(screen.getByText("No linked transcript")).toBeDefined();
+    expect(screen.getByText("codex · " + A)).toBeDefined();
+    expect(screen.queryByText("Open conversation")).toBeNull();
+    const list = screen.getByRole("list", { name: "Matching receipts" });
+    expect(list.textContent).toContain("Codex envelope");
+    expect(list.textContent).toContain("Original request ID unknown");
+    expect(list.textContent).toContain(ITEM);
+    expect(list.textContent).not.toContain("Message text unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Antigravity 1" }));
+    expect(screen.queryByRole("list", { name: "Matching receipts" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Alpha" }));
+    expect(screen.getByText("Open conversation")).toBeDefined();
+    expect(screen.getByText("Request · antigravity:" + mailbox.requestId)).toBeDefined();
+    expect(screen.getByText("Receipt · step:31")).toBeDefined();
+  });
+
+  test("limits the receipt heading to the selected source while retaining the date choices", async () => {
+    const network = audit();
+    network.receipts[1]!.at = "2026-12-20T23:10:02.000Z";
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    const details = await screen.findByTestId("network-coverage");
+    expect(details.textContent).toContain("Observed receipts · 2026-12-20 to 2026-12-26 UTC");
+    fireEvent.click(screen.getByRole("button", { name: "Codex 1" }));
+    expect(details.textContent).toContain("Observed receipts · 2026-12-26 UTC");
+    expect(screen.getByLabelText("Receipt date (UTC)").textContent).toContain("2026-12-20");
+    fireEvent.click(screen.getByRole("button", { name: "Antigravity 1" }));
+    expect(details.textContent).toContain("Observed receipts · 2026-12-20 UTC");
+  });
+
+  test("shows gaps in stored dates and transcript links independently of the selected day", async () => {
+    const network = audit();
+    const receipt = network.receipts[0]!;
+    for (const id of ["earlier", "another"]) {
+      network.receipts.push({
+        ...receipt,
+        receiptId: id,
+        attemptId: id,
+        at: "2026-12-20T23:10:02.000Z",
+      });
+    }
+    const codex = network.coverage["codex-receipt"];
+    codex.messages = codex.attempts = codex.outcomes.received = 3;
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    const details = await screen.findByTestId("network-coverage");
+    const range =
+      "Codex · 3 receiver records · 2026-12-20 to 2026-12-26 UTC · 2 days with receipts";
+    expect(details.textContent).toContain(range);
+    expect(details.textContent).toContain("Linked transcripts · 1 of 4 conversations");
+    fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {
+      target: { value: "2026-12-20" },
+    });
+    expect(screen.getByTestId("network-totals").textContent).toContain("2 receipts");
+    expect(details.textContent).toContain(range);
+    expect(details.textContent).toContain("Linked transcripts · 1 of 4 conversations");
+  });
+
+  test("shows the actual date span for each source without assuming continuous coverage", async () => {
+    const network = audit();
+    const nativeReceipt = network.receipts[0]!;
+    const mailboxReceipt = network.receipts[1]!;
+    network.receipts = [
+      nativeReceipt,
+      { ...mailboxReceipt, at: null },
+      {
+        ...nativeReceipt,
+        at: "2026-12-20T23:10:02.000Z",
+        receiptId: "earlier",
+        attemptId: "earlier",
+      },
+    ];
+    const codex = network.coverage["codex-receipt"];
+    codex.messages = codex.attempts = codex.outcomes.received = 2;
+    network.coverage["antigravity-mailbox"].undated = 1;
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    const details = await screen.findByTestId("network-coverage");
+    expect(details.textContent).toContain(
+      "Codex · 2 receiver records · 2026-12-20 to 2026-12-26 UTC"
+    );
+    expect(details.textContent).toContain(
+      "Antigravity · 1 message · 1 recorded attempt · 1 received · 1 undated receipt"
+    );
+    fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {
+      target: { value: "2026-12-20" },
+    });
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 arrow");
+    expect(details.textContent).toContain(
+      "Codex · 2 receiver records · 2026-12-20 to 2026-12-26 UTC"
+    );
+  });
+
+  test("keeps source and date filters independent and limits stored history to the Network request", async () => {
+    const network = { ...audit(), truncated: true };
+    mockWidgetData({
+      state: "ok",
+      payload: { ...okPayload([sentEntry(), receivedEntry()]), network },
+    });
+    renderPage();
+    await screen.findByTestId("messages-feed");
+    expect(requests[0]).not.toContain("view=network");
+    expect(screen.queryByRole("group", { name: "Message source" })).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Network" }));
+    expect((await screen.findByTestId("network-totals")).textContent).toContain("3 receipts");
+    expect(requests.filter((url) => url.includes("view=network"))).toHaveLength(1);
+    expect(screen.getByTestId("network-coverage").textContent).toContain("Partial history");
+    fireEvent.click(screen.getByRole("button", { name: "Claude pairs 1" }));
+    fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {
+      target: { value: "2026-12-26" },
+    });
+    expect(screen.getByText("No matched conversations")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "All sources 2" }));
+    expect(screen.getByTestId("network-totals").textContent).toContain("2 receipts");
+    fireEvent.click(screen.getByRole("link", { name: "Feed" }));
+    expect(await screen.findByTestId("messages-feed")).toBeDefined();
+    expect(screen.queryByTestId("network-totals")).toBeNull();
+  });
+
+  test("shows one message and two attempts, including a timeout with no inferred delivery", async () => {
+    const network = audit();
+    const first = network.receipts[0]!;
+    network.receipts = [
+      {
+        ...first,
+        source: "minsky",
+        evidence: "recorded",
+        requestId: "request",
+        intended: { app: "codex", id: "original-holder" },
+      },
+    ];
+    network.coverage["codex-receipt"].messages = 0;
+    network.coverage["antigravity-mailbox"].messages = 0;
+    const stats = network.coverage.minsky;
+    stats.messages = 1;
+    stats.attempts = 2;
+    stats.outcomes.received = 1;
+    stats.outcomes["timed-out"] = 1;
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    const coverage = (await screen.findByTestId("network-coverage")).textContent;
+    expect(coverage).toContain("1 message · 2 recorded attempts · 1 received · 1 timed out");
+    expect(screen.getByTestId("network-totals").textContent).toContain(
+      "1 receipt · 2 conversations"
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Inspect Codex · 222222" }));
+    expect(screen.getByText("Addressed to · codex · original-holder")).toBeDefined();
   });
 });

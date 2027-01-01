@@ -60,7 +60,13 @@ import type {
  * empty feed is exactly the person who needs to know whether "no messages"
  * means no traffic or no coverage.
  */
-export function CoverageNotice({ coverage }: { coverage: MessagesCoverage }) {
+export function CoverageNotice({
+  coverage,
+  history,
+}: {
+  coverage: MessagesCoverage;
+  history?: boolean;
+}) {
   const { queuedRecords, queuedMissing = 0, duplicateReceipts = 0 } = coverage;
   return (
     <section
@@ -68,8 +74,10 @@ export function CoverageNotice({ coverage }: { coverage: MessagesCoverage }) {
       data-testid="messages-coverage"
     >
       <p className="text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">Local transcripts only.</span> Sender labels
-        are unverified.{" "}
+        <span className="font-medium text-foreground">
+          {history ? "Claude feed coverage." : "Local transcripts only."}
+        </span>{" "}
+        Sender labels are unverified.{" "}
         {queuedRecords === undefined ? (
           <span className="text-warn-amber">Queued coverage unavailable.</span>
         ) : (
@@ -374,9 +382,11 @@ function MessageViews({ network }: { network: boolean }) {
 }
 
 export function MessagesPage() {
-  const { data, isLoading, isError, error } = useMessages();
   const [params] = useSearchParams();
   const network = params.get("view") === "network";
+  const { data, isLoading, isError, error } = useMessages(network);
+  const hasStored =
+    network && data?.network && Object.values(data.network.coverage).some((c) => c.messages > 0);
 
   return (
     <div
@@ -415,13 +425,19 @@ export function MessagesPage() {
         </div>
       ) : null}
 
-      {network && data?.status === "ok" ? (
-        <MessageNetwork entries={data.feed.entries} limited={data.coverage.senderScanTruncated} />
+      {network && data && (data.status === "ok" || hasStored) ? (
+        <MessageNetwork
+          entries={data.status === "ok" ? data.feed.entries : []}
+          history={data.network}
+          limited={data.coverage.senderScanTruncated}
+        />
       ) : null}
 
-      {data !== undefined ? <CoverageNotice coverage={data.coverage} /> : null}
+      {data !== undefined ? (
+        <CoverageNotice coverage={data.coverage} history={!!hasStored} />
+      ) : null}
 
-      {data?.status === "no-data" ? (
+      {data?.status === "no-data" && !hasStored ? (
         <div className="rounded-md border border-border bg-card p-4" data-testid="messages-empty">
           <div className="text-sm font-medium text-foreground mb-1">
             {data.coverage.envelopesMissing ||

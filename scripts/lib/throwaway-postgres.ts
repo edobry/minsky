@@ -31,11 +31,15 @@ export interface DockerResult {
   stdout: string;
   stderr: string;
 }
-export type Docker = (args: string[]) => DockerResult;
+export type Docker = (args: string[], password?: string) => DockerResult;
 
-export const docker: Docker = (args) => {
+export const docker: Docker = (args, password) => {
   try {
     const result = Bun.spawnSync(["docker", ...args], {
+      // Docker resolves the name from its own environment. Keep values off the command line.
+      ...(password !== undefined && args[0] === "create"
+        ? { env: { ...process.env, POSTGRES_PASSWORD: password } }
+        : {}),
       stdout: "pipe",
       stderr: "pipe",
       timeout: DOCKER_TIMEOUT_MS,
@@ -75,6 +79,8 @@ function must(run: Docker, args: string[], failure: string): string {
 }
 
 export interface ServerOptions {
+  /** One disposable credential. Omit for the original trusted test profile. */
+  password?: string;
   /** Minsky's own migrations need an image that ships pgvector; the default does not. */
   image?: string;
   /** False leaves the throwaway mark off: a stand-in for a live database, to test that rule. */
@@ -99,8 +105,10 @@ export function createArgs(
   handle: Handle,
   purpose: string,
   user: string,
-  { image = IMAGE, marked = true }: ServerOptions = {}
+  { image = IMAGE, marked = true, password }: ServerOptions = {}
 ): string[] {
+  if (password === "") throw new Error("Refusing an empty disposable database password");
+  const authenticated = password !== undefined;
   return [
     "create",
     "--pull",
@@ -115,12 +123,15 @@ export function createArgs(
     "1g",
     "--cpus",
     "2",
+    ...(authenticated ? ["--memory-swap", "1g", "--log-driver", "none"] : []),
     "--tmpfs",
-    "/var/lib/postgresql/data",
+    authenticated ? "/var/lib/postgresql/data:size=512m" : "/var/lib/postgresql/data",
     "--env",
     `POSTGRES_USER=${user}`,
     "--env",
-    "POSTGRES_HOST_AUTH_METHOD=trust",
+    ...(authenticated
+      ? ["POSTGRES_HOST_AUTH_METHOD=scram-sha-256", "--env", "POSTGRES_PASSWORD"]
+      : ["POSTGRES_HOST_AUTH_METHOD=trust"]),
     "--publish",
     "127.0.0.1::5432",
     image,
@@ -204,7 +215,7 @@ export async function startThrowawayPostgres(
   preflight(run, options.image);
   try {
     const id = must(
-      run,
+      (args) => run(args, options.password),
       createArgs(handle, purpose, user, options),
       "Could not create the container"
     );
