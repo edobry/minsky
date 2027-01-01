@@ -56,6 +56,14 @@ describe("translateClaudeHookOutput", () => {
     expect(translated.exitCode).toBe(2);
   });
 
+  test("forwards native followup_message for supervisor mail", () => {
+    const translated = translateClaudeHookOutput(
+      JSON.stringify({ followup_message: "Mail from another chat." })
+    );
+    expect(translated.followup_message).toBe("Mail from another chat.");
+    expect(translated.permission).toBe("allow");
+  });
+
   test("allows when Claude writes nothing", () => {
     expect(translateClaudeHookOutput("")).toEqual({
       permission: "allow",

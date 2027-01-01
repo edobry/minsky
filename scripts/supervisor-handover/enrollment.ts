@@ -22,7 +22,7 @@ export const enrollment = z.strictObject({
 });
 
 export const enrollmentHelp =
-  "Preview with enroll AREA --app claude|antigravity|codex --to UUID --by ID " +
+  "Preview with enroll AREA --app claude|antigravity|codex|grok --to UUID --by ID " +
   "--direction mem#N. Supply the reference to an independently approved appointment. " +
   "Repeat the reviewed command with --confirm TOKEN --execute to add one absent area. " +
   "The cooperative register records a decision. It does not authenticate or authorize it.";

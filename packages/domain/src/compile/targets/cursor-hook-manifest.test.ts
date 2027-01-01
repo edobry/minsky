@@ -73,4 +73,17 @@ describe("buildCursorHookManifest", () => {
     expect(parsed.hooks.preToolUse[0]?.failClosed).toBe(true);
     expect(result.withheld).toContain("Notification");
   });
+
+  test("appends native grok-mail deliver.sh on postToolUse and stop", () => {
+    const result = buildCursorHookManifest({});
+    if (result.kind !== "manifest") return;
+    const parsed = JSON.parse(result.json) as {
+      hooks: {
+        postToolUse: { command: string }[];
+        stop: { command: string }[];
+      };
+    };
+    expect(parsed.hooks.postToolUse.at(-1)?.command).toContain("grok-mail/deliver.sh");
+    expect(parsed.hooks.stop.at(-1)?.command).toContain("grok-mail/deliver.sh");
+  });
 });

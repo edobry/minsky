@@ -63,6 +63,7 @@ export interface TranslatedHookOutput {
   user_message?: string;
   agent_message?: string;
   additional_context?: string;
+  followup_message?: string;
   exitCode: number;
 }
 
@@ -131,6 +132,10 @@ export function translateClaudeHookOutput(stdout: string): TranslatedHookOutput 
     (typeof specific?.additionalContext === "string" && specific.additionalContext) ||
     (typeof root.additional_context === "string" && root.additional_context) ||
     undefined;
+  const followup =
+    (typeof root.followup_message === "string" && root.followup_message) ||
+    (typeof specific?.followupMessage === "string" && specific.followupMessage) ||
+    undefined;
 
   if (decision === "deny" || decision === "block") {
     return {
@@ -143,6 +148,7 @@ export function translateClaudeHookOutput(stdout: string): TranslatedHookOutput 
   return {
     permission: "allow",
     ...(additional ? { additional_context: additional } : {}),
+    ...(followup ? { followup_message: followup } : {}),
     exitCode: 0,
   };
 }
@@ -190,6 +196,7 @@ async function runAdapter(hookPath: string): Promise<void> {
       ...(translated.additional_context
         ? { additional_context: translated.additional_context }
         : {}),
+      ...(translated.followup_message ? { followup_message: translated.followup_message } : {}),
     })
   );
   process.exit(translated.exitCode);

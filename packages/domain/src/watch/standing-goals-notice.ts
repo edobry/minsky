@@ -115,7 +115,7 @@ export function parseStandstillKey(
 }
 
 export interface GoalCaller {
-  app: "claude" | "codex";
+  app: "claude" | "codex" | "grok";
   conversationId: string;
 }
 
