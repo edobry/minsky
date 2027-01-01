@@ -20,6 +20,15 @@ describe("toGrokMatcher", () => {
     expect(toGrokMatcher("mcp__github__create_pull_request")).toContain("create_pull_request");
   });
 
+  test("maps hyphenated Minsky MCP tool names as a whole", () => {
+    expect(toGrokMatcher("mcp__minsky__session_edit-file")).toBe(
+      "(?:mcp__minsky__session_edit-file|session_edit-file|MCP:session_edit-file)"
+    );
+    expect(toGrokMatcher("^mcp__.+__session_pr_wait-for-review$")).toContain(
+      "MCP:session_pr_wait-for-review"
+    );
+  });
+
   test("maps Agent to Task", () => {
     expect(toGrokMatcher("Agent")).toBe("(?:Agent|Task)");
   });

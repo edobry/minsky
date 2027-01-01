@@ -371,7 +371,16 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
       return { stdout: written === null ? "" : JSON.stringify({ filesWritten: written }) };
     };
     const logLine = (l: string) => calls.logs.push(l);
-    return { deps: { projectRoot, runGit, exec, logLine }, calls };
+    return {
+      deps: {
+        projectRoot,
+        runGit,
+        exec,
+        logLine,
+        exists: (path?: string) => typeof path === "string" && path.includes(".cursor"),
+      },
+      calls,
+    };
   }
 
   test("AT#2: no hooks staged → skips, never compiles", async () => {
@@ -494,7 +503,10 @@ describe("regenerateStagedClaudeHooks — the Codex hook list (mt#4431)", () => 
     const calls = { targets: [] as string[], added: [] as string[], logs: [] as string[] };
     const deps = {
       projectRoot: "/repo",
-      exists: () => opts.codex ?? true,
+      exists: (path?: string) => {
+        if (typeof path === "string" && path.includes(".codex")) return opts.codex ?? true;
+        return true;
+      },
       logLine: (l: string) => calls.logs.push(l),
       runGit: async (args: string[]): Promise<string> => {
         if (args.includes("--cached")) return staged;
@@ -534,14 +546,22 @@ describe("regenerateStagedClaudeHooks — the Codex hook list (mt#4431)", () => 
     for (const name of ["contract", "policy", "manifest"]) {
       const { deps, calls } = makeDeps(`packages/domain/src/compile/targets/codex-hook-${name}.ts`);
       await regenerateStagedClaudeHooks(deps);
-      expect([name, calls.targets]).toEqual([name, ["cursor-hooks", "codex-hooks"]]);
+      // Updating expectation: Codex generator sources do not regenerate Cursor hooks.
+      expect([name, calls.targets]).toEqual([name, ["codex-hooks"]]);
     }
   });
 
   test("without a .codex folder a staged Claude list costs nothing", async () => {
     const { deps, calls } = makeDeps(SETTINGS, { codex: false });
     expect((await regenerateStagedClaudeHooks(deps)).message).toContain("up-to-date");
+    // Updating expectation: Cursor regen still runs when .cursor hook outputs exist.
     expect(calls.targets).toEqual(["cursor-hooks"]);
+  });
+
+  test("a staged Cursor adapter regenerates cursor-hooks", async () => {
+    const { deps, calls } = makeDeps("packages/domain/src/compile/grok-hook-adapter.ts");
+    await regenerateStagedClaudeHooks(deps);
+    expect(calls.targets).toContain("cursor-hooks");
   });
 
   test("a changed entry prints the trust notice; an unchanged list prints none", async () => {

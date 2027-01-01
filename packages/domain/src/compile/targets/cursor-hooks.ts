@@ -10,7 +10,11 @@
 
 import { join } from "path";
 import realFs from "fs/promises";
-import { buildCursorHookManifest, type ClaudeHooksBlock } from "./cursor-hook-manifest";
+import {
+  buildCursorHookManifest,
+  CURSOR_HOOK_LIST_DESCRIPTION,
+  type ClaudeHooksBlock,
+} from "./cursor-hook-manifest";
 import type {
   MinskyCompileFsDeps,
   MinskyCompileTarget,
@@ -20,11 +24,27 @@ import type {
 
 const LIST_REL = ".cursor/hooks.json";
 const ADAPTER_REL = ".cursor/hooks/grok-hook-adapter.ts";
-const ADAPTER_SRC = "packages/domain/src/compile/grok-hook-adapter.ts";
 const WITHHELD_REL = ".cursor/hooks.withheld.md";
+const ADAPTER_SRC = join(import.meta.dir, "..", "grok-hook-adapter.ts");
 
-async function readAdapterSource(workspacePath: string, fs: MinskyCompileFsDeps): Promise<string> {
-  return String(await fs.readFile(join(workspacePath, ADAPTER_SRC), "utf-8"));
+async function readAdapterSource(): Promise<string> {
+  return String(await realFs.readFile(ADAPTER_SRC, "utf-8"));
+}
+
+async function existingListIsForeign(listPath: string, fs: MinskyCompileFsDeps): Promise<boolean> {
+  try {
+    const text = String(await fs.readFile(listPath, "utf-8"));
+    const parsed: unknown = JSON.parse(text);
+    return (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      (parsed as { description?: unknown }).description !== CURSOR_HOOK_LIST_DESCRIPTION
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
+    // intentional-swallow: unreadable or non-JSON existing list is treated as foreign.
+    return true;
+  }
 }
 
 function makeCursorHooksTarget(): MinskyCompileTarget {
@@ -71,10 +91,22 @@ function makeCursorHooksTarget(): MinskyCompileTarget {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`Cannot parse ${settingsPath}: ${message}`, { cause: error });
       }
+      const listPath = join(workspacePath, LIST_REL);
+      if (await existingListIsForeign(listPath, fs)) {
+        return {
+          target: "cursor-hooks",
+          filesWritten: [],
+          definitionsIncluded: [],
+          definitionsSkipped: [],
+          skipReasons: [
+            "Cursor hook list: not written, .cursor/hooks.json exists and is not a Minsky compile output",
+          ],
+        };
+      }
       const manifest = buildCursorHookManifest(settings.hooks ?? {});
-      const adapter = await readAdapterSource(workspacePath, fs);
+      const adapter = await readAdapterSource();
       const files = [
-        { path: join(workspacePath, LIST_REL), content: manifest.json },
+        { path: listPath, content: manifest.json },
         { path: join(workspacePath, ADAPTER_REL), content: adapter },
         { path: join(workspacePath, WITHHELD_REL), content: manifest.withheld },
       ];

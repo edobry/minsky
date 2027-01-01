@@ -325,11 +325,14 @@ export function hooksCheck(
       })()
     : " Grok Build Agents Window list `.cursor/hooks.json` is absent; run `minsky compile --target cursor-hooks`.";
   if (harness !== "claude-code") {
+    const listOk = deps.pathExists(cursorList) && grokNote.includes("names `block-git-gh-cli`");
     return {
       check,
-      status: deps.pathExists(cursorList) ? "pass" : "warning",
+      status: "warning",
       scope: "project",
-      message: `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".${grokNote}`,
+      message: listOk
+        ? `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".${grokNote} Load is unverified until grok inspect lists the native hooks.`
+        : `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".${grokNote}`,
     };
   }
   const registration = buildBaselineRegistration(deps.hookInstallDir);

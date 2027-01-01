@@ -157,11 +157,11 @@ async function runAdapter(hookPath: string): Promise<void> {
     process.exit(1);
   }
   const payload = normalizeGrokHookInput(raw);
+  // Host hook timeout is authoritative: do not impose a shorter adapter kill.
   const proc = Bun.spawn(["bun", hookPath], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    timeout: 120_000,
   });
   proc.stdin.write(JSON.stringify(payload));
   proc.stdin.end();
@@ -169,6 +169,13 @@ async function runAdapter(hookPath: string): Promise<void> {
   const stderr = await new Response(proc.stderr).text();
   const hookExit = await proc.exited;
   if (stderr.length > 0) process.stderr.write(stderr);
+
+  if (hookExit !== 0 && hookExit !== 2) {
+    process.stderr.write(
+      `grok-hook-adapter: ${hookPath} exited ${hookExit ?? "null"} without a deny\n`
+    );
+    process.exit(hookExit === null ? 1 : hookExit);
+  }
 
   const translated = translateClaudeHookOutput(stdout);
   if (hookExit === 2) {

@@ -82,4 +82,29 @@ describe("adapter CLI", () => {
     expect(exitCode).toBe(2);
     expect(JSON.parse(stdout).permission).toBe("deny");
   });
+
+  test("propagates a missing child hook instead of allowing", async () => {
+    const proc = Bun.spawn(
+      [
+        "bun",
+        join(import.meta.dir, "grok-hook-adapter.ts"),
+        join(import.meta.dir, "missing-hook.ts"),
+      ],
+      {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    proc.stdin.write(
+      JSON.stringify({
+        hook_event_name: "preToolUse",
+        tool_name: "Shell",
+        tool_input: { command: "git status" },
+      })
+    );
+    proc.stdin.end();
+    const exitCode = await proc.exited;
+    expect(exitCode).not.toBe(0);
+  });
 });
