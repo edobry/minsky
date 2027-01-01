@@ -35,7 +35,8 @@ function cleanEnv(): Record<string, string> {
 export async function invokeFreshnessHook(
   root: string,
   tool: string,
-  options: Record<string, unknown> = {}
+  options: Record<string, unknown> = {},
+  projectDir = join(import.meta.dir, "../../..")
 ) {
   const stdin = JSON.stringify({
     session_id: "chat",
@@ -52,7 +53,7 @@ export async function invokeFreshnessHook(
     env: {
       ...cleanEnv(),
       MINSKY_STATE_DIR: root,
-      CLAUDE_PROJECT_DIR: join(import.meta.dir, "../../.."),
+      CLAUDE_PROJECT_DIR: projectDir,
     },
   });
   const [exitCode, stdout] = await Promise.all([
