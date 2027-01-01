@@ -38,7 +38,7 @@ export function createSetupCommand(): Command {
   cmd.description("Set up developer-local configuration for Minsky");
 
   // Mirror all options from the shared command definition (setup.ts)
-  cmd.option("--client <client>", "MCP client to register with (e.g. cursor)");
+  cmd.option("--client <client>", "MCP client to register with (e.g. cursor, grok)");
   cmd.option("--overwrite", "Overwrite existing config", false);
   cmd.option("--repo <path>", "Repository path");
   cmd.option("--workspace-path <path>", "Workspace path");

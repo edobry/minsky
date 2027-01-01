@@ -27,7 +27,7 @@
  * mt#1086. Logger adoption completed in mt#1982 (post-mt#1255 scope).
  */
 
-import { log } from "./logger";
+import { currentLogger, type ReviewerLogger } from "./logger";
 
 /**
  * Thrown by `withTimeout` when an operation exceeds its budget. Carries
@@ -69,7 +69,8 @@ export class TimeoutError extends Error {
 export async function withTimeout<T>(
   op: string,
   timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>
+  fn: (signal: AbortSignal) => Promise<T>,
+  logger: Pick<ReviewerLogger, "error"> = currentLogger()
 ): Promise<T> {
   const controller = new AbortController();
   const start = Date.now();
@@ -78,7 +79,7 @@ export async function withTimeout<T>(
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutHandle = setTimeout(() => {
       const durationMs = Date.now() - start;
-      log.error("timeout", {
+      logger.error("timeout", {
         event: "timeout",
         op,
         timeoutMs,
