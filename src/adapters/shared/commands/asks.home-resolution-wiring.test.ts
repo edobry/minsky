@@ -58,3 +58,45 @@ describe("asks.create: homeResolutionPath wiring", () => {
     expect(stored?.metadata?.[ASK_HOME_RESOLUTION_PATH_KEY]).toBe("inline");
   });
 });
+
+describe("asks.edit: homeResolutionPath wiring", () => {
+  afterAll(unregisterAsks);
+
+  test("the parameter is part of the command", () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const command = sharedCommandRegistry.getCommand("asks.edit");
+    if (!command) throw new Error("asks.edit is not registered");
+    expect(command.parameters).toHaveProperty(HOME_RESOLUTION_PATH_PARAM);
+  });
+
+  test("homeResolutionPath is stored on metadata when edited", async () => {
+    unregisterAsks();
+    const repo = new FakeAskRepository();
+    registerAsksCommands(undefined, { repo });
+    const created = (await createCommand().execute(
+      {
+        kind: "direction.decide",
+        title: "Choose a label order",
+        question: "Which order should the batch use?",
+        options: [
+          { label: "Season", value: "season" },
+          { label: "Size", value: "size" },
+        ],
+        whyOperator: "Only the operator sets the preferred batch order.",
+        whyNow: "The relabel job is paused until this order is chosen.",
+        whyNotCovered: 'The request was "refresh the label list" and does not name an order.',
+        classifierVersion: "v1.0.0",
+      } as never,
+      {} as never
+    )) as { id: string };
+    const edit = sharedCommandRegistry.getCommand("asks.edit");
+    if (!edit) throw new Error("asks.edit is not registered");
+    await edit.execute(
+      { id: created.id, [HOME_RESOLUTION_PATH_PARAM]: "workspace" } as never,
+      {} as never
+    );
+    const stored = await repo.getById(created.id);
+    expect(stored?.metadata?.[ASK_HOME_RESOLUTION_PATH_KEY]).toBe("workspace");
+  });
+});

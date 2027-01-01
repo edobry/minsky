@@ -172,14 +172,8 @@ function workspaceEvidenceRefs(ask: AskItem): string[] {
   return [...refs];
 }
 
-function hasWorkspaceDestination(ask: AskItem): boolean {
-  const refs = workspaceEvidenceRefs(ask);
-  const parent = ask.parentSessionId?.trim();
-  return refs.length > 0 || Boolean(parent);
-}
-
 function decisionAction(ask: AskItem) {
-  if (readAskHomeResolutionPath(ask.metadata) === "workspace" && hasWorkspaceDestination(ask)) {
+  if (readAskHomeResolutionPath(ask.metadata) === "workspace") {
     return { icon: FolderSearch, label: "Check workspace first" };
   }
   switch (answerModeFor(ask)) {
