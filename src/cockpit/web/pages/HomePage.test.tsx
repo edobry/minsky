@@ -64,7 +64,9 @@ describe("isSubsystemAnomalous", () => {
         m1HealthFailing: false,
         m2DeployFailed: false,
         m3RestartLoop: false,
-        m4ResourceNearLimit: false,
+        m5RestartOverdue: false,
+        m6SchemaNotCurrent: false,
+        m7PublicUnreachable: false,
       },
       health: { ok: true },
     });
@@ -74,7 +76,9 @@ describe("isSubsystemAnomalous", () => {
         m1HealthFailing: false,
         m2DeployFailed: false,
         m3RestartLoop: true,
-        m4ResourceNearLimit: false,
+        m5RestartOverdue: false,
+        m6SchemaNotCurrent: false,
+        m7PublicUnreachable: false,
       },
       health: { ok: true },
     });
@@ -246,10 +250,40 @@ const healthyMcp = {
       m1HealthFailing: false,
       m2DeployFailed: false,
       m3RestartLoop: false,
-      m4ResourceNearLimit: false,
+      m5RestartOverdue: false,
+      m6SchemaNotCurrent: false,
+      m7PublicUnreachable: false,
     },
   },
 };
+
+const healthyReviewerFlags = {
+  a1ServiceUnreachable: false,
+  a2StaleInflight: false,
+  a3FailureRateSpike: false,
+  a4LatencyRegression: false,
+  a5CostTrend: false,
+  a6VerdictDrift: false,
+  a7RestartOverdue: false,
+  a8SchemaNotCurrent: false,
+  a9WebhooksNotArriving: false,
+  a10RestartLoop: false,
+};
+
+const completeServiceSamples = [
+  ["mcp-server-status", "MCP", healthyMcp.payload],
+  [
+    "reviewer-bot-status",
+    "reviewer",
+    { health: { ok: true }, anomalies: healthyReviewerFlags, db: { queryFailureCount: 0 } },
+  ],
+  [
+    "ops-daemon-status",
+    "ops",
+    { ...daemonPayload({ loopErroring: false, loopOverdue: false }), loops: [] },
+  ],
+  ["cockpit-daemon-status", "cockpit", daemonPayload()],
+] as const;
 
 interface StubOptions {
   override?: { id: string; payload: unknown };
@@ -315,7 +349,9 @@ function stubHome({
             m1HealthFailing: false,
             m2DeployFailed: false,
             m3RestartLoop: false,
-            m4ResourceNearLimit: false,
+            m5RestartOverdue: false,
+            m6SchemaNotCurrent: false,
+            m7PublicUnreachable: false,
           },
           health: { ok: true, latencyMs: 12, checkedAt: "2026-07-17T00:00:00Z" },
           deploy: null,
@@ -328,14 +364,7 @@ function stubHome({
       return json(
         ok({
           health: { ok: true },
-          anomalies: {
-            a1ServiceUnreachable: false,
-            a2StaleInflight: false,
-            a3FailureRateSpike: false,
-            a4LatencyRegression: false,
-            a5CostTrend: false,
-            a6VerdictDrift: false,
-          },
+          anomalies: healthyReviewerFlags,
           db: incomplete === "reviewer" ? null : { queryFailureCount: 0, queryTotalCount: 6 },
         })
       );
@@ -444,6 +473,114 @@ describe("HomePage (triage radiator)", () => {
       expect(screen.getByTestId("substrate-calm-line").textContent).not.toContain(incomplete);
     }
   );
+
+  for (const [id, label, payload] of completeServiceSamples) {
+    for (const missing of Object.keys(payload.anomalies)) {
+      test(`${label} with no ${missing} cannot certify health`, async () => {
+        const anomalies = Object.fromEntries(
+          Object.entries(payload.anomalies).filter(([key]) => key !== missing)
+        );
+        stubHome({ override: { id, payload: { ...payload, anomalies } } });
+        renderHome();
+        await screen.findByTestId("calm-link-embeddings-health");
+        expect(screen.queryByTestId(`calm-link-${id}`)).toBeNull();
+        expect(screen.getByRole("link", { name: `${label} · Unavailable` })).toBeDefined();
+        expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+      });
+    }
+  }
+
+  test("an explicit Reviewer alarm survives a missing flag and unavailable database stats", async () => {
+    stubHome({
+      override: {
+        id: "reviewer-bot-status",
+        payload: {
+          health: { ok: false, statusCode: 503 },
+          anomalies: { a1ServiceUnreachable: true },
+          db: null,
+        },
+      },
+    });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByText(/A1 — Service unreachable/)).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open Reviewer" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    expect(screen.queryByTestId("calm-link-reviewer-bot-status")).toBeNull();
+  });
+
+  const goodLoop = {
+    ...ERRORING_LOOP,
+    mode: null,
+    lastErrorAt: null,
+    errorCount: 0,
+    erroring: false,
+  };
+  const opsSample = (loops: unknown, loopErroring = false) => ({
+    id: "ops-daemon-status",
+    payload: { ...daemonPayload({ loopErroring, loopOverdue: false }), loops },
+  });
+
+  test("a complete Ops loop is a valid reading even before the first run", async () => {
+    stubHome({ override: opsSample([goodLoop]) });
+    renderHome();
+    await screen.findByText(/Substrate healthy/);
+    expect(screen.getByTestId("calm-link-ops-daemon-status")).toBeDefined();
+  });
+
+  for (const [problem, row] of [
+    ["null entry", null],
+    ["missing fields", {}],
+    ["non-boolean state", { ...goodLoop, overdue: "false" }],
+    ["invalid interval", { ...goodLoop, intervalMs: 0 }],
+    ["unusable time", { ...goodLoop, lastRunAt: "not a date" }],
+    ["invalid name", { ...goodLoop, name: {} }],
+    ["loop contradicts calm flags", ERRORING_LOOP],
+  ] as const) {
+    test(`an Ops loop with ${problem} cannot verify health`, async () => {
+      stubHome({ override: opsSample([row]) });
+      renderHome();
+      await screen.findByTestId("calm-link-embeddings-health");
+      expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+      expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
+      expect(screen.getByRole("link", { name: "ops · Unavailable" }).getAttribute("href")).toBe(
+        "/services#ops-daemon-status"
+      );
+    });
+  }
+
+  test("an Ops alarm with a malformed loop still links to the service", async () => {
+    stubHome({ override: opsSample([goodLoop, null], true) });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "ops · Alarm" }).getAttribute("href")).toBe(
+      "/services#ops-daemon-status"
+    );
+    expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
+  });
+
+  test("an alarm with missing card data still leads to its service", async () => {
+    stubHome({
+      override: { id: "mcp-server-status", payload: { anomalies: { m7PublicUnreachable: true } } },
+    });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "MCP · Alarm" }).getAttribute("href")).toBe(
+      "/services#mcp-server-status"
+    );
+    expect(screen.queryByTestId("calm-link-mcp-server-status")).toBeNull();
+  });
+
+  test("malformed values alone do not establish an alarm", () => {
+    expect(
+      isSubsystemAnomalous("ops-daemon-status", ok({ anomalies: { daemonDown: "false" } }))
+    ).toBe(false);
+    expect(
+      isSubsystemAnomalous("reviewer-bot-status", ok({ db: { queryFailureCount: "2" } }))
+    ).toBe(false);
+    expect(isSubsystemAnomalous("embeddings-health", ok({ status: "unknown" }))).toBe(false);
+  });
 
   test("a pending reading is neither a failure nor an all-clear", async () => {
     const gate = Promise.withResolvers<Response>();

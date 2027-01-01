@@ -1,10 +1,11 @@
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { CircleDashed, CircleHelp } from "lucide-react";
+import { CircleAlert, CircleDashed, CircleHelp } from "lucide-react";
 import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import {
   COCKPIT_DAEMON_WIDGET_ID,
   CockpitDaemonStatus,
+  type DaemonStatusPayload,
   OPS_DAEMON_WIDGET_ID,
   OpsDaemonStatus,
 } from "../widgets/DaemonStatus";
@@ -21,14 +22,21 @@ type SubstrateId =
   | typeof COCKPIT_DAEMON_WIDGET_ID
   | "embeddings-health";
 
-type Reading = "checking" | "unavailable" | "alarm" | "healthy";
+type Reading = "checking" | "unavailable" | "alarm" | "alarm-link" | "healthy";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 const REQUIRED_FLAGS = {
-  "mcp-server-status": ["m1HealthFailing", "m2DeployFailed", "m3RestartLoop"],
+  "mcp-server-status": [
+    "m1HealthFailing",
+    "m2DeployFailed",
+    "m3RestartLoop",
+    "m5RestartOverdue",
+    "m6SchemaNotCurrent",
+    "m7PublicUnreachable",
+  ],
   "reviewer-bot-status": [
     "a1ServiceUnreachable",
     "a2StaleInflight",
@@ -36,6 +44,10 @@ const REQUIRED_FLAGS = {
     "a4LatencyRegression",
     "a5CostTrend",
     "a6VerdictDrift",
+    "a7RestartOverdue",
+    "a8SchemaNotCurrent",
+    "a9WebhooksNotArriving",
+    "a10RestartLoop",
   ],
 } as const;
 
@@ -47,10 +59,11 @@ const DAEMON_FLAGS = [
   "publicUnreachable",
 ] as const;
 
-// Absence of an alarm is not evidence of health. Validate only the signals used
-// by the summary, leaving version-specific optional fields to the service card.
+const OPS_FLAGS = [...DAEMON_FLAGS, "loopErroring", "loopOverdue"] as const;
+
+// Keep the complete live alarm sets in step with the widget producers. The
+// Cockpit daemon has no loop inventory. Only Ops reports those two flags.
 function hasReading(id: SubstrateId, data: WidgetData): boolean {
-  if (data.state === "degraded") return typeof data.reason === "string";
   if (data.state !== "ok" || !record(data.payload)) return false;
   const { health, anomalies, status, db } = data.payload;
   if (id === "embeddings-health") {
@@ -58,9 +71,11 @@ function hasReading(id: SubstrateId, data: WidgetData): boolean {
   }
   if (!record(health) || typeof health.ok !== "boolean" || !record(anomalies)) return false;
   const required =
-    id === OPS_DAEMON_WIDGET_ID || id === COCKPIT_DAEMON_WIDGET_ID
-      ? DAEMON_FLAGS
-      : REQUIRED_FLAGS[id];
+    id === OPS_DAEMON_WIDGET_ID
+      ? OPS_FLAGS
+      : id === COCKPIT_DAEMON_WIDGET_ID
+        ? DAEMON_FLAGS
+        : REQUIRED_FLAGS[id];
   if (
     !required.every((key) => typeof anomalies[key] === "boolean") ||
     !Object.values(anomalies).every((flag) => typeof flag === "boolean")
@@ -78,6 +93,46 @@ function hasReading(id: SubstrateId, data: WidgetData): boolean {
   return true;
 }
 
+function validLoopTime(value: unknown): boolean {
+  return value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
+}
+
+// DaemonStatus reads every row, including its name and mode. A malformed
+// row must neither certify health nor break the detail card for an alarm.
+function validOpsLoop(row: unknown): boolean {
+  if (!record(row)) return false;
+  const { intervalMs, errorCount, mode, overdueByMs } = row;
+  return (
+    typeof row.name === "string" &&
+    row.name.trim().length > 0 &&
+    typeof row.enabled === "boolean" &&
+    typeof row.isRunning === "boolean" &&
+    typeof row.erroring === "boolean" &&
+    typeof row.overdue === "boolean" &&
+    (mode === null ||
+      mode === "off" ||
+      mode === "dry-run" ||
+      mode === "live" ||
+      mode === "execute") &&
+    typeof intervalMs === "number" &&
+    Number.isFinite(intervalMs) &&
+    intervalMs > 0 &&
+    typeof errorCount === "number" &&
+    Number.isInteger(errorCount) &&
+    errorCount >= 0 &&
+    validLoopTime(row.lastStartedAt) &&
+    validLoopTime(row.lastRunAt) &&
+    validLoopTime(row.lastErrorAt) &&
+    (row.overdue
+      ? typeof overdueByMs === "number" && Number.isFinite(overdueByMs) && overdueByMs > 0
+      : overdueByMs === null)
+  );
+}
+
+function validOpsLoops(loops: unknown): loops is NonNullable<DaemonStatusPayload["loops"]> {
+  return Array.isArray(loops) && loops.every(validOpsLoop);
+}
+
 function reading(
   id: SubstrateId,
   query: Pick<
@@ -90,14 +145,37 @@ function reading(
   if (query.isError || query.isPaused || query.failureCount > 0) return "unavailable";
   if (query.isPending) return "checking";
   const { data } = query;
-  if (!data || !hasReading(id, data)) return "unavailable";
-  if (isSubsystemAnomalous(id, data)) return "alarm";
+  if (!data) return "unavailable";
+  // Independent evidence of an alarm outranks a gap elsewhere in this reading.
+  // Detail cards dereference both health and anomalies. If either is missing,
+  // keep the alarm and its destination without rendering a broken card.
+  if (isSubsystemAnomalous(id, data)) {
+    if (data.state === "ok" && id !== "embeddings-health") {
+      const p = data.payload;
+      if (
+        !record(p) ||
+        !record(p.health) ||
+        typeof p.health.ok !== "boolean" ||
+        !record(p.anomalies) ||
+        (id === OPS_DAEMON_WIDGET_ID && p.loops != null && !validOpsLoops(p.loops))
+      )
+        return "alarm-link";
+    }
+    return "alarm";
+  }
+  if (!hasReading(id, data)) return "unavailable";
   if (data.state !== "ok" || !record(data.payload)) return "unavailable";
   if (id === "reviewer-bot-status") {
     const db = data.payload.db;
     if (!record(db) || db.queryFailureCount !== 0) return "unavailable";
   }
-  if (id === OPS_DAEMON_WIDGET_ID && !Array.isArray(data.payload.loops)) return "unavailable";
+  if (id === OPS_DAEMON_WIDGET_ID) {
+    const loops = data.payload.loops;
+    if (!validOpsLoops(loops)) return "unavailable";
+    // The producer derives loopErroring and loopOverdue from these rows.
+    // Contradictory evidence is not a verified all-clear.
+    if (loops.some((row) => (row.enabled && row.erroring) || row.overdue)) return "unavailable";
+  }
   // One missed daemon probe during a restart is neither an outage nor a successful read.
   if (id !== "embeddings-health") {
     const health = data.payload.health;
@@ -135,7 +213,8 @@ function servicePath(id: SubstrateId) {
  */
 export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefined): boolean {
   if (!data) return false; // loading — not yet an anomaly
-  if (data.state === "degraded") return true;
+  if (data.state === "degraded") return typeof data.reason === "string";
+  if (data.state !== "ok") return false;
   const payload = data.payload as Record<string, unknown>;
   // A malformed/absent payload on an "ok" response is treated like loading,
   // not like an alarm (PR #2021 R1): the widget-level degraded state and the
@@ -147,25 +226,26 @@ export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefin
     case "mcp-server-status": {
       const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
       const health = payload["health"] as { ok?: boolean } | undefined;
-      if (anomalies && Object.values(anomalies).some(Boolean)) return true;
+      if (record(anomalies) && Object.values(anomalies).includes(true)) return true;
       return health?.ok === false;
     }
     case "reviewer-bot-status": {
       const db = payload["db"] as { queryFailureCount?: number } | undefined;
       const health = payload["health"] as { ok?: boolean } | undefined;
       const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
-      if ((db?.queryFailureCount ?? 0) > 0) return true;
+      const failures = db?.queryFailureCount;
+      if (typeof failures === "number" && Number.isInteger(failures) && failures > 0) return true;
       if (health?.ok === false) return true;
-      return record(anomalies) && Object.values(anomalies).some(Boolean);
+      return record(anomalies) && Object.values(anomalies).includes(true);
     }
     case OPS_DAEMON_WIDGET_ID:
     case COCKPIT_DAEMON_WIDGET_ID: {
       const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
-      return record(anomalies) && Object.values(anomalies).some(Boolean);
+      return record(anomalies) && Object.values(anomalies).includes(true);
     }
     case "embeddings-health": {
       const status = payload["status"];
-      return typeof status === "string" && status !== "healthy";
+      return status === "degraded" || status === "exhausted";
     }
     default:
       return false;
@@ -208,7 +288,9 @@ export function SubstrateBand() {
   const subsystems = useSubstrateHealth();
   const anomalous = subsystems.filter((s) => s.state === "alarm");
   const healthy = subsystems.filter((s) => s.state === "healthy");
-  const unknown = subsystems.filter((s) => s.state === "unavailable" || s.state === "checking");
+  const unknown = subsystems.filter(
+    (s) => s.state === "unavailable" || s.state === "checking" || s.state === "alarm-link"
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -219,15 +301,19 @@ export function SubstrateBand() {
         <div className="flex flex-wrap gap-2">
           {unknown.map(({ id, label, state }) => {
             const pending = state === "checking";
-            const Icon = pending ? CircleDashed : CircleHelp;
+            const alarm = state === "alarm-link";
+            const Icon = alarm ? CircleAlert : pending ? CircleDashed : CircleHelp;
             return (
               <Link
                 key={id}
                 to={servicePath(id)}
                 className="inline-flex min-h-9 items-center gap-2 rounded-md border border-dashed border-border px-2.5 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-                {label} · {pending ? "Checking" : "Unavailable"}
+                <Icon
+                  aria-hidden="true"
+                  className={alarm ? "size-4 text-destructive" : "size-4 text-muted-foreground"}
+                />
+                {label} · {alarm ? "Alarm" : pending ? "Checking" : "Unavailable"}
               </Link>
             );
           })}
