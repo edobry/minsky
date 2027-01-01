@@ -12,7 +12,8 @@ const SECOND = 120;
 
 function block(arm: "ordinary" | "clove", at: number, cpu: number, count = 1) {
   const window = count === 1 ? SINGLE_WINDOW : PAIR_WINDOW;
-  const worker = (offset: number) => ({
+  const worker = (workerId: string, offset: number) => ({
+    workerId,
     activation: arm as string,
     start: at + offset,
     ready: at + offset + 3,
@@ -35,7 +36,7 @@ function block(arm: "ordinary" | "clove", at: number, cpu: number, count = 1) {
     scheduledStart: at,
     window,
     requested: count,
-    workers: count === 1 ? [worker(0)] : [worker(0), worker(1.907)],
+    workers: count === 1 ? [worker("one", 0)] : [worker("one", 0), worker("two", 1.907)],
     lead: sample(-CONTROL, -6),
     launch: sample(0, 0),
     release: sample(10, 10),
@@ -160,6 +161,30 @@ test("negative adjusted samples are preserved, and higher CPU is reportable", ()
   expect(result.direction).toBe("higher");
 });
 
+test("repeating a completed worker cannot satisfy a two-worker request", () => {
+  const a = block(ORDINARY, FIRST, 24, 2);
+  const b = block(CLOVE, SECOND, 20, 2);
+  b.workers[1] = { ...workerAt(b, 0) };
+  const result = compareCloveCpu(a, b);
+  expect(result.direction).toBe(UNKNOWN);
+  expect(result.reasons).toEqual(["duplicate-worker"]);
+  expect(result.measurements).toBeNull();
+  expect(result.attempts).toEqual([a, b]);
+});
+
+test("observed identity distinguishes workers even when their recorded times match", () => {
+  const a = block(ORDINARY, FIRST, 24, 2);
+  const b = block(CLOVE, SECOND, 20, 2);
+  const first = workerAt(a, 0);
+  workerAt(a, 1).workerId = first.workerId;
+  const duplicate = compareCloveCpu(a, b);
+  expect(duplicate.reasons).toEqual(["duplicate-worker"]);
+  expect(duplicate.measurements).toBeNull();
+
+  a.workers[1] = { ...first, workerId: "two" };
+  expect(compareCloveCpu(a, b).measurements?.perWorker.raw).toBe(-2);
+});
+
 test("per-worker estimates require both real workers to finish and overlap", () => {
   const a = block(ORDINARY, FIRST, 24, 2);
   const b = block(CLOVE, SECOND, 20, 2);
@@ -192,6 +217,8 @@ test("incomplete, ambiguous and physically inconsistent evidence stays inconclus
     // Changing the request mismatches the pair. Missing actual work is a count failure.
     [{ ...b, requested: 2 }, "unmatched"],
     [{ ...b, workers: [] }, "count"],
+    [{ ...b, workers: worker({ workerId: "" }) }, "invalid second.workers.0.workerId"],
+    [{ ...b, workers: [{ ...first, workerId: undefined }] }, "invalid second.workers.0.workerId"],
     [{ ...b, workers: worker({ completed: false }) }, "incomplete"],
     [{ ...b, workers: worker({ activation: "fallback" }) }, "activation"],
     [{ ...b, workers: worker({ ready: SECOND - 1 }) }, "worker-times"],
@@ -278,7 +305,11 @@ test("rounding cannot turn an envelope that touches zero into a saving", () => {
   const directions = Array.from({ length: 100 }, (_, i) => {
     const base = 114390 + i / 100;
     const a = long(ORDINARY, FIRST, base, 604.04);
-    return compareCloveCpu(a, long(CLOVE, 2000, base + 700, 600)).direction;
+    const result = compareCloveCpu(a, long(CLOVE, 2000, base + 700, 600));
+    expect(result.reasons).toEqual(["sensitivity"]);
+    expect(result.measurements?.envelope.low).toBeLessThan(0);
+    expect(result.measurements?.envelope.high).toBeGreaterThanOrEqual(0);
+    return result.direction;
   });
   expect(directions.filter((d) => d !== UNKNOWN)).toEqual([]);
 });

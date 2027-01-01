@@ -16,6 +16,8 @@ const reading = z.strictObject({
   residentKiB: z.number().int().nonnegative(),
 });
 const worker = z.strictObject({
+  // Identity comes from the observed worker, independently of its timing or slot.
+  workerId: label,
   activation: z.enum(["ordinary", "clove", "fallback", "failed"]),
   start: seconds,
   ready: seconds,
@@ -94,6 +96,7 @@ function covers(start: number, end: number, duration: number) {
 function validateWork(b: Block) {
   if (!b.hostIdle) return "busy";
   if (b.requested !== b.workers.length) return "count";
+  if (new Set(b.workers.map((w) => w.workerId)).size !== b.requested) return "duplicate-worker";
   for (const w of b.workers) {
     if (!w.completed) return "incomplete";
     if (w.activation !== b.arm) return "activation";
