@@ -8732,7 +8732,7 @@
           "options": [
             {
               "flags": ["--client"],
-              "description": "The MCP client to register with (e.g., cursor)",
+              "description": "The MCP client to register with (e.g., cursor, grok)",
               "takesValue": true
             },
             {
@@ -9039,7 +9039,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
@@ -9177,7 +9178,7 @@
       "options": [
         {
           "flags": ["--client"],
-          "description": "MCP client to register with (e.g. cursor)",
+          "description": "MCP client to register with (e.g. cursor, grok)",
           "takesValue": true,
           "values": [
             "cursor",
@@ -9187,7 +9188,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {

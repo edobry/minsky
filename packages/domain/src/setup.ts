@@ -131,8 +131,8 @@ export interface SetupResult {
   /**
    * Outcome of the daemon-ensuring step (mt#4707), or `undefined` when the
    * step did not apply — a client that still writes `mcp start`, or a caller
-   * that injected no implementation. Claude Code and Cursor both write the
-   * local-daemon shim, so both run this step.
+   * that injected no implementation. Claude Code, Cursor, and Grok write the
+   * local-daemon shim, so those clients run this step.
    */
   localDaemon?: LocalDaemonEnsureOutcome;
   /**
@@ -218,7 +218,7 @@ export async function performSetup(
   // defect mt#4337 fixed on the `setup local-http` path.
   //
   // SCOPED TO clients that emit the shim form (`mcp shim --url <daemon>`):
-  // Claude Code and Cursor. Their written config is inert without a daemon.
+  // Claude Code, Cursor, and Grok. Their written config is inert without a daemon.
   // The remaining registrars spawn their own stdio server and must not gain a
   // daemon dependency as a side effect.
   //
@@ -238,7 +238,7 @@ export async function performSetup(
   // through a forwarded string.
   let localDaemon: LocalDaemonEnsureOutcome | undefined;
   if (
-    (client === "claude-code" || client === "cursor") &&
+    (client === "claude-code" || client === "cursor" || client === "grok") &&
     setupDeps.ensureLocalDaemon !== undefined
   ) {
     const planned = await previewClientRegistration(
