@@ -25,9 +25,10 @@ export const PACKAGING_REMINDER =
 
 /** Only a blocking wait that finished its last check can give this instruction. */
 export const PENDING_PRESENTATION =
-  "Check by ID that this Ask is still open. If unsure, do not prompt. Use ordinary prose and the " +
-  "original live link within the repeat limits. Do not open a second input form. Keep the receipt " +
-  "and renew the original wait.";
+  "Check by ID. Show only the same question still open on the original receipt " +
+  "with unchanged owner, route and scope. On change or doubt, do not prompt. " +
+  "Use ordinary prose and its live link within repeat limits. " +
+  "No second input form. Keep and renew the original wait.";
 
 const SETTLED_WAIT_REMINDER =
   "Follow the wait result. Do not present, repeat or refile this question.";
@@ -54,5 +55,5 @@ export function packagingReminderFor(
     !isTerminal(ask.state) &&
     (!ask.routingTarget || ask.routingTarget === "operator");
   if (!forTheChat) return PACKAGING_FORM_REMINDER;
-  return wait ? `${PACKAGING_REMINDER} ${PENDING_PRESENTATION}` : PACKAGING_REMINDER;
+  return wait ? `${PENDING_PRESENTATION}\n${PACKAGING_REMINDER}` : PACKAGING_REMINDER;
 }

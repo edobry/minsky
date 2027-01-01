@@ -445,12 +445,17 @@ during the last sleep. On a server restart, a `pending` result with `notFinished
 precede this check. Keep the receipt, follow the restart instructions and do not ask again.
 A recovered filing identifies the original Ask. Renew its wait to learn the current outcome.
 
-An ordinary `pending` result can go stale after the last read. Before presenting anything,
-check the exact ID again. If the same question still needs an answer and the repeat rules
-allow it, explain it in ordinary prose with its original live link. Never open a second
-response form. If the state is uncertain or the question has been resolved, do not prompt
-even in plain text. Check each Ask independently. Minsky cannot dismiss a native form
-already shown by the client. A late reply cannot reopen a closed Ask. Follow
+An ordinary `pending` result can go stale after the last read. An edit can keep the same ID
+open while replacing the question and its receipt. Before presenting anything, check the
+exact ID, wording, choices, owner, route and scope against the original filing. To recheck
+the receipt, renew the wait with the original ID and `waiterId`, without claiming. If
+anything changed, the question was resolved or the match is uncertain, do not prompt
+even in plain text. Check each Ask independently.
+
+Only if the same question still needs an answer on the original receipt and the repeat
+rules allow it, explain it in ordinary prose with its original live link. Never open a
+second response form. Minsky cannot dismiss a native form already shown by the client.
+A late reply cannot reopen a closed Ask. Follow
 [the refusal notice](asks-mutation-command-reference.md) if a typed reply crosses an edit
 or answer. Another edit can still occur between the final lookup and the write.
 

@@ -8,12 +8,21 @@ import { packagingReminderFor } from "./asks-packaging-reminder";
 
 const context = { interface: "mcp", workspacePath: "/__nonexistent_dir_for_reminder__" };
 const DIRECTION_KIND = "direction.decide";
+const WAIT_COMMAND = "asks.wait-for-response";
 const CHAT_PROMPT_PREFIX = "While the principal is replying";
 const SECOND_FORM = "second input form";
 
-const EXPECTED_PENDING = `${PACKAGING_REMINDER} Check by ID that this Ask is still open. If unsure, do not prompt. Use ordinary prose and the original live link within the repeat limits. Do not open a second input form. Keep the receipt and renew the original wait.`;
+// An edit can preserve the ID and open state. The original question and
+// receipt must be checked before the chat instructions, including on renewal.
+const EXPECTED_PRESENTATION =
+  "Check by ID. Show only the same question still open on the original receipt " +
+  "with unchanged owner, route and scope. On change or doubt, do not prompt. " +
+  "Use ordinary prose and its live link within repeat limits. " +
+  "No second input form. Keep and renew the original wait.";
+const EXPECTED_PENDING = `${EXPECTED_PRESENTATION}\n${PACKAGING_REMINDER}`;
 
 function expectPresentation(text: string) {
+  expect(text).toContain(EXPECTED_PRESENTATION);
   expect(text).toContain("by ID");
   expect(text).toContain("still open");
   expect(text).toContain("ordinary prose");
@@ -237,13 +246,13 @@ describe("asks packaging reminder", () => {
     const restart = new ServerRestart();
     restart.announce();
     const interrupted = await restart.run(() =>
-      run<{ next: string; notFinished?: string }>("asks.wait-for-response", waitParams)
+      run<{ next: string; notFinished?: string }>(WAIT_COMMAND, waitParams)
     );
     expect(interrupted.notFinished).toContain("restarts");
     expect(interrupted.next).not.toContain("still open");
     expect(interrupted.next).not.toContain(SECOND_FORM);
 
-    const renewed = await run<{ next: string }>("asks.wait-for-response", waitParams);
+    const renewed = await run<{ next: string }>(WAIT_COMMAND, waitParams);
     expect(renewed).toMatchObject({
       id: openCreate.id,
       waiterId: receiptB,
@@ -255,5 +264,65 @@ describe("asks packaging reminder", () => {
     expect(openCreate.packagingReminder).toBe(EXPECTED_PENDING);
     expectPresentation(openCreate.packagingReminder ?? "");
     expect(renewed).not.toHaveProperty("response");
+  });
+
+  test("an in-place edit after pending keeps the ID open but invalidates the original prompt", async () => {
+    const repo = new FakeAskRepository();
+    let time = 0;
+    unregisterAsks();
+    registerAsksCommands(undefined, {
+      repo,
+      now: () => time,
+      sleep: async (ms: number) => {
+        time += ms;
+      },
+    });
+    const callerActorId = "com.openai.codex:conv:22221111-3333-4444-8555-666666666603";
+    const waiterId = "cccc2222-3333-4444-8555-666666666603";
+    const question = "Which name should the invoice page use?";
+    const filed = await run<{ id: string; wait: { status: string }; packagingReminder: string }>(
+      "asks.create",
+      {
+        kind: DIRECTION_KIND,
+        title: "Choose the invoice page name",
+        question,
+        options: [
+          { label: "Invoices", value: "invoices" },
+          { label: "Billing", value: "billing" },
+        ],
+        whyOperator: "The product owner chooses the new page name.",
+        whyNow: "The page needs its final label for navigation.",
+        whyNotCovered: 'The request "add an invoice page" leaves its name open.',
+        blocking: true,
+        waiterId,
+        callerActorId,
+      }
+    );
+    const original = { id: filed.id, callerActorId, waiterId };
+    const renewed = await run<{ status: string; next: string }>(WAIT_COMMAND, original);
+    expect(filed.wait.status).toBe("pending");
+    expect(renewed.status).toBe("pending");
+    expect(await repo.getById(filed.id)).toMatchObject({ state: "suspended", question });
+
+    const replacement = "Which name should the invoice history page use?";
+    const edited = await run<{ waiterId: string }>("asks.edit", {
+      ...original,
+      question: replacement,
+    });
+    expect(edited.waiterId).toBeString();
+    expect(edited.waiterId).not.toBe(waiterId);
+    expect(await repo.getById(filed.id)).toMatchObject({
+      id: filed.id,
+      state: "suspended",
+      question: replacement,
+    });
+    const stale = await run(WAIT_COMMAND, original);
+    expect(stale).toMatchObject({ id: filed.id, status: "unarmed", approved: false });
+    expect(stale).not.toHaveProperty("next");
+    expect(stale).not.toHaveProperty("response");
+
+    // Both instructions were issued before the edit. An ID-only read would pass.
+    expect(filed.packagingReminder).toStartWith(EXPECTED_PRESENTATION);
+    expect(renewed.next).toContain(EXPECTED_PRESENTATION);
   });
 });

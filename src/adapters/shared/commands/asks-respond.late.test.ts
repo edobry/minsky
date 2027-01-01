@@ -35,6 +35,22 @@ function secondsAfter(ask: Ask, seconds: number, line: Record<string, unknown>) 
   };
 }
 
+/** Return a different observation without changing the stored Ask. */
+class ScriptedAskRepository extends FakeAskRepository {
+  constructor(private readonly observe: (current: Ask) => Ask) {
+    super();
+  }
+
+  override async getById(id: string) {
+    const current = await super.getById(id);
+    return current ? this.observe(current) : current;
+  }
+
+  stored(id: string) {
+    return super.getById(id);
+  }
+}
+
 async function fileSuspendedAsk(repo: FakeAskRepository, receipt = RECEIPT) {
   const created = await repo.create({
     ...QUESTION,
@@ -195,14 +211,9 @@ describe("late typed replies after Cockpit resolution (mt#6916)", () => {
     test.each(["yes, approve", "wait, is this approved?"])(
       `a different ${field} after lookup cannot prompt or record an answer (%s)`,
       async (words) => {
-        const repo = new FakeAskRepository();
-        const ask = await fileSuspendedAsk(repo);
-        const original = repo.getById.bind(repo);
-        const reply = secondsAfter(ask, 30, fromApp(words, 0));
         let afterLookup = false;
-        repo.getById = async (id: string) => {
-          const current = await original(id);
-          if (!current || !afterLookup) return current;
+        const repo = new ScriptedAskRepository((current) => {
+          if (!afterLookup) return current;
           const next = { ...current, metadata: { ...current.metadata } };
           if (field === "id") next.id = crypto.randomUUID();
           if (field === "owner") next.filedByAgentId = "another-fixture";
@@ -215,7 +226,9 @@ describe("late typed replies after Cockpit resolution (mt#6916)", () => {
             next.metadata[BLOCKING_WAIT_KEY] = blockingWaitDigest(CONTROL_RECEIPT, QUESTION);
           }
           return next;
-        };
+        });
+        const ask = await fileSuspendedAsk(repo);
+        const reply = secondsAfter(ask, 30, fromApp(words, 0));
         const result = await respondWithTypedWords(
           repo,
           { id: ask.id, chat: CHAT_ID, quote: words, option: "approve", recordedBy: OWNER },
@@ -229,7 +242,7 @@ describe("late typed replies after Cockpit resolution (mt#6916)", () => {
           }
         );
         expect(afterLookup).toBe(true);
-        expect((await original(ask.id))?.response).toBeUndefined();
+        expect((await repo.stored(ask.id))?.response).toBeUndefined();
         expect(result).toMatchObject({ recorded: false, refusal: "ask-changed" });
         expect(result.ask.id).toBe(ask.id);
         expect(result.notice).not.toMatch(/still open|ask him once more|have the operator answer/i);
@@ -310,14 +323,12 @@ describe("late typed replies after Cockpit resolution (mt#6916)", () => {
   });
 
   test("an unreadable Ask state after lookup is never described as open", async () => {
-    const repo = new FakeAskRepository();
-    const ask = await fileSuspendedAsk(repo);
     let failRead = false;
-    const baseGetById = repo.getById.bind(repo);
-    repo.getById = async (id: string) => {
+    const repo = new ScriptedAskRepository((current) => {
       if (failRead) throw new Error("synthetic lookup reconciliation error");
-      return baseGetById(id);
-    };
+      return current;
+    });
+    const ask = await fileSuspendedAsk(repo);
     const deps: TypedAnswerDeps = {
       readChat: () => {
         failRead = true;
