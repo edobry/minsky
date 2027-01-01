@@ -76,7 +76,7 @@ export function harnessCheck(
         status: "warning",
         scope: "project",
         message: "No harness is recorded for this project (`workspace.harness` is unset).",
-        suggestion: `Run \`minsky setup --client ${callerHarness && callerHarness !== "standalone" ? callerHarness : "<claude-code|cursor>"}\` in the project to record it.`,
+        suggestion: `Run \`minsky setup --client ${callerHarness && callerHarness !== "standalone" ? callerHarness : "<claude-code|cursor|grok>"}\` in the project to record it.`,
       },
     };
   }
