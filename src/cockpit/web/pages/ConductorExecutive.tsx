@@ -5,7 +5,8 @@ import type { PaceRead } from "../lib/conductor-plan";
 import { windowOf } from "../lib/conductor-week";
 import { ConductorFleetPace } from "./ConductorFleetPace";
 import { ConductorRow, LINE_MS } from "./ConductorRow";
-import { coverageAt, CoverageHeading } from "./CombinedTime";
+import type { RouteTiming } from "@minsky/shared/work-outlook";
+import { atWorkerLimit, nativeDuration } from "./ConductorDuration";
 import type { ComparisonLane } from "./WorkTimeline";
 
 type Props = {
@@ -13,6 +14,7 @@ type Props = {
   now: number;
   read: PaceRead | null;
   fleet?: FleetPace;
+  claudeTiming?: RouteTiming;
 };
 const day = 24 * 3_600_000;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
@@ -24,19 +26,18 @@ function midnights(now: number) {
   return Array.from({ length: 7 }, (_, i) => new Date(first).setDate(first.getDate() + i));
 }
 
-export function ConductorExecutive({ items, now, read, fleet }: Props) {
+export function ConductorExecutive({ items: inputs, now, read, fleet, claudeTiming }: Props) {
   const id = useId();
   const active = fleet && projectedInterval(fleet, now);
-  const { steps, intervals } = coverageAt(items, now);
+  const items = inputs.map((item) => atWorkerLimit(item, read, now, claudeTiming));
+  const duration = nativeDuration(items, now);
   const short = items.some((item) => windowOf(item, FIVE_HOURS)?.left != null);
   return (
     <>
       {fleet && active ? (
-        <ConductorFleetPace data={fleet} active={active} now={now} />
-      ) : steps.length ? (
-        <CoverageHeading steps={steps} total={items.length} fallback="" now={now} short />
+        <ConductorFleetPace data={fleet} active={active} now={now} native={duration} />
       ) : (
-        <h1 className="sr-only">Capacity</h1>
+        (duration ?? <h1 className="sr-only">Capacity</h1>)
       )}
       <table
         aria-label="Provider capacity"
@@ -78,15 +79,15 @@ export function ConductorExecutive({ items, now, read, fleet }: Props) {
               jobsPerHour={
                 active?.sources.find((s) => s.route === item.entry.route)?.availableRate?.value
               }
-              until={intervals.find((i) => i.item === item)?.to}
+              until={item.lane.until ?? undefined}
             />
           ))}
         </tbody>
       </table>
       <p id={id} className="sr-only">
         A bar shows how much of the week is left. The line covers the next seven days: a filled part
-        is measured time at the current pace, and a mark is the next weekly renewal. The provider
-        name opens the full details.
+        projects recent use to a limit or a new check, and a mark is the next weekly renewal. The
+        provider name opens the full details.
       </p>
     </>
   );

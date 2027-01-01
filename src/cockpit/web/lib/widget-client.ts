@@ -1,4 +1,4 @@
-import { apiFetch, type ApiFetchOptions, type ApiFetchParams } from "./api-client";
+import { apiFetchJson, type ApiFetchOptions, type ApiFetchParams } from "./api-client";
 
 export interface WidgetMeta {
   id: string;
@@ -24,7 +24,7 @@ export async function fetchWidgets(): Promise<WidgetMeta[]> {
 
 /**
  * Fetch a single widget's data. As of mt#4730, `?project=<selected-slug>` is
- * default-appended by {@link apiFetch} — a caller no longer needs to spread
+ * default-appended by {@link apiFetchJson} — a caller no longer needs to spread
  * `useProject().queryParam` in for the widget to receive the current
  * selection (a widget the backend hasn't scoped yet simply ignores the
  * param; see `src/cockpit/scope-census.ts`). Callers that already pass
@@ -41,8 +41,7 @@ export async function fetchWidgetData(
       `fetchWidgetData id "${id}" must be a bare kebab-case widget id — pass query params via the second argument`
     );
   }
-  const res = await apiFetch(`/api/widget/${id}/data`, params, options);
-  return res.json() as Promise<WidgetData>;
+  return apiFetchJson<WidgetData>(`/api/widget/${id}/data`, params, options);
 }
 
 /**
