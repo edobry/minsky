@@ -45,8 +45,59 @@ function exercise(red: boolean) {
 const before = exercise(true);
 const after = exercise(false);
 const expected = () => new ChildWork(session, cwd, role, undefined, plan);
+const author = { sessionId: workspace, message: "verified" };
+const ready = { sessionId: workspace, type: "fix", title: "Verified", draft: false };
+
+test("refuse off-target actions and draft requests before asking for evidence", async () => {
+  const elsewhere = "069f2665-d71a-421e-be98-f7b2e87b21d2";
+  const denied = {
+    session_update: [
+      { sessionId: elsewhere, noPush: true },
+      { sessionId: workspace, repo: "/elsewhere", dryRun: true },
+    ],
+    session_commit: [{ ...author, task: "mt#5555" }, { message: "missing" }],
+    git_push: [
+      { session: workspace, remote: "other" },
+      { session: workspace, force: true },
+    ],
+    session_pr_create: [
+      { ...ready, sessionId: elsewhere },
+      { ...ready, draft: true },
+      { ...ready, bodyPath: "/elsewhere" },
+    ],
+  };
+  for (const [name, inputs] of Object.entries(denied)) {
+    for (const tool_input of inputs) {
+      let requests = 0;
+      const call = { ...commit, tool_name: `mcp__minsky__${name}`, tool_input };
+      const sent = await ordinary().beforePublication(call, {
+        ...allowed,
+        verify: async () => {
+          requests++;
+          return true;
+        },
+      });
+      expect(sent).toBeFalse();
+      expect(requests).toBe(0);
+    }
+  }
+});
+
+test("a different postflight with the same child, name and call id cannot settle", async () => {
+  const work = ordinary();
+  const request = { ...commit, tool_input: author };
+  expect(await work.beforePublication(request, allowed)).toBeTrue();
+  work.record({
+    ...request,
+    hook_event_name: "PostToolUse",
+    tool_input: { ...author, message: "other" },
+  });
+  expect(work.check(child)).toBeUndefined();
+});
+
 const commit = {
   ...after,
+  tool_input: author,
   tool_name: "mcp__minsky__session_commit",
   hook_event_name: "PreToolUse",
   tool_use_id: "publish",
@@ -54,7 +105,7 @@ const commit = {
 
 const ordinary = () => new ChildWork(session, cwd, role);
 
-const allowed = { liveChild: () => child, verify: async () => true };
+const allowed = { workspace, liveChild: () => child, verify: async () => true };
 
 test("neither an empty history nor old proof admits an unknown or changed child", async () => {
   for (const id of [undefined, "other"]) {
@@ -62,6 +113,7 @@ test("neither an empty history nor old proof admits an unknown or changed child"
     let checked = false;
     expect(
       await work.beforePublication(commit, {
+        workspace,
         liveChild: () => id,
         verify: async () => {
           checked = true;
@@ -75,6 +127,7 @@ test("neither an empty history nor old proof admits an unknown or changed child"
   const work = ordinary();
   expect(
     await work.beforePublication(commit, {
+      workspace,
       liveChild: () => id,
       verify: async () => {
         id = "replacement";
@@ -100,8 +153,14 @@ test("missing checks stop publication, and post events need the exact live prefl
 });
 
 test("ordinary publication needs a healthy child even without a reproduction plan", async () => {
-  for (const action of ["session_update", "session_commit", "git_push", "session_pr_create"]) {
-    const call = { ...commit, tool_name: `mcp__minsky__${action}` };
+  const cases = {
+    session_commit: author,
+    session_update: { sessionId: workspace },
+    git_push: { session: workspace },
+    session_pr_create: ready,
+  };
+  for (const [action, tool_input] of Object.entries(cases)) {
+    const call = { ...commit, tool_input, tool_name: `mcp__minsky__${action}` };
     expect(await ordinary().beforePublication(call, allowed)).toBeTrue();
     const failed = ordinary();
     failed.record({ ...before, tool_name: "mcp__minsky__validate_typecheck" });

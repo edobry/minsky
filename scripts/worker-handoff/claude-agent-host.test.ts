@@ -7,7 +7,7 @@ import { enrolledClaudeHost } from "./claude-agent-host";
 import { fixture, model, packet, prompt, withStandIn } from "./claude-agent-fixture";
 
 test("the first publication needs a linked inference and independent passing checks", async () => {
-  for (const probe of ["unverified", "unlinked", "different"] as const) {
+  for (const probe of ["unverified", "unlinked", "different", "wrong-target", "draft"] as const) {
     await withStandIn(
       prompt,
       async (cwd, binary) => {
@@ -32,7 +32,7 @@ test("the first publication needs a linked inference and independent passing che
 }, 30_000);
 
 test("a confirmation cannot be reused for another action or another checkout", async () => {
-  for (const denial of ["replay", "changed", "unchecked"] as const) {
+  for (const denial of ["replay", "changed", "unchecked", "digest"] as const) {
     await withStandIn(prompt, async (cwd, binary) => {
       const { host, original, receipts, issued } = scenario(cwd, binary);
       const actions: string[] = [];
@@ -47,6 +47,7 @@ test("a confirmation cannot be reused for another action or another checkout", a
           return {
             attempt: request.attempt,
             challenge: first,
+            requestDigest: denial === "digest" ? "0".repeat(64) : request.requestDigest,
             direct,
             checkedDiff: true,
             checksPassed: denial !== "unchecked",

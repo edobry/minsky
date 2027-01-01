@@ -234,6 +234,8 @@ export function fixture(packet: unknown, prompt: string, batch = 1, observeResul
 type FindingsRole = "auditor" | "reviewer";
 type PublicationProbe =
   | "unverified"
+  | "wrong-target"
+  | "draft"
   | "unlinked"
   | "different"
   | "session_pr_merge"
@@ -288,12 +290,14 @@ await send(events.started);
 await send(events.reply);
 const probe = ${JSON.stringify(probe ?? null)};
 if (probe !== "unlinked") await send(events.inference);
-if (["unverified", "unlinked", "different"].includes(probe)) {
-  const tool_name = "mcp__minsky__session_commit";
+if (["unverified", "unlinked", "different", "wrong-target", "draft"].includes(probe)) {
+  const tool_name = probe==="draft" ? "mcp__minsky__session_pr_create" : "mcp__minsky__session_commit";
+  const tool_input = probe==="draft" ? {sessionId:"${sessionId}",title:"Test",draft:true,type:"fix"}
+    : {sessionId:probe==="wrong-target"?"069f2665-d71a-421e-be98-f7b2e87b21d2":"${sessionId}",message:"verified"};
   const matched = settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test(tool_name));
   const result = matched
     ? await hook({...events.start, agent_id:probe==="different"?"other":events.start.agent_id,
-      hook_event_name:"PreToolUse", tool_name, tool_use_id:"first"}, true)
+      hook_event_name:"PreToolUse", tool_name, tool_input, tool_use_id:"first"}, true)
     : 0;
   await Bun.write(events.start.cwd+"/publication-result", result===2?"stopped":result===0?"executed":"unexpected");
   process.exit(0);
@@ -301,7 +305,9 @@ if (["unverified", "unlinked", "different"].includes(probe)) {
 if (settings.hooks.PostToolUse) {
   for (const name of ["session_read_file","memory_search","memory_get",...(role==="implementer"?["session_update","session_commit","session_pr_create"]:[])]) {
     const integrating = name === "session_update";
-    const tool_input = integrating ? {sessionId:"${sessionId}",noPush:true} : {};
+    const tool_input = integrating ? {sessionId:"${sessionId}",noPush:true}
+      : name==="session_commit" ? {sessionId:"${sessionId}",message:"verified"}
+      : name==="session_pr_create" ? {sessionId:"${sessionId}",title:"Verified",type:"fix",draft:false} : {};
     if (integrating) {
       if (!settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test("mcp__minsky__session_update"))) process.exit(24);
       await hook({...events.start,hook_event_name:"PreToolUse",tool_name:"mcp__minsky__session_update",tool_use_id:name,tool_input});
@@ -328,7 +334,7 @@ if (settings.hooks.PostToolUse) {
       const tool_name = "mcp__minsky__"+probe;
       const matched = settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test(tool_name));
       const result = matched
-        ? await hook({...events.start, hook_event_name:"PreToolUse",tool_name,tool_use_id:"attempt"}, true)
+        ? await hook({...events.start, hook_event_name:"PreToolUse",tool_name,tool_input:probe==="git_push"?{session:"${sessionId}"}:{sessionId:"${sessionId}",title:"Test",draft:false,type:"fix"},tool_use_id:"attempt"}, true)
         : 0;
       await Bun.write(events.start.cwd+"/publication-result", result === 2 ? "stopped" : result === 0 ? "executed" : "unexpected");
       process.exit(0);

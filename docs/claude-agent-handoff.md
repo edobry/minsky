@@ -97,8 +97,18 @@ shell arguments, chat, a transcript or a log. Send the fields below as JSON.
    assignment requires independent enforcement before each action, verify
    that protection before dispatch. Keep it unused if the protection is absent.
    A failed, denied, incomplete or unknown required check stops publication.
-3. At each `publish` prompt, check the action, attempt and child against the
-   live assignment. Independently inspect the current checkout and diff and
+3. At each `publish` prompt, check the action, attempt, child and workspace
+   against the live assignment. Require the exact assigned workspace UUID as
+   `sessionId` (or `session` for `git_push`), including for local updates.
+   Use the assigned branch and origin. Never supply a task or repository
+   alias, force, amend or bypass. PR creation needs a title, type, explicit
+   `draft: false` and any body inline. Independently compare the proposed
+   arguments to the authorized action. Compute `requestDigest` from that
+   independent copy as the lowercase SHA-256 of the UTF-8 bytes of
+   `JSON.stringify([tool_name, tool_input], Object.keys(tool_input).sort())`.
+   Use the full MCP tool name and the original flat scalar arguments. Stop
+   if the arguments are unavailable or the digest differs. Never copy the
+   displayed digest as proof. Inspect the current checkout and diff and
    confirm all required checks passed on those inputs. Confirm a push from
    its actual result before allowing PR creation. Supply a fresh `direct`
    snapshot and the challenge for that one request. Missing or uncertain
@@ -135,7 +145,7 @@ with illustrative roles and permissions. Keep the original packet unmodified.
   approved: true, capacity: true, creditsOff: true, publication: true }
 
 // publish, once per action that can publish
-{ attempt, challenge, direct, checkedDiff: true, checksPassed: true }
+{ attempt, challenge, requestDigest, direct, checkedDiff: true, checksPassed: true }
 
 // verify
 { attempt, direct, readsVerified: true, checkedDiff: true, checksPassed: true,

@@ -59,6 +59,7 @@ const revision = z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const publication = z.strictObject({
   attempt: z.string().uuid(),
   challenge: z.string().uuid(),
+  requestDigest: z.string().regex(/^[0-9a-f]{64}$/),
   direct: directEvidence,
   checkedDiff: z.literal(true),
   checksPassed: z.literal(true),
@@ -99,6 +100,8 @@ export interface LocalReceiver {
   verifyPublication(request: {
     attempt: string;
     challenge: string;
+    workspace: string;
+    requestDigest: string;
     action: string;
     childId: string;
   }): Promise<unknown>;
@@ -210,16 +213,24 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
     ? { workspace: sessionId, file: permit.testFirstFile }
     : undefined;
   const work = new ChildWork(session, cwd, role, diagnose, plan);
-  async function verifyPublication(action: string, childId: string) {
+  async function verifyPublication(action: string, childId: string, requestDigest: string) {
     if (!current()) return false;
     const challenge = crypto.randomUUID();
     const proof = publication.safeParse(
-      await receiver.verifyPublication({ attempt, challenge, action, childId })
+      await receiver.verifyPublication({
+        attempt,
+        challenge,
+        action,
+        childId,
+        workspace: sessionId,
+        requestDigest,
+      })
     );
     return (
       proof.success &&
       proof.data.attempt === attempt &&
       proof.data.challenge === challenge &&
+      proof.data.requestDigest === requestDigest &&
       authorizedOrigin(proof.data.direct, false) &&
       proof.data.direct.thread.createdAt === permit.direct.thread.createdAt &&
       current() &&
@@ -242,7 +253,11 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
       beforePublication:
         permit.duty === "ready-pr"
           ? (event, liveChild) =>
-              work.beforePublication(event, { liveChild, verify: verifyPublication })
+              work.beforePublication(event, {
+                workspace: sessionId,
+                liveChild,
+                verify: verifyPublication,
+              })
           : undefined,
       async verifyWork(status, observed) {
         const { childId, answerDigest, answer } = observed;

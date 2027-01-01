@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { textDigest } from "@minsky/domain/session/worker-receipt";
 import { TestFirst, type ReproductionPlan } from "./claude-agent-reproduction";
 import { readyPublication, submission } from "./claude-agent-review";
 import type { Diagnostic } from "./claude-agent-evidence";
@@ -14,6 +15,96 @@ const outcome = z.object({
   tool_response: z.unknown(),
   tool_input: z.unknown().optional(),
 });
+
+// The hook's cwd identifies the caller, not the destination. Accept only explicit,
+// unambiguous workspace IDs. No repository, task, file or force overrides.
+const off = z.literal(false).optional();
+const milliseconds = z.number().int().positive().optional();
+const id = z.string().uuid();
+const inputs = new Map<string, z.ZodType>([
+  [
+    "mcp__minsky__session_update",
+    z.strictObject({
+      sessionId: id,
+      branch: z.literal("main").optional(),
+      noPush: z.boolean().optional(),
+      dryRun: z.boolean().optional(),
+      force: off,
+      noStash: off,
+      skipConflictCheck: off,
+      autoResolveDeleteConflicts: off,
+      skipIfAlreadyMerged: z.boolean().optional(),
+    }),
+  ],
+  [
+    "mcp__minsky__session_commit",
+    z.strictObject({
+      sessionId: id,
+      message: z.string().trim().min(1),
+      all: z.boolean().optional(),
+      noStage: z.boolean().optional(),
+      oneline: z.boolean().optional(),
+      amend: off,
+      noFiles: off,
+      commitTimeoutMs: milliseconds,
+      pushTimeoutMs: milliseconds,
+    }),
+  ],
+  [
+    "mcp__minsky__git_push",
+    z.strictObject({
+      session: id,
+      remote: z.literal("origin").optional(),
+      force: off,
+      debug: off,
+      pushTimeoutMs: milliseconds,
+      verifyTimeoutMs: milliseconds,
+    }),
+  ],
+  [
+    "mcp__minsky__session_pr_create",
+    z.strictObject({
+      sessionId: id,
+      draft: z.literal(false),
+      title: z.string().trim().min(1),
+      body: z.string().optional(),
+      type: z.enum([
+        "feat",
+        "fix",
+        "docs",
+        "style",
+        "refactor",
+        "perf",
+        "test",
+        "chore",
+        "ci",
+        "build",
+        "revert",
+        "merge",
+      ]),
+      pushTimeoutMs: milliseconds,
+      debug: off,
+      skipConflictCheck: off,
+      noStatusUpdate: off,
+      autoResolveDeleteConflicts: off,
+    }),
+  ],
+]);
+
+function requestDigest(row: { tool_name: string; tool_input?: unknown }) {
+  const input = row.tool_input;
+  if (!input || typeof input !== "object") return;
+  // Strict scalar schemas make a sorted key list sufficient. Bind the original bytes of strings.
+  return textDigest(JSON.stringify([row.tool_name, input], Object.keys(input).sort()));
+}
+
+function validatedRequest(row: { tool_name: string; tool_input?: unknown }, workspace: string) {
+  const parsed = inputs.get(row.tool_name)?.safeParse(row.tool_input);
+  if (!parsed?.success) return;
+  const target = z.object({ session: id.optional(), sessionId: id.optional() }).parse(parsed.data);
+  if ((target.session ?? target.sessionId) !== workspace) return;
+  return requestDigest(row);
+}
 
 // A normal update pushes by default. Only explicit preview or no-push inputs
 // let an implementer integrate the branch before the test-first pair.
@@ -57,7 +148,7 @@ function failed(value: unknown): boolean {
 export class ChildWork {
   private invalid = false;
   private checking = false;
-  private pending?: { id: string; child: string; tool: string };
+  private pending?: { digest: string; id: string; child: string; tool: string };
   private readonly testFirst?: TestFirst;
   private readonly calls = new Map<string, { child: string; tool: string }>();
 
@@ -84,8 +175,9 @@ export class ChildWork {
   async beforePublication(
     event: unknown,
     guard: {
+      workspace: string;
       liveChild(): string | undefined;
-      verify(action: string, child: string): Promise<boolean>;
+      verify(action: string, child: string, digest: string): Promise<boolean>;
     }
   ) {
     if (this.invalid) return false;
@@ -107,16 +199,18 @@ export class ChildWork {
       !this.sameChild(row.agent_id)
     )
       return this.veto("wrong-role-or-context");
-    if (localUpdate(row)) return true;
-    if (this.testFirst && !this.reproductionProof()) return this.veto("unconfirmed-reproduction");
+    const digest = validatedRequest(row, guard.workspace);
+    if (!digest) return this.veto("wrong-publication-target-or-arguments");
+    if (!localUpdate(row) && this.testFirst && !this.reproductionProof())
+      return this.veto("unconfirmed-reproduction");
     if (this.calls.has(row.tool_use_id)) return this.veto("duplicate-call");
     this.checking = true;
     try {
-      if ((await guard.verify(row.tool_name, child)) !== true)
+      if (!localUpdate(row) && (await guard.verify(row.tool_name, child, digest)) !== true)
         return this.veto("missing-publication-checks");
       if (this.invalid || child !== guard.liveChild())
         return this.veto("owner-or-evidence-changed");
-      this.pending = { id: row.tool_use_id, child, tool: row.tool_name };
+      this.pending = { digest, id: row.tool_use_id, child, tool: row.tool_name };
       return true;
     } catch {
       // intentional-swallow: the private confirmation may contain sensitive input.
@@ -156,11 +250,12 @@ export class ChildWork {
       this.diagnose?.("tool", "work-changed-during-verification");
       return;
     }
-    if (this.pending || (submission.test(row.tool_name) && !localUpdate(row))) {
+    if (this.pending || submission.test(row.tool_name)) {
       if (
         this.pending?.id !== row.tool_use_id ||
         this.pending.tool !== row.tool_name ||
-        this.pending.child !== row.agent_id
+        this.pending.child !== row.agent_id ||
+        this.pending.digest !== requestDigest(row)
       ) {
         this.diagnose?.("tool", "missing-publication-preflight");
         return;

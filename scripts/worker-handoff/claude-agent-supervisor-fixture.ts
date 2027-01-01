@@ -79,9 +79,10 @@ export function scenario(cwd: string, binary: string, body = prompt) {
       receipts.push(answer);
     },
     report: (row) => output.push(row),
-    verifyPublication: async ({ challenge }) => ({
+    verifyPublication: async ({ challenge, requestDigest }) => ({
       attempt,
       challenge,
+      requestDigest,
       direct: structuredClone(direct),
       checkedDiff: true,
       checksPassed: true,

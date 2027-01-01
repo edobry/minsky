@@ -343,8 +343,9 @@ test("an unconfirmed claim has an actionable private diagnosis without leaking t
   });
 });
 
-test("an owner-approved test-first pair needs independent verification through the live hook", async () => {
-  for (const checked of [false, true]) {
+// Each independent stand-in gets the normal test deadline, including its hook subprocesses.
+for (const checked of [false, true]) {
+  test(`an owner-approved test-first pair ${checked ? "passes with" : "requires"} independent verification through the live hook`, async () => {
     await withStandIn(
       prompt,
       async (cwd, binary) => {
@@ -364,8 +365,8 @@ test("an owner-approved test-first pair needs independent verification through t
       undefined,
       true
     );
-  }
-});
+  });
+}
 
 test("test-first evidence cannot be requested from a different role or an unsafe path", async () => {
   const { original, issued, host, writes } = scenario("/unused", "/unused");
