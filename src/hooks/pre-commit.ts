@@ -2714,6 +2714,7 @@ export function compileCheckTargetsWithGateReport(present: {
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
+  if (present.hooks) targets.push("cursor-hooks");
   if (present.codex) {
     if (present.hooks) targets.push("codex-hooks");
     if (present.agents) targets.push("codex-agents");
