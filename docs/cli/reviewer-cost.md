@@ -86,10 +86,18 @@ zero, and otherwise the sum of the recorded amounts.
 
 ### Where the dollar values come from
 
-The Reviewer stores a dollar estimate in `review_timing.cost_usd` when it writes a timing row.
-Its calculation uses a model rate table and the available token counts at review time. The report
-reads that amount unchanged. The date and model alone cannot identify the exact rate table.
-A missing estimate does not identify the funding source.
+When the Reviewer can calculate an estimate, it stores the amount in `review_timing.cost_usd`
+using the model rates and token counts available when it writes the timing row. The field can
+be null for subscription runs or when a rate or required token count is missing. A null value
+alone cannot tell you how the run was funded.
+
+This CLI sums only stored estimates. Cockpit’s Reviewer history can also estimate a missing
+amount from saved token counts and API list prices. That can give Cockpit a higher total for
+the same reviews. Neither total establishes what you paid.
+
+The date and model alone cannot identify the exact rate table used at review time.
+The CLI shows up to six decimal places and labels positive averages below one millionth of a
+dollar as `<$0.000001`.
 
 `estimateEvidence.source` names the stored field. `byDayProviderModel` lists each day, provider
 and model with a recorded estimate, including recorded zeros. Each entry counts both covered

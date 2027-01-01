@@ -127,7 +127,11 @@ function toBucket(row: Aggregate | undefined): ReviewerCostBucket {
 }
 
 function usd(value: number | null): string {
-  return value === null ? "—" : `$${value.toFixed(4)}`;
+  if (value === null) return "—";
+  // Stored estimates have six decimal places. Averages can be smaller still.
+  if (value > 0 && value < 0.000001) return "<$0.000001";
+  const standard = value.toFixed(4);
+  return `$${Number(standard) === value ? standard : value.toFixed(6)}`;
 }
 
 /** Render a 0..1 ratio as a percentage, or an em dash when undefined. */

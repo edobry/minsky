@@ -628,6 +628,22 @@ describe("reviewer cost coverage", () => {
     });
   });
 
+  test("distinguishes a microdollar estimate from a recorded zero for each model", async () => {
+    const { data, text } = await execute([
+      { ...zero, provider: "sample", model: "tiny", cost: 0.000001 },
+      { ...zero, provider: "sample", model: "recorded-zero", day: SECOND_DAY },
+    ]);
+
+    const lines = text.split("\n").map((line) => line.trim());
+    expect(lines).toContain(`${FIRST_DAY}  "sample" / "tiny"  1 of 1  Recorded cost: $0.000001`);
+    expect(lines).toContain(
+      `${SECOND_DAY}  "sample" / "recorded-zero"  1 of 1  Recorded cost: $0.0000`
+    );
+    // Averaging over the two active days can produce a value below the storage precision.
+    expect(data.totals.costPerActiveDay).toBe(0.0000005);
+    expect(text).toContain("Per active day: <$0.000001");
+  });
+
   test("separates covered estimates by date, provider and model without attributing charges", async () => {
     const a = { ...zero, provider: "sample", model: "model-a" };
     const { data, text, queries } = await execute([
