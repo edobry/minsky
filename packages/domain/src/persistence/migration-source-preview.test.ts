@@ -120,7 +120,7 @@ describe("committed migration source comparison", () => {
     tree.sql.set("0002_remove_index.sql", "DROP INDEX public.fixtures_idx;");
     const after = source([first, second, drop], tree.sql);
     const result = await compareMigrationSources(candidate(), after);
-    expect(result.additions.map(({ kinds }) => kinds)).toEqual([["changes-limit"]]);
+    expect(result.additions.map(({ kinds }) => kinds)).toEqual([["weakens-protection"]]);
   });
 
   test("rejects removing an earlier entry", async () => {

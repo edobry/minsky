@@ -1,11 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { readMigrationSources } from "./migration-preview-source";
 import {
+  commitUnusableSnapshot,
+  includeInvalidLocalConfig,
   referenceMissingGraphLayer,
   withMigrationRepo,
 } from "./test-utils/migration-preview-repository";
 
 describe("migration source reader", () => {
+  for (const kind of ["empty", "broken", "object", "lineage", "unavailable"] as const) {
+    test(`rejects a candidate snapshot with the expected path but ${kind} content`, async () => {
+      await withMigrationRepo(async (repo) => {
+        const head = commitUnusableSnapshot(repo.repo, kind);
+        await expect(readMigrationSources({ ...repo, head })).rejects.toThrow();
+      });
+    });
+  }
+
+  test("only the pinned objects and refs matter, even with a local config include", async () => {
+    await withMigrationRepo(async (repo) => {
+      includeInvalidLocalConfig(repo.repo);
+      const { before, after, verify } = await readMigrationSources(repo);
+      expect(before.sql.size).toBe(1);
+      expect(after.sql.size).toBe(2);
+      expect(await verify()).toBeUndefined();
+      await expect(readMigrationSources({ ...repo, origin: repo.root })).rejects.toThrow();
+    }, true);
+  });
+
   test("reads the pinned commits when a borrowed commit graph layer is gone", async () => {
     await withMigrationRepo(async (repo) => {
       referenceMissingGraphLayer(repo.repo);

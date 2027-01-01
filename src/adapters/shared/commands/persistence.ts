@@ -121,6 +121,8 @@ export function resolveMigratePreviewMode(params: {
  */
 export interface PersistenceCommandOverrides {
   readPreviewSource?: PreviewReader;
+  /** The invoking CLI process directory. Never used for shared MCP calls. */
+  previewCliCwd?: () => string;
   runSchemaMigrations?: typeof runSchemaMigrationsForConfiguredBackend;
 }
 
@@ -162,7 +164,12 @@ export function registerPersistenceCommands(
   overrides?: PersistenceCommandOverrides
 ): void {
   const targetRegistry = registry ?? sharedCommandRegistry;
-  registerMigrationPreview(targetRegistry, container, overrides?.readPreviewSource);
+  registerMigrationPreview(
+    targetRegistry,
+    container,
+    overrides?.readPreviewSource,
+    overrides?.previewCliCwd
+  );
   const runSchemaMigrations =
     overrides?.runSchemaMigrations ?? runSchemaMigrationsForConfiguredBackend;
 

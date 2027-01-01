@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import type { SessionRecord } from "@minsky/domain/session/types";
@@ -86,7 +86,8 @@ export type PreviewReader = typeof readRegisteredSource;
 export function registerMigrationPreview(
   registry: SharedCommandRegistry,
   container: AppContainerInterface | undefined,
-  read: PreviewReader = readRegisteredSource
+  read: PreviewReader = readRegisteredSource,
+  cliCwd: () => string = () => process.cwd()
 ): void {
   registry.registerCommand({
     id: "persistence.preview-migrations",
@@ -98,7 +99,7 @@ export function registerMigrationPreview(
     requiresSetup: false,
     mutating: false,
     parameters,
-    async execute(args) {
+    async execute(args, context) {
       const input = selection.safeParse(args);
       if (!input.success)
         throw new Error("Expected exact workspace, project and commits for the Minsky tree");
@@ -107,15 +108,40 @@ export function registerMigrationPreview(
 
       // The registered record is sufficient. getRepoPath may resume a managed checkout.
       const provider = container.get("sessionProvider");
-      const resolve = async () =>
-        selectionFromWorkspace(await provider.getSession(id), id, projectId);
-      const workspace = await resolve();
+      // Resolve the caller independently of all request fields. Shared MCP
+      // processes must never borrow the directory of the client that launched them.
+      const resolve = async () => {
+        const path =
+          context.workspacePath ??
+          (context.interface === "cli"
+            ? cliCwd()
+            : context.callerCapabilities?.localWorkspacePath?.());
+        const scope = workspaceId.safeParse(path && basename(path));
+        if (!scope.success || path !== join(getSessionsDir(), scope.data)) {
+          throw new Error("A registered caller workspace is required");
+        }
+        const caller = selectionFromWorkspace(
+          await provider.getSession(scope.data),
+          scope.data,
+          projectId
+        );
+        const candidate =
+          scope.data === id
+            ? caller
+            : selectionFromWorkspace(await provider.getSession(id), id, projectId);
+        if (caller.origin !== candidate.origin) throw new Error("Workspace repository mismatch");
+        return { caller, candidate };
+      };
+      const { caller, candidate: workspace } = await resolve();
       try {
         const { before, after, verify } = await read({ ...workspace, base, head }, id);
         const result = await compareMigrationSources(before, after);
         // Classification is asynchronous. Recheck the binding as well as the Git refs.
-        const latest = await resolve();
+        const { caller: current, candidate: latest } = await resolve();
         if (
+          current.repo !== caller.repo ||
+          current.branch !== caller.branch ||
+          current.origin !== caller.origin ||
           latest.branch !== workspace.branch ||
           latest.origin !== workspace.origin ||
           latest.repo !== workspace.repo

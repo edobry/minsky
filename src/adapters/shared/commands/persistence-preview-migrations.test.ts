@@ -19,6 +19,8 @@ const request = {
   baseCommit: "1".repeat(40),
   headCommit: "2".repeat(40),
 };
+const callerId = "2d86ddd8-9bbd-4935-9e4a-a17da1d429aa";
+const caller = { workspacePath: join(getSessionsDir(), callerId) };
 const row: SessionRecord = {
   sessionId: request.workspaceId,
   projectId: request.projectId,
@@ -46,19 +48,31 @@ function history(count: number) {
 
 async function setup(
   change: Partial<SessionRecord> = {},
-  drift?: "refs" | "registration",
-  count = 1
+  drift?: "refs" | "registration" | "caller",
+  count = 1,
+  callerProject = request.projectId
 ) {
   let selected = false;
+  const lookups: string[] = [];
   class Registry extends FakeSessionProvider {
     override async getSession(workspace: string) {
+      lookups.push(workspace);
       const record = await super.getSession(workspace);
-      if (selected && record && drift === "registration") return { ...record, taskId: "mt#2" };
+      if (selected && record && workspace === callerId && drift === "caller")
+        return { ...record, projectId: request.workspaceId };
+      if (selected && record && workspace !== callerId && drift === "registration")
+        return { ...record, taskId: "mt#2" };
       return record;
     }
   }
   const provider = new Registry();
   await provider.addSession({ ...row, ...change });
+  await provider.addSession({
+    ...row,
+    sessionId: callerId,
+    taskId: "mt#9",
+    projectId: callerProject,
+  });
   const container: AppContainerInterface = {
     register: () => container,
     set: () => container,
@@ -72,6 +86,7 @@ async function setup(
   };
   const calls: unknown[] = [];
   const overrides: PersistenceCommandOverrides = {
+    previewCliCwd: () => caller.workspacePath,
     runSchemaMigrations: async () => {
       throw new Error("Unexpected target preview");
     },
@@ -92,7 +107,7 @@ async function setup(
   registerPersistenceCommands(container, registry, overrides);
   const command = registry.getCommand(id);
   if (!command) throw new Error("Missing preview registration");
-  return { registry, command, calls };
+  return { registry, command, calls, lookups };
 }
 
 const expected = {
@@ -106,6 +121,30 @@ const expected = {
 };
 
 describe("persistence.preview-migrations", () => {
+  test("the supplied project and row cannot authorize a caller in another project", async () => {
+    const { command, calls, lookups } = await setup({}, undefined, 1, request.workspaceId);
+    await expect(command.execute(request, caller)).rejects.toThrow();
+    expect(lookups).toEqual([callerId]);
+    expect(calls).toEqual([]);
+  });
+
+  test("unknown caller scope cannot select a workspace", async () => {
+    const { command, calls, lookups } = await setup();
+    for (const context of [{}, { interface: "mcp" }, { workspacePath: "/unregistered" }]) {
+      await expect(command.execute(request, context)).rejects.toThrow();
+    }
+    expect(lookups).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("a caller moving to another project discards a pending comparison", async () => {
+    const { command, calls } = await setup({}, "caller");
+    await expect(command.execute(request, caller)).rejects.toThrow(
+      "Migration source comparison refused"
+    );
+    expect(calls).toHaveLength(1);
+  });
+
   test("only the registered project and exact workspace select a checkout", async () => {
     const { command, calls } = await setup();
     expect(command.mutating).toBe(false);
@@ -116,7 +155,7 @@ describe("persistence.preview-migrations", () => {
       "tree",
       "workspaceId",
     ]);
-    expect(await command.execute(request, {})).toMatchObject(expected);
+    expect(await command.execute(request, caller)).toMatchObject(expected);
     expect(calls).toEqual([
       {
         repo: join(getSessionsDir(), request.workspaceId),
@@ -142,8 +181,9 @@ describe("persistence.preview-migrations", () => {
       { execute: true },
       { path: "elsewhere" },
       { connectionString: "unused" },
+      { workspacePath: caller.workspacePath },
     ]) {
-      await expect(command.execute({ ...request, ...change }, {})).rejects.toThrow();
+      await expect(command.execute({ ...request, ...change }, caller)).rejects.toThrow();
     }
     expect(calls).toEqual([]);
   });
@@ -158,14 +198,14 @@ describe("persistence.preview-migrations", () => {
       { backendType: "gitlab" as const },
     ]) {
       const { command, calls } = await setup(change);
-      await expect(command.execute(request, {})).rejects.toThrow();
+      await expect(command.execute(request, caller)).rejects.toThrow();
       expect(calls).toEqual([]);
     }
   });
 
   test("a reassigned workspace discards the evidence", async () => {
     const { command, calls } = await setup({}, "registration");
-    await expect(command.execute(request, {})).rejects.toThrow(
+    await expect(command.execute(request, caller)).rejects.toThrow(
       "Migration source comparison refused"
     );
     expect(calls).toHaveLength(1);
@@ -173,7 +213,7 @@ describe("persistence.preview-migrations", () => {
 
   test("a changed ref discards the evidence and the raw diagnostic", async () => {
     const { command } = await setup({}, "refs");
-    await expect(command.execute(request, {})).rejects.toThrow(
+    await expect(command.execute(request, caller)).rejects.toThrow(
       "Migration source comparison refused. Check the pinned commits and journal."
     );
   });
@@ -181,7 +221,12 @@ describe("persistence.preview-migrations", () => {
   test("the MCP bridge returns source evidence with no target effect", async () => {
     // Match the current base length so a wire cap cannot quietly discard earlier hashes.
     const { registry } = await setup({}, undefined, 129);
-    type Handler = (args: Record<string, unknown>) => Promise<unknown>;
+    type Handler = (
+      args: Record<string, unknown>,
+      projectContext?: undefined,
+      progress?: undefined,
+      capabilities?: { localWorkspacePath: () => string | undefined }
+    ) => Promise<unknown>;
     let handler: Handler | undefined;
     const mapper = {
       addCommand(command: { name: string; handler: Handler }) {
@@ -190,7 +235,10 @@ describe("persistence.preview-migrations", () => {
     };
     registerPersistenceCommandsWithMcp(mapper as never, { registry });
     if (!handler) throw new Error("MCP preview missing");
-    const report = await handler(request);
+    await expect(handler(request)).rejects.toThrow();
+    const report = await handler(request, undefined, undefined, {
+      localWorkspacePath: () => caller.workspacePath,
+    });
     expect(report).toMatchObject({
       ...expected,
       additions: [{ tag: "0129_fixture", when: 130, kinds: ["adds"] }],

@@ -10,7 +10,15 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 
 For Minsky's own migrations, verify the exact current main and pull request commits
 on GitHub. Use the full commit IDs and the full project and workspace UUIDs
-from the workspace record. Run the installed command from a trusted checkout.
+from the candidate's workspace record. Run the installed CLI at the root of a
+trusted, registered task workspace in the same project and repository. The
+reader looks up the caller's registration before it reads the candidate's.
+Passing a project ID cannot establish your scope.
+
+Direct stdio MCP connections can use their own workspace directory. A shared
+HTTP server, including a local shim, cannot use its launch directory to identify
+the caller. If the connection has no verified workspace, use the installed CLI
+from the registered workspace.
 
 ```sh
 minsky persistence preview-migrations "$workspace_id" \
@@ -20,7 +28,9 @@ minsky persistence preview-migrations "$workspace_id" \
 
 The shared command `persistence.preview-migrations` checks the task branch
 and compares its head and local `origin/main` with the two supplied commits.
-Git reads committed objects locally. A clone that borrows objects must use
+Git reads committed objects with isolated settings. The reader checks the
+snapshot blobs and verifies the format and parent IDs of new snapshots.
+A clone that borrows objects must use
 the configured main checkout of the same repository. The comparison skips
 uncommitted edits and never fetches, resumes a managed checkout or runs
 the candidate's code. A mismatched ref, edited history, missing file or

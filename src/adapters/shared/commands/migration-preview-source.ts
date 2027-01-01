@@ -1,5 +1,15 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { DEFAULT_TIMEOUT_MS } from "@minsky/shared/constants";
 import type { MigrationSource } from "@minsky/domain/persistence/migration-source-preview";
 
@@ -29,7 +39,7 @@ type ReadGit = (args: string[], input?: string) => Promise<Buffer>;
 const gitOutputLimit = 1024 * 1024;
 
 /** Read objects without running branch code, fetching a missing object or resolving filters. */
-function objectReader(repo: string): ReadGit {
+function objectReader(directory: string, objects: string): ReadGit {
   return async (args, input) => {
     const child = Bun.spawn(
       [
@@ -47,9 +57,11 @@ function objectReader(repo: string): ReadGit {
         ...args,
       ],
       {
-        cwd: repo,
+        cwd: directory,
         env: {
           PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+          GIT_DIR: directory,
+          GIT_OBJECT_DIRECTORY: objects,
           GIT_TERMINAL_PROMPT: "0",
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
@@ -94,14 +106,23 @@ function localObjectStore(repo: string) {
   return join(directory, "objects/info/alternates");
 }
 
-async function checkOrigin(git: ReadGit, origin: string) {
-  const url = await git(["config", "--local", "--no-includes", "--get-all", "remote.origin.url"]);
+// The only workspace setting we compare is the literal, unexpanded origin.
+// The file is an explicit input to this one query, never Git's repository config.
+async function checkOrigin(git: ReadGit, repo: string, origin: string) {
+  const url = await git([
+    "config",
+    "--file",
+    join(repo, ".git/config"),
+    "--no-includes",
+    "--get-all",
+    "remote.origin.url",
+  ]);
   invariant(utf8.decode(url) === `${origin}\n`);
 }
 
 // session_start may clone with --reference. Only the configured main checkout may
 // supply objects, and only as a single hop. Never follow a path read from the file.
-async function checkObjects({ repo, origin, reference }: Checkout) {
+function checkObjects({ repo, reference }: Checkout) {
   const alternates = localObjectStore(repo);
   const stats = lstatSync(alternates, { throwIfNoEntry: false });
   if (!stats) return;
@@ -110,21 +131,54 @@ async function checkObjects({ repo, origin, reference }: Checkout) {
   invariant(stats.size === expected.length && readFileSync(alternates).equals(expected));
   const nested = localObjectStore(reference);
   invariant(!lstatSync(nested, { throwIfNoEntry: false }));
-  await checkOrigin(objectReader(reference), origin);
+  return reference;
 }
 
-async function checkCheckout(checkout: Checkout, git: ReadGit) {
-  const { origin, branch, base, head } = checkout;
-  invariant(oid.test(base) && oid.test(head));
-  await checkObjects(checkout);
-  await checkOrigin(git, origin);
-  const line = async (...args: string[]) => utf8.decode(await git(args));
-  invariant((await line("symbolic-ref", "HEAD")) === `refs/heads/${branch}\n`);
-  invariant((await line("rev-parse", "--verify", "HEAD^{commit}")) === `${head}\n`);
-  invariant(
-    (await line("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")) === `${base}\n`
-  );
-  await git(["merge-base", "--is-ancestor", base, head]);
+function metadata(path: string) {
+  const stat = lstatSync(path);
+  invariant(stat.isFile() && stat.size <= gitOutputLimit && realpathSync(path) === path);
+  return utf8.decode(readFileSync(path));
+}
+
+// Read only these two direct refs. Loose names take precedence over packed ones,
+// as in Git. A symbolic ref, ambiguous entry or other storage format is not proof.
+function pinnedRef(directory: string, name: string, expected: string) {
+  const path = join(directory, name);
+  if (lstatSync(path, { throwIfNoEntry: false })) {
+    invariant(metadata(path) === `${expected}\n`);
+    return;
+  }
+  const entries = metadata(join(directory, "packed-refs"))
+    .split("\n")
+    .filter((line) => line.endsWith(` ${name}`));
+  invariant(entries.length === 1 && entries[0] === `${expected} ${name}`);
+}
+
+// An empty private Git directory keeps local includes and repository options
+// out of every command. Only the verified object database is shared.
+async function withCheckout<T>(checkout: Checkout, read: (git: ReadGit) => Promise<T>) {
+  const { repo, origin, branch, base, head } = checkout;
+  invariant(oid.test(base) && oid.test(head) && /^task\/mt-[1-9]\d*$/.test(branch));
+  const reference = checkObjects(checkout);
+  const directory = join(repo, ".git");
+  invariant(metadata(join(directory, "HEAD")) === `ref: refs/heads/${branch}\n`);
+  pinnedRef(directory, `refs/heads/${branch}`, head);
+  pinnedRef(directory, "refs/remotes/origin/main", base);
+
+  const isolated = mkdtempSync(join(tmpdir(), "minsky-migration-reader-"));
+  try {
+    mkdirSync(join(isolated, "refs"));
+    writeFileSync(join(isolated, "HEAD"), "ref: refs/heads/main\n");
+    const git = objectReader(isolated, join(directory, "objects"));
+    await checkOrigin(git, repo, origin);
+    if (reference) await checkOrigin(git, reference, origin);
+    for (const ref of [base, head])
+      invariant(utf8.decode(await git(["cat-file", "-t", ref])) === "commit\n");
+    await git(["merge-base", "--is-ancestor", base, head]);
+    return await read(git);
+  } finally {
+    rmSync(isolated, { recursive: true, force: true });
+  }
 }
 
 async function list(git: ReadGit, ref: string): Promise<Map<string, string>> {
@@ -168,6 +222,75 @@ function verifyOtherFiles(a: Map<string, string>, b: Map<string, string>) {
   }
 }
 
+const map = z.record(z.string(), z.unknown());
+const snapshotSchema = z.object({
+  id: z.uuid(),
+  prevId: z.uuid(),
+  version: z.literal("7"),
+  dialect: z.literal("postgresql"),
+  tables: z.record(
+    z.string(),
+    z.object({
+      name: z.string().min(1),
+      schema: z.string(),
+      columns: map,
+      indexes: map,
+      foreignKeys: map,
+      compositePrimaryKeys: map,
+      uniqueConstraints: map,
+    })
+  ),
+  enums: map,
+  schemas: map,
+  sequences: map,
+  roles: map,
+  policies: map,
+  views: map,
+  _meta: map,
+});
+
+// Tree entries carry names and IDs even when the blob is missing. Check the
+// old objects together, including legacy names such as 0033_<name>_snapshot.json.
+// Parse additions one at a time so the output ceiling is per snapshot.
+async function verifySnapshots(git: ReadGit, base: Map<string, string>, head: Map<string, string>) {
+  const paths = [...head.keys()]
+    .filter(
+      (path) =>
+        path.startsWith(root) &&
+        /^meta\/\d{4}(?:_[\w-]+)?_snapshot\.json$/.test(path.slice(root.length))
+    )
+    .sort();
+  if (!paths.length) return;
+  const ids = paths.map((path) => head.get(path));
+  const rows = utf8
+    .decode(await git(["cat-file", "--batch-check"], `${ids.join("\n")}\n`))
+    .split("\n");
+  invariant(rows.pop() === "" && rows.length === paths.length);
+  for (const [i, row] of rows.entries()) {
+    const [id, type, size] = row.split(" ");
+    invariant(id === ids[i] && type === "blob" && Number(size) > 0);
+  }
+  const first = paths.findIndex((path) => !base.has(path));
+  if (first < 0) return;
+  let parent = "00000000-0000-0000-0000-000000000000";
+  const seen = new Set([parent]);
+  for (const path of paths.slice(Math.max(0, first - 1))) {
+    const id = head.get(path);
+    invariant(id);
+    const blob = utf8.decode(await git(["cat-file", "blob", id]));
+    const parsed: unknown = JSON.parse(blob);
+    if (base.has(path)) {
+      invariant(path === paths[first - 1]);
+      parent = z.object({ id: z.uuid() }).parse(parsed).id;
+    } else {
+      const snapshot = snapshotSchema.parse(parsed);
+      invariant(snapshot.prevId === parent && !seen.has(snapshot.id));
+      parent = snapshot.id;
+    }
+    seen.add(parent);
+  }
+}
+
 async function readBlobs(git: ReadGit, files: Map<string, string>): Promise<MigrationSource> {
   const selected = [...files].filter(
     ([path]) =>
@@ -197,11 +320,15 @@ async function readBlobs(git: ReadGit, files: Map<string, string>): Promise<Migr
 }
 
 export async function readMigrationSources(checkout: Checkout) {
-  const git = objectReader(checkout.repo);
-  const verify = () => checkCheckout(checkout, git);
-  await verify();
-  const a = await list(git, checkout.base);
-  const b = await list(git, checkout.head);
-  verifyOtherFiles(a, b);
-  return { before: await readBlobs(git, a), after: await readBlobs(git, b), verify };
+  return withCheckout(checkout, async (git) => {
+    const a = await list(git, checkout.base);
+    const b = await list(git, checkout.head);
+    verifyOtherFiles(a, b);
+    await verifySnapshots(git, a, b);
+    return {
+      before: await readBlobs(git, a),
+      after: await readBlobs(git, b),
+      verify: () => withCheckout(checkout, async () => undefined),
+    };
+  });
 }
