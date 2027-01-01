@@ -6,7 +6,7 @@
  * the caller's independently confirmed assignment and machine recipient fingerprint, stages
  * owner-only files (`0700` dirs / `0600` files) under `<home>/.local/state/minsky/postgres-client/`,
  * validates them through the real `local-cli-selection` + `postgres-tls` checks, and atomically
- * replaces `<home>/.local/state/minsky/local-cli.json` in one rename.
+ * publishes `<home>/.local/state/minsky/local-cli.json` without overwriting a new selection.
  *
  * Launch only through withPostgresClientFiles or an equivalent check at the worker.
  * Stop on any failed handoff, absent selection, competing inherited database address,
@@ -27,15 +27,12 @@
  * and are never echoed to stdout, stderr, metadata files or error messages.
  */
 
-import { dlopen } from "bun:ffi";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
-  closeSync,
-  constants,
-  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -64,6 +61,7 @@ import {
   type SealedPostgresClientPackage,
   validatePostgresClientPayload,
 } from "@minsky/domain/session/cloud/postgres-client-handover";
+import { lockLocalCliSelection } from "../lib/local-cli-selection-lock";
 
 export const POSTGRES_CLIENT_STATE_DIR_RELATIVE = ".local/state/minsky";
 export const POSTGRES_CLIENT_DIR_NAME = "postgres-client";
@@ -109,6 +107,8 @@ export interface PostgresClientFs {
   lockDirectory(path: string): () => void;
   mkdirPrivate(path: string): void;
   writePrivate(path: string, content: string): void;
+  /** Link the complete staged file at an absent path. False means another writer won. */
+  linkNew(from: string, to: string): boolean;
   rename(from: string, to: string): void;
   rm(path: string): void;
 }
@@ -228,27 +228,6 @@ class InstallFailure extends Error {
   }
 }
 
-/** Like install-aot, lock the directory itself. Kernel ownership ends on close or process exit. */
-function lockInstallDirectory(path: string): () => void {
-  const libc = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
-  const library = dlopen(libc, { flock: { args: ["int", "int"], returns: "int" } });
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    const exclusiveNonblocking = 2 | 4; // LOCK_EX | LOCK_NB on Linux and macOS.
-    if (library.symbols.flock(fd, exclusiveNonblocking) !== 0) {
-      throw new Error("installation directory in use");
-    }
-    const held = fd;
-    return () => closeSync(held);
-  } catch (error) {
-    if (fd !== undefined) closeSync(fd);
-    throw error;
-  } finally {
-    library.close();
-  }
-}
-
 /** Real POSIX filesystem adapter enforcing owner-only modes (`0700` dirs, `0600` files). */
 export function realPostgresClientFs(): PostgresClientFs {
   return {
@@ -270,7 +249,7 @@ export function realPostgresClientFs(): PostgresClientFs {
       }
     },
     readFile: (path) => readFileSync(path, "utf8"),
-    lockDirectory: lockInstallDirectory,
+    lockDirectory: lockLocalCliSelection,
     mkdirPrivate(path) {
       mkdirSync(path, { mode: 0o700 });
       chmodSync(path, 0o700);
@@ -278,6 +257,15 @@ export function realPostgresClientFs(): PostgresClientFs {
     writePrivate(path, content) {
       writeFileSync(path, content, { mode: 0o600, flag: "wx" });
       chmodSync(path, 0o600);
+    },
+    linkNew(from, to) {
+      try {
+        linkSync(from, to);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "EEXIST") return false;
+        throw error;
+      }
     },
     rename: (from, to) => renameSync(from, to),
     rm: (path) => rmSync(path, { recursive: true, force: true }),
@@ -740,7 +728,7 @@ export function inspectInstalledPostgresClient(
  *
  * Refuses unsafe destinations, checkout overlaps, symlinks, and unmanaged existing selections
  * (such as an operator's Mac config, maintenance hold or migration login). On any interruption
- * before atomic rename of `local-cli.json`, cleans up only the new staging files and leaves any
+ * before publication of `local-cli.json`, cleans up only the new staging files and leaves any
  * prior valid installation untouched.
  */
 export async function installPostgresClientFiles(
@@ -773,7 +761,7 @@ export async function installPostgresClientFiles(
       paths.clientRoot,
     ]);
     try {
-      release = resolved.fs.lockDirectory(paths.clientRoot);
+      release = resolved.fs.lockDirectory(paths.stateDir);
     } catch {
       // intentional-swallow: filesystem errors can contain private paths.
       throw new InstallFailure(
@@ -899,9 +887,23 @@ export async function installPostgresClientFiles(
       preservedPrevious = current.state !== "absent";
       throw new InstallFailure("publish", "selection changed during installation");
     }
-    resolved.fs.rename(tempSelectionPath, paths.selectionPath);
+    if (existing.state === "absent") {
+      // Publish the complete file only if this name is still free at the instant of the link.
+      if (!resolved.fs.linkNew(tempSelectionPath, paths.selectionPath)) {
+        preservedPrevious = true;
+        throw new InstallFailure("publish", "selection appeared during installation");
+      }
+      published = true;
+      try {
+        resolved.fs.rm(tempSelectionPath);
+      } catch {
+        // intentional-swallow: the published selection owns the generation even if cleanup fails.
+      }
+    } else {
+      resolved.fs.rename(tempSelectionPath, paths.selectionPath);
+      published = true;
+    }
     tempSelectionPath = null;
-    published = true;
 
     // Only retire the generation identified by the selection we just replaced.
     if (existing.state === "managed") {

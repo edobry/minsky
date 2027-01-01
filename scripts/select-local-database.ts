@@ -45,6 +45,8 @@ import {
 } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
+import { lockLocalCliSelection } from "./lib/local-cli-selection-lock";
+
 const DATABASE = "minsky";
 const DEFAULT_PORT = "51282";
 /** The tray accepts a high port only (cockpit-tray/src-tauri/src/supervisor/service_db.rs). */
@@ -211,25 +213,38 @@ function main(): void {
     },
   });
   const [action, ...rest] = positionals;
-  let changes: Change[];
   if (rest.length > 0) throw new Error(`unexpected argument: ${rest.join(" ")}`);
-  if (action === "use") changes = use(values.clients, values.port, values["with-reviewer"]);
-  else if (action === "hold") changes = hold();
-  else if (action === "restore") changes = restore();
-  else throw new Error("say what to do: hold, use --clients <folder>, or restore");
+  if (action !== "use" && action !== "hold" && action !== "restore") {
+    throw new Error("say what to do: hold, use --clients <folder>, or restore");
+  }
 
-  for (const { path, content, note } of changes) {
-    const verb = content === null ? "remove" : existsSync(path) ? "replace" : "create";
-    console.log(`${values.execute ? "" : "would "}${verb} ${path}\n    ${note}`);
+  // A preview is read-only. For a write, protect the first read of the backup or selection too.
+  let release: (() => void) | undefined;
+  if (values.execute) {
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    release = lockLocalCliSelection(stateDir);
   }
-  if (!values.execute) {
-    console.log("Nothing was changed. Add --execute to do this.");
-    return;
+  try {
+    let changes: Change[];
+    if (action === "use") changes = use(values.clients, values.port, values["with-reviewer"]);
+    else if (action === "hold") changes = hold();
+    else changes = restore();
+
+    for (const { path, content, note } of changes) {
+      const verb = content === null ? "remove" : existsSync(path) ? "replace" : "create";
+      console.log(`${values.execute ? "" : "would "}${verb} ${path}\n    ${note}`);
+    }
+    if (!values.execute) {
+      console.log("Nothing was changed. Add --execute to do this.");
+      return;
+    }
+    if (action !== "restore") saveBefore(changes);
+    for (const change of changes) write(change);
+    if (action === "restore") rmSync(beforeDir, { recursive: true, force: true });
+    if (action !== "hold") console.log("Restart the tray, because it reads its file at the start.");
+  } finally {
+    release?.();
   }
-  if (action !== "restore") saveBefore(changes);
-  for (const change of changes) write(change);
-  if (action === "restore") rmSync(beforeDir, { recursive: true, force: true });
-  if (action !== "hold") console.log("Restart the tray, because it reads its file at the start.");
 }
 
 try {
