@@ -56,12 +56,26 @@ export interface SessionPrRef {
   approved: boolean | null;
 }
 
+/**
+ * The claim belongs to the task. A missing projection means that the reader
+ * cannot establish ownership. A provider address is a separate lookup.
+ */
+export type ConversationTaskOwner =
+  | { state: "unclaimed" }
+  | { state: "unattributed"; claimedAt?: string }
+  | {
+      state: "claimed";
+      conversationId: string;
+      address?: { agentSessionId: string; harness: string; label?: string };
+    };
+
 export interface SessionDetailMeta {
   sessionId: string;
   /** Numeric `ws#N` short id (mt#2967) — null for legacy sessions pre-backfill. */
   shortId: string | null;
   taskId: string | null;
   taskTitle: string | null;
+  taskOwner?: ConversationTaskOwner;
   status: string | null;
   liveness: SessionLiveness;
   agentId: string | null;
@@ -455,15 +469,62 @@ export function selectLinkedSessionRow<TSession>(
 // Record → payload mapping
 // ---------------------------------------------------------------------------
 
+/** Read only fields supplied by the task service, never caller metadata or a workspace actor. */
+export function projectTaskContext(
+  task:
+    | {
+        title: string;
+        /** Absent on readers that do not supply a claim. Null explicitly means no identified owner. */
+        ownerConversationId?: string | null;
+        /** The service may supply a verified navigation target separately from the claim. */
+        ownerAddress?: {
+          conversationId: string;
+          agentSessionId: string;
+          harness: string;
+          label?: string;
+        };
+        /** Timestamp of a current claim, including a claim without a verified identity. */
+        claimedAt?: Date | string | null;
+      }
+    | null
+    | undefined
+): Pick<SessionDetailMeta, "taskTitle" | "taskOwner"> {
+  const taskTitle = task?.title ?? null;
+  if (!task) return { taskTitle };
+  const { ownerConversationId: conversationId, ownerAddress, claimedAt } = task;
+  if (conversationId?.trim()) {
+    const taskOwner: ConversationTaskOwner = { state: "claimed", conversationId };
+    if (ownerAddress?.conversationId === conversationId) {
+      const { agentSessionId, harness, label } = ownerAddress;
+      taskOwner.address = { agentSessionId, harness, label };
+    }
+    return { taskTitle, taskOwner };
+  }
+  if (claimedAt) {
+    const date = new Date(claimedAt);
+    return {
+      taskTitle,
+      taskOwner: {
+        state: "unattributed",
+        claimedAt: Number.isNaN(date.getTime()) ? undefined : date.toISOString(),
+      },
+    };
+  }
+  if (conversationId === null) return { taskTitle, taskOwner: { state: "unclaimed" } };
+  return { taskTitle };
+}
+
 export function buildSessionMeta(
   record: SessionRecord,
-  taskTitle: string | null
+  taskTitle: string | null,
+  taskOwner?: ConversationTaskOwner
 ): SessionDetailMeta {
   return {
     sessionId: record.sessionId,
     shortId: record.shortId ?? null,
     taskId: record.taskId ? formatTaskIdForDisplay(record.taskId) : null,
     taskTitle,
+    ...(taskOwner && { taskOwner }),
     status: record.status ?? null,
     liveness: deriveSessionLiveness(record),
     agentId: record.agentId ?? null,

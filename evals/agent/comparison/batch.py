@@ -6,7 +6,7 @@ session at a time, the record of each read before the next starts.
         --short-source .../base-v3.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
 
 `--situation N`, repeatable, plans those situations alone (default the first six): the rows, the cost lines
-and the count command follow. `--all-behaviours` plans every behaviour of behaviours.json, `--per-arm N` sets
+and the count command follow. `--all-behaviours` plans every behaviour of behaviours.json (without hooks, all but the one about a hook), `--per-arm N` sets
 the sessions per behaviour and guide (default 6; what does not divide between the wordings is drawn once for
 both arms), and `--no-hooks` runs them without any hook, as a run of its own with its own manifest. A folder holds one plan, so a run is continued with the same names.
 
@@ -103,6 +103,14 @@ def plan(seed, numbers=NUMBERS, per_arm=PER_ARM, arms=run.ARMS, wordings=run.WOR
         for number in rng.sample(list(numbers), len(numbers)):
             rows.append((number, *per[number][turn]))
     return [dict(slot=i + 1, situation=n, arm=arm, wording=w) for i, (n, arm, w) in enumerate(rows)]
+
+
+def planned(every, some, hooks):
+    """The situations of a plan, in the order of ALL whatever the order given. EVERY behaviour of a run without
+    hooks leaves out the one whose situation is a hook."""
+    if every:
+        return tuple(n for n in ALL if hooks or not situations.SITUATIONS[n].failing_check)
+    return tuple(n for n in ALL if n in (some or NUMBERS))
 
 
 def screening(numbers, per_arm, hooks):
@@ -384,8 +392,10 @@ def main(argv=None, **setup):
     # In the order of NUMBERS whatever the order given, so that one seed and one subset give one plan.
     if a.per_arm < 1:
         ap.error('--per-arm has to be at least 1')
-    numbers = tuple(n for n in ALL if n in (ALL if a.all_behaviours else a.situation or NUMBERS))
     hooks = not a.no_hooks
+    numbers = planned(a.all_behaviours, a.situation, hooks)
+    if any(situations.SITUATIONS[n].failing_check for n in numbers) and not hooks:
+        ap.error('situation 30 is about a hook, so it cannot be planned with --no-hooks')
     if a.dry:
         dry(a.seed, per_session, numbers=numbers, per_arm=a.per_arm, hooks=hooks)
         return 0

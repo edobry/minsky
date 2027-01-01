@@ -21,6 +21,12 @@ profileCheckpoint("cli_top");
 import { setProcessRole } from "@minsky/shared/logger";
 setProcessRole("one-shot-command");
 
+// Over stdio, stdout is the tool server's wire from the first byte, and loading the configuration
+// can already log.
+import { commandLineServesStdio } from "./cli-discriminators";
+import { isStdoutReserved, reserveStdoutForProtocol } from "./mcp/protocol-stdout";
+if (commandLineServesStdio(process.argv)) reserveStdoutForProtocol();
+
 // mt#5667: honor a user's private local CLI database selection (or maintenance hold) BEFORE
 // configuration loads, so no database socket can be opened on the wrong route. A no-op when no
 // selection file exists, and for native services (`mcp start`, `ops start`, `cockpit start`).
@@ -61,7 +67,8 @@ try {
     // preAction hook that normally installs synchronous writes has had a
     // chance to run — so the same exit-before-drain truncation applies here.
     // Install it inline first.
-    enableSynchronousStdout();
+    // It writes to the file descriptor itself, past a reservation.
+    if (!isStdoutReserved()) enableSynchronousStdout();
     process.stderr.write(`Error: ${error.message}\n`);
     process.stderr.write(
       "Hint: remove the unknown key from your Minsky config file, " +
@@ -97,6 +104,7 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  isPrimeInvocation,
   needsSharedCommands,
   NON_INTERACTIVE_FLAG,
   registrationCommand,
@@ -237,6 +245,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       return;
     }
 
+    // `minsky prime` runs inside harness SessionStart / PreInvocation hooks and reads workspace
+    // files only; skip container initialization so hooks run fast and offline (mt#7171).
+    if (isPrimeInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_prime");
+      return;
+    }
+
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
     // paths bootstrap their own lazy PersistenceService singleton). The eager
@@ -340,6 +355,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createBehaviorsCommand } = await import("./commands/behaviors/index");
     cli.addCommand(createBehaviorsCommand());
   }
+  if (needsAll || requestedCommand === "prime") {
+    const { createPrimeCommand } = await import("./commands/prime/index");
+    cli.addCommand(createPrimeCommand());
+  }
 
   // Set error handler: after every command is attached, so it reaches them all.
   redactParserErrors(cli);
@@ -383,7 +402,7 @@ if (!process.env.MINSKY_SKIP_CLI_AUTORUN) {
   main().catch((err) => {
     // mt#3067: another write-then-exit path. If the failure happened before
     // (or instead of) the preAction hook, writes here are still async.
-    enableSynchronousStdout();
+    if (!isStdoutReserved()) enableSynchronousStdout();
     const validatedError = validateError(err);
     log.systemDebug(`Error caught in main: ${err}`);
     log.systemDebug(`Error stack: ${validatedError.stack || "No stack available"}`);

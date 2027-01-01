@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { verifyIntegration } from "./branch-freshness-integration";
 import { parseTranscriptRecords } from "./transcript";
 import {
   buildDenialReason,
@@ -11,6 +12,7 @@ import {
 } from "./check-task-spec-read";
 import { checkExecutionEvidence, type PrFile } from "./require-execution-evidence-before-merge";
 
+const ALL_CHECKS = "every original check";
 const readCode = "[READY_SPEC_READ]";
 const taskId = "mt#142";
 const parts = ["## Summary\n", "Read ", "every ", "page ", "in ", "order."];
@@ -146,11 +148,46 @@ describe("evidence prerequisites stay separate from permission", () => {
     }
   });
 
+  test("an inconclusive pre-commit check stays blocked and needs no evidence code", () => {
+    const proof = verifyIntegration(
+      {
+        repoDir: "/fixture",
+        result: {
+          currentBranch: "task/correction",
+          branchRef: "origin/task/correction",
+          mainRef: "origin/main",
+          comparisonRan: true,
+          blocked: true,
+          aheadCount: 2,
+          aheadSubjects: [],
+          reason: "overlap",
+          overlap: { overlaps: true, sharedFiles: ["guide.md"] },
+        },
+        refreshed: true,
+        checkedPush: true,
+        gitTimeout: 1000,
+        fetchTimeout: 1000,
+        deadline: Number.MAX_SAFE_INTEGER,
+        remember: () => {
+          throw new Error("A failed verification must not record a fresh base");
+        },
+      },
+      () => ({ exitCode: 1, stdout: "", stderr: "lookup failed" })
+    );
+    expect(proof.verified).toBe(false);
+    if (proof.verified) throw new Error("Expected an inconclusive branch check");
+    expect(proof.reason).toContain("could not be verified");
+    expect(proof.reason).not.toMatch(/READY_SPEC_READ|MERGE_EVIDENCE/);
+  });
+
   test("only a known missing READY read has the corrective code", () => {
     const reason = buildDenialReason(STATUS_SET_TOOL, taskId, "missing");
     expect(reason).toStartWith(readCode);
     expect(reason).toContain(read(1));
     expect(reason).toContain("current");
+    expect(reason).toContain(ALL_CHECKS);
+    expect(reason).toContain("unchanged scope");
+    expect(reason).not.toContain("one-recheck");
     expect(reason).not.toContain("Then re-attempt.");
     for (const other of [
       buildDenialReason(SESSION_START_TOOL, taskId, "missing"),
@@ -161,6 +198,22 @@ describe("evidence prerequisites stay separate from permission", () => {
     ]) {
       expect(other).not.toContain(readCode);
       expect(other).not.toContain("Then re-attempt.");
+    }
+  });
+
+  test("a missing binding read is repairable but a dispatch may already have effects", () => {
+    const bind = buildDenialReason(SESSION_START_TOOL, taskId, "missing");
+    expect(bind).toContain(ALL_CHECKS);
+    expect(bind).toContain("nothing was written");
+    expect(bind).toContain("no other effect");
+    expect(bind).toContain("An override requires separate permission");
+    for (const unresolved of [
+      buildDenialReason(DISPATCH_TOOL, taskId, "missing"),
+      buildDenialReason(STATUS_SET_TOOL, taskId, "unknown"),
+      buildDenialReason(STATUS_SET_TOOL, undefined, "missing"),
+    ]) {
+      expect(unresolved).toContain("Reconcile");
+      expect(unresolved).not.toContain("retry without asking");
     }
   });
 
@@ -178,6 +231,10 @@ describe("evidence prerequisites stay separate from permission", () => {
     expect(blocked.reasonCode).toBe("MERGE_EVIDENCE");
     expect(blocked.reason).toStartWith("[MERGE_EVIDENCE]");
     expect(blocked.reason).toContain("permission");
+    expect(blocked.reason).toContain("unchanged scope");
+    expect(blocked.reason).toContain(ALL_CHECKS);
+    expect(blocked.reason).toContain("separate");
+    expect(blocked.reason).not.toContain("at most one ordinary recheck");
     const corrected = check(`## Execution evidence\n${result}`);
     expect(corrected.blocked).toBe(false);
     expect(corrected.reasonCode).toBeUndefined();

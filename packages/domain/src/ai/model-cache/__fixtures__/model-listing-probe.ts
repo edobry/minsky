@@ -9,7 +9,7 @@
  * booleans, never a marker value. The cache lives under the HOME the parent chose.
  */
 import "reflect-metadata";
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import { homedir } from "node:os";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -90,7 +90,7 @@ async function run(scenario: ProbeScenario): Promise<void> {
   }
 
   let requests = 0;
-  const server = createServer((_request, response) => {
+  const answer: RequestListener = (_request, response) => {
     requests += 1;
     // Each refresh validates first and lists second.
     const listing = requests % 2 === 0;
@@ -108,14 +108,22 @@ async function run(scenario: ProbeScenario): Promise<void> {
       return;
     }
     response.end(JSON.stringify({ data: [{ id: "morph-v3-large", object: "model" }] }));
-  });
+  };
+  const server = createServer(answer);
+  if (scenario.kind === "unreachable") {
+    // Drops every connection but stays open: a released port could be taken by a server that answers.
+    server.on("connection", (socket) => socket.destroy());
+  }
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no loopback port");
   const baseURL = `http://127.0.0.1:${address.port}/v1?token=${MARKERS.query}`;
-  if (scenario.kind === "unreachable") {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  // A server of another process may ask for the same port at any time, and it would answer.
+  const secondServer = createServer(answer);
+  const secondServerGotPort = await new Promise<boolean>((resolve) => {
+    secondServer.once("error", () => resolve(false));
+    secondServer.listen(address.port, "127.0.0.1", () => resolve(true));
+  });
 
   // The default location, so the completion service's lookup reads what this refresh wrote.
   const cacheDir = join(home, ".cache", "minsky", "models");
@@ -156,6 +164,7 @@ async function run(scenario: ProbeScenario): Promise<void> {
     const count = (marker: string) => metadataFile.split(marker).length - 1;
 
     const result = {
+      secondServerGotPort,
       failed: propagatedError !== "",
       propagatedCarriesStatusText: propagatedError.includes(MARKERS.status),
       lastFetchSuccessful: stored?.lastFetchSuccessful ?? null,
@@ -175,6 +184,7 @@ async function run(scenario: ProbeScenario): Promise<void> {
     process.stdout.write(`\n${RESULT_PREFIX}${JSON.stringify(result)}\n`);
   } finally {
     server.close();
+    secondServer.close();
     await rm(home, { recursive: true, force: true });
   }
 }

@@ -15,7 +15,7 @@
  *   (or) bun test --preload ./tests/dom-setup.ts --preload ./tests/setup.ts
  *        --timeout=15000 src/cockpit/web/pages/ConversationPage.chrome.test.tsx
  */
-import { createTestQueryClient } from "../test-utils/query-client";
+import { createTestQueryScope } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -51,8 +51,11 @@ beforeEach(() => {
   globalThis.EventSource = StubEventSource;
 });
 
-afterEach(() => {
+const clients = createTestQueryScope();
+
+afterEach(async () => {
   cleanup();
+  await clients.clear();
   globalThis.EventSource = originalEventSource;
   globalThis.fetch = originalFetch;
 });
@@ -63,7 +66,11 @@ afterEach(() => {
  * to assert the two land in different places.
  */
 function mockFetches(
-  opts: { presence?: Record<string, unknown>; titleAttemptedAt?: string | null } = {}
+  opts: {
+    presence?: Record<string, unknown>;
+    titleAttemptedAt?: string | null;
+    label?: string;
+  } = {}
 ) {
   globalThis.fetch = mock((url: string) => {
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
@@ -82,7 +89,7 @@ function mockFetches(
         new Response(
           JSON.stringify({
             agentSessionId: CONVERSATION_ID,
-            label: "a named run",
+            label: opts.label ?? "a named run",
             conversationMeta: {
               cwd: null,
               harness: "claude_code",
@@ -128,7 +135,7 @@ function mockFetches(
 }
 
 function renderConversationPage() {
-  const queryClient = createTestQueryClient({ gcTime: 0 });
+  const queryClient = clients.create({ gcTime: 0 });
   return render(
     <MemoryRouter initialEntries={[`/conversation/${CONVERSATION_ID}`]}>
       <QueryClientProvider client={queryClient}>
@@ -143,6 +150,24 @@ function renderConversationPage() {
 }
 
 describe("mt#3344 — pinned run-detail chrome", () => {
+  test("the native address is a direct link, even when the workspace is unavailable", async () => {
+    mockFetches();
+    const { findByRole, getByText } = renderConversationPage();
+    const link = await findByRole("link", { name: /Current conversation Claude Code/ });
+    expect(link.getAttribute("href")).toBe(`/conversation/${CONVERSATION_ID}`);
+    expect(link.contains(getByText(CONVERSATION_ID))).toBe(true);
+    expect(getByText("No workspace found")).toBeDefined();
+  });
+
+  test("when the ID is the heading it links directly without repeating the ID", async () => {
+    mockFetches({ label: CONVERSATION_ID });
+    const { findByRole, getAllByText } = renderConversationPage();
+    const link = await findByRole("link", { name: /Current conversation Claude Code/ });
+    expect(link.getAttribute("href")).toBe(`/conversation/${CONVERSATION_ID}`);
+    expect(link.closest("h1")).not.toBeNull();
+    expect(getAllByText(CONVERSATION_ID)).toHaveLength(1);
+  });
+
   test("AT1: the header and the tab strip share ONE pinned, opaque container", async () => {
     mockFetches();
     const { getByTestId, getByRole } = renderConversationPage();

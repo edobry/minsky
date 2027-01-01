@@ -208,3 +208,19 @@ describe("createDrivenInitObserver — never rejects into the host's stdout fram
     expect(recorded.links.length).toBe(0);
   });
 });
+
+test("Codex adoption uses the Codex transcript source on start and resume", async () => {
+  const recorded = makeRecorded();
+  for (const adoptionReason of ["initial", "resumed"] as const) {
+    createDrivenInitObserver(makeDeps(recorded, { adoptionReason }))(
+      makeRecord({ harnessKind: "codex" })
+    );
+  }
+  await settle();
+  expect(
+    recorded.adoptions.map(({ harness, adoptionReason }) => [harness, adoptionReason])
+  ).toEqual([
+    ["codex", "initial"],
+    ["codex", "resumed"],
+  ]);
+});

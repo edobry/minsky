@@ -151,4 +151,22 @@ describe("scanAddedLine exemptions", () => {
       expect(isNodeShimExemptPath(p)).toBe(false);
     }
   });
+
+  test("of the recorded answers' folder only the .jsonl files are exempt", () => {
+    const golden = "evals/parity/golden";
+    for (const p of [`${golden}/profile.load.jsonl`, `${golden}/agent/profile.load.jsonl`]) {
+      expect(isNodeShimExemptPath(p)).toBe(true);
+      expect(scanAddedLine(p, 3, NPX)).toEqual([]);
+    }
+    for (const p of [
+      `${golden}/replay.ts`,
+      `${golden}/run.py`,
+      `${golden}/profile.load.json`,
+      `${golden}/profile.load.jsonl.ts`,
+      "evals/parity/harness/sample.jsonl",
+    ]) {
+      expect(isNodeShimExemptPath(p)).toBe(false);
+      expect(scanAddedLine(p, 3, NPX)).toHaveLength(1);
+    }
+  });
 });

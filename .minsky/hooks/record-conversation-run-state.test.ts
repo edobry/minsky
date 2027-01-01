@@ -3,6 +3,7 @@ import {
   JOIN_MARKER,
   START_MARKER,
   writeJoinMessage,
+  writeSettingsMessage,
   writeStartMessage,
 } from "../../packages/domain/src/session/cloud/join-message";
 import {
@@ -117,6 +118,7 @@ describe("buildIngestBody", () => {
       "a key message",
       writeJoinMessage({ key: "tskey-auth-kMadeUp-InventedForThisTest", suffix: "ab12cd34" }),
     ],
+    ["a settings message", writeSettingsMessage()],
     ["a start marker alone", START_MARKER],
     ["a join marker with a carriage return", `${JOIN_MARKER}\r\nanything`],
     ["a marker of another version", "minsky-cloud-join v2"],

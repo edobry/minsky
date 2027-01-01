@@ -21,6 +21,7 @@ interface Options {
   create?: number | "lost";
   /** How long the request that creates the key takes. */
   createMs?: number;
+  relays?: string[];
 }
 
 function world(options: Options = {}) {
@@ -53,6 +54,7 @@ function world(options: Options = {}) {
       });
     },
     now: () => time,
+    relayHosts: async () => options.relays ?? [],
   };
   const command = createSessionTailnetKeyCommand(environment);
   return {
@@ -89,9 +91,27 @@ describe("session.tailnet_key", () => {
       suffix: deviceSuffix(ID),
     });
     expect(answer).toContain("go on with what you were asked");
+    expect(answer).toContain('"expires":"2026-01-01T00:15:00.000Z"');
     expect(answer).not.toContain("end your turn");
     expect(made).toHaveLength(1);
     expect(JSON.stringify(made[0])).toContain(TAG);
+  });
+
+  test("the message carries the relays and the Cockpit's address", async () => {
+    const address = "https://cockpit.example.invalid";
+    const { call } = world({
+      relays: ["derp1f.tailscale.com"],
+      config: () => ({
+        claudeCloud: { workerTag: TAG },
+        tailscale: { oauthClientSecret: "tskey-client-INVENTED" },
+        mcp: { entityLinks: { cockpitUrl: address } },
+      }),
+    });
+
+    expect(readCloudMessage((await call()) as string)).toMatchObject({
+      relays: ["derp1f.tailscale.com"],
+      cockpitUrl: address,
+    });
   });
 
   test("takes the id as the machine knows it", async () => {
@@ -112,11 +132,12 @@ describe("session.tailnet_key", () => {
     const { command } = world();
 
     expect(command.id).toBe("session.tailnet_key");
-    expect(command.mutating).toBe(true);
+    // mt#7137: before, true, and a server that waited for its restart refused the call.
+    expect(command.mutating).toBeUndefined();
     expect(command.description).toBe(
-      "For a Claude cloud machine whose start text names this tool: a single-use key for the " +
-        "private network, which a hook on that machine takes out of the answer. Do not call it " +
-        "anywhere else."
+      "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for " +
+        "the private network, which a hook on that machine takes out of the answer. Do not call " +
+        "it anywhere else."
     );
   });
 

@@ -25,7 +25,10 @@ try:
    if isinstance(r,dict):
     if 'serverInfo' in r:emit(server=r['serverInfo'])
     if 'tools' in r:emit(tools=len(r['tools']),rules=any(x['name']=='rules_list' for x in r['tools']))
-  except ValueError:pass
+  except ValueError:
+   # mt#1689: `minsky mcp start` greets in plain text on the JSON channel. Claude Code and Codex skip such a line;
+   # agy drops the whole server, so its trials ask for JSON only.
+   if kind=='mcp-json':continue
   sys.stdout.buffer.write(line);sys.stdout.buffer.flush()
 finally:
  p.terminate()

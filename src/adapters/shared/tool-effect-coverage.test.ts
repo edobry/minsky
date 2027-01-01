@@ -409,9 +409,6 @@ describe("drift-gate refusal set matches the mt#3924 decision", () => {
     "session.pr.review.submit",
     "session.pr.review.thread.resolve",
     "session.update",
-    // mt#7061: makes a one-time network key, so a server on stale code refuses it.
-    // The set grows by this one command.
-    "session.tailnet_key",
     // mt#3924 — irreversible deletion of a durable record.
     "memory.delete",
     "session.delete",

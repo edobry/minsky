@@ -48,7 +48,9 @@ stderr and collides with neither.
 ### Where `log.debug` / `log.info` / `log.warn` go
 
 In `STRUCTURED` mode, or with `ENABLE_AGENT_LOGS=true`, all three go to the JSON agent logger on
-stdout. In `HUMAN` mode the destination depends on whether a person is positioned to read them,
+stdout. The one exception is a tool server over stdio (`minsky mcp start`): there stdout carries
+protocol messages only, and everything else the process prints goes to stderr
+(`src/mcp/protocol-stdout.ts`). In `HUMAN` mode the destination depends on whether a person is positioned to read them,
 which is a question about **stderr**:
 
 | stderr         | Destination              | Rationale                                                                                                                                                  |

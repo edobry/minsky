@@ -30,6 +30,7 @@ const ALLOWED_SOURCES: ConversationLinkSource[] = ["link-row", "derived-agent-id
 function stampedRow(linkType = "subagent_spawn") {
   return {
     agentSessionId: CONV_STAMPED,
+    harness: "codex",
     confidence: 1,
     startedAt: null,
     linkType,
@@ -46,6 +47,7 @@ function stampedRow(linkType = "subagent_spawn") {
 function stubDb(opts: {
   linkRows: Array<{
     agentSessionId: string;
+    harness: string;
     confidence: number | null;
     startedAt: Date | null;
     // mt#3691 — carried through to the switcher: `linkType` is the provenance
@@ -54,7 +56,7 @@ function stubDb(opts: {
     cwd: string | null;
     title: string | null;
   }>;
-  transcriptRows: Array<{ agentSessionId: string; startedAt: Date | null }>;
+  transcriptRows: Array<{ agentSessionId: string; harness?: string; startedAt: Date | null }>;
 }) {
   return {
     select: () => ({
@@ -90,6 +92,7 @@ describe("GET /api/agents/:id — conversations[].source contract", () => {
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.agentSessionId).toBe(CONV_STAMPED);
     expect(candidates[0]?.source).toBe("link-row");
+    expect(candidates[0]?.harness).toBe("codex");
   });
 
   test("a stamped row wins over the workspace's own agentId", async () => {
@@ -110,12 +113,13 @@ describe("GET /api/agents/:id — conversations[].source contract", () => {
     const candidates = await resolveWith(
       stubDb({
         linkRows: [],
-        transcriptRows: [{ agentSessionId: CONV_DERIVED, startedAt: null }],
+        transcriptRows: [{ agentSessionId: CONV_DERIVED, harness: "claude_code", startedAt: null }],
       }),
       AGENT_ID
     );
 
     expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.harness).toBe("claude_code");
     expect(candidates[0]?.agentSessionId).toBe(CONV_DERIVED);
     expect(candidates[0]?.source).toBe("derived-agent-id");
     // No writer confidence exists for a derived link; inventing one would let
