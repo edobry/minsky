@@ -41,6 +41,9 @@
 // this union from recall — inventing two members, omitting two, and reading the
 // wrong field name — and shipped past typecheck, lint and 24 unit tests that had
 // inherited the same invented vocabulary (PR #2888 R1).
+import { z } from "zod";
+
+import { ALL_ASK_STATES, isTerminal } from "../ask/state-machine";
 import type { AskState } from "../ask/types";
 
 /** Ask kind used for deploy alerts. Valid `AskKind`; the one field the old call got right. */
@@ -48,6 +51,7 @@ export const MONITOR_ALERT_ASK_KIND = "coordination.notify";
 
 /** Metadata key carrying the coalesce identity. */
 export const COALESCE_KEY_FIELD = "monitorCoalesceKey";
+const MONITOR_SOURCE = "post-deploy-health-monitor";
 
 /**
  * Identity of "the same incident", keyed the way the GitHub-issue channel
@@ -107,7 +111,7 @@ export function buildAskCreateArguments(input: BuildAskArgumentsInput): AskCreat
       [COALESCE_KEY_FIELD]: buildCoalesceKey(input.service, input.failureClass),
       service: input.service,
       failureClass: input.failureClass,
-      source: "post-deploy-health-monitor",
+      source: MONITOR_SOURCE,
     },
   };
 }
@@ -123,6 +127,172 @@ export interface ExistingAsk {
    */
   state?: string;
   metadata?: Record<string, unknown> | null;
+}
+
+type Incident = { service: string; failureClass: string };
+type ScopedListing = Incident & { projectId: string; listing: unknown };
+type AskLookup = (Incident & { openAsks: ExistingAsk[] }) | (ScopedListing & { target: Target });
+
+const targetSchema = z.strictObject({
+  platform: z.enum(["railway", "local"]),
+  id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+});
+type Target = z.infer<typeof targetSchema>;
+
+const listingEnvelope = z.object({
+  error: z.never().optional(),
+  result: z.object({
+    error: z.never().optional(),
+    structuredContent: z.unknown().optional(),
+    isError: z.literal(false).optional(),
+    content: z.tuple([z.object({ type: z.literal("text"), text: z.string() })]),
+  }),
+});
+// Projects use v4 UUIDs. A generic UUID also accepts the nil marker for an unresolved scope.
+const projectIdSchema = z.uuidv4();
+const noticeList = z.object({
+  success: z.literal(true).optional(),
+  error: z.never().optional(),
+  summary: z.literal(false).optional(),
+  total: z.int().nonnegative(),
+  returned: z.int().nonnegative(),
+  limit: z.int().positive(),
+  truncated: z.literal(false),
+  asks: z.array(
+    z.object({
+      id: z.union([z.uuid(), z.ulid()]),
+      kind: z.literal(MONITOR_ALERT_ASK_KIND),
+      state: z.enum(ALL_ASK_STATES),
+      projectId: projectIdSchema,
+      metadata: z.record(z.string(), z.unknown()),
+    })
+  ),
+});
+
+function parseListingText(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // intentional-swallow: A failed read must never suppress an alert or authorize closure.
+    return undefined;
+  }
+}
+
+function sameTarget(left: Target, right: Target): boolean {
+  return left.platform === right.platform && left.id === right.id;
+}
+
+function couldMatch(value: unknown, expected: string): boolean {
+  return typeof value !== "string" || !value.trim() || value === expected;
+}
+
+/** An empty array proves absence. An undefined result cannot establish who owns an incident. */
+function incidentNotices(input: ScopedListing) {
+  const frame = listingEnvelope.safeParse(input.listing);
+  if (!frame.success || !projectIdSchema.safeParse(input.projectId).success) return;
+  const { content, structuredContent } = frame.data.result;
+  const payload = parseListingText(content[0].text);
+  if (structuredContent !== undefined && !Bun.deepEquals(payload, structuredContent)) return;
+  const list = noticeList.safeParse(payload);
+  if (!list.success) return;
+  const { asks, total, returned, limit } = list.data;
+  if (total !== asks.length || returned !== total || total > limit) return;
+
+  const key = buildCoalesceKey(input.service, input.failureClass);
+  const ids = new Set<string>();
+  const notices: { id: string; target: Target | undefined }[] = [];
+  for (const { id, state, projectId, metadata } of asks) {
+    const normalizedId = id.toLowerCase();
+    if (projectId !== input.projectId || ids.has(normalizedId)) return;
+    ids.add(normalizedId);
+    if (isTerminal(state)) continue;
+    const sameIncident =
+      metadata.service === input.service && metadata.failureClass === input.failureClass;
+    const sameKey = metadata[COALESCE_KEY_FIELD] === key;
+    // A missing field cannot rule out a competing monitor notice.
+    const possible =
+      metadata.source === MONITOR_SOURCE &&
+      couldMatch(metadata.service, input.service) &&
+      couldMatch(metadata.failureClass, input.failureClass);
+    if (!sameKey && !sameIncident && !possible) continue;
+    // Legacy rows block retirement but cannot erase a verified current match.
+    const target = targetSchema.safeParse({
+      platform: metadata.monitorPlatform,
+      id: metadata.monitorTargetId,
+    });
+    const attributed = sameKey && sameIncident && metadata.source === MONITOR_SOURCE;
+    notices.push({ id, target: attributed && target.success ? target.data : undefined });
+  }
+  return notices;
+}
+
+const retirementChange = z.object({
+  projectId: projectIdSchema,
+  service: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  failureClass: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  before: targetSchema,
+  after: z.union([targetSchema, z.strictObject({ platform: z.literal("not-deployed") })]),
+  revision: z.string().regex(/^[a-f0-9]{40}([a-f0-9]{24})?$/),
+  currentRevision: z.string(),
+});
+
+/**
+ * Preview only. A caller must supply the project and both declarations from
+ * trusted configuration, and check the current revision independently. A
+ * missing declaration, failed probe or closed issue cannot stand in for either.
+ */
+export function previewAskRetirement(input: ScopedListing & z.infer<typeof retirementChange>) {
+  const review = { action: "review" } as const;
+  const change = retirementChange.safeParse(input);
+  if (!change.success) return review;
+  const { before, after, currentRevision, ...identity } = change.data;
+  if (identity.revision !== currentRevision) return review;
+  const notices = incidentNotices(input);
+  if (!notices) return review;
+
+  const none = { action: "none" } as const;
+  if (after.platform !== "not-deployed" && sameTarget(before, after)) return none;
+
+  let previous: string | undefined;
+  let hasReplacement = false;
+  for (const { id, target } of notices) {
+    if (!target) return review;
+    if (sameTarget(before, target)) {
+      if (previous) return review;
+      previous = id;
+    } else {
+      if (after.platform === "not-deployed" || !sameTarget(after, target) || hasReplacement) {
+        return review;
+      }
+      hasReplacement = true;
+    }
+  }
+  return previous
+    ? ({ action: "propose", askId: previous, ...identity, before, after } as const)
+    : none;
+}
+
+function openIncident(input: AskLookup, purpose: "alert" | "recovery") {
+  if ("listing" in input) {
+    if ("openAsks" in input || !targetSchema.safeParse(input.target).success) return;
+    const matches = incidentNotices(input)?.filter(
+      (row) => row.target && sameTarget(row.target, input.target)
+    );
+    if (!matches?.length || (purpose === "recovery" && matches.length !== 1)) return;
+    // A stable reference for the alert is sufficient. Closing requires one unambiguous match.
+    return matches.reduce((first, row) => (row.id < first.id ? row : first));
+  }
+
+  // A legacy lookup has no evidence for a target-stamped notice.
+  if ("target" in input || "projectId" in input) return;
+  const key = buildCoalesceKey(input.service, input.failureClass);
+  return input.openAsks.find(
+    ({ state, metadata }) =>
+      isOpenAsk(state) &&
+      metadata?.[COALESCE_KEY_FIELD] === key &&
+      !("monitorPlatform" in metadata) &&
+      !("monitorTargetId" in metadata)
+  );
 }
 
 export type AskAlertDecision =
@@ -174,15 +344,8 @@ function isOpenAsk(state: string | undefined): boolean {
  * Matches on the metadata key rather than on the title, so a retitled ask still
  * coalesces and a title that happens to collide does not.
  */
-export function decideAskAlert(input: {
-  openAsks: ExistingAsk[];
-  service: string;
-  failureClass: string;
-}): AskAlertDecision {
-  const key = buildCoalesceKey(input.service, input.failureClass);
-  const existing = input.openAsks.find(
-    (ask) => isOpenAsk(ask.state) && ask.metadata?.[COALESCE_KEY_FIELD] === key
-  );
+export function decideAskAlert(input: AskLookup): AskAlertDecision {
+  const existing = openIncident(input, "alert");
   return existing
     ? { action: "skip", reason: "already-open", existingAskId: existing.id }
     : { action: "create" };
@@ -204,17 +367,12 @@ export function parseOpenAsksResponse(body: unknown): ExistingAsk[] {
   const text = extractText(envelope.result.content);
   if (!text) return [];
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return [];
-  }
-
+  const parsed = parseListingText(text);
+  if (!parsed || typeof parsed !== "object") return [];
   const rows = Array.isArray(parsed)
     ? parsed
-    : Array.isArray((parsed as { asks?: unknown }).asks)
-      ? (parsed as { asks: unknown[] }).asks
+    : "asks" in parsed && Array.isArray(parsed.asks)
+      ? parsed.asks
       : [];
 
   return rows.flatMap((row) => {
@@ -467,15 +625,8 @@ export type AskCancelDecision =
  * governs `resolveP0IfRecovered` on the GitHub-issue side, and both are called
  * from the one loop that already establishes it.
  */
-export function decideAskCancel(input: {
-  openAsks: ExistingAsk[];
-  service: string;
-  failureClass: string;
-}): AskCancelDecision {
-  const key = buildCoalesceKey(input.service, input.failureClass);
-  const existing = input.openAsks.find(
-    (ask) => isOpenAsk(ask.state) && ask.metadata?.[COALESCE_KEY_FIELD] === key
-  );
+export function decideAskCancel(input: AskLookup): AskCancelDecision {
+  const existing = openIncident(input, "recovery");
   return existing
     ? { action: "cancel", askId: existing.id }
     : { action: "none", reason: "no-open-ask" };
