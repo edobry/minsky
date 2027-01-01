@@ -166,7 +166,7 @@ async function mayActOn(
       // `unarmed` covers several ends, so the record says which this is.
       const ask = await readAsk(id, repo);
       if (!ask) return undefined;
-      if (!ask.response) return NO_ANSWER;
+      if (!ask.response) return editedSinceFiled(ask) ? EDITED : NO_ANSWER;
       return ask.response.responder === "operator" ? undefined : NOT_THE_OPERATOR;
     }
     default:

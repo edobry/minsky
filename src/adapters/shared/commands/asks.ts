@@ -2207,7 +2207,7 @@ export function registerAsksCommands(
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 
         return answered.then(async (result) => {
-          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          // No write by this call means no event or wake, even if another reply closed the Ask.
           if (result.recorded === false) return result;
           await notifyAnsweredAskBestEffort(result.ask, answerSinks);
           if (typed) return result;
@@ -2426,7 +2426,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: packagingReminderFor(result),
+          packagingReminder: packagingReminderFor(result, wait),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(waitNext ? { waitNext } : {}),

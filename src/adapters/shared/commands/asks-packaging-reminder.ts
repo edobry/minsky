@@ -21,14 +21,29 @@ export const PACKAGING_REMINDER =
   "the rest in one line. Four lines each, outside the report budget. Several questions in one " +
   "message go into ONE numbered list: each number is one question with its own ask, named by " +
   "its link. No second numbered list (options, steps) in that message; options are lettered or " +
-  "plain lines under their question.";
+  "plain lines under their question. " +
+  "Check by ID that this Ask is still open before presenting it. Use ordinary prose with its live link. " +
+  "Do not open a second input form. For a pending wait, renew the original wait.";
+
+const SETTLED_WAIT_REMINDER =
+  "Follow the wait result. Do not present, repeat or refile this question.";
 
 /** The chat sentences go only with a question that is open and the operator's to answer. */
-export function packagingReminderFor(ask: {
-  kind: string;
-  state: AskState;
-  routingTarget?: string;
-}): string {
+export function packagingReminderFor(
+  ask: {
+    kind: string;
+    state: AskState;
+    routingTarget?: string;
+  },
+  wait?: { status: string; notFinished?: string }
+): string {
+  if (wait?.notFinished !== undefined) {
+    return (
+      "The wait ended before the current state could be checked. Keep the receipt and follow " +
+      "the restart instructions. Do not ask for another answer."
+    );
+  }
+  if (wait && wait.status !== "pending") return SETTLED_WAIT_REMINDER;
   const forTheChat =
     ask.kind !== "coordination.notify" &&
     ask.state !== "responded" &&
