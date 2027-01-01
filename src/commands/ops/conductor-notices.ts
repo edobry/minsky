@@ -59,6 +59,7 @@ async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () =>
     },
     maxPages: MAX_OBSERVATION_PAGES,
   });
+  if (scan.state !== "unavailable" && scan.pendingEvidence) return "gap";
   // Ordinary absence must not fail a Claude-only tick. Only the bounded reason
   // can leave this connection, even when the outbox rolled back a write.
   if (

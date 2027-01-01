@@ -364,6 +364,45 @@ test.each(["same", "rounded", "credits", "correction"] as const)(
   }
 );
 
+test("the minute job reports missing proof before an ungranted raw confirmation can file", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { source } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const samples = [replacement(0), replacement(22), replacement(23)];
+  const pages = samples.map((row, index) =>
+    parseCodexPage({
+      index,
+      prior: samples[index - 1] ?? null,
+      references: [],
+      records: [row],
+    })
+  );
+  let last = 0;
+  let missing = false;
+  const now = () => samples[last]?.checkedAt ?? start;
+  const read = async (index = last) => (missing && index === 0 ? null : (pages[index] ?? null));
+  const local = { ...source, now, read, allowsPersonal: () => false };
+  await sendNotices(box, deps, now, local);
+  last = 1;
+  await sendNotices(box, deps, now, local);
+  last = 2;
+  expect(await box.codex.record({ ...local, maxPages: 3 })).toEqual({
+    state: "current",
+    recorded: 0,
+  });
+  missing = true;
+  await expect(sendNotices(box, deps, now, local)).rejects.toThrow(
+    "Conductor Codex notice unavailable: gap"
+  );
+  expect(box.codex.since(0)).toEqual([]);
+  missing = false;
+  await sendNotices(box, deps, now, local);
+  await sendNotices(box, deps, now, local);
+  expect(box.codex.since(0)).toHaveLength(1);
+  expect(requests).toHaveLength(0);
+});
+
 test("a reopened raw reader keeps single weekly corrections separate from scheduled work", async () => {
   using db = new Database(":memory:");
   const box = noticeOutbox(db);

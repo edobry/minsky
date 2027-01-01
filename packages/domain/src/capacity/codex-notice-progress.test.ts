@@ -651,6 +651,30 @@ describe("private Codex notice progress", () => {
     const before = writes(db);
     expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
     expect(writes(db)).toBe(before);
+    for (const mode of ["missing", "different"] as const) {
+      const requests: number[] = [];
+      const read = async (index?: number) => {
+        if (index !== undefined) requests.push(index);
+        const page = await h.source.read(index);
+        if (index !== 0 || !page) return page;
+        if (mode === "missing") return null;
+        return {
+          ...page,
+          records: page.records.map((row) =>
+            row.kind === "observed" ? { ...row, availableResetCredits: 8 } : row
+          ),
+        };
+      };
+      expect(await box.codex.record({ ...scheduled, read })).toEqual({
+        state: "current",
+        recorded: 0,
+        pendingEvidence: true,
+      });
+      expect(requests).toContain(0);
+      expect(requests.length).toBeLessThanOrEqual(scheduled.maxPages + 1);
+      expect(box.codex.since(0)).toEqual([]);
+      expect(box.claim(later)).toBeNull();
+    }
     await h.seal();
     await h.sample(expires, replacement, { availableResetCredits: 15 });
     expect(await box.codex.record({ ...scheduled, requestId: () => "invalid" })).toEqual({

@@ -55,7 +55,7 @@ type Inputs = Omit<Reader, "after" | "weeklyAfter" | "rawChanges"> & {
 };
 type Scan = Awaited<ReturnType<typeof readCodexNoticeEvidence>>;
 type Result =
-  | { state: "baseline" | "current"; recorded: number }
+  | { state: "baseline" | "current"; recorded: number; pendingEvidence?: true }
   | {
       state: "unavailable";
       reason: Extract<Scan, { state: "unavailable" }>["reason"] | "concurrent" | "storage";
@@ -194,6 +194,22 @@ function supports(value: CodexPage | null | undefined, expected: EvidencePage) {
   );
 }
 
+// Only revisit one raw batch per scheduled scan. It can pin a page for
+// each step and one older settled week. A missing page stays retryable.
+async function supportsBatch(input: Inputs, pins: EvidencePage[], head: CodexPage | null) {
+  if (!head || pins.length > input.maxPages + 1) return false;
+  try {
+    for (const pin of pins) {
+      const page = pin.index === head.index ? head : await input.read(pin.index);
+      if (!supports(page, pin)) return false;
+    }
+    return true;
+  } catch {
+    // intentional-swallow: an unreadable private archive proves no deferred fact.
+    return false;
+  }
+}
+
 function file(db: Database, changes: Change[], input: Inputs, now: number, pages: EvidencePage[]) {
   const rows = JSON.stringify(
     changes.map((change) => ({
@@ -302,6 +318,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
       let mismatch = false;
       let readAt = 0;
       const archives: EvidencePage[] = [];
+      let head: CodexPage | null = null;
       const evidence = await readCodexNoticeEvidence({
         after: after && saved?.prefix ? { ...after, prefix: saved.prefix } : after,
         rawChanges: !input.scheduled,
@@ -310,6 +327,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           : {}),
         async read(index) {
           const value = await input.read(index);
+          if (index === undefined) head = value;
           if (index === undefined || !value) return value;
           const page = parseCodexPage(value);
           const offset = page.records.length;
@@ -333,6 +351,18 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           return owner;
         },
       });
+      const pending = saved?.deferred ?? [];
+      const batch = input.scheduled ? pending[0] : undefined;
+      let ready = false;
+      if (batch && evidence.state === "current") {
+        ready = await supportsBatch(input, batch.pages, head);
+        // The extra archive reads must not outlive this scan's authority.
+        if (
+          !matchesNoticeHead(await input.read(), evidence.position) ||
+          (await input.owner()) !== binding
+        )
+          mismatch = true;
+      }
       return immediate(db, (): Result => {
         if (scan !== generation || !Bun.deepEquals(saved, cursor(db)))
           return { state: "unavailable", reason: "concurrent" };
@@ -347,9 +377,13 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         const pages = prefix
           ? [...archives, { index: next.page, offset: next.offset, prefix, sealed: false }]
           : [];
-        const pending = saved?.deferred ?? [];
-        const promote = input.scheduled ? pending : [];
-        let deferred = input.scheduled ? undefined : saved?.deferred;
+        let deferred = saved?.deferred;
+        if (batch && (ready || pending.length > 1)) {
+          // Rotate missing evidence so another verified batch can progress.
+          const remaining = pending.slice(1);
+          if (!ready) remaining.push(batch);
+          deferred = remaining.length ? remaining : undefined;
+        }
         if (evidence.deferred) {
           deferred = deferredWeeks.parse([...pending, { changes: evidence.deferred, pages }]);
         }
@@ -360,10 +394,10 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           ...(prefix ? { prefix } : {}),
         };
         if (!after) initialize(db);
-        // File every confirmed week and advance the checkpoint in the same
-        // transaction. The sender checks the original pins again before delivery.
+        // File the verified batch and advance the checkpoint together.
+        // The sender checks the original pins again before delivery.
         let recorded = changes.length;
-        for (const batch of promote) {
+        if (batch && ready) {
           file(db, batch.changes, input, now, batch.pages);
           recorded += batch.changes.length;
         }
@@ -401,6 +435,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           checkedAt: now,
           validUntil: evidence.validUntil,
         };
+        if (batch && !ready) return { state: evidence.state, recorded, pendingEvidence: true };
         return { state: evidence.state, recorded };
       });
     } catch {
