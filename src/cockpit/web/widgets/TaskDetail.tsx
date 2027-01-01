@@ -20,6 +20,7 @@ import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
 import { TaskStatusBadge } from "../components/TaskStatusBadge";
+import { CODEX_SUBSCRIPTION } from "../lib/new-conversation";
 import { cn } from "../lib/utils";
 import {
   DISPATCH_MODELS,
@@ -261,7 +262,7 @@ function TaskActionControl({ taskId, action }: { taskId: string; action: TaskAct
           taskId={taskId}
           label="Plan in session"
           ariaLabel={`Plan ${taskId} in a new session`}
-          title="Starts a claude session in this task's workspace, composer primed with /plan-task"
+          title="Starts a claude session in this task's workspace and sends /plan-task"
           composePrefill={`/plan-task ${taskId}`}
           note={action.note}
         />
@@ -349,6 +350,9 @@ function LaunchActionButton({
   // principal who can see a task needs Fable now has a channel), so it must not
   // force a per-launch choice (the approval-fatigue anti-pattern, mt#2880).
   const [modelId, setModelId] = useState(DEFAULT_DISPATCH_MODEL_ID);
+  const codex = modelId === CODEX_SUBSCRIPTION.harnessKind;
+  // Codex opens a skill as $name. It has no slash command for one.
+  const draft = codex ? composePrefill?.replace(/^\//, "$") : composePrefill;
 
   return (
     <span className="flex items-center gap-2">
@@ -366,7 +370,7 @@ function LaunchActionButton({
         <SelectTrigger
           className="h-7"
           aria-label={`Model for ${label.toLowerCase()}`}
-          title="Model the session runs on"
+          title="Choose a Claude Code model or use Codex with ChatGPT"
         >
           <SelectValue />
         </SelectTrigger>
@@ -376,15 +380,26 @@ function LaunchActionButton({
               {modelVersionLabel(m.modelId) ?? m.label}
             </SelectItem>
           ))}
+          <SelectItem value={CODEX_SUBSCRIPTION.harnessKind}>Codex · ChatGPT</SelectItem>
         </SelectContent>
       </Select>
       <Button
         size="sm"
-        onClick={() => start.mutate({ taskId, composePrefill, model: modelId })}
+        onClick={() =>
+          start.mutate({
+            taskId,
+            composePrefill: draft,
+            ...(codex ? CODEX_SUBSCRIPTION : { model: modelId }),
+          })
+        }
         disabled={start.isPending}
         className="h-7 px-2.5 text-xs"
         aria-label={ariaLabel}
-        title={title}
+        title={
+          codex
+            ? `Start Codex in this task's workspace${draft ? ` and send ${draft}` : ""}. Codex permission requests go to Asks.`
+            : title
+        }
       >
         <Play className="h-3.5 w-3.5 mr-1" />
         {start.isPending ? "Starting…" : label}

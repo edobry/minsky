@@ -1,4 +1,5 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import type { Writable } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
 import { clientCancelSignal } from "./call-signal";
@@ -151,6 +152,12 @@ export interface MinskyMCPServerOptions {
    * @default "stdio"
    */
   transportType?: MCPTransportType;
+
+  /**
+   * Where the stdio transport writes, from `reserveStdoutForProtocol`.
+   * @default process.stdout
+   */
+  protocolOutput?: Writable;
 
   /**
    * HTTP transport configuration (required if transportType is "http")
@@ -912,7 +919,7 @@ export class MinskyMCPServer {
 
     // Create transport based on configuration
     if (this.options.transportType === "stdio") {
-      this.transport = new StdioServerTransport();
+      this.transport = new StdioServerTransport(process.stdin, this.options.protocolOutput);
       log.debug("Created stdio transport");
     } else {
       // For HTTP transport, we'll create transports on-demand in handleHttpRequest

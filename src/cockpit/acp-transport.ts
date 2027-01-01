@@ -11,10 +11,8 @@
  * mt#2237/mt#2750's load-bearing constraint (restated in ADR-047): drive the
  * genuine Claude binary with the user's OWN credentials, never the Agent SDK
  * with a claude.ai login. `claude-agent-acp` is built on the Agent SDK, so
- * this transport REFUSES to spawn under `authMode !== "api-key"` — there is
- * no `"subscription"` posture for an ACP-driven harness in this build, full
- * stop, not only for `harnessKind: "claude-code-acp"`. See {@link spawn}'s
- * first check.
+ * that adapter remains API-only. Codex uses its own local sign-in. Its live
+ * authentication status gates both setup and each subsequent prompt.
  *
  * ## Wire protocol
  *
@@ -69,6 +67,7 @@ import {
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { log } from "@minsky/shared/logger";
+import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { missingCwdReason, probeSpawnCwd } from "./claude-cwd-preflight";
 import { readConfiguredAnthropicApiKey } from "@minsky/domain/credentials/anthropic-api-key";
@@ -85,6 +84,18 @@ import {
   classifyAcpPermissionResponse,
   type AcpPermissionOptionInput,
 } from "@minsky/domain/ask/acp-permission-request";
+import {
+  API_PROVIDER,
+  codexAdapterArgs,
+  CodexLauncherError,
+  codexRuntime,
+  MISSING_CODEX_RUNTIME,
+  createCodexLauncher,
+  resolveInstalledAdapter,
+  type PreparedCodexAdapter,
+} from "./codex-drive-launch";
+import { driveEnvironment } from "./drive-auth";
+import { bindCodexHome, codexAuthCheck, type ReadCodexAccount } from "./codex-drive-auth";
 import { DriverTransportFailure } from "./driver-transport";
 import type {
   DriverTransport,
@@ -102,7 +113,15 @@ import type {
 // Agent command resolution — which ACP agent binary a harnessKind spawns.
 // ---------------------------------------------------------------------------
 
+// Codex setup and each sign-in check are local requests. A reply itself has no limit.
+const CODEX_REQUEST_TIMEOUT_MS = 30_000;
+/** JSON-RPC codes from the ACP SDK's RequestError. */
+const ACP_AUTH_REQUIRED = -32000;
+const ACP_REQUEST_CANCELLED = -32800;
+const CODEX_START_FAILED = "Cannot start Codex. Check the Cockpit service and retry.";
+
 interface AcpAgentCommand {
+  readonly cli?: string;
   readonly command: string;
   readonly args: readonly string[];
   /** Which credential this harness's child process needs, and the env var
@@ -111,17 +130,19 @@ interface AcpAgentCommand {
 }
 
 /**
- * Production defaults (mt#4936 Third-party dependency verification): both
- * packages bundle/vendor their own agent binary — `npm install -g` is not
- * required, `npx -y` fetches-and-runs on first use. Overridable per-instance
- * via the constructor `agentCommands` option (test seam — points at a fake
- * script instead of a real network-fetching `npx` invocation).
+ * Resolve Codex relative to the installed Minsky package, never from the drive's cwd.
+ * Resolve lazily so missing ACP dependencies cannot affect Claude launches.
  */
 const DEFAULT_ACP_AGENT_COMMANDS: Readonly<Record<string, AcpAgentCommand>> = {
-  [HARNESS_KIND_CODEX]: {
-    command: "npx",
-    args: ["-y", "@agentclientprotocol/codex-acp"],
-    credential: "openai",
+  get [HARNESS_KIND_CODEX](): AcpAgentCommand {
+    const command = codexRuntime();
+    const installed = resolveInstalledAdapter();
+    return {
+      command,
+      args: codexAdapterArgs(() => installed?.entry ?? null),
+      cli: installed?.cli,
+      credential: "openai",
+    };
   },
   [HARNESS_KIND_CLAUDE_CODE_ACP]: {
     command: "npx",
@@ -140,19 +161,11 @@ export class UnknownAcpHarnessError extends Error {
   }
 }
 
-/**
- * Thrown when `authMode` is anything other than `"api-key"` — the seam
- * (mt#2237/mt#2750, ADR-047): this transport has no `"subscription"` posture
- * for ANY harness. Grep target for AT4 (`grep -n "subscription" <transport
- * module>`).
- */
+/** ADR-047 prohibits driving the Claude adapter under a claude.ai subscription. */
 export class AcpSubscriptionAuthRefusedError extends Error {
   constructor(harnessKind: string) {
     super(
-      `AcpTransport: refusing harnessKind "${harnessKind}" under auth_mode "subscription" — ` +
-        `the ACP transport has no subscription posture for any harness (mt#2237/mt#2750 seam, ` +
-        `ADR-047). Only auth_mode "api-key" is permitted here; the genuine-binary ` +
-        `"claude-stream-json" transport is the sole subscription-auth driver.`
+      `Subscriptions are unsupported for ${harnessKind}. Use the genuine claude-code harness for Claude (ADR-047).`
     );
     this.name = "AcpSubscriptionAuthRefusedError";
   }
@@ -208,6 +221,7 @@ interface HandlerCell {
 
 interface AcpProcState {
   readonly connection: ClientSideConnection;
+  readonly verifyAuth?: (connection: ClientSideConnection) => Promise<void>;
   readonly harnessKind: string;
   readonly cwd: string;
   readonly taskId: string | null;
@@ -243,27 +257,47 @@ interface AcpProcState {
    * stray timer can never fire after the process is already accounted for.
    */
   closedGraceTimer: ReturnType<typeof setTimeout> | null;
+  exited?: boolean;
+  terminationTimer?: ReturnType<typeof setTimeout>;
 }
 
 // ---------------------------------------------------------------------------
 // Production defaults for the two seams a real spawn needs beyond SpawnFn
 // ---------------------------------------------------------------------------
 
-const prodSpawnFn: SpawnFn = (command, args, opts) =>
-  // eslint-disable-next-line custom/no-excessive-as-unknown -- ChildProcess -> ProcessLike structural narrowing, no alternative typing (mirrors claude-transport.ts's identical precedent)
-  nodeSpawn(command, args, {
-    cwd: opts.cwd,
-    env: opts.env ?? process.env,
-    stdio: ["pipe", "pipe", "pipe"],
-  }) as unknown as ProcessLike;
+type SpawnAgent = (...args: [...Parameters<SpawnFn>, cli?: string]) => ProcessLike;
+export const spawnAcpAgent: SpawnAgent = (command, args, opts, cli) => {
+  const api = Boolean(opts.env?.OPENAI_API_KEY);
+  if (api && !cli) throw new Error("Missing verified Codex CLI");
+  const launcher = cli ? createCodexLauncher(command, args, cli, api) : null;
+  try {
+    const child = nodeSpawn(command, args, {
+      cwd: opts.cwd,
+      env: launcher ? { ...opts.env, ...launcher.env } : opts.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    // The adapter can restart the app server. Retain its executable until the adapter closes.
+    if (launcher) {
+      child.once("close", launcher.close);
+      child.once("error", launcher.close);
+    }
+    // eslint-disable-next-line custom/no-excessive-as-unknown -- ChildProcess -> ProcessLike structural narrowing, mirrors claude-transport.ts.
+    return child as unknown as ProcessLike;
+  } catch (error) {
+    launcher?.close();
+    throw error;
+  }
+};
 
 export interface AcpTransportOptions {
+  codexAdapter?: PreparedCodexAdapter;
+  readCodexAccount?: ReadCodexAccount;
   /** Override the spawn function (test seam — REQUIRED for tests, mirrors
    * ClaudeStreamJsonTransport's identical constraint: spawning the real
-   * command would run a real network-fetching `npx` invocation). */
+   * command could start a real provider process). */
   spawnFn?: SpawnFn;
   /** Override the per-harness agent command table (test seam — points at a
-   * fake script instead of `npx -y @agentclientprotocol/...`). */
+   * fake script instead of the provider adapter). */
   agentCommands?: Readonly<Record<string, AcpAgentCommand>>;
   /** Override how the configured OpenAI key is read (test seam). */
   getOpenAiApiKey?: () => string | null;
@@ -328,7 +362,9 @@ async function defaultCreateAskRepository(): Promise<AskRepository | null> {
 
 export class AcpTransport implements DriverTransport {
   readonly id = TRANSPORT_ID_ACP;
-  private readonly spawnFn: SpawnFn;
+  private readonly readCodexAccount?: ReadCodexAccount;
+  private readonly spawnFn: SpawnAgent;
+  private readonly codexAdapter?: PreparedCodexAdapter;
   private readonly agentCommands: Readonly<Record<string, AcpAgentCommand>>;
   private readonly getOpenAiApiKey: () => string | null;
   private readonly getAnthropicApiKey: () => string | null;
@@ -338,7 +374,9 @@ export class AcpTransport implements DriverTransport {
   private readonly procState = new WeakMap<ProcessLike, AcpProcState>();
 
   constructor(opts: AcpTransportOptions = {}) {
-    this.spawnFn = opts.spawnFn ?? prodSpawnFn;
+    this.readCodexAccount = opts.readCodexAccount;
+    this.spawnFn = opts.spawnFn ?? spawnAcpAgent;
+    this.codexAdapter = opts.codexAdapter;
     this.agentCommands = opts.agentCommands ?? DEFAULT_ACP_AGENT_COMMANDS;
     this.getOpenAiApiKey = opts.getOpenAiApiKey ?? readConfiguredOpenAiApiKey;
     this.getAnthropicApiKey = opts.getAnthropicApiKey ?? readConfiguredAnthropicApiKey;
@@ -354,7 +392,8 @@ export class AcpTransport implements DriverTransport {
   private resolveAgentCommand(harnessKindRaw: string | undefined): AcpAgentCommand {
     const harnessKind = harnessKindRaw ?? HARNESS_KIND_CODEX;
     const entry = this.agentCommands[harnessKind];
-    if (!entry) throw new UnknownAcpHarnessError(harnessKind);
+    if (!Object.hasOwn(this.agentCommands, harnessKind) || !entry)
+      throw new UnknownAcpHarnessError(harnessKind);
     return entry;
   }
 
@@ -368,10 +407,8 @@ export class AcpTransport implements DriverTransport {
       if (!key) {
         throw new MissingAcpCredentialError(context, "openai", "ai.providers.openai.apiKey");
       }
-      // Both names: codex-acp's README documents CODEX_API_KEY / OPENAI_API_KEY
-      // as equivalent api-key selectors (mt#4936 Third-party dependency
-      // verification) — set both so either build reads it.
-      return { ...(baseEnv ?? process.env), OPENAI_API_KEY: key, CODEX_API_KEY: key };
+      // Only the process-local OpenAI provider consumes this key. No account/login call.
+      return { ...(baseEnv ?? process.env), OPENAI_API_KEY: key };
     }
     const key = this.getAnthropicApiKey();
     if (!key) {
@@ -401,7 +438,8 @@ export class AcpTransport implements DriverTransport {
     // The seam (mt#2237/mt#2750, ADR-047): refused BEFORE any spawn attempt,
     // same "refuse before announcing anything" discipline as
     // ClaudeStreamJsonTransport's api-key resolution.
-    if (opts.authMode !== "api-key") {
+    const mode = opts.authMode ?? "subscription";
+    if (mode !== "api-key" && (harnessKind !== HARNESS_KIND_CODEX || mode !== "subscription")) {
       throw new AcpSubscriptionAuthRefusedError(harnessKind);
     }
 
@@ -411,9 +449,18 @@ export class AcpTransport implements DriverTransport {
       return { ok: false, reason };
     }
 
+    const prepared = harnessKind === HARNESS_KIND_CODEX ? this.codexAdapter : undefined;
+    if (prepared && "reason" in prepared) return { ok: false, reason: prepared.reason };
     let agentCommand: AcpAgentCommand;
     try {
-      agentCommand = this.resolveAgentCommand(harnessKind);
+      agentCommand = prepared
+        ? {
+            command: prepared.runtime,
+            args: codexAdapterArgs(() => prepared.entry),
+            cli: prepared.cli,
+            credential: "openai",
+          }
+        : { ...this.resolveAgentCommand(harnessKind) };
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       log.error(`[acp-transport] ${reason}`);
@@ -424,25 +471,74 @@ export class AcpTransport implements DriverTransport {
     // — mirrors ClaudeStreamJsonTransport's identical ordering and rationale
     // (a credential-posture failure must not be preceded by a spawn attempt).
     const context = resume.isResume ? `resume ${resume.sessionId}` : "start";
-    const env = this.resolveEnvForCredential(agentCommand.credential, opts.env, context);
+    const base = driveEnvironment(opts.env);
+    delete base.CLAUDE_CODE_OAUTH_TOKEN;
+    const homeFault = harnessKind === HARNESS_KIND_CODEX ? bindCodexHome(base) : null;
+    if (homeFault) return { ok: false, reason: homeFault };
+    let env: NodeJS.ProcessEnv;
+    try {
+      env =
+        mode === "api-key"
+          ? this.resolveEnvForCredential(agentCommand.credential, base, context)
+          : base;
+    } catch (err) {
+      // A start checks the key before it allocates a workspace. A resume has no earlier check.
+      if (
+        harnessKind === HARNESS_KIND_CODEX &&
+        resume.isResume &&
+        err instanceof MissingAcpCredentialError
+      )
+        return { ok: false, reason: err.message };
+      throw err;
+    }
+    if (harnessKind === HARNESS_KIND_CODEX) {
+      delete env.BUN_OPTIONS;
+      delete env.NODE_OPTIONS;
+      env.CODEX_CONFIG = JSON.stringify(
+        mode === "subscription"
+          ? { model_provider: "openai", forced_login_method: "chatgpt" }
+          : { model_provider: API_PROVIDER }
+      );
+    }
 
     log.info(
       `[acp-transport] spawning ${agentCommand.command} ${agentCommand.args.join(" ")} ` +
         `(harnessKind=${harnessKind}, cwd=${opts.cwd}, resume=${resume.isResume})`
     );
 
-    const proc = this.spawnFn(agentCommand.command, [...agentCommand.args], {
-      cwd: opts.cwd,
-      env,
-    });
-
-    const sessionIdDeferred = deferSessionId();
-    if (resume.isResume && resume.sessionId) {
-      sessionIdDeferred.resolve(resume.sessionId);
+    const verifyAuth =
+      harnessKind === HARNESS_KIND_CODEX
+        ? codexAuthCheck(mode, resume.sessionId, env, this.readCodexAccount)
+        : undefined;
+    let proc: ProcessLike;
+    try {
+      proc = this.spawnFn(
+        agentCommand.command,
+        [...agentCommand.args],
+        { cwd: opts.cwd, env },
+        agentCommand.cli
+      );
+    } catch (err) {
+      if (harnessKind !== HARNESS_KIND_CODEX) throw err;
+      if (err instanceof CodexLauncherError) return { ok: false, reason: err.message };
+      const missing = err instanceof Error && "code" in err && err.code === "ENOENT";
+      // Other spawn errors can carry private paths. Return only the fixed text.
+      return { ok: false, reason: missing ? MISSING_CODEX_RUNTIME : CODEX_START_FAILED };
     }
+
+    // Keep the verified package tree alive for app-server restarts. A failed
+    // launch before this point is cleaned up by the preparing caller.
+    const release = prepared?.retain?.();
+    if (release) {
+      proc.on("exit", release);
+      proc.on("error", release);
+    }
+    const sessionIdDeferred = deferSessionId();
+    // A persisted id alone does not authorize sending a turn before resume completes.
 
     this.procState.set(proc, {
       connection: this.buildConnection(proc),
+      verifyAuth,
       harnessKind,
       cwd: opts.cwd,
       taskId: resume.taskId,
@@ -497,6 +593,18 @@ export class AcpTransport implements DriverTransport {
   // session/update notifications into onEvent, handle permission requests.
   // -------------------------------------------------------------------------
 
+  async readyForReplay(proc: ProcessLike): Promise<boolean> {
+    const state = this.procState.get(proc);
+    if (!state) return false;
+    try {
+      await state.sessionIdDeferred.promise;
+      return !state.closed && !state.setupFailure;
+    } catch {
+      // intentional-swallow: the setup failure already reaches the socket through processError.
+      return false;
+    }
+  }
+
   attach(proc: ProcessLike, _cwd: string, onEvent: (event: DriverTransportEvent) => void): void {
     const state = this.procState.get(proc);
     if (!state) {
@@ -520,14 +628,21 @@ export class AcpTransport implements DriverTransport {
     proc.on("error", (err: Error) => {
       this.clearClosedGraceTimer(state);
       const isEnoent = (err as NodeJS.ErrnoException).code === "ENOENT";
-      const crashError = isEnoent
-        ? `Failed to start ACP agent (${state.harnessKind}): not found — is it on PATH? (${err.message})`
-        : `Failed to start ACP agent (${state.harnessKind}): ${err.message}`;
+      const crashError =
+        state.harnessKind === HARNESS_KIND_CODEX
+          ? isEnoent
+            ? MISSING_CODEX_RUNTIME
+            : CODEX_START_FAILED
+          : isEnoent
+            ? `Failed to start ACP agent (${state.harnessKind}): not found — is it on PATH? (${err.message})`
+            : `Failed to start ACP agent (${state.harnessKind}): ${err.message}`;
       onEvent({ kind: "processError", crashError });
       this.failSetup(state, proc, crashError, err);
     });
 
     proc.on("exit", (code, signal) => {
+      state.exited = true;
+      if (state.terminationTimer !== undefined) clearTimeout(state.terminationTimer);
       this.clearClosedGraceTimer(state);
       const crashErrorBase = `ACP agent (${state.harnessKind}) exited with code=${
         code ?? "null"
@@ -571,7 +686,24 @@ export class AcpTransport implements DriverTransport {
         // Defensive only — see comment above.
       });
 
-    void this.runInitAndSession(state, proc, onEvent);
+    void this.runSetup(state, proc, onEvent);
+  }
+
+  /** Codex must answer its setup requests in time. A resume holds the cross-process lock. */
+  private async runSetup(
+    state: AcpProcState,
+    proc: ProcessLike,
+    onEvent: (event: DriverTransportEvent) => void
+  ): Promise<void> {
+    const setup = this.runInitAndSession(state, proc, onEvent);
+    if (state.harnessKind !== HARNESS_KIND_CODEX) return setup;
+    const { timedOut } = await raceAgainstTimeout(setup, CODEX_REQUEST_TIMEOUT_MS);
+    if (!timedOut) return;
+    this.abortSetup(
+      state,
+      proc,
+      `Codex ${state.isResume ? "resume" : "setup"} timed out. Check the service and sign-in, then retry.`
+    );
   }
 
   /** Whether the connection closed and we are still waiting for an exit or error. */
@@ -741,25 +873,73 @@ export class AcpTransport implements DriverTransport {
     }
   }
 
+  private abortSetup(state: AcpProcState, proc: ProcessLike, crashError: string): void {
+    if (state.closed || state.setupFailure) return;
+    this.clearClosedGraceTimer(state);
+    this.failSetup(state, proc, crashError);
+    this.emitFromProc(proc, { kind: "processError", crashError });
+    // Never send protocol messages for an id which may belong to another account.
+    state.closed = true;
+    proc.stdin.end();
+    proc.kill("SIGTERM");
+  }
+
+  private async checkAuth(
+    state: AcpProcState,
+    proc: ProcessLike,
+    onRefused?: (reason: string) => void
+  ): Promise<boolean> {
+    if (state.closed || state.setupFailure) return false;
+    try {
+      if (state.verifyAuth) {
+        const checked = await raceAgainstTimeout(
+          state.verifyAuth(state.connection),
+          CODEX_REQUEST_TIMEOUT_MS
+        );
+        if (checked.timedOut)
+          throw new Error("Codex did not answer the sign-in check. Check the service, then retry.");
+      }
+      return !state.closed && !state.setupFailure;
+    } catch (error) {
+      if (state.closed || state.setupFailure) return false;
+      const crashError = error instanceof Error ? error.message : "Drive authentication failed";
+      onRefused?.(crashError);
+      this.abortSetup(state, proc, crashError);
+      return false;
+    }
+  }
+
   private async runInitAndSession(
     state: AcpProcState,
     proc: ProcessLike,
     onEvent: (event: DriverTransportEvent) => void
   ): Promise<void> {
+    let resuming = false;
     try {
       await state.connection.initialize({
         protocolVersion: PROTOCOL_VERSION,
         clientCapabilities: {},
       });
 
+      if (!(await this.checkAuth(state, proc))) return;
       if (state.isResume && state.sessionId) {
+        resuming = true;
         await state.connection.resumeSession({
           sessionId: state.sessionId,
           cwd: state.cwd,
           mcpServers: [],
         });
+        if (state.closed || state.setupFailure) return;
+        // The view needs the conversation's id on a resume as much as on a start.
+        onEvent({
+          kind: "raw",
+          raw: { type: "minsky_acp_session_resumed", sessionId: state.sessionId },
+        });
+        state.sessionIdDeferred.resolve(state.sessionId);
       } else {
         const result = await state.connection.newSession({ cwd: state.cwd, mcpServers: [] });
+        // A late answer must not open a drive that was already ended.
+        if (state.closed || state.setupFailure) return;
         state.sessionId = result.sessionId;
         state.sessionIdDeferred.resolve(result.sessionId);
         onEvent({
@@ -769,6 +949,19 @@ export class AcpTransport implements DriverTransport {
         });
       }
     } catch (err) {
+      if (state.harnessKind === HARNESS_KIND_CODEX) {
+        // A provider diagnostic can include paths and credentials.
+        this.abortSetup(
+          state,
+          proc,
+          state.connection.signal.aborted
+            ? "Codex connection closed during setup. Check the Cockpit service and retry."
+            : resuming
+              ? "Codex could not resume the saved conversation. Check the original account and local history, then retry."
+              : "Codex setup failed. Check that codex-acp is available, verify the selected account and retry."
+        );
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       log.error(`[acp-transport] initialize/session setup failed: ${message}`);
       const crashError = `ACP session setup failed: ${message}`;
@@ -816,34 +1009,64 @@ export class AcpTransport implements DriverTransport {
     // .sendUserTurn`, whose synchronous `proc.stdin.write` has no such
     // multi-second round trip to hide.
     void state.sessionIdDeferred.promise
-      .then((sessionId) =>
-        state.connection.prompt({ sessionId, prompt }).then((response) => {
-          const turnIndex = state.turnIndex;
-          state.turnIndex += 1;
-          const summary: DrivenSessionCostSummary = {
-            turnIndex,
-            subtype: response.stopReason,
-            isError: response.stopReason === "refusal",
-            totalCostUsd: null,
-            durationMs: null,
-            durationApiMs: null,
-            numTurns: null,
-            usage: null,
-            modelUsage: null,
-            observedAt: new Date().toISOString(),
-          };
-          this.emitFromProc(proc, {
-            kind: "turnResult",
-            summary,
-            raw: { type: "minsky_acp_prompt_result", stopReason: response.stopReason },
-          });
-        })
-      )
-      .catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        log.error(`[acp-transport] prompt failed: ${message}`);
-      });
+      .then(async (sessionId) => {
+        // A refused check ends the process. End this unsent turn first, so the record does not
+        // count it as work that the crash interrupted.
+        const refused = (reason: string) => this.endTurn(state, proc, "error", reason);
+        if (!(await this.checkAuth(state, proc, refused))) return;
+        const response = await state.connection.prompt({ sessionId, prompt });
+        this.endTurn(state, proc, response.stopReason);
+      })
+      .catch((err) => this.failTurn(state, proc, err));
     return true;
+  }
+
+  /** Every prompt ends with exactly one of these, unless its process ends first. */
+  private endTurn(state: AcpProcState, proc: ProcessLike, stopReason: string, error?: string) {
+    const summary: DrivenSessionCostSummary = {
+      turnIndex: state.turnIndex,
+      subtype: stopReason,
+      isError: stopReason === "refusal" || stopReason === "error",
+      totalCostUsd: null,
+      durationMs: null,
+      durationApiMs: null,
+      numTurns: null,
+      usage: null,
+      modelUsage: null,
+      observedAt: new Date().toISOString(),
+    };
+    state.turnIndex += 1;
+    this.emitFromProc(proc, {
+      kind: "turnResult",
+      summary,
+      raw: { type: "minsky_acp_prompt_result", stopReason, ...(error ? { error } : {}) },
+    });
+  }
+
+  private failTurn(state: AcpProcState, proc: ProcessLike, err: unknown): void {
+    // The process or setup failure has its own event, which ends every open turn.
+    if (state.setupFailure || state.closed || state.connection.signal.aborted) return;
+    const code = err instanceof Error && "code" in err ? err.code : undefined;
+    if (code === ACP_REQUEST_CANCELLED) {
+      this.endTurn(state, proc, "cancelled");
+      return;
+    }
+    const codex = state.harnessKind === HARNESS_KIND_CODEX;
+    // Codex puts provider text in the error, which can include paths and account details.
+    log.error(
+      `[acp-transport] prompt failed (${state.harnessKind}): ${
+        codex ? `code ${String(code)}` : getLoggableErrorSummary(err)
+      }`
+    );
+    const agent = codex ? "Codex" : "The agent";
+    this.endTurn(
+      state,
+      proc,
+      "error",
+      code === ACP_AUTH_REQUIRED
+        ? `${agent} asks for a new sign-in. Check its login status, then send the message again.`
+        : `${agent} could not finish this reply. Check the sign-in and the remaining usage, then send the message again.`
+    );
   }
 
   /** `turnResult` (and any other post-attach event) is emitted from inside a
@@ -862,29 +1085,30 @@ export class AcpTransport implements DriverTransport {
   /**
    * Graceful stop (mt#4936 PR #3596 R1): `session/cancel` for any in-flight
    * turn, THEN `session/close` to release the agent's session resources,
-   * THEN end stdin and fall back to SIGTERM after `graceMs` — same shape and
-   * deadline as `ClaudeStreamJsonTransport.stop`, with the two ACP-specific
-   * RPCs inserted ahead of it. Idempotent: a second call on an already-closed
+   * THEN end stdin and fall back to SIGTERM. The two RPCs get `graceMs`, and
+   * the process then gets `graceMs` to end by itself. So an agent that answers
+   * neither is signalled after twice `graceMs` (6 seconds by default), where
+   * `ClaudeStreamJsonTransport.stop` needs one. Idempotent: a second call on an already-closed
    * state is a no-op, matching `ClaudeStreamJsonTransport.stop`'s own
    * best-effort posture (a stop on an already-exited record is a documented
    * no-op there too — see that method's doc comment).
    *
-   * Both RPCs are best-effort, sequenced, and — this is load-bearing, not
-   * cosmetic — `proc.stdin.end()` runs only AFTER the chain SETTLES
-   * (`.finally`), never concurrently with it. `stdin.end()` closes the
+   * Both RPCs are best-effort and sequenced, and `proc.stdin.end()` waits until
+   * the chain settles or its time is up. That is load-bearing: `stdin.end()` closes the
    * WHATWG `WritableStream` the connection's `Stream` wraps
    * (`Writable.toWeb(proc.stdin)`); ending it while `cancel`'s notification
    * write or `closeSession`'s request write is still in flight races the
    * teardown against the write and can silently drop or corrupt it. Neither
    * RPC's OUTCOME gates teardown — an agent that doesn't advertise the
    * `session.close` capability, or a pipe that's already gone, must not
-   * block termination — only their SETTLING (success or failure) does,
-   * which is bounded by the RPCs' own timeout, not by this method.
+   * block termination. Neither must an agent that never answers: the SDK sets
+   * no limit on a request, so the wait for both ends after `graceMs`.
    */
   stop(proc: ProcessLike, opts: { graceMs?: number } = {}): void {
     const state = this.procState.get(proc);
     if (!state || state.closed) return;
     state.closed = true;
+    const graceMs = opts.graceMs ?? 3000;
     // mt#4943 PR #3612 R1 — a graceful stop is not a connection death worth
     // reporting; cancel any pending `closed`-watcher grace timer so it can
     // never fire (and emit a spurious `processError`) after this point.
@@ -896,7 +1120,8 @@ export class AcpTransport implements DriverTransport {
       } catch {
         // Best-effort.
       }
-      const graceMs = opts.graceMs ?? 3000;
+      // A child may exit while cancel/close settles or synchronously on stdin.end().
+      if (state.exited) return;
       const timer = setTimeout(() => {
         try {
           proc.kill("SIGTERM");
@@ -904,6 +1129,7 @@ export class AcpTransport implements DriverTransport {
           // Best-effort.
         }
       }, graceMs);
+      state.terminationTimer = timer;
       // eslint-disable-next-line custom/no-excessive-as-unknown -- Timeout#unref side-channel, no alternative typing (mirrors claude-transport.ts's identical cast)
       (timer as unknown as { unref?: () => void }).unref?.();
     };
@@ -913,14 +1139,14 @@ export class AcpTransport implements DriverTransport {
       return;
     }
     const sessionId = state.sessionId;
-    state.connection
+    const goodbye = state.connection
       .cancel({ sessionId })
       .catch(() => {
         // Best-effort — mirrors ClaudeStreamJsonTransport.stop's try/catch
         // posture around a pipe/process that may already be gone.
       })
-      .then(() => state.connection.closeSession({ sessionId }).catch(() => {}))
-      .finally(teardown);
+      .then(() => state.connection.closeSession({ sessionId }).catch(() => {}));
+    void raceAgainstTimeout(goodbye, graceMs).then(teardown);
   }
 
   isAlive(proc: ProcessLike): boolean {

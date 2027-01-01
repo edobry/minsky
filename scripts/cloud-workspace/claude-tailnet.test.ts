@@ -2,13 +2,17 @@ import { describe, expect, test } from "bun:test";
 
 import {
   bootstrapCloudMachine,
+  CLOUD_BUN,
   type CloudBootstrapDeps,
   startContext,
 } from "../../.minsky/hooks/session-start";
 import { TEXT_LIMIT } from "../../packages/domain/src/compact-note/after-compaction";
 import { JOIN_WAIT_MS } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import {
   type CommandResult,
+  isJoinLockFresh,
+  isTailnetRunning,
   JOIN_LOCK_STALE_MS,
   joinTailnet,
   type TailnetDeps,
@@ -18,6 +22,7 @@ import {
 
 const KEY = "tskey-auth-invented-for-this-test";
 const LOCK = "/state/join.lock";
+const USED_KEY = "invalid key: already used";
 const URL_VALUE = "https://cockpit.example.invalid";
 const HEALTHY = JSON.stringify({ status: "ok", service: "minsky-cockpit" });
 
@@ -38,7 +43,28 @@ interface Faults {
   join?: CommandResult;
   minsky?: CommandResult[];
   writeThrows?: boolean;
+  /** What the call that asks the proxy about the hosts prints and how it ends. */
+  hosts?: CommandResult;
 }
+
+/** One line for each host of the call, as curl prints it: the proxy's status of `CONNECT`. */
+const proxyLines = (command: string[], refused: string[] = [], status = "200"): string =>
+  command
+    .filter((part) => part.startsWith("https://"))
+    .map((url) => `${refused.some((host) => url === `https://${host}/`) ? "403" : status} ${url}`)
+    .join("\n");
+
+const SIGN_IN = "controlplane.tailscale.com";
+const DOWNLOAD = "pkgs.tailscale.com";
+const RELAY = "derp1f.tailscale.com";
+const HOSTS = [SIGN_IN, DOWNLOAD, RELAY];
+/** The exit code says nothing: seen as 0 with two hosts refused. */
+const answered = (refused: string[], status = "200", exitCode = 0): CommandResult => ({
+  exitCode,
+  stdout: proxyLines(["curl", ...HOSTS.map((host) => `https://${host}/`)], refused, status),
+  stderr: "curl: (56) CONNECT tunnel failed, response 403",
+  timedOut: false,
+});
 
 /** A machine in memory: its files, its daemon and every command that it was asked to run. */
 function machine(options: {
@@ -91,6 +117,7 @@ function machine(options: {
         if (result.exitCode === 0) daemon = "running";
         return result;
       }
+      if (line.includes("%{http_connect}")) return faults.hosts ?? ok(proxyLines(command));
       if (line.includes("pkgs.tailscale.com")) {
         const result = faults.download ?? ok();
         if (result.exitCode === 0) files.set(command[command.indexOf("-o") + 1] ?? "", "archive");
@@ -213,6 +240,17 @@ describe("joinTailnet", () => {
     expect(check).toContain(`${URL_VALUE}/api/health`);
   });
 
+  test("a joined machine is told the command for Minsky's tools", async () => {
+    const set = await joinTailnet(machine({}).deps);
+    expect(set.message).toContain("bun scripts/cloud-workspace/minsky.ts <tool> '<json>'");
+    expect(set.message).not.toContain("--cockpit");
+
+    const unset = await joinTailnet(machine({ env: { TS_AUTHKEY: KEY } }).deps, {
+      cockpitUrl: URL_VALUE,
+    });
+    expect(unset.message).toContain(`--cockpit ${URL_VALUE}`);
+  });
+
   test("a running connection is reused without a key, a download or a second daemon", async () => {
     const m = machine({ daemon: "running", env: { MINSKY_CLOUD_COCKPIT_URL: URL_VALUE } });
     const result = await joinTailnet(m.deps);
@@ -227,7 +265,8 @@ describe("joinTailnet", () => {
     const result = await joinTailnet(m.deps);
     expect(result.status).toBe("ready");
     expect(result.steps).toEqual(["key", "daemon", "join", "minsky"]);
-    expect(m.commands.some((command) => command.join(" ").includes("pkgs."))).toBe(false);
+    // The host check names pkgs.tailscale.com too; the download is the call with -fsSL.
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
   });
 
   test("a daemon that never joined is joined, not started twice", async () => {
@@ -235,6 +274,16 @@ describe("joinTailnet", () => {
     const result = await joinTailnet(m.deps);
     expect(result.status).toBe("ready");
     expect(m.daemons).toEqual([]);
+  });
+
+  test.each<[string, Faults, boolean]>([
+    ["a join removes the note that Claude was told to connect", {}, false],
+    ["a join that Tailscale refused keeps it", { join: failed(1, USED_KEY) }, true],
+  ])("%s", async (_name, faults, kept) => {
+    const m = machine({ installed: true, faults });
+    m.files.set("/state/told-to-connect", "0");
+    await joinTailnet(m.deps);
+    expect(m.files.has("/state/told-to-connect")).toBe(kept);
   });
 
   test("without a key the worker is told that live Minsky is not available", async () => {
@@ -261,7 +310,7 @@ describe("joinTailnet", () => {
   }
 
   test("a refused key is not blamed on TS_AUTHKEY alone, since Minsky hands out keys too", async () => {
-    const m = machine({ faults: { join: failed(1, "invalid key: already used") } });
+    const m = machine({ faults: { join: failed(1, USED_KEY) } });
     const { message } = await joinTailnet(m.deps);
     expect(message).toContain("TS_AUTHKEY");
     expect(message).toContain("Minsky (");
@@ -288,7 +337,8 @@ describe("joinTailnet", () => {
     const m = machine({ arch: "riscv64" });
     const result = await joinTailnet(m.deps);
     expect(result.failedStep).toBe("download");
-    expect(m.commands.some((command) => command[0] === "curl")).toBe(false);
+    // curl also asks the proxy about the hosts; the download is the call with -fsSL.
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
   });
 
   test("a missing or malformed address is named by its setting, never by its value", async () => {
@@ -308,6 +358,68 @@ describe("joinTailnet", () => {
     const silent = machine({ faults: { minsky: [failed(28)] } });
     await joinTailnet(silent.deps);
     expect(silent.deps.now()).toBeLessThanOrEqual(60_000);
+  });
+});
+
+describe("a short look at the machine", () => {
+  test.each([
+    ["running", true],
+    ["stopped", false],
+    ["none", false],
+  ] as const)("a daemon that is %s counts as connected: %p", (daemon, connected) => {
+    // "stopped" answers `NeedsLogin`: it runs, but it is no longer signed in.
+    expect(isTailnetRunning(machine({ daemon }).deps)).toBe(connected);
+  });
+
+  test("asks with the time limit that it is given", () => {
+    const m = machine({ slow: true });
+    isTailnetRunning(m.deps, 2000);
+    expect(m.deps.now()).toBe(2000);
+    isTailnetRunning(m.deps);
+    expect(m.deps.now()).toBe(12_000);
+  });
+
+  test.each([
+    ["no lock", undefined, false],
+    ["a lock just taken", "0", true],
+    ["a lock without a time", "", false],
+  ])("with %s, a join is under way: %p", (_name, text, under) => {
+    const m = machine({});
+    if (text !== undefined) m.files.set(LOCK, text);
+    const before = [...m.files];
+    expect(isJoinLockFresh(m.deps)).toBe(under);
+    expect([...m.files]).toEqual(before);
+    expect(m.deps.now()).toBe(0);
+  });
+
+  // As the system prints it. The socket's file is still there after a sleep, its line is not.
+  const sockets = (...paths: string[]) =>
+    ["Num       RefCount Protocol Flags    Type St Inode Path", ...paths]
+      .map((path, i) =>
+        i === 0 ? path : `000000001feff894: 00000002 00000000 0001 01 4071 ${path}`
+      )
+      .join("\n");
+
+  test("a machine whose daemon is gone is not connected, and its client is not asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/state/tailscaled.sock", "");
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock.old"));
+    expect(isTailnetRunning(m.deps)).toBe(false);
+    expect(m.commands).toEqual([]);
+  });
+
+  test("a daemon that listens is asked", () => {
+    const m = machine({ daemon: "running" });
+    m.files.set("/proc/net/unix", sockets("/run/other.sock", "/state/tailscaled.sock"));
+    expect(isTailnetRunning(m.deps)).toBe(true);
+    expect(m.commands).toHaveLength(1);
+  });
+
+  test("an abandoned lock is no join", async () => {
+    const m = machine({});
+    m.files.set(LOCK, "0");
+    await m.deps.sleep(JOIN_LOCK_STALE_MS);
+    expect(isJoinLockFresh(m.deps)).toBe(false);
   });
 });
 
@@ -422,11 +534,12 @@ test("Minsky on the Mac waits longer for a join than the longest join takes", as
 });
 
 describe("the start hook in the cloud", () => {
-  const INSTALLED = ["node_modules", "node_modules/winston"];
   const ready: TailnetResult = { status: "ready", steps: ["running", "minsky"], message: "JOINED" };
 
   function cloud(options: {
     present?: string[];
+    /** The version of the machine's Bun, where it is not the right one. */
+    bun?: string;
     fail?: string;
     tailnet?: () => Promise<TailnetResult>;
   }) {
@@ -434,17 +547,17 @@ describe("the start hook in the cloud", () => {
     const commands: string[] = [];
     const limits: number[] = [];
     const deps: CloudBootstrapDeps = {
-      exists: (path) => present.has(path),
       exec: (command, timeoutMs) => {
         limits.push(timeoutMs);
         const line = command.join(" ");
         commands.push(line);
+        if (line === "bun --version") return ok(options.bun ?? CLOUD_BUN.version);
+        if (line === "which bun") return ok("/root/.bun/bin/bun");
+        if (line.endsWith("/bun --version")) return ok(CLOUD_BUN.version);
+        if (line.startsWith("sha256sum ")) return ok(`${CLOUD_BUN.sha256}  bun.zip`);
         if (line === "which gitleaks") return present.has("gitleaks") ? ok() : failed(1);
         if (options.fail && line.startsWith(options.fail)) return failed(9, "secret detail");
-        if (line === "bun install") {
-          for (const path of INSTALLED) present.add(path);
-        }
-        return ok();
+        return line === "bun install" ? { ...ok(), stderr: GENERATED_FILES_CURRENT } : ok();
       },
       joinTailnet: options.tailnet ?? (async () => ready),
       env: {},
@@ -452,10 +565,12 @@ describe("the start hook in the cloud", () => {
     return { deps, commands, limits };
   }
 
-  test("a prepared machine installs nothing and passes the Tailnet result on", async () => {
-    const c = cloud({ present: [...INSTALLED, "gitleaks"] });
+  test("a prepared machine downloads nothing and passes the Tailnet result on", async () => {
+    const c = cloud({ present: ["gitleaks"] });
     expect(await bootstrapCloudMachine(c.deps)).toBe("JOINED");
-    expect(c.commands).toEqual(["which gitleaks"]);
+    // mt#7127: before, only `which gitleaks`. Now the start also looks at Bun's version and brings
+    // the packages up to the checkout, which takes about a second when they are.
+    expect(c.commands).toEqual(["bun --version", "bun install", "which gitleaks"]);
   });
 
   test("a fresh machine installs both before it joins", async () => {
@@ -478,7 +593,7 @@ describe("the start hook in the cloud", () => {
       ["tar", "unpack"],
       ["mv", "install"],
     ] as const) {
-      const c = cloud({ present: INSTALLED, fail });
+      const c = cloud({ fail });
       const text = await bootstrapCloudMachine(c.deps);
       expect(text).toContain(`Gitleaks could not be installed (${step}, exit code 9)`);
       expect(text).toContain("JOINED");
@@ -488,7 +603,7 @@ describe("the start hook in the cloud", () => {
 
   test("a helper that breaks is reported, never thrown", async () => {
     const c = cloud({
-      present: [...INSTALLED, "gitleaks"],
+      present: ["gitleaks"],
       tailnet: async () => {
         throw new Error("secret detail");
       },
@@ -513,9 +628,11 @@ describe("the start hook in the cloud", () => {
   });
 
   test("the longest start stays within the 600 seconds Claude Code gives a start hook", async () => {
-    const installs = cloud({});
+    const installs = cloud({ bun: "1.4.5" });
     await bootstrapCloudMachine(installs.deps);
-    expect(installs.limits).toHaveLength(6); // bun, which, curl, tar, mv, rm
+    // mt#7127: before, 6. Bun: version, which, curl, sha256sum, unzip, first run, mv, rm. Then the
+    // packages and Gitleaks: which, curl, tar, mv, rm.
+    expect(installs.limits).toHaveLength(8 + 1 + 5);
 
     const silent = machine({ slow: true, faults: { minsky: [failed(28)] } });
     expect((await joinTailnet(silent.deps)).failedStep).toBe("minsky");
@@ -561,10 +678,17 @@ describe("the start hook in the cloud", () => {
     const longest = "n".repeat(TEXT_LIMIT);
     const all: Faults[] = [{}, ...failures.map(([, faults]) => faults), { minsky: [expired] }];
     for (const faults of all) {
-      const deps = cloud({ tailnet: () => joinTailnet(machine({ faults }).deps) }).deps;
-      const exec: CloudBootstrapDeps["exec"] = (command) => (command[0] === "rm" ? ok() : expired); // both installs reach their time limit
+      const { deps } = cloud({
+        bun: "1.4.5",
+        tailnet: () => joinTailnet(machine({ faults }).deps),
+      });
+      // All three installs reach their time limit.
+      const exec: CloudBootstrapDeps["exec"] = (command, limit) => {
+        const looks = ["bun --version", "which bun"].includes(command.join(" "));
+        return looks || command[0] === "rm" ? deps.exec(command, limit) : expired;
+      };
       const message = await bootstrapCloudMachine({ ...deps, exec });
-      expect(message.split("\n")).toHaveLength(3);
+      expect(message.split("\n")).toHaveLength(4); // mt#7127: before, 3; now a line for Bun too
       const text = await startContext(
         remote,
         async () => longest,
@@ -573,5 +697,117 @@ describe("the start hook in the cloud", () => {
       expect(text).toBe(`${longest}\n\n${message}`);
       expect(text?.length).toBeLessThanOrEqual(10_000);
     }
+  });
+});
+
+describe("the hosts that the environment has to allow", () => {
+  const joinWith = async (hosts: CommandResult, options: { installed?: boolean } = {}) => {
+    const m = machine({ ...options, faults: { hosts } });
+    return { m, result: await joinTailnet(m.deps, { hosts: HOSTS }) };
+  };
+
+  test("one call asks for all of them, before the download", async () => {
+    const m = machine({});
+    await joinTailnet(m.deps, { hosts: HOSTS });
+    const asked = m.commands.findIndex((command) => command.includes("--parallel"));
+    const download = m.commands.findIndex((command) => command.includes("-fsSL"));
+
+    expect(m.commands[asked]).toEqual([
+      "curl",
+      "-sS",
+      "--parallel",
+      "--max-time",
+      "8",
+      "-w",
+      "%{http_connect} %{url_effective}\\n",
+      ...HOSTS.flatMap((host) => ["-o", "/dev/null", `https://${host}/`]),
+    ]);
+    expect(asked).toBeLessThan(download);
+  });
+
+  test("without a list the two fixed hosts are asked for", async () => {
+    const m = machine({});
+    await joinTailnet(m.deps);
+    const asked = m.commands.find((command) => command.includes("--parallel")) ?? [];
+    expect(asked.filter((part) => part.startsWith("https://"))).toEqual([
+      `https://${SIGN_IN}/`,
+      `https://${DOWNLOAD}/`,
+    ]);
+  });
+
+  test("a proxy's 403 is named as a blocked host, and nothing is downloaded or used", async () => {
+    const { m, result } = await joinWith(answered([SIGN_IN]));
+
+    expect(result).toMatchObject({
+      status: "blocked",
+      failedStep: "hosts",
+      blockedHosts: [SIGN_IN],
+      steps: [],
+    });
+    expect(result.message).toContain(`This cloud environment blocks ${SIGN_IN}`);
+    expect(result.message).not.toContain("refused the key");
+    expect(m.commands.some((command) => command.includes("-fsSL"))).toBe(false);
+    expect(m.commands.some((command) => command.includes("up"))).toBe(false);
+    expect(m.keyFileDuringJoin).toEqual([]);
+    expect(m.files.has(LOCK)).toBe(false);
+    expectKeyNowhere(m, result);
+  });
+
+  test("every blocked host is named, on a machine with the programs too", async () => {
+    const { result } = await joinWith(answered([SIGN_IN, RELAY]), { installed: true });
+    expect(result.blockedHosts).toEqual([SIGN_IN, RELAY]);
+  });
+
+  test.each([
+    ["a proxy that cannot be reached", answered([], "000", 7)],
+    ["no line at all", failed(2, "curl: option --parallel: is unknown")],
+    ["a call that takes too long", expired],
+    ["a 403 for a host that was not asked", ok("403 https://evil.example/")],
+    ["another status", answered([], "502", 56)],
+  ])("%s is not a blocked host: the join goes on", async (_name, hosts) => {
+    const { result } = await joinWith(hosts);
+    expect(result.status).toBe("ready");
+    expect(result.blockedHosts).toBeUndefined();
+  });
+
+  test("a refused key is not reported as a blocked host", async () => {
+    const m = machine({ faults: { join: failed(1, USED_KEY) } });
+    const result = await joinTailnet(m.deps);
+    expect(result).toMatchObject({ status: "failed", failedStep: "join" });
+    expect(result.blockedHosts).toBeUndefined();
+  });
+
+  test("a connected machine asks for no host", async () => {
+    const m = machine({ daemon: "running" });
+    await joinTailnet(m.deps, { hosts: HOSTS });
+    expect(m.commands.some((command) => command.includes("--parallel"))).toBe(false);
+  });
+});
+
+describe("what a join's result says about the hosts and the key", () => {
+  test.each<[string, Parameters<typeof machine>[0]]>([
+    ["every host answered", {}],
+    ["the machine was connected", { daemon: "running" }],
+    ["the machine joined although no host answered", { faults: { hosts: ok() } }],
+  ])("the hosts count as allowed when %s", async (_name, options) => {
+    expect((await joinTailnet(machine(options).deps)).hostsAllowed).toBe(true);
+  });
+
+  test.each<[string, Faults]>([
+    ["a host is blocked", { hosts: ok(`403 https://${SIGN_IN}/`) }],
+    ["no host answered and the join failed", { hosts: ok(), join: failed(3, "odd") }],
+  ])("they do not when %s", async (_name, faults) => {
+    expect((await joinTailnet(machine({ faults }).deps)).hostsAllowed).toBeUndefined();
+  });
+
+  test("they do when the check passed and the join failed", async () => {
+    const result = await joinTailnet(machine({ faults: { join: failed(3, "odd") } }).deps);
+    expect(result).toMatchObject({ status: "failed", hostsAllowed: true });
+    expect(result.keyRefused).toBeUndefined();
+  });
+
+  test.each([USED_KEY, "key expired", "key revoked"])("%p is a refused key", async (stderr) => {
+    const m = machine({ faults: { join: failed(1, stderr) } });
+    expect((await joinTailnet(m.deps)).keyRefused).toBe(true);
   });
 });

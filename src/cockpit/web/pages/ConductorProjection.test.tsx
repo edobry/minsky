@@ -1,5 +1,7 @@
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render as renderBare, screen, within } from "@testing-library/react";
 import { ConductorOutlook } from "./ConductorOutlook";
 import { fetchCodexReading } from "../lib/conductor-claude";
 import { parseAssessment } from "../lib/conductor";
@@ -8,6 +10,8 @@ import { resetExample } from "../lib/conductor-reset.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import type { RouteTiming } from "@minsky/shared/work-outlook";
 
+// The provider name links to the detail view, so every render needs a router.
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: MemoryRouter });
 afterEach(cleanup);
 const hour = 3600000;
 const now = fixtures.behind.now;
@@ -260,10 +264,12 @@ test("expiry removes only the conditional extension and leaves the scale steady"
   const width = () => parseFloat(bar()?.style.width ?? "");
   const start = width();
   expect(start).toBeGreaterThan(0);
-  expect(start).toBeLessThanOrEqual(34);
-  expect(codex().textContent).toContain("If reset");
+  // The line always covers seven days, so four hours stay a small part of it.
+  expect(start).toBeCloseTo(100 * (4 / 168), 1);
+  const conditional = () => within(codex()).queryByRole("img", { name: /^If reset, until/ });
+  expect(conditional()).not.toBeNull();
   rerender(view(basis.expiresAt));
-  expect(codex().textContent).not.toContain("If reset");
+  expect(conditional()).toBeNull();
   expect(codex().textContent).toContain("40%");
   expect(bar()?.getAttribute("data-through")).toBe(String(at(4)));
   expect(width()).toBeLessThanOrEqual(start);
@@ -352,6 +358,15 @@ test("the private reading retains a shorter reassessment without promising the t
   for (const executive of [true, false]) {
     rerender(view(executive));
     const codex = screen.getByRole("row", { name: "Codex" });
+    if (executive) {
+      // The first screen draws the recheck on the week line and promises nothing after it.
+      const recheck = within(codex).getByRole("img", { name: /^Recheck in/ });
+      expect(recheck.getAttribute("data-through")).toBe(String(short.resetAt));
+      expect(within(codex).queryByRole("img", { name: /^If reset/ })).toBeNull();
+      expect(codex.textContent).toContain("40%");
+      expect(codex.querySelectorAll(`a[href="${notice.sourceUrl}"]`)).toHaveLength(1);
+      continue;
+    }
     expect(codex.textContent).toContain(recheckText);
     expect(codex.textContent?.match(/Recheck/g)).toHaveLength(1);
     expect(codex.querySelector("time[data-recheck]")?.getAttribute("datetime")).toBe(
