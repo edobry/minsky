@@ -46,10 +46,11 @@
  * locally per project: 1.2-1.5s with `--listFiles`, 0.2-0.4s without.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { validateAllowlist } from "./lib/coverage-allowlist";
 import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
+import { extractPullRequestRunSteps } from "./test-reachability";
 
 // Re-exported so this script's tests keep importing from the script.
 export { validateAllowlist };
@@ -87,11 +88,31 @@ export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
       "Rule-test fixtures. The `invalid.ts` files are invalid BY DESIGN — they exist so the " +
       "custom ESLint rules have something to flag — so they must not be typechecked.",
   },
+  // The benchmark harness under evals/ is a Python project run through uv. These folders hold
+  // the Bun scripts that grew beside it, outside Minsky's TypeScript build. They are named one
+  // by one, so that the TypeScript port of the harness (tsconfig.evals.json) is not left out
+  // with them: a new file under evals/ is unchecked only if it lands in one of these.
   {
-    prefix: "evals/",
+    prefix: "evals/agent/comparison/",
     reason:
-      "Excluded by design: the Harbor benchmark harness is a Python project run through uv, " +
-      "with one loosely typed Bun report script (pilot/summary.ts) outside Minsky's TS build.",
+      "Excluded by design: Bun scripts of the comparison experiment, run by " +
+      "test:evals-comparison only.",
+  },
+  {
+    prefix: "evals/feasibility/",
+    reason:
+      "Excluded by design: Bun probes of the Vercel sandbox feasibility studies, run by " +
+      "test:evals-vercel* only.",
+  },
+  {
+    prefix: "evals/instructions/",
+    reason:
+      "Excluded by design: Bun scripts of the scoped-rule trial, run by " +
+      "test:evals-scoped-rule only.",
+  },
+  {
+    prefix: "evals/pilot/",
+    reason: "Excluded by design: one loosely typed Bun report script (pilot/summary.ts).",
   },
 ];
 
@@ -198,6 +219,19 @@ function tsgoBinary(repoRoot: string): string {
  * editing this script, which is the same dynamic-discovery property
  * `validate_typecheck` relies on (mt#2256).
  *
+ * Two kinds of source: the projects `ci.yml` runs (`resolveCiProjects`) and
+ * the folders a pull-request workflow of their own type-checks
+ * (`resolveStandaloneProjects`). The second only ever adds to the first.
+ */
+export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
+  return [
+    ...new Set([...resolveCiProjects(repoRoot), ...resolveStandaloneProjects(repoRoot)]),
+  ].sort();
+}
+
+/**
+ * The projects that `ci.yml` runs.
+ *
  * Two sources:
  *  1. Root `package.json` `typecheck*` scripts — `-p <path>` names a project;
  *     a bare `tsgo --noEmit` with no `-p` means the ROOT tsconfig.
@@ -208,7 +242,7 @@ function tsgoBinary(repoRoot: string): string {
  * through a `bun run <name>` chain — a `typecheck:*` script nothing invokes is
  * not coverage either.
  */
-export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
+export function resolveCiProjects(repoRoot: string = REPO_ROOT): string[] {
   // `String(...)`: under this repo's `types: ["bun"]` config, readFileSync's
   // second-arg-encoding overload resolves to `string | Buffer`, which makes
   // every downstream string method see a union.
@@ -271,8 +305,141 @@ export function resolveRunProjects(repoRoot: string = REPO_ROOT): string[] {
   return [...projects].sort();
 }
 
+/**
+ * The folders a pull-request workflow enters to run their own type check, read
+ * from every workflow file: such a folder has its own lockfile and its check
+ * lives in its own workflow, not in `ci.yml`. The rule itself is
+ * `resolveWorkflowTypecheckProjects`, below.
+ */
+export function resolveStandaloneProjects(repoRoot: string = REPO_ROOT): string[] {
+  const workflowDir = join(repoRoot, ".github/workflows");
+  const workflowTexts = readdirSync(workflowDir)
+    .filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"))
+    .sort()
+    .map((file) => readText(join(workflowDir, file)));
+  const typecheckScriptOf = (dir: string): string | undefined => {
+    try {
+      const pkg = JSON.parse(readText(join(repoRoot, dir, "package.json"))) as {
+        scripts?: Record<string, string>;
+      };
+      return pkg.scripts?.typecheck;
+    } catch {
+      return undefined; // No package.json, or unreadable: no type check to count.
+    }
+  };
+  return resolveWorkflowTypecheckProjects(workflowTexts, typecheckScriptOf);
+}
+
 function normalizeProject(target: string): string {
   return target.endsWith(".json") ? target : `${target}/tsconfig.json`;
+}
+
+// ── Folders a pull-request workflow type-checks by itself ────────────────────
+
+/**
+ * The `paths:` filter on a workflow's `pull_request` trigger.
+ *
+ * `null` means there is no filter: the workflow runs on every pull request.
+ * `"unreadable"` means a shape this does not read (`paths-ignore`, a negated
+ * pattern, an anchor), which a caller must treat as no coverage. Read by
+ * indentation, as `extractPullRequestRunSteps` reads the rest of the file.
+ */
+export function pullRequestPathFilter(yaml: string): readonly string[] | null | "unreadable" {
+  const lines = (yaml.split(/^jobs:/m)[0] ?? "").split("\n");
+  const start = lines.findIndex((line) => /^\s{2}pull_request:\s*$/.test(line));
+  if (start === -1) return null;
+
+  const entryOf = (value: string): string =>
+    value
+      .replace(/\s+#.*$/, "")
+      .trim()
+      .replace(/^(["'])(.*)\1$/, "$2");
+  let filter: string[] | null = null;
+  let inPaths = false;
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const indent = (line.match(/^(\s*)/)?.[1] ?? "").length;
+    if (indent <= 2) break;
+    if (indent === 4) {
+      inPaths = false;
+      if (/^\s{4}paths-ignore:/.test(line)) return "unreadable";
+      if (!/^\s{4}paths:/.test(line)) continue;
+      const inline = line.match(/^\s{4}paths:\s*\[(.*)\]\s*$/);
+      if (inline?.[1] !== undefined) {
+        filter = inline[1]
+          .split(",")
+          .map(entryOf)
+          .filter((entry) => entry !== "");
+      } else if (/^\s{4}paths:\s*$/.test(line)) {
+        filter = [];
+        inPaths = true;
+      } else {
+        return "unreadable";
+      }
+      continue;
+    }
+    const item = inPaths ? line.match(/^\s*-\s+(.*)$/) : null;
+    if (item?.[1] !== undefined) filter?.push(entryOf(item[1]));
+  }
+  if (filter?.some((entry) => entry.startsWith("!"))) return "unreadable";
+  return filter;
+}
+
+/** Whether a `paths:` filter makes the workflow run for every change under `dir`. */
+export function pathFilterCovers(filter: readonly string[], dir: string): boolean {
+  return filter.some((entry) => {
+    if (entry === "**") return true;
+    if (!entry.endsWith("/**")) return false;
+    const prefix = entry.slice(0, -3);
+    return dir === prefix || dir.startsWith(`${prefix}/`);
+  });
+}
+
+/** `cd <dir> && bun run typecheck`, at the start of a command or after `&&` or `;`. */
+const ENTERS_AND_TYPECHECKS = /(?:^|&&|;)\s*cd\s+([\w./-]+)\s*&&\s*bun run typecheck(?![\w:.-])/gm;
+
+/**
+ * Projects that a pull-request workflow type-checks by entering a folder: a
+ * step `cd <dir> && bun run typecheck`, where `<dir>/package.json` has a
+ * `typecheck` script that runs the compiler.
+ *
+ * A standalone package with its own lockfile is no root workspace and no root
+ * script reaches it, so neither of the other two sources can see its check.
+ * The step counts only if it runs on every pull request that changes the
+ * folder: the workflow triggers on `pull_request`, the step's `if:` conditions
+ * let it run there (decided by `extractPullRequestRunSteps`, the rule the
+ * test-reachability check uses), and a `paths:` filter, if there is one,
+ * includes the whole folder. Take away the workflow, the step or the script and
+ * the project is no longer counted, so the folder's files fail the invariant
+ * again.
+ *
+ * Pure: the caller supplies the workflow texts and a reader for a folder's
+ * `typecheck` script.
+ */
+export function resolveWorkflowTypecheckProjects(
+  workflowTexts: readonly string[],
+  typecheckScriptOf: (dir: string) => string | undefined
+): string[] {
+  const projects = new Set<string>();
+  for (const text of workflowTexts) {
+    const filter = pullRequestPathFilter(text);
+    if (filter === "unreadable") continue;
+    for (const step of extractPullRequestRunSteps(text)) {
+      if (step.verdict !== "runs-on-pr") continue;
+      for (const match of step.command.matchAll(ENTERS_AND_TYPECHECKS)) {
+        const dir = (match[1] ?? "").replace(/^\.\//, "").replace(/\/+$/, "");
+        if (dir === "" || dir.startsWith("/") || dir.split("/").includes("..")) continue;
+        if (filter !== null && !pathFilterCovers(filter, dir)) continue;
+        const script = typecheckScriptOf(dir);
+        if (script === undefined || !/\b(?:tsc|tsgo)\b/.test(script)) continue;
+        const target = script.match(/-p\s+([\w./-]+)/)?.[1];
+        const config =
+          target === undefined ? "tsconfig.json" : normalizeProject(target).replace(/^\.\//, "");
+        projects.add(`${dir}/${config}`);
+      }
+    }
+  }
+  return [...projects].sort();
 }
 
 function listWorkspaceDirs(repoRoot: string, globs: readonly string[]): string[] {

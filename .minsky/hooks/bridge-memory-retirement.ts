@@ -26,7 +26,7 @@
 //   bridge until this hook shipped)
 // - `.claude/hooks/drive-pr-to-convergence.ts` — architectural precedent
 // - `.claude/hooks/memory-search.ts` — pattern for minsky CLI invocation
-// - CLAUDE.md §Temporary mechanism budget — parent rule
+// - work-completion.mdc §Temporary mechanism budget — parent rule
 // - mt#2056 — originating task
 // - mt#2062 — this hook's tracking task
 // @see mt#2062

@@ -495,7 +495,7 @@ export async function updateSessionImpl(
     }
     let setup: WorkspaceSetup | undefined;
     let mergedHead: string | undefined;
-    let failedPhase: "conflict" | "publication" | "retry" | undefined;
+    let failedPhase: "unmerged" | "publication" | undefined;
 
     // Tracks whether THIS call created a stash. The pop must be gated on this,
     // not on `!noStash` alone — otherwise the restore path runs even when nothing
@@ -637,7 +637,8 @@ export async function updateSessionImpl(
             await managed.verify(workspaceIdentity(mergedHead));
             verifiedBeforeRestore = true;
           } catch {
-            // intentional-swallow: keep the interrupted claim and report setup failure below.
+            // intentional-swallow: report verification below. Never restore into a lost mount.
+            await confirmOwner();
             setup = { ...setup, ready: false, reason: "verification" };
           }
         }
@@ -684,7 +685,7 @@ export async function updateSessionImpl(
         setup &&
         mergedHead &&
         !setup.ready &&
-        ["comparison", "install", "nested", "refresh"].includes(setup.reason) &&
+        ["comparison", "install", "nested", "refresh", "verification"].includes(setup.reason) &&
         (!stashRestore || stashRestore.restored)
       ) {
         try {
@@ -702,10 +703,13 @@ export async function updateSessionImpl(
           try {
             await managed.verify(identity);
           } catch (error) {
-            // A restored manifest can block dispatch even though installation finished.
-            // Keep an unverified install or failed restore unavailable.
+            // A restored manifest can invalidate an otherwise proven installation. Without
+            // that proof, keep the previous baseline and force the next update to reinstall.
+            await confirmOwner();
             if (verifiedBeforeRestore && stashRestore?.restored) {
               await update.finishUnready(identity.commit);
+            } else if (!stashRestore) {
+              await update.finishUnready(identity.commit, "incomplete");
             }
             throw error;
           }
@@ -895,13 +899,10 @@ export async function updateSessionImpl(
         }
         untouched = true;
         await stashIfNeeded();
-        // Allow local manifest edits to enter the stash. Verify the installation on the
-        // resulting checkout before merge, then again after restore before issuing it.
-        if (canStash) {
-          if (!update.wasReady) failedPhase = "retry";
-          await managed.verify(workspaceIdentity(preUpdateSha));
-          failedPhase = undefined;
-        }
+        // Verification and the merge's own fetch can fail before HEAD moves. Only
+        // after a successful stash decision can a handled failure permit another update.
+        failedPhase = "unmerged";
+        if (canStash) await managed.verify(workspaceIdentity(preUpdateSha));
       }
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
@@ -948,6 +949,7 @@ export async function updateSessionImpl(
           } else if (divergence !== "ahead" && divergence !== "none") {
             notAhead = `it could not be compared with ${baseRef}`;
           }
+          failedPhase = undefined;
           if (update) await refreshAfterMerge();
           failedPhase = "publication";
           await publishOrReport(askedNotToPush ?? notAhead);
@@ -1070,7 +1072,6 @@ export async function updateSessionImpl(
           }
           if (compileLines.length > 0) conflictMessage += `\n\n${compileLines.join("\n")}`;
 
-          failedPhase = "conflict";
           throw new MinskyError(conflictMessage);
         }
 
@@ -1098,7 +1099,6 @@ export async function updateSessionImpl(
         }
         if (conflicts) {
           mergeInProgress = true;
-          failedPhase = "conflict";
           throw new MinskyError(
             "Forced merge has unresolved conflicts. Nothing was pushed. " +
               "Check git status and resolve the conflicts before retrying."
@@ -1109,6 +1109,7 @@ export async function updateSessionImpl(
 
       // Refresh dependencies after a successful merge, before attempting publication.
       merged = true;
+      failedPhase = undefined;
       await refreshAfterMerge();
 
       // Push changes if needed
@@ -1180,7 +1181,9 @@ export async function updateSessionImpl(
         compile = await compileAfterRestore();
         addCompileOutcomeToError(error, compile);
       }
-      if (update && (failedPhase === "conflict" || failedPhase === "retry")) {
+      // A thrown merge can already have advanced HEAD. A known failure on the original
+      // target can be retried after repair. finishUnready rechecks it under the owner lock.
+      if (update && failedPhase === "unmerged" && !merged && !(await headMoved())) {
         try {
           await update.finishUnready(workspaceIdentity(preUpdateSha).commit, "preserve");
         } catch {

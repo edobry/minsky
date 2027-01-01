@@ -7,7 +7,10 @@ import type { Application } from "express";
 import { z } from "zod";
 import {
   createFileAreaOrderStore,
+  GroupedPriorityError,
   type AreaOrderStore,
+  type PrioritySnapshot,
+  type PriorityStore,
 } from "@minsky/domain/capacity/area-order-store";
 import {
   areaOrderSchema,
@@ -18,6 +21,12 @@ import {
   type AreaTask,
   type RegisteredArea,
 } from "@minsky/domain/capacity/area-priorities";
+import {
+  canProposePolicy,
+  policySchema,
+  previewPolicy,
+  type PriorityEvidence,
+} from "@minsky/domain/capacity/chat-priorities";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { PersistenceUnavailableError } from "@minsky/domain/persistence/unconfigured-provider";
@@ -26,28 +35,44 @@ import {
   type ScopeResolutionOutcome,
 } from "@minsky/domain/project/scope-resolver";
 import { tasksTable } from "@minsky/domain/storage/schemas/task-embeddings";
-import { registerPath } from "@minsky/domain/watch/supervisor-register";
+import { readRegister, registerPath } from "@minsky/domain/watch/supervisor-register";
 import { log } from "../utils/logger";
 import {
   CONDUCTOR_PRIORITIES_PATH,
   evaluateConductorAccess,
   type ConductorAccessContext,
+  type ConductorAccessRequest,
 } from "./conductor-claude-reading";
 import { describeServerPersistenceUnavailability, getContextInspectorDb } from "./db-providers";
 import { ALL_PROJECTS_PARAM } from "./project-scope";
+
+export interface PrioritySources extends PriorityStore {
+  evidence(projectId: string): Promise<PriorityEvidence>;
+}
+
+interface PolicyReply {
+  readonly saved: PrioritySnapshot;
+  readonly effective: ReturnType<typeof previewPolicy>;
+  readonly preview?: ReturnType<typeof previewPolicy>;
+}
 
 export interface AreaPrioritySources {
   resolve(slug: string): Promise<ScopeResolutionOutcome>;
   areas(): Promise<RegisteredArea[]>;
   tasks(project: string): Promise<AreaTask[]>;
   store: AreaOrderStore;
+  priority?: PrioritySources;
 }
 
 const project = z
   .string()
   .min(1)
   .refine((name) => name.trim() === name && name !== ALL_PROJECTS_PARAM);
+const change = { project, expected: z.string().min(1), policy: policySchema };
 const request = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("read-policy"), project }),
+  z.strictObject({ action: z.literal("preview-policy"), ...change }),
+  z.strictObject({ action: z.literal("save-policy"), ...change }),
   z.strictObject({ action: z.literal("read"), project }),
   z.strictObject({
     action: z.literal("save"),
@@ -71,10 +96,41 @@ function reportUnavailable(part: string, error: unknown): null {
   return null;
 }
 
+async function answerPolicy(
+  id: string,
+  input: Exclude<z.infer<typeof request>, { action: "read" | "save" }>,
+  sources: PrioritySources | undefined
+) {
+  if (!sources) return UNAVAILABLE;
+  let saved = await sources.read(id);
+  if (input.action !== "read-policy" && input.expected !== saved.token) return CONFLICT;
+  let facts = await sources.evidence(id);
+  if (facts.projectId !== id) return UNAVAILABLE;
+  if (input.action !== "read-policy") {
+    if (!canProposePolicy(saved.policy, input.policy, facts)) return INVALID;
+    if (input.action === "preview-policy") {
+      return {
+        status: 200,
+        body: {
+          saved,
+          effective: previewPolicy(saved.policy, facts),
+          preview: previewPolicy(input.policy, facts),
+        },
+      };
+    }
+    const result = await sources.save(id, input.expected, input.policy);
+    if (!result) return CONFLICT;
+    saved = result;
+    facts = await sources.evidence(id);
+    if (facts.projectId !== id) return UNAVAILABLE;
+  }
+  return { status: 200, body: { saved, effective: previewPolicy(saved.policy, facts) } };
+}
+
 export async function answerPriorities(
   body: unknown,
   deps: AreaPrioritySources
-): Promise<{ status: number; body: AreaPriorities | { status: string } }> {
+): Promise<{ status: number; body: AreaPriorities | PolicyReply | { status: string } }> {
   const parsed = request.safeParse(body);
   if (!parsed.success) return INVALID;
   const input = parsed.data;
@@ -91,6 +147,9 @@ export async function answerPriorities(
     }
     const id = outcome.projectId;
     if (!z.string().uuid().safeParse(id).success) return INVALID;
+    if (input.action !== "read" && input.action !== "save") {
+      return await answerPolicy(id, input, deps.priority);
+    }
     let current = await deps.store.read(id);
     if (input.action === "save" && current.token !== input.expected) return CONFLICT;
     const areas = await deps.areas().catch((error) => reportUnavailable("register", error));
@@ -108,17 +167,20 @@ export async function answerPriorities(
       : null;
     return { status: 200, body: { ...current, areas, coverage } };
   } catch (error) {
+    if (error instanceof GroupedPriorityError) {
+      return { status: 409, body: { status: "grouped-policy" } };
+    }
     reportUnavailable("order", error);
     return UNAVAILABLE;
   }
 }
 
-async function readAreas(): Promise<RegisteredArea[]> {
+async function readRoster(): Promise<string> {
   const path = registerPath(homedir(), process.env.OWNERS_FILE);
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!(await handle.stat()).isFile()) throw new Error("Expected a regular register file");
-    return registeredAreas(await handle.readFile("utf8"));
+    return await handle.readFile("utf8");
   } finally {
     await handle.close();
   }
@@ -149,27 +211,56 @@ async function readTasks(id: string): Promise<AreaTask[]> {
   }));
 }
 
-export function mountConductorPriorities(
-  app: Pick<Application, "post">,
-  context: ConductorAccessContext,
-  sources: AreaPrioritySources = {
+async function priorityEvidence(projectId: string): Promise<PriorityEvidence> {
+  const register = await readRoster()
+    .then(readRegister)
+    .catch((error) => reportUnavailable("register", error));
+  return {
+    projectId,
+    register,
+    now: Date.now(),
+    // An owners file is not an authenticated project appointment. Keep every exception
+    // unverified until independently supplied evidence is available.
+    currentOwner: () => undefined,
+    direct: [],
+    periods: [],
+  };
+}
+
+function prioritySources(): AreaPrioritySources {
+  const store = createFileAreaOrderStore(defaultCapacityStateDir());
+  return {
     resolve: async (slug) =>
       resolveScopeOutcome(
         { kind: "resolved", slug, source: "explicit-flag" },
         await priorityDatabase()
       ),
-    areas: readAreas,
+    areas: async () => registeredAreas(await readRoster()),
     tasks: readTasks,
-    store: createFileAreaOrderStore(defaultCapacityStateDir()),
+    store,
+    priority: { ...store.priority, evidence: priorityEvidence },
+  };
+}
+
+export async function answerPrivatePriorities(
+  request: ConductorAccessRequest & { body: unknown },
+  context: ConductorAccessContext,
+  sources: AreaPrioritySources
+) {
+  if (!evaluateConductorAccess(request, context, CONDUCTOR_PRIORITIES_PATH).allowed) {
+    return { status: 403, body: { status: "denied" } };
   }
+  return answerPriorities(request.body, sources);
+}
+
+export function mountConductorPriorities(
+  app: Pick<Application, "post">,
+  context: ConductorAccessContext,
+  sources: AreaPrioritySources = prioritySources()
 ): void {
   app.post(CONDUCTOR_PRIORITIES_PATH, async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    if (!evaluateConductorAccess(req, context, CONDUCTOR_PRIORITIES_PATH).allowed) {
-      res.status(403).json({ status: "denied" });
-      return;
-    }
-    const result = await answerPriorities(req.body, sources);
+    const result = await answerPrivatePriorities(req, context, sources);
     res.status(result.status).json(result.body);
   });
 }

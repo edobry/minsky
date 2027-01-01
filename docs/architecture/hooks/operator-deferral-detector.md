@@ -8,6 +8,10 @@ running the capability probe `user-preferences.mdc §Probe before deferring` req
 enumerated under "The page says two surfaces above" — read that before assuming this page's
 opening sections are the whole detector.
 
+**This detector logs and never speaks.** The live check for the same failure is
+`handed-back-work-check.md`: it reads the request itself, before the turn ends, and says there why
+this one did not stop the pattern.
+
 Source: `.minsky/hooks/operator-deferral-detector.ts` (generated copy:
 `.claude/hooks/operator-deferral-detector.ts` — do not hand-edit).
 Calibration log: `.minsky/operator-deferral-calibration.jsonl`.

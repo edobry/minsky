@@ -14,8 +14,9 @@
  *
  * Reject missing types, non-JSON values, unsafe integers, duplicate members in
  * JSON lines and numeric tokens that cannot round-trip as JS numbers.
- * Already parsed objects cannot reveal prior rounding or discarded members. Unrecognized fields,
- * malformed call entries and non-string identifiers are omitted from projection.
+ * Already parsed objects cannot reveal prior rounding or discarded members. Whatever no member of
+ * a step or call holds as it was goes to its `fields`: unknown names, values of another form, and
+ * the list of calls when an entry of it could not be read.
  * Times and argument strings are opaque. No redaction or storage happens here.
  */
 import { createHash } from "node:crypto";
@@ -32,6 +33,8 @@ export interface AntigravityCall {
   input?: unknown;
   status?: string;
   outcome?: unknown;
+  /** Members of the entry that no other member holds as they were. */
+  fields?: Fields;
 }
 type Result =
   | { linked: false; callId?: string; conflictingIds?: string[] }
@@ -69,7 +72,11 @@ export interface AntigravityStep {
   outcome?: unknown;
   model?: unknown;
   tokens?: unknown;
+  /** Fields of the record that no other member holds, under their own names. */
+  fields?: Fields;
   calls: AntigravityCall[];
+  /** Entries of `tool_calls` that could not be read. Absent when there are none. */
+  unreadCalls?: number;
   result?: Result;
 }
 
@@ -207,6 +214,13 @@ function originOf(row: Fields, role: Role): Origin {
 
 const RESULT_KEYS = ["call_id", "tool_call_id"];
 const CALL_KEYS = ["id", ...RESULT_KEYS];
+/** What a record says that `held` does not say with the same value, under its own names. */
+function leftOver(row: Fields, held: Fields): { fields?: Fields } {
+  const left = Object.entries(row).filter(
+    ([name, value]) => !Object.hasOwn(held, name) || held[name] !== value
+  );
+  return left.length > 0 ? { fields: Object.fromEntries(left) } : {};
+}
 
 /** Count every candidate, even on an unusable call, to avoid spurious uniqueness. */
 function identifiers(row: Fields, keys: string[], counts: Map<string, number>) {
@@ -221,12 +235,43 @@ function optional(row: Fields, key: string) {
   return Object.hasOwn(row, key) ? { [key]: row[key] } : {};
 }
 
+/**
+ * The call each result answers, by step number. The files carry no call ID: Antigravity numbers
+ * the results of an answer's calls right after the answer, in the order of the calls (true for all
+ * 6,904 results on one computer, `agy` 1.6.4 and app 2.43.1, December 2026).
+ *
+ * This is weaker evidence than an ID, so it stays out of `result` and the caller decides whether
+ * it is enough. A number that occurs twice ties nothing.
+ */
+export function callsOfResults(
+  steps: readonly AntigravityStep[]
+): Map<string, { callStep: string; callIndex: number }> {
+  const seen = new Map<number, number>();
+  for (const { stepIndex } of steps) {
+    if (stepIndex !== undefined) seen.set(stepIndex, (seen.get(stepIndex) ?? 0) + 1);
+  }
+  const tied = new Map<string, { callStep: string; callIndex: number }>();
+  let answer: AntigravityStep | undefined;
+  for (const step of steps) {
+    if (step.role !== "tool") {
+      answer = step.role === "assistant" ? step : undefined;
+      continue;
+    }
+    if (answer?.stepIndex === undefined || step.stepIndex === undefined) continue;
+    // A missing entry shifts the places of the others.
+    if (answer.unreadCalls) continue;
+    if (seen.get(answer.stepIndex) !== 1 || seen.get(step.stepIndex) !== 1) continue;
+    const callIndex = step.stepIndex - answer.stepIndex - 1;
+    if (answer.calls[callIndex]) tied.set(step.key, { callStep: answer.key, callIndex });
+  }
+  return tied;
+}
+
 /** Pass the entire batch together so a later conflicting ID can invalidate a link. */
 export function readAntigravitySteps(conversationId: string, records: Iterable<unknown>) {
   if (!label(conversationId)) throw new Error("Missing Antigravity conversation identity");
   const seen = new Set<string>();
   const steps: AntigravityStep[] = [];
-  // Keep usage off the steps. Ingestion spreads step metadata into immutable transcript lines.
   const usage: AntigravityUsage[] = [];
   const diagnostics = { malformed: 0, replayed: 0 };
   const callCounts = new Map<string, number>();
@@ -256,12 +301,19 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
     }
     const role = roleOf(type);
     const calls: AntigravityCall[] = [];
+    let unreadCalls = 0;
     if (Array.isArray(row.tool_calls)) {
       for (const item of row.tool_calls) {
-        if (!object(item)) continue;
+        if (!object(item)) {
+          unreadCalls++;
+          continue;
+        }
         const identity = identifiers(item, CALL_KEYS, callCounts);
         const name = label(item.name);
-        if (!name) continue;
+        if (!name) {
+          unreadCalls++;
+          continue;
+        }
         if (identity.id && role === "assistant")
           positions.set(identity.id, { callStep: key, callIndex: calls.length });
         const status = label(item.status);
@@ -271,6 +323,10 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
           ...(Object.hasOwn(item, "args") ? { input: item.args } : {}),
           ...(status ? { status } : {}),
           ...optional(item, "outcome"),
+          ...leftOver(item, {
+            ...{ name, status, args: item.args, outcome: item.outcome },
+            ...Object.fromEntries(CALL_KEYS.map((key) => [key, identity.id])),
+          }),
         });
       }
     }
@@ -280,6 +336,7 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       role,
       origin: originOf(row, role),
       calls,
+      ...(unreadCalls ? { unreadCalls } : {}),
       stepIndex:
         typeof row.step_index === "number" &&
         Number.isSafeInteger(row.step_index) &&
@@ -296,10 +353,21 @@ export function readAntigravitySteps(conversationId: string, records: Iterable<u
       ...optional(row, "tokens"),
       ...optional(row, "outcome"),
     };
+    let resultId: string | undefined;
     if (role === "tool") {
       const { id, ...rest } = identifiers(row, RESULT_KEYS, resultCounts);
+      resultId = id;
       step.result = { linked: false, ...(id ? { callId: id } : {}), ...rest };
     }
+    const held: Fields = {
+      ...{ type, step_index: step.stepIndex, step_id: step.stepId, id: step.id },
+      ...{ created_at: step.createdAt, source: step.source, status: step.status },
+      ...{ content: row.content, model: row.model, tokens: row.tokens, outcome: row.outcome },
+      ...Object.fromEntries(RESULT_KEYS.map((key) => [key, resultId])),
+      // Each call holds what its entry said. An entry that could not be read leaves the list here.
+      ...(Array.isArray(row.tool_calls) && !unreadCalls ? { tool_calls: row.tool_calls } : {}),
+    };
+    Object.assign(step, leftOver(row, held));
     steps.push(step);
   }
   for (const step of steps) {

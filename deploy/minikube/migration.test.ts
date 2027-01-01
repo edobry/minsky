@@ -151,6 +151,20 @@ test("only the local Reviewer checks migrations without DDL", () => {
   }
 });
 
+test("only the local Reviewer enables the second review while keeping author routing", () => {
+  for (const role of ["ops", "reviewer"]) {
+    const env = get("Deployment", role).spec.template.spec.containers[0].env;
+    expect(
+      env.filter((entry: { name: string }) => entry.name === "REVIEWER_SECOND_REVIEW")
+    ).toEqual(role === "reviewer" ? [{ name: "REVIEWER_SECOND_REVIEW", value: "true" }] : []);
+    if (role === "reviewer") {
+      expect(
+        env.filter((entry: { name: string }) => entry.name === "REVIEWER_ROUTE_BY_AUTHOR")
+      ).toEqual([{ name: "REVIEWER_ROUTE_BY_AUTHOR", value: "true" }]);
+    }
+  }
+});
+
 test("keep kubelet group changes off the PGDATA claim and isolate the server TLS key", () => {
   const pod = get("StatefulSet", "postgres").spec.template.spec;
   expect(pod.securityContext).not.toHaveProperty("fsGroup");

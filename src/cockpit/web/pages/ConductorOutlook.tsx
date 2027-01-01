@@ -1,10 +1,12 @@
+import { ConductorExecutive } from "./ConductorExecutive";
 import { groupProjection } from "../lib/conductor-group-timing";
 import { addWindow, codexSeries, emptySeries } from "../lib/conductor-series";
 import { claudeSeries } from "../lib/conductor-budget-series";
 import type { PaceHistory } from "../lib/conductor-history";
 import { conditionalProjection } from "../lib/conductor-projection";
 import type { ReactNode } from "react";
-import type { ResetView } from "../lib/conductor-reset";
+import { ResetMark } from "./ResetMark";
+import type { ResetDay, ResetView } from "../lib/conductor-reset";
 import { CodexResetOutlook, resetImpact, upcomingReset } from "./CodexResetOutlook";
 import {
   workOutlook,
@@ -12,8 +14,8 @@ import {
   type WorkRoute,
   type WorkInput,
 } from "@minsky/shared/work-outlook";
-import { WorkTimeline, serviceNames } from "./WorkTimeline";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { WorkTimeline, comparisonLanes, serviceNames } from "./WorkTimeline";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as date,
   allowance,
@@ -21,9 +23,12 @@ import {
   WEEK,
   issueOf,
   NEAR_EMPTY,
+  percent,
 } from "../lib/conductor-allowance";
-import type { PlanReading } from "../lib/conductor-plan";
+import { measuredWeekStop, type PaceRead, type PlanReading } from "../lib/conductor-plan";
+import { momentLong, rangeWords } from "../lib/conductor-plan-format";
 import type { Refresh } from "../lib/conductor-claude";
+import { recentRange } from "../lib/conductor-week";
 
 export type Pool = {
   name: string;
@@ -31,6 +36,7 @@ export type Pool = {
   pending?: boolean;
   eligible?: boolean;
   notice?: ReactNode;
+  alerts?: Alert[];
   stamped?: boolean;
   groupTiming?: unknown;
 };
@@ -72,8 +78,78 @@ function matches(shared: RouteTiming["windows"], rows: PlanRow[]) {
     )
   );
 }
+// The plan and the quota arrive independently. A week without a pace target
+// can still supply work, but only when both reads refer to the displayed balance.
+function assignmentBalance(read: PaceRead | null, rows: PlanRow[]) {
+  if (read?.verdict.value !== "no-pace-target" || read.plan.state !== "active") return null;
+  const week = read.levels.find((level) => level.level === "shared-week");
+  const short = read.levels.find((level) => level.level === "five-hour");
+  if (week?.state !== "read" || week.usedPercent !== read.verdict.usedPercent || !short)
+    return null;
+  const limits = short.state === "read" ? [week, short] : [week];
+  if (
+    limits.length !== rows.length ||
+    !limits.every((limit) =>
+      rows.some(
+        (row) =>
+          row.durationMinutes === (limit.level === "shared-week" ? WEEK : FIVE_HOURS) &&
+          row.resetAt === limit.renewsAt &&
+          row.observedAt === limit.readAt &&
+          row.left !== null &&
+          Math.abs(row.left + limit.usedPercent - 100) <= 100 * Number.EPSILON
+      )
+    )
+  ) {
+    return null;
+  }
+  const { reservePoints, stopLinePercent } = read.plan;
+  const reserve = reservePoints.known ? reservePoints.value : null;
+  return {
+    left: 100 - week.usedPercent,
+    reserve,
+    limited:
+      (reserve !== null && reserve > 0) || (stopLinePercent.known && stopLinePercent.value < 100),
+  };
+}
+
+// A fresh provider balance stands on its own when the plan came from another sample.
+function forecastGap(read: PaceRead | null, active: boolean, row?: PlanRow) {
+  if (!read) return "The Claude plan is unavailable.";
+  if (read.plan.state !== "active") return "There’s no current Claude spending plan.";
+  if (!active) return "The Claude plan has expired.";
+  const week = read.levels.find((level) => level.level === "shared-week");
+  if (week?.state === "read" && row) {
+    if (row.resetAt != null && row.resetAt !== week.renewsAt)
+      return "The plan and balance show different weekly reset times.";
+    if (row.left != null && Math.abs(row.left + week.usedPercent - 100) > 100 * Number.EPSILON)
+      return "The plan and balance show different weekly usage.";
+    if (row.observedAt !== week.readAt) return "The Claude plan uses a different reading.";
+  }
+  return "The Claude plan doesn’t confirm how much workers can use.";
+}
+
+function reserveTime(read: PaceRead, now: number) {
+  if (read.plan.state !== "active" || !read.plan.stopLinePercent.known)
+    return "No time estimate for Claude.";
+  const limit = percent(read.plan.stopLinePercent.value);
+  const stop = measuredWeekStop(read, now);
+  if (stop?.state === "renews-first") {
+    return `At this pace, the week renews before use reaches ${limit}.`;
+  }
+  if (stop?.state !== "at") return `No time estimate for reaching ${limit} used.`;
+  if (stop.open) {
+    return `The week could renew before use reaches ${limit}. The earliest stop is ${momentLong(stop.earliest, { now })}.`;
+  }
+  return `At this pace, weekly use reaches ${limit} ${rangeWords(stop, { now }, true)}.`;
+}
+
+const RECENT_RESET_MS = 24 * 3_600_000;
+
 export function ConductorOutlook({
+  executive,
   resetOutlook,
+  resetDay,
+  refilledAt,
   paceHistory,
   timings,
   pools,
@@ -82,8 +158,11 @@ export function ConductorOutlook({
   refresh,
   children,
 }: {
+  executive?: boolean;
   pools: Pool[];
   resetOutlook?: ResetView;
+  resetDay?: ResetDay;
+  refilledAt?: number;
   paceHistory?: PaceHistory;
   timings?: Timings;
   plan?: PlanReading | null;
@@ -101,6 +180,7 @@ export function ConductorOutlook({
   const active =
     read?.plan.state === "active" &&
     (!read.plan.validUntil.known || read.plan.validUntil.value > now);
+  const balance = active && a?.known ? assignmentBalance(read, a.shared) : null;
   const confirmed =
     active &&
     read.assembledAt !== null &&
@@ -108,7 +188,7 @@ export function ConductorOutlook({
     (read.verdict.value !== "paused-by-five-hour-window" || read.verdict.until > now) &&
     read.verdict.value !== "unknown" &&
     read.verdict.value !== "no-plan" &&
-    read.verdict.value !== "no-pace-target";
+    (read.verdict.value !== "no-pace-target" || balance !== null);
   const stop =
     confirmed &&
     (read.verdict.value === "stopped-for-today" ||
@@ -141,13 +221,15 @@ export function ConductorOutlook({
             ? "unknown"
             : "available";
     const shared = candidate?.windows.filter((w) => w.scope !== "model");
+    // The provider forecasts depletion. A protected stop can come earlier.
+    const limited = route === "claude" && balance?.limited;
     const timing =
       // A confirmed stop can outlive a counter, but only fresh balances can add time.
       candidate &&
       candidate.route === route &&
       shared &&
       matches(shared, service.shared) &&
-      ((service.known && (state === "low" || state === "available")) ||
+      ((!limited && service.known && (state === "low" || state === "available")) ||
         shared.some((w) => w.kind === "used-up"))
         ? { ...candidate, windows: shared }
         : null;
@@ -183,12 +265,15 @@ export function ConductorOutlook({
   const lanes = ranked.map((l) => groups.get(l.route)?.lane ?? l);
   const claudeEmpty = lanes.some((lane) => lane.route === "claude" && lane.state === "empty");
   const roomOnClaude = !claudeEmpty && a?.room;
-  const constrained = claudeEmpty
-    ? "Claude is out of quota."
-    : a?.low
-      ? "Claude is nearly out."
-      : caution ||
-        (stop && (primary || !roomOnClaude) ? "The Claude budget calls for a pause." : "");
+  const week = a?.shared.find((row) => row.durationMinutes === WEEK);
+  const untimedClaude = lanes.some(
+    (lane) => lane.route === "claude" && lane.state === "available" && lane.until === null
+  );
+  const constrained =
+    (!claudeEmpty && caution) ||
+    (stop && !claudeEmpty && (primary || !roomOnClaude)
+      ? "The Claude budget calls for a pause."
+      : "");
   const name = (route: WorkRoute) =>
     route === "gemini"
       ? "Gemini"
@@ -217,8 +302,8 @@ export function ConductorOutlook({
         ? "Capacity is unknown"
         : roomOnClaude && stop
           ? "Claude’s budget calls for a pause"
-          : roomOnClaude && !confirmed
-            ? "Claude has quota, budget unconfirmed"
+          : roomOnClaude && !confirmed && week?.left != null
+            ? `Claude has ${percent(week.left)} of its week left`
             : "No confirmed spare capacity";
   const fable = a && allowance(a.rows, now).note;
   const pausedFable =
@@ -237,8 +322,15 @@ export function ConductorOutlook({
         " for compatible work."
       : null;
   const codex = lanes.find((lane) => lane.route === "codex");
-  const hasCodexBalance = services.some((s) => s.route === "codex" && s.shared.length > 0);
-  const comparison = codex && resetOutlook ? resetImpact(resetOutlook, codex, now) : null;
+  const codexRows = services.find((s) => s.route === "codex")?.shared;
+  const hasCodexBalance = !!codexRows?.length;
+  const coverage =
+    codex && codexRows
+      ? conditionalProjection(resetOutlook, codex, codexRows, timings?.codex, now)
+      : undefined;
+  const reassessAt = coverage && "reassessAt" in coverage ? coverage.reassessAt : undefined;
+  const comparison =
+    codex && resetOutlook ? resetImpact(resetOutlook, codex, now, reassessAt) : null;
   const entries = services.map((service) => {
     const { route } = service;
     const lane = lanes.find((l) => l.route === route);
@@ -260,18 +352,61 @@ export function ConductorOutlook({
         return series;
       });
     const claudeRefresh = route === "claude" ? refresh : null;
-    const budgetUnknown = route === "claude" && roomOnClaude && !confirmed;
+    // A plan for Claude alone may have ended while a fleet setting remains in effect.
+    const noPlan = read?.plan.state === "none" || read?.plan.state === "ended";
+    const budgetUnknown =
+      route === "claude" && roomOnClaude && !confirmed && !(executive && noPlan);
     const exhaustion = rebound.includes(service);
     const note = route === "claude" && !exhaustion ? fable : null;
     const impact = route === "codex" ? comparison : null;
+    const announcedDay =
+      route === "codex" &&
+      resetDay &&
+      now < resetDay.endsAt &&
+      (refilledAt ?? 0) <= resetDay.announcedAt
+        ? resetDay
+        : null;
+    // Claude's history already dates its renewals and used resets.
+    const arrivedAt =
+      route === "codex"
+        ? refilledAt
+        : history
+            .find((series) => series.duration === WEEK)
+            ?.events.filter((e) => e.kind === "refill" && e.at <= now)
+            .at(-1)?.at;
+    // The detail view states a timed announcement in full beside the chart.
+    const upcoming = executive && route === "codex" ? upcomingReset(resetOutlook, now) : undefined;
+    const timed =
+      upcoming && resetOutlook?.sourceUrl
+        ? { ...upcoming, sourceUrl: resetOutlook.sourceUrl }
+        : null;
+    const limitNote = exhaustion
+      ? `${service.name} hit its limit. Conductor counts it as exhausted until renewal.`
+      : undefined;
+    const planGap = budgetUnknown ? forecastGap(read, active, week) : "";
+    const alerts = [...(service.alerts ?? [])];
+    // Until the plan has loaded, its absence says nothing.
+    if (planGap && plan)
+      alerts.push({ label: read && !active ? "Plan expired" : "Plan unclear", detail: planGap });
+    const claudeWeek = service.shared.find((row) => row.durationMinutes === WEEK);
+    const estimate =
+      lane && claudeWeek
+        ? recentRange(claudeWeek, { entry: { route, rows: service.shared }, lane }, read, now)
+        : undefined;
+    const recent =
+      arrivedAt !== undefined && arrivedAt <= now && now - arrivedAt < RECENT_RESET_MS
+        ? arrivedAt
+        : undefined;
     const details =
       group?.note ||
+      estimate ||
       note ||
       (claudeRefresh?.state === "waiting" &&
         claudeRefresh.earliestAt != null &&
         claudeRefresh.earliestAt > now) ? (
         <>
           {group?.note && <p>{group.note}</p>}
+          {estimate && <p>About {estimate}.</p>}
           {note && <p>{pausedFable ? "The pause includes Fable" : note}.</p>}
           {claudeRefresh?.state === "waiting" &&
             claudeRefresh.earliestAt !== null &&
@@ -287,12 +422,8 @@ export function ConductorOutlook({
         <>
           {impact}
           {service.notice}
-          {exhaustion && (
-            <span className="block text-warn-red">
-              {service.name} hit its limit. Conductor counts it as exhausted until renewal.
-            </span>
-          )}
-          {budgetUnknown && <span className="block">Claude’s budget is unconfirmed.</span>}
+          {exhaustion && <span className="block text-warn-red">{limitNote}</span>}
+          {budgetUnknown && <span className="block">{planGap} No time estimate for Claude.</span>}
         </>
       ) : null;
     return {
@@ -300,14 +431,17 @@ export function ConductorOutlook({
       rows: service.shared,
       history,
       renewal: renewals[route],
-      projection:
-        route === "codex" && codex
-          ? conditionalProjection(resetOutlook, codex, service.shared, timings?.codex, now)
-          : undefined,
+      projection: route === "codex" && coverage && "after" in coverage ? coverage : undefined,
       announcement: route === "codex" ? upcomingReset(resetOutlook, now) : undefined,
       pending: service.pending,
       stamped: service.stamped,
       message,
+      alerts,
+      limitNote,
+      recommended: primary === route && advice ? advice : undefined,
+      dueUntil: announcedDay?.endsAt,
+      refilledAt: recent,
+      mark: <ResetMark day={announcedDay} timed={timed} refilledAt={recent} now={now} />,
       reset:
         route === "codex" && hasCodexBalance && resetOutlook
           ? { view: resetOutlook, compared: !!comparison }
@@ -316,23 +450,39 @@ export function ConductorOutlook({
       checking: claudeRefresh?.state === "updating",
     };
   });
+  const fleet = plan?.state === "read" ? plan.read.fleetPace : plan?.fleetPace;
+  if (executive) {
+    return (
+      <section aria-label="Work outlook">
+        <ConductorExecutive
+          items={comparisonLanes(entries, lanes)}
+          fleet={fleet}
+          now={now}
+          read={read}
+        />
+      </section>
+    );
+  }
   return (
     <>
       <section aria-label="Work outlook" className="mb-3">
-        <h1 className="text-balance text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
-          {headline}
-        </h1>
-        {(constrained || advice) && (
-          <p className="mt-1.5 text-sm leading-5 text-muted-foreground">
-            {constrained && (
-              <strong className={claudeEmpty ? "text-warn-red" : "text-warn-amber"}>
-                {constrained}{" "}
-              </strong>
-            )}
-            {advice && <span>{advice}</span>}
-          </p>
-        )}
-        <WorkTimeline entries={entries} lanes={lanes} now={now} />
+        <WorkTimeline entries={entries} lanes={lanes} now={now} fallback={headline}>
+          {untimedClaude && balance && (
+            <p className="mt-1 text-sm leading-5">
+              Claude has {percent(balance.left)} of its week left.{" "}
+              {balance.reserve !== null &&
+                balance.reserve > 0 &&
+                `${balance.reserve} ${balance.reserve === 1 ? "point" : "points"} reserved. `}
+              {balance.limited && read ? reserveTime(read, now) : "No time estimate for Claude."}
+            </p>
+          )}
+          {(constrained || advice) && (
+            <p className="mt-1.5 text-sm leading-5 text-muted-foreground">
+              {constrained && <strong className="text-warn-amber">{constrained} </strong>}
+              {advice && <span>{advice}</span>}
+            </p>
+          )}
+        </WorkTimeline>
         {!hasCodexBalance && resetOutlook && (
           <CodexResetOutlook view={resetOutlook} now={now} compared={!!comparison} />
         )}

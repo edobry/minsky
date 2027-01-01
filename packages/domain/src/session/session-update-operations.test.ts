@@ -19,6 +19,7 @@ import {
 import { confirmRevision } from "./clove/completion";
 import type { GitServiceInterface } from "../git";
 import { ConflictSeverity, ConflictType } from "../git/conflict-detection-types";
+import { ConflictDetectionService } from "../git/conflict-detection";
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeSessionProvider } from "./fake-session-provider";
 import { SessionUpdateParametersSchema } from "../schemas/session-schemas";
@@ -275,7 +276,7 @@ describe("managed workspace dependency refresh", () => {
   test.each(["verification", "different install", "stash", "merge"])(
     "leaves the claim invalid on an uncertain %s failure",
     async (failure) => {
-      const { deps, clove, verify, complete, claim } = workspace();
+      const { deps, clove, verify, complete, claim, moveHead } = workspace();
       if (failure === "verification") {
         verify.mockImplementationOnce(async () => {
           throw new Error("edited inputs");
@@ -292,6 +293,8 @@ describe("managed workspace dependency refresh", () => {
         throw new Error("stash failed");
       };
       deps.gitService.smartSessionUpdate = async () => {
+        // A throw with unchanged HEAD is retryable. Keep this refusal for a moved checkout.
+        moveHead(after);
         throw new Error("merge failed");
       };
 
@@ -346,6 +349,148 @@ describe("managed workspace dependency refresh", () => {
     };
     return { ...fixture, begin, state: () => state, finishUnready, complete, retry };
   }
+
+  // mt#6583: all of these failures used to strand a ready copy in "updating".
+  // A failed call can record a retry only on its original checkout, after a safe restore.
+  function localEdit(gitService: FakeGitService, stashed: boolean) {
+    gitService.hasUncommittedChanges = async () => stashed;
+    gitService.stashChanges = async () => ({ workdir: WORKDIR, stashed: true });
+    const pop = mock(async () => ({ workdir: WORKDIR, stashed: true }));
+    gitService.popStash = pop;
+    return pop;
+  }
+
+  test.each([
+    ["verify", false],
+    ["verify", true],
+    ["fetch", false],
+    ["fetch", true],
+    ["force", false],
+  ] as const)(
+    "a failed %s before merge permits repair and retry (stash %s)",
+    async (phase, stashed) => {
+      const { deps, clove, gitService, merge, state, retry, refresh, finishUnready, complete } =
+        retryableWorkspace();
+      const pop = localEdit(gitService, stashed);
+      const verify = clove.verify;
+      const error = new Error(`failed ${phase} before merge`);
+      const fetchBase = mock(async () => {
+        throw error;
+      });
+      if (phase === "verify") {
+        clove.verify = async () => {
+          throw error;
+        };
+      } else if (phase === "fetch") {
+        // smartSessionUpdate fetches the base again, after the update claimed the copy.
+        const ignoreLog = () => {};
+        const detector = new ConflictDetectionService({
+          gitFetchWithTimeout: fetchBase,
+          execAsync: async () => {
+            throw new Error("Unexpected Git command after the failed fetch");
+          },
+          log: { debug: ignoreLog, warn: ignoreLog, error: ignoreLog },
+        });
+        gitService.smartSessionUpdate = detector.smartSessionUpdate.bind(detector);
+      } else {
+        gitService.mergeBranch = async () => {
+          throw error;
+        };
+      }
+      await expect(
+        updateSessionImpl({ ...params, force: phase === "force" }, deps)
+      ).rejects.toThrow(phase === "force" ? "Forced merge failed" : error.message);
+      expect(fetchBase).toHaveBeenCalledTimes(phase === "fetch" ? 1 : 0);
+      expect(merge).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(pop).toHaveBeenCalledTimes(stashed ? 1 : 0);
+      expect(complete).not.toHaveBeenCalled();
+      expect(state()).toBe(NEEDS_VERIFICATION);
+      expect(finishUnready).toHaveBeenCalledTimes(1);
+      expect(finishUnready).toHaveBeenCalledWith(before, "preserve");
+
+      clove.verify = verify;
+      gitService.hasUncommittedChanges = async () => false;
+      await retry();
+      expect(refresh.mock.calls[0]?.[2]).toBe(before);
+      expect(pop).toHaveBeenCalledTimes(stashed ? 1 : 0);
+    }
+  );
+
+  test.each(["clean", "stashed", "noStash", "force"])(
+    "retry reinstalls after verification rejects the merged install (%s)",
+    async (mode) => {
+      const { deps, gitService, state, retry, verify, refresh, finishUnready, complete, moveHead } =
+        retryableWorkspace();
+      const stashed = mode === "stashed";
+      const pop = localEdit(gitService, stashed);
+      gitService.mergeBranch = async () => {
+        moveHead(after);
+        return { workdir: WORKDIR, merged: true, conflicts: false };
+      };
+      verify
+        .mockImplementationOnce(async () => {})
+        .mockImplementationOnce(async () => {
+          throw new Error("Dependency probe failed");
+        });
+      const result = await updateSessionImpl(
+        { ...params, force: mode === "force", noStash: mode === "noStash" },
+        deps
+      );
+      expect(result.setup).toEqual({ source: "clove", ready: false, reason: "verification" });
+      expect(complete).not.toHaveBeenCalled();
+      expect(pop).toHaveBeenCalledTimes(stashed ? 1 : 0);
+      expect(state()).toBe(NEEDS_INSTALL);
+      expect(finishUnready).toHaveBeenCalledTimes(1);
+      expect(finishUnready).toHaveBeenCalledWith(after, "incomplete");
+
+      gitService.hasUncommittedChanges = async () => false;
+      refresh.mockClear();
+      await retry();
+      expect(refresh.mock.calls[0]?.[2]).toBe(before);
+      expect(refresh.mock.calls[0]?.[6]).toBe(true);
+    }
+  );
+
+  test("a lost mount before restore leaves both the claim and the saved edit alone", async () => {
+    const { deps, clove, gitService, state, verify, finishUnready, complete } =
+      retryableWorkspace();
+    const pop = localEdit(gitService, true);
+    const compile = mock(async () => ({ status: "compiled" as const }));
+    deps.compileCheckout = compile;
+    verify
+      .mockImplementationOnce(async () => {})
+      .mockImplementationOnce(async () => {
+        clove.resume = async () => undefined;
+        throw new Error("The allocation changed");
+      });
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow(
+      /Cannot confirm managed workspace/
+    );
+    expect(pop).not.toHaveBeenCalled();
+    expect(compile).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(finishUnready).not.toHaveBeenCalled();
+    expect(state()).toBe("updating");
+  });
+
+  test("a failed restore after the second fetch fails cannot release a claim", async () => {
+    const { deps, gitService, state, finishUnready, complete } = retryableWorkspace();
+    const pop = localEdit(gitService, true);
+    pop.mockImplementationOnce(async () => {
+      throw new Error("Failed to restore saved edits");
+    });
+    gitService.smartSessionUpdate = async () => {
+      throw new Error("Failed to fetch the base");
+    };
+
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow("Failed to fetch the base");
+    expect(pop).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(finishUnready).not.toHaveBeenCalled();
+    expect(state()).toBe("updating");
+  });
 
   test.each(["reported", "forced", "predicted"])(
     "rechecks the original install after a %s conflict is resolved and committed",
@@ -741,12 +886,14 @@ describe("managed workspace dependency refresh", () => {
   test.each(["compile", "verification", "install", "nested"])(
     "retains the update and reports a failed %s check",
     async (reason) => {
-      const { deps, verify, complete, claim } = workspace();
+      const { deps, verify, complete, claim, clove } = workspace();
       if (reason === "compile") deps.compileCheckout = async () => ({ status: "failed" });
       if (reason === "verification") {
         verify
           .mockImplementationOnce(async () => {})
           .mockImplementationOnce(async () => {
+            // The ownership check also fails here. A dependency failure alone can be repaired.
+            clove.resume = async () => undefined;
             throw new Error("wrong mount");
           });
       }

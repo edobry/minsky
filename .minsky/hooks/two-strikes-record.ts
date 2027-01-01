@@ -225,9 +225,12 @@ export function withPersistedTracker(
   deps.fs.writeText(stateFile, JSON.stringify(tracker.snapshot(), null, 2));
 }
 
+/** The answer of this tool carries a Tailnet key (`cloud-key-tool.ts`), so none of it is kept. */
+const KEY_TOOL = /^mcp__.+__session_tailnet_key$/;
+
 export function runHook(input: ToolHookInput, deps: HookDeps): void {
   const toolName = input.tool_name;
-  if (!toolName) return;
+  if (!toolName || KEY_TOOL.test(toolName)) return;
   const toolResult = input.tool_result;
 
   withPersistedTracker(input.session_id, deps, (tracker) => {
