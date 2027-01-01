@@ -118,6 +118,12 @@ const promptCommandParams = {
       "Suppress the Operating Envelope block (budget awareness, graceful exit, handoff-note convention). Default: envelope is included.",
     required: false,
   },
+  principalHoldQuote: {
+    schema: z.string(),
+    description:
+      "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+    required: false,
+  },
   intent: {
     schema: z.enum(["read-only", "implementation", "parent-publishes"]),
     description:
@@ -251,6 +257,7 @@ export function createSessionGeneratePromptCommand(
             scopeNotes,
             omitOperatingEnvelope,
             intent,
+            principalHoldQuote: params.principalHoldQuote,
             directions,
             harness: resolveAgentHarness({
               callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,

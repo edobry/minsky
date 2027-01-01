@@ -19,6 +19,11 @@ Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading
 
 ## Blocking operator Asks
 
+Before blocking, recheck the whole request and earlier unfinished work, even items missing from both work lists. Hold only dependent work. Start independent work here or via an authorized worker. Verify pickup beyond preparation. Never duplicate work or bypass pauses.
+Run this check before filing, waiting or yielding. If a worker is unavailable,
+start what you can in the parent. Verify an active worker without another launch.
+An explicit global pause forbids new starts. Never delay a required renewal.
+
 When the answer gates all remaining work, or a Claude chat will act on it, check
 the tool schemas before filing.
 Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
@@ -37,7 +42,8 @@ it and pass it to `asks_create` as `waiterId`. Then:
 - **Codex, or a chat without a `waitCommand`, keeps the turn active.** Create
   with `blocking: true`. While `wait.status` is `pending`, immediately renew via
   `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original
-  `id` and `waiterId`.
+  `id` and `waiterId`, preserving one active receipt/owner and one resumption
+  path.
 
 On `ready`, call `asks_wait-for-response` with both and `claim: true` to take the
 decision once. A wake or a timeout is never approval. If create timed out, call
@@ -51,6 +57,20 @@ on the claimed operator choice. Honor refusals, ignore duplicate wakes, keep all
 authorization checks. On a missing receipt, lost claim reply or unarmed wait,
 stop. Reconcile by id for reporting only. Proceed only after a successful claim
 or separate explicit operator confirmation.
+
+**One response form per filed Ask**
+
+File each operator decision as a self-contained Ask (`asks_create`). First read any named task's spec. In Codex the filed Ask is the only form. Never add a native response card on pending returns, retries, status updates or renewals.
+
+Verify each exact ID and current state before presenting. A pending snapshot proves neither need nor permission. Answered? Don't ask again. Finish any required original wait and claim once. Uncertain or unreadable? Report only. Retain ID, receipt and limits. Don't ask again, refile, drop it or act. Stale cards and duplicate or contrary late replies cannot reopen it, authorize action or answer another Ask. Retire only the exact copy by a verified method, else mark it settled in chat. Never cancel the real Ask to hide it. Honor new instructions separately. Standalone questions are unaffected.
+An answered Ask still awaiting its original claim differs from a consumed
+receipt. Never claim twice. If the ID, owner, route, question or receipt changes,
+withhold both a new request for a decision and the gated action. A restart can
+leave an old pending result. Verify the same Ask is still open before explaining it.
+
+If he's away, explain on return. On first mention or repeat (status requests too), give each open Ask in plain chat text with live link, question, reason, options, recommendation and what waits. No bare links. Repeat only if he asks, facts change or he returns after three or more reports, once each time. After partial answers name the rest in one line. Four lines each outside the budget. For several, one numbered list, one linked Ask per item, plain or lettered options below. No second numbered list. Titles, notices and closing questions ask or state needs, never order.
+In a mixed list keep every other open Ask. If one closes just after the status
+read, the explanation may be stale but gives no second way to answer.
 
 ## External self-resolving waits: arm a watcher, don't delegate to the operator
 

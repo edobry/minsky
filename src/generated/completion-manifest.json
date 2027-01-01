@@ -2399,6 +2399,11 @@
               "takesValue": true
             },
             {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
+            },
+            {
               "flags": ["--intent"],
               "description": "Use \"parent-publishes\" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES session-mutating/PR-mutating tools for ANY subagent operating in this session while the declaration is live. IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (`session_commit`/`session_pr_create`) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use for bounded lookups, never for a task expected to write code.",
               "takesValue": true,
@@ -3308,7 +3313,7 @@
         },
         {
           "name": "ps",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0).",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0).",
           "options": [
             {
               "flags": ["--session-id"],
@@ -3333,7 +3338,7 @@
         },
         {
           "name": "attached",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0). (alias of `session ps`)",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0). (alias of `session ps`)",
           "options": [
             {
               "flags": ["--session-id"],
@@ -4750,6 +4755,11 @@
             {
               "flags": ["--omit-operating-envelope"],
               "description": "Suppress the Operating Envelope block (budget awareness, graceful exit, handoff-note convention). Default: envelope is included."
+            },
+            {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
             },
             {
               "flags": ["--intent"],
@@ -6743,7 +6753,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. Stored API equivalents cannot establish paid charges. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6757,7 +6767,7 @@
             },
             {
               "flags": ["--json"],
-              "description": "Return the full structured report instead of the human-readable summary. mt#3654 needs to paste actual output into a findings section, so both shapes are supported."
+              "description": "Return the structured report with denominators, nullable estimates and provenance."
             }
           ],
           "commandId": "observability.reviewer-cost"
@@ -8732,7 +8742,7 @@
           "options": [
             {
               "flags": ["--client"],
-              "description": "The MCP client to register with (e.g., cursor)",
+              "description": "The MCP client to register with (e.g., cursor, grok)",
               "takesValue": true
             },
             {
@@ -9039,7 +9049,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
@@ -9177,7 +9188,7 @@
       "options": [
         {
           "flags": ["--client"],
-          "description": "MCP client to register with (e.g. cursor)",
+          "description": "MCP client to register with (e.g. cursor, grok)",
           "takesValue": true,
           "values": [
             "cursor",
@@ -9187,7 +9198,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {

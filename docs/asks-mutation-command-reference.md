@@ -257,10 +257,19 @@ stored answer is the part.
 Accepted: the answer is stored as `operator` with `answeredVia: "chat"`, and `response.inChat`
 holds the chat, the time, his message, who recorded it and the ask as it stood. A message longer
 than 2,000 characters is kept around the quoted words and marked `messageCut`. The answer opens
-what any answer of his opens, and he need not answer on the ask again. Refused: nothing is recorded
-under any name, the ask stays open, and the result carries `recorded: false`, the `refusal` and a
-`notice` with the reason. For every row below from `ask-changed` on, the next step is to ask him
-once more, in one line.
+what any answer of his opens, and he need not answer on the ask again.
+
+A refusal returns `recorded: false`, a `refusal` and a `notice`. This attempt recorded nothing.
+An answer from another path may already have closed the Ask.
+
+On `ask-changed`, stop. The question, owner or receipt may have changed, an answer may have
+arrived in Cockpit, or the current record could not be verified. Keep the original answer and
+note. Do not prompt again, refile, or act on the late reply. A read by ID can clarify the outcome.
+It grants no authority. For a blocking Ask follow the [original wait and claim](background-polling.md#blocking-an-active-agent).
+
+For the rows below `ask-changed`, follow the notice only after verifying by ID that the same
+question still needs an answer. If clarification is needed and the repeat rules allow it, use one
+line in ordinary prose with the original live link. Never open a second response form.
 
 | Refused, with nothing recorded                               | `refusal`                       |
 | ------------------------------------------------------------ | ------------------------------- |
@@ -269,7 +278,7 @@ once more, in one line.
 | The words are in no message a person sent                    | `words-not-found`               |
 | The words stand only in text someone else wrote              | `words-by-other-writer`         |
 | He sent them only before the ask or its last change          | `words-too-old`                 |
-| The ask was changed or closed while Minsky looked            | `ask-changed`                   |
+| The Ask changed, closed or could not be verified on reread   | `ask-changed`                   |
 | He sent it while the chat was busy, at a time not known      | `typing-time-not-known`         |
 | The ask was not surely shown to him before he typed          | `question-not-shown-when-typed` |
 | His message asks something                                   | `words-are-a-question`          |
