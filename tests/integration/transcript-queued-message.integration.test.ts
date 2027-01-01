@@ -27,6 +27,10 @@ import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { registerAsksCommands } from "../../src/adapters/shared/commands/asks";
 import { sharedCommandRegistry } from "../../src/adapters/shared/command-registry";
+import {
+  CLAUDE_CODE_HARNESS,
+  upsertAgentTranscriptLinkStub,
+} from "@minsky/domain/transcripts/agent-transcript-link-stub";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
 import { ingestAntigravityConversation } from "@minsky/domain/transcripts/antigravity-ingest";
 import { readAntigravitySteps } from "@minsky/domain/transcripts/antigravity-steps";
@@ -35,11 +39,12 @@ import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
 import { belongsInTranscript } from "@minsky/domain/transcripts/queued-message";
 import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
-import { ConversationHarnessConflict } from "@minsky/domain/transcripts/transcript-source";
-import type {
-  DiscoveredSession,
-  RawTurnLine,
-  TranscriptSource,
+import {
+  CODEX_HARNESS,
+  ConversationHarnessConflict,
+  type DiscoveredSession,
+  type RawTurnLine,
+  type TranscriptSource,
 } from "@minsky/domain/transcripts/transcript-source";
 import { writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
 
@@ -1159,9 +1164,27 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       });
       await ingestCodexConversation(db, [first(id)]);
       const [chat] =
-        await client`SELECT harness FROM agent_transcripts WHERE agent_session_id=${id}`;
+        await client`SELECT harness, transcript FROM agent_transcripts WHERE agent_session_id=${id}`;
       expect(chat?.harness).toBe("codex");
-      expect(await versions(id)).toHaveLength(2);
+      expect(
+        Array.isArray(chat?.transcript) && (chat.transcript as unknown[]).length
+      ).toBeGreaterThan(0);
+      expect(await transcriptOf(id)).toHaveLength(3);
+      expect(await turnsOf(id)).toHaveLength(3);
+      const saved = await versions(id);
+      await ingestCodexConversation(db, [first(id)]);
+      expect(await versions(id)).toEqual(saved);
+    });
+
+    test("ingests into a codex link-writer stub with a NULL transcript", async () => {
+      const id = newChat();
+      await db.insert(agentTranscriptsTable).values({
+        agentSessionId: id,
+        harness: "codex",
+        cwd: "/Users/edobry/Projects/minsky",
+      });
+      await ingestCodexConversation(db, [first(id)]);
+      expect((await transcriptOf(id)).length).toBeGreaterThan(0);
     });
 
     test("rejects mismatched parts, changed or shorter prefixes and Claude collisions without writes", async () => {
@@ -1185,6 +1208,73 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         ])
       ).rejects.toThrow("prefix");
       expect(await versions(id)).toEqual(prior);
+    });
+  });
+
+  describe("link-writer stub upsert (mt#6098)", () => {
+    const row = async (id: ConversationId) => {
+      const [chat] =
+        await client`SELECT harness, cwd, started_at, transcript FROM agent_transcripts WHERE agent_session_id=${id}`;
+      return chat;
+    };
+
+    test("upgrades an empty claude_code placeholder to codex", async () => {
+      const id = newChat();
+      await upsertAgentTranscriptLinkStub(db, {
+        agentSessionId: id,
+        harness: CLAUDE_CODE_HARNESS,
+        cwd: "/stub",
+      });
+      await upsertAgentTranscriptLinkStub(db, { agentSessionId: id, harness: CODEX_HARNESS });
+      expect((await row(id))?.harness).toBe(CODEX_HARNESS);
+    });
+
+    test("keeps harness when transcript content exists", async () => {
+      const id = newChat();
+      await db.insert(agentTranscriptsTable).values({
+        agentSessionId: id,
+        harness: CLAUDE_CODE_HARNESS,
+        transcript: [{ type: "user" }],
+      });
+      await upsertAgentTranscriptLinkStub(db, { agentSessionId: id, harness: CODEX_HARNESS });
+      expect((await row(id))?.harness).toBe(CLAUDE_CODE_HARNESS);
+    });
+
+    test("does not downgrade a codex stub on a default claude_code write", async () => {
+      const id = newChat();
+      await upsertAgentTranscriptLinkStub(db, {
+        agentSessionId: id,
+        harness: CODEX_HARNESS,
+        cwd: "/codex-home",
+      });
+      await upsertAgentTranscriptLinkStub(db, {
+        agentSessionId: id,
+        harness: CLAUDE_CODE_HARNESS,
+        cwd: "/later",
+      });
+      const chat = await row(id);
+      expect(chat?.harness).toBe(CODEX_HARNESS);
+      expect(chat?.cwd).toBe("/codex-home");
+    });
+
+    test("preserves cwd and started_at when already set", async () => {
+      const id = newChat();
+      const started = new Date("2026-01-01T12:00:00.000Z");
+      await upsertAgentTranscriptLinkStub(db, {
+        agentSessionId: id,
+        harness: CLAUDE_CODE_HARNESS,
+        cwd: "/keep",
+        startedAt: started,
+      });
+      await upsertAgentTranscriptLinkStub(db, {
+        agentSessionId: id,
+        harness: CODEX_HARNESS,
+        cwd: "/replace",
+        startedAt: new Date("2027-01-01T00:00:00.000Z"),
+      });
+      const chat = await row(id);
+      expect(chat?.cwd).toBe("/keep");
+      expect(new Date(chat?.started_at).toISOString()).toBe(started.toISOString());
     });
   });
 

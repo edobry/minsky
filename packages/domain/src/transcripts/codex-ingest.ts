@@ -107,7 +107,8 @@ async function save(db: PostgresJsDatabase, parts: readonly CodexRolloutPart[]) 
       if (!isLinkWriterPlaceholderStub(prior)) throw new ConversationHarnessConflict();
       await tx.update(chats).set({ harness: CODEX_HARNESS }).where(chat);
     }
-    const existing = prior ? prior.transcript : [];
+    // Link-writer stubs leave transcript NULL; treat like [].
+    const existing = prior?.transcript ?? [];
     if (!Array.isArray(existing) || !Bun.deepEquals(existing, lines.slice(0, existing.length))) {
       throw new Error("Changed Codex transcript prefix");
     }
