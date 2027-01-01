@@ -6743,7 +6743,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. Stored API equivalents cannot establish paid charges. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6757,7 +6757,7 @@
             },
             {
               "flags": ["--json"],
-              "description": "Return the full structured report instead of the human-readable summary. mt#3654 needs to paste actual output into a findings section, so both shapes are supported."
+              "description": "Return the structured report with denominators, nullable estimates and provenance."
             }
           ],
           "commandId": "observability.reviewer-cost"
