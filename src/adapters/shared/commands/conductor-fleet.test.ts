@@ -245,7 +245,16 @@ test("running work needs a started reservation for the same class on the funded 
   if (!requirement || decision.kind !== "propose") throw new Error("Expected a Claude proposal");
   const useId = "running-review";
   const rate = { lower: 0.01, value: 0.01, upper: 0.01 };
-  for (const mode of ["matched", "other-class", "not-started", "absent"] as const) {
+  const machine = "busy";
+  const unbound: unknown[] = [];
+  for (const mode of [
+    "matched",
+    "other-class",
+    "not-started",
+    "absent",
+    "wrong-machine",
+    "off-host",
+  ] as const) {
     const result = await compareChangedWork((work, authority) => {
       if (!work.forecast?.demand) throw new Error("Expected placement demand");
       const proposal =
@@ -253,11 +262,17 @@ test("running work needs a started reservation for the same class on the funded 
           ? { ...decision.proposal, workload: { kind: "audit", size: "s" } as const }
           : decision.proposal;
       const status = mode === "not-started" ? ("accepted" as const) : ("started" as const);
+      // The forecast machine has enough occupied capacity in every case.
+      // The reservation must bind this particular use to it.
+      const slots =
+        mode === "off-host"
+          ? []
+          : ["shared-limit", mode === "wrong-machine" ? "elsewhere" : machine];
       const use = {
         useId,
         issuer: identity,
         evidenceId,
-        requirement,
+        requirement: { ...requirement, slots },
         proposal,
         status,
         offeredAt: at - 5,
@@ -270,7 +285,6 @@ test("running work needs a started reservation for the same class on the funded 
         const charges = [{ useId, reserved: 2, metered: 0 }];
         return { ...route, windows: route.windows.map((w) => ({ ...w, charges })) };
       });
-      const machine = "busy";
       const demand = {
         ...work.forecast.demand,
         offers: [],
@@ -283,10 +297,15 @@ test("running work needs a started reservation for the same class on the funded 
       };
     });
     expect(result.point?.availableRate?.value).toBe(1.5);
+    if (mode === "wrong-machine" || mode === "off-host") {
+      unbound.push(result.point?.feasibleCeiling);
+      continue;
+    }
     expect(result.point?.feasibleCeiling?.value ?? null).toBe(
       mode === "matched" ? rate.value : null
     );
   }
+  expect(unbound).toEqual([null, null]);
 });
 
 test("the advisory proposal ends at the earlier queue or appointment deadline", async () => {

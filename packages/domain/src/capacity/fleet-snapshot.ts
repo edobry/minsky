@@ -484,12 +484,15 @@ function matchesPlacementMix(
   // A running item's ID names its charge, not a new offer. A charge alone
   // cannot establish either a physical start or the class of work it funds.
   const uses = new Map(work.journal.state.uses.map((use) => [use.useId, use]));
-  return demand.active.every(({ id, route }) => {
+  return demand.active.every(({ id, route, machine }) => {
     const use = uses.get(id);
     const source = work.routes.find((r) => r.route === route);
     return (
       use?.status === "started" &&
       use.requirement.jobId === use.proposal.jobId &&
+      // Occupancy alone can belong to another job. Off-host reservations
+      // have no local slot and cannot supply a running machine here.
+      use.requirement.slots.includes(machine) &&
       source !== undefined &&
       source.resourceId === use.proposal.resourceId &&
       source.model === use.proposal.modelId &&
