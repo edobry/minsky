@@ -81,27 +81,56 @@ quota is tight.
 
 ## Baseline measured 2026-12-31
 
-The table covers the 14 UTC days from December 17 to 30. Until December 22 a build ran the
-whole suite in a single job, and the old standalone migration workflow ran the check
-itself. Both stay separate rows. `test-unit-part`, `bundle-boot-smoke` and today's
-`cold-start-migrate` exist since December 22, so they have nine days.
+The table covers the 14 UTC days from December 17 to 30. `build (legacy)`, the whole suite
+in one job, ran only on December 17, so its row rests on 12 runs of one day and has no
+spread. The unsplit `test-unit` job and the old standalone migration workflow,
+`cold-start-migrate (legacy)`, ended on December 22. `test-unit-part`, `bundle-boot-smoke`
+and today's `cold-start-migrate` exist since December 22, so they have nine days.
 
 The first table gives **limit / interquartile range** in seconds.
 
 The baseline before it, from December 25, had only three days of the last three jobs, and
 their setup and running times had hardly any spread. From December 29 the check failed
 every day. Compared with that baseline most limits are lower, because the queues of the
-first days left the range. These went up, each for a cause that was looked up:
+first days left the range. Ten went up. The step times below are medians of 40 to 60
+sampled runs a day, unless they say otherwise.
 
-- **`bundle-boot-smoke` setup, 48 to 55 s.** GitHub delivered the 604 MB dependency cache at
-  142 to 170 MB/s on December 28 to 30, against 191 to 236 MB/s on December 24, 26 and
-  27 (medians of 12 runs a day). Cache size and runner image were the same on December 27 and 28.
-- **Prevent Placeholder Tests running, 8 to 13 s.** On December 30 the log-only coverage step
-  took up to 13 s. It runs the tests that a pull request adds, so its time depends on them.
+Limits that had been breached:
+
+- **`bundle-boot-smoke` setup, 48 to 55 s. Only partly explained.** The daily p95 was 46 to
+  47 s on December 24 to 27 and 50 to 51 s on December 28 to 30. Downloading the
+  dependency cache (about 600 MB) took 3.9 s on average on December 26 and 27 and 4.1 to
+  4.8 s on the next three days, so it accounts for less than 1 s. Unpacking and
+  `bun install` took up to 2 s longer on single days, and no step stands out. Earlier, on December 24, the cache had
+  grown from 478 to 593 MB, which added 3 to 4 s to restoring it. Almost all of today's
+  cache is needed: one built from empty is 584 MB.
+- **Prevent Placeholder Tests running, 8 to 13 s.** The log-only coverage step runs the
+  tests that a pull request adds. On December 30 it took 10 to 13 s on one pull request, up
+  to 9 s on a few others and hardly any time on most. One pull request with slow tests and
+  many pushes can breach this limit.
 - **`cold-start-migrate` running, 7 to 9 s.** One second more on one day. Times are whole
   seconds, and all three days of the old baseline read 7.
-- **Without a breach:** `static-checks` running 203 to 233 s, `lint` running 86 to 108 s,
-  `test-suites` running 106 to 116 s, and four others by 1 to 3 s. More days, more spread.
+
+Limits that had not been breached by December 30:
+
+- **`static-checks` running, 203 to 233 s. The job became slower.** Its daily p95 was 53 to
+  63 s on December 18 to 22 and 104 to 117 s since December 24. Two steps account for most
+  of it: the Minikube manifest check went from 1 to 14 s on December 23, and the type check
+  of the native compile, new on December 24, takes 23 s. The limit is loose: it adds the
+  spread between the two levels to the 179 s of December 17.
+- **`test-suites` running, 106 to 116 s. The job became slower.** Its daily p95 rose from
+  62 s on December 22 to 105 s on December 30. The hook and Cockpit tests went from 29 to
+  49 s while their number grew from about 11,300 to 14,900. The PostgreSQL operations test
+  (11 s, since December 26) and the parity tests (6 s, since December 30) are new.
+- **`lint` running, 86 to 108 s.** Runs that find no cached Prettier or ESLint results take
+  68 to 177 s in those two steps, which otherwise take about 25 s. On December 30 that was
+  9 of 158 runs, just enough to set the p95.
+- **Four others, by 1 to 3 s:** setup of `static-checks` and `test-unit-part`, waiting and
+  total of `build`. Their causes were not looked up.
+
+December 31 is outside the range and tests the limits. Against the p95s that the scheduled
+check measured for it, one limit is breached: Prevent Placeholder Tests running, 30 s
+against 13 s. All 13 runs above 13 s in the coverage step belong to one pull request.
 
 | Job                         |  Waiting | Setup | Running |    Total |
 | --------------------------- | -------: | ----: | ------: | -------: |
