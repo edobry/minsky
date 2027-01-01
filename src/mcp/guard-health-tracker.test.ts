@@ -25,6 +25,7 @@ import path from "path";
 import {
   GuardHealthTracker,
   computeGuardHealthSummary,
+  readFireLog,
   ATTENTION_STREAK_THRESHOLD,
   CRITICAL_STREAK_THRESHOLD,
   STREAK_RESET_GAP_MS,
@@ -224,6 +225,55 @@ describe("GuardHealthTracker.getSummary (real fs)", () => {
     );
     expect(size).toBeGreaterThan(0);
     expect(size).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  test("a valid decision still pending its newline cannot clear a critical streak", () => {
+    const logPath = makeTempLogPath("pending-decision");
+    cleanupPaths.push(logPath);
+    const event = makeEvent({ timestamp: "2026-07-14T11:00:00.000Z" });
+    for (let i = 0; i < 3; i++) appendLine(logPath, event);
+    const record = { ...event, timestamp: "2026-07-14T11:30:00.000Z", guardOutcome: "decided" };
+    const decision = JSON.stringify(record);
+    const now = new Date("2026-07-14T12:00:00.000Z");
+    const summary = (end: string) =>
+      new GuardHealthTracker(logPath, (block, visit) => {
+        visit(block.write(decision));
+        if (end) visit(block.write(end));
+      }).getSummary(now);
+    const pending = summary("");
+    expect(pending.criticalGuards).toEqual(["test-guard"]);
+    expect(pending.byGuard["test-guard"]?.lastCleanRunAt).toBeNull();
+    expect(summary("\n").byGuard["test-guard"]?.lastCleanRunAt).toBe(record.timestamp);
+  });
+
+  test("the file reader discards a valid decision when the file shrinks during a read", () => {
+    const logPath = makeTempLogPath("truncated-summary");
+    const firePath = makeTempLogPath("truncated-fire");
+    cleanupPaths.push(logPath, firePath);
+    const event = makeEvent({ timestamp: "2026-07-14T11:00:00.000Z" });
+    for (let i = 0; i < 3; i++) appendLine(logPath, event);
+    const decision = { ...event, timestamp: "2026-07-14T11:30:00.000Z", guardOutcome: "decided" };
+    const line = `${JSON.stringify(decision)}\n`;
+    fs.writeFileSync(firePath, line.repeat(2), { flag: "wx" });
+    const now = new Date("2026-07-14T12:00:00.000Z");
+    let visits = 0;
+    const tracker = new GuardHealthTracker(logPath, (block, visit) => {
+      readFireLog(
+        block.subarray(0, Buffer.byteLength(line)),
+        (used) => {
+          visits++;
+          visit(used);
+          // The open file originally held two decisions. Cut off the second one.
+          fs.truncateSync(firePath, used);
+        },
+        firePath
+      );
+    });
+    const summary = tracker.getSummary(now);
+    expect(visits).toBe(1);
+    expect(fs.statSync(firePath).size).toBe(Buffer.byteLength(line));
+    expect(summary.criticalGuards).toEqual(["test-guard"]);
+    expect(summary.byGuard["test-guard"]?.lastCleanRunAt).toBeNull();
   });
 
   test("a failed fire-log read discards even a complete early recovery", () => {

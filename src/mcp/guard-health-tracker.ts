@@ -344,8 +344,11 @@ const FIRE_LOG_BLOCK_BYTES = 64 * 1024;
 const FIRE_LOG_RECORD_BYTES = 16 * FIRE_LOG_BLOCK_BYTES;
 
 /** Read through the size at open, even when hooks keep appending. */
-const readFireLog: FireLogReader = (block, visit) => {
-  const file = getFireLogPath();
+export const readFireLog = (
+  block: Buffer,
+  visit: (used: number) => void,
+  file = getFireLogPath()
+): void => {
   if (!fs.existsSync(file)) return;
   const fd = fs.openSync(file, "r");
   try {
@@ -419,7 +422,7 @@ function readCleanGuardInvocations(
         start = newline + 1;
       }
     });
-    if (pending) consider(record.toString("utf8", 0, pending));
+    // The writer commits a decision with its newline. A valid JSON tail can still be partial.
     return Array.from(latest, ([guardName, ms]) => ({
       guardName,
       timestamp: new Date(ms).toISOString(),
