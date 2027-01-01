@@ -93,6 +93,7 @@ const CLIENT_LABELS: Record<ManagedClient, string> = {
   junie: "Junie",
   codex: "Codex",
   openhands: "OpenHands",
+  grok: "Grok Build",
 };
 
 /** Claude Code and Codex consume native output compiled from the same Minsky rule sources. */
