@@ -15,13 +15,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { GitService } from "../git";
-import {
-  commitFile,
-  git,
-  identify,
-  makeRepoWithOrigin,
-  makeRoot,
-} from "../git/test-utils/odd-names-repo";
+import { makeRoot } from "../git/test-utils/odd-names-repo";
 import { FakeSessionProvider } from "./fake-session-provider";
 import { updateSessionImpl } from "./session-update-operations";
 import { describeUnpushed, mayPublish, readBranchState } from "./session-update-unpushed";
@@ -60,13 +54,51 @@ afterAll(() => {
   }
 });
 
+// The test preload supplies the process startup environment when env is omitted.
+// Pass the same isolated settings to every fixture command, including the first clone.
+function git(cwd: string, ...args: string[]): string {
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: {
+      PATH: process.env.PATH,
+      HOME: cwd,
+      TMPDIR: process.env.TMPDIR,
+      LANG: "C",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ALLOW_PROTOCOL: "file",
+      GIT_TERMINAL_PROMPT: "0",
+    },
+    timeout: TIMEOUT,
+  });
+  if (!result.success) throw new Error(`git ${args[0]}: ${String(result.stderr)}`);
+  return String(result.stdout).trim();
+}
+
+function identify(checkout: string): void {
+  git(checkout, "config", "user.email", "test@example.com");
+  git(checkout, "config", "user.name", "Test");
+  git(checkout, "config", "commit.gpgsign", "false");
+}
+
+function commitFile(checkout: string, file: string, content: string, message: string): void {
+  writeFileSync(join(checkout, file), content);
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-m", message);
+}
+
 /** A published topic with a local, unpushed merge of the other checkout's main. */
 function createHistory(dir: string) {
-  const { repo: checkout, origin: remote } = makeRepoWithOrigin(dir);
+  const { checkout, remote, other } = pathsIn(dir);
+  git(dir, "init", "--bare", "-b", "main", remote);
+  git(dir, "clone", remote, checkout);
+  identify(checkout);
+  git(checkout, "checkout", "-B", "main");
+  commitFile(checkout, "tracked.txt", "committed\n", "initial");
+  git(checkout, "push", "-u", "origin", "main");
   git(checkout, "checkout", "-b", BRANCH);
   commitFile(checkout, "feature.txt", "feature\n", "add the feature");
   git(checkout, "push", "origin", BRANCH);
-  const other = join(dir, "other");
   git(dir, "clone", "--no-hardlinks", remote, other);
   identify(other);
   commitFile(other, "main.txt", "main\n", "change main");
@@ -95,10 +127,21 @@ function prepareHistory(dir: string) {
       throw error;
     }
   }
-  cpSync(initial, dir, { recursive: true });
+  return copyHistory(initial, dir);
+}
+
+function copyHistory(source: string, dir: string) {
+  cpSync(source, dir, { recursive: true });
   const history = pathsIn(dir);
   for (const clone of [history.checkout, history.other]) {
     git(clone, "remote", "set-url", "origin", history.remote);
+    // Every case can publish first. Require exactly one effective destination in each direction.
+    if (
+      git(clone, "remote", "get-url", "--all", "origin") !== history.remote ||
+      git(clone, "remote", "get-url", "--push", "--all", "origin") !== history.remote
+    ) {
+      throw new Error("unexpected fixture origin");
+    }
   }
   return history;
 }
@@ -144,6 +187,15 @@ function expectStartingHistory({ checkout, remote, other }: ReturnType<typeof pa
 }
 
 describe("independent starting histories", () => {
+  it("rejects a copied push destination before handing a fixture to any case", () => {
+    // set-url changes the fetch URL, but a separate push URL can still point at the source.
+    const source = mkdtempSync(join(root, "source-"));
+    const { other, remote } = prepareHistory(source);
+    git(other, "config", "remote.origin.pushurl", remote);
+    const destination = mkdtempSync(join(root, "copy-"));
+    expect(() => copyHistory(source, destination)).toThrow("unexpected fixture origin");
+  });
+
   it("keeps both checkouts and the remote private across earlier and later cases", () => {
     const another = () => prepareHistory(mkdtempSync(join(root, "peer-")));
     const peer = another();
