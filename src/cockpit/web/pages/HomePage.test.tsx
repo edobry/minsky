@@ -560,6 +560,59 @@ describe("HomePage (triage radiator)", () => {
     expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
   });
 
+  for (const [id, name, href, payload] of [
+    [
+      "mcp-server-status",
+      "MCP",
+      "/services#mcp-server-status",
+      {
+        health: { ok: true },
+        anomalies: { m7PublicUnreachable: true },
+      },
+    ],
+    [
+      "reviewer-bot-status",
+      "reviewer",
+      "/reviewer",
+      {
+        health: { ok: true },
+        anomalies: { a1ServiceUnreachable: true },
+        db: { queryFailureCount: 1 },
+      },
+    ],
+  ] as const) {
+    test(`${name} keeps its alarm and destination when card data is partial`, async () => {
+      stubHome({ override: { id, payload } });
+      renderHome();
+      await screen.findByTestId("calm-link-embeddings-health");
+      expect(screen.getByRole("link", { name: `${name} · Alarm` }).getAttribute("href")).toBe(href);
+      expect(screen.queryByText(/Substrate healthy|crashed/)).toBeNull();
+      expect(screen.queryByTestId(`calm-link-${id}`)).toBeNull();
+    });
+  }
+
+  test("a failed alarm card recovers on a new reading even while still in alarm", async () => {
+    const partial = {
+      health: { ok: false },
+      anomalies: { a1ServiceUnreachable: true },
+      db: { queryFailureCount: 1 },
+    };
+    stubHome({ override: { id: "reviewer-bot-status", payload: partial } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHome(client);
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "reviewer · Alarm" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    stubHome({ override: { id: "reviewer-bot-status", payload: { ...partial, db: null } } });
+    await client.invalidateQueries({ queryKey: ["widget", "reviewer-bot-status"] });
+    await screen.findByText(/A1 — Service unreachable/);
+    expect(screen.getByRole("link", { name: "Open Reviewer" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    expect(screen.queryByText(/Substrate healthy|crashed/)).toBeNull();
+  });
+
   test("an alarm with missing card data still leads to its service", async () => {
     stubHome({
       override: { id: "mcp-server-status", payload: { anomalies: { m7PublicUnreachable: true } } },

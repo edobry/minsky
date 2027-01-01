@@ -12,7 +12,7 @@ import {
 import { EmbeddingsHealth } from "../widgets/EmbeddingsHealth";
 import { McpServerStatus } from "../widgets/McpServerStatus";
 import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
-import { ErrorBoundary } from "../components/ErrorBoundary";
+import { HomeAlarmDetails } from "./HomeAlarmDetails";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 
 type SubstrateId =
@@ -280,7 +280,7 @@ function useSubstrateHealth() {
   });
   return SUBSTRATE_WIDGETS.map(({ id, label }, index) => {
     const query = queries[index];
-    return { id, label, state: query ? reading(id, query) : "checking" };
+    return { id, label, data: query?.data, state: query ? reading(id, query) : "checking" };
   });
 }
 
@@ -323,19 +323,31 @@ export function SubstrateBand() {
           thing must be louder than every healthy thing combined. */}
       {anomalous.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {anomalous.map(({ id }) => {
+          {anomalous.map(({ id, label, data }) => {
             const entry = SUBSTRATE_WIDGETS.find((w) => w.id === id);
             if (!entry) return null;
             const { Card } = entry;
             return (
-              <ErrorBoundary key={id} id={id}>
+              <HomeAlarmDetails
+                key={id}
+                reading={data}
+                fallback={
+                  <Link
+                    to={servicePath(id)}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <CircleAlert aria-hidden="true" className="size-4 text-destructive" />
+                    {label} · Alarm
+                  </Link>
+                }
+              >
                 {id === "reviewer-bot-status" && (
                   <Link className="text-sm underline underline-offset-2" to="/reviewer">
                     Open Reviewer
                   </Link>
                 )}
                 <Card />
-              </ErrorBoundary>
+              </HomeAlarmDetails>
             );
           })}
         </div>
