@@ -29,6 +29,7 @@ export const MIGRATION_JOB_DATABASE_ENV_VAR = "MINSKY_PERSISTENCE_POSTGRES_URL";
 export const MIGRATION_TAG_RE = /^\d{4}_[a-z0-9]+(?:[_-][a-z0-9]+)*$/;
 
 const REVIEWER_MIGRATE_SCRIPT_PATH = "services/reviewer/scripts/migrate.ts";
+const OPS_MINSKY_JS = "dist/minsky.js";
 const OPS_MIGRATE_ARGS = ["persistence", "migrate", "--execute"] as const;
 const REASON_UNSAFE_FILE = "unsafe-file" as const;
 const REASON_WRITE_FAILED = "write-failed" as const;
@@ -117,7 +118,7 @@ export interface TerminationFileFs {
     O_NONBLOCK?: number;
   };
   openSync(path: string, flags: number): number;
-  fstatSync(fd: number): { isFile(): boolean; nlink?: number };
+  fstatSync(fd: number): { isFile(): boolean; nlink?: number; size?: number };
   ftruncateSync(fd: number, len?: number): void;
   writeSync(fd: number, buffer: Uint8Array, offset?: number, length?: number): number;
   closeSync(fd: number): void;
@@ -130,6 +131,7 @@ export type TerminationWriteFailureReason =
   | "missing-file"
   | "unsafe-file"
   | "short-write"
+  | "non-empty-file"
   | "write-failed"
   | "close-failed";
 
@@ -169,7 +171,8 @@ function truncateQuietly(fsOps: TerminationFileFs, fd: number): void {
 
 /**
  * Create a sink that writes only to a pre-existing regular file without creating files or
- * following symlinks/hardlinks. Truncates back to zero if a write is short or fails.
+ * following symlinks/hardlinks. Refuses to overwrite a non-empty file. Truncates back to zero
+ * only after confirming the file is empty and if a write is short or fails.
  */
 export function createExistingTerminationFileSink(
   filePath: string = DEFAULT_TERMINATION_MESSAGE_PATH,
@@ -205,6 +208,8 @@ export function createExistingTerminationFileSink(
         const stat = fsOps.fstatSync(fd);
         if (!stat.isFile() || (stat.nlink !== undefined && stat.nlink !== 1)) {
           outcome = { written: false, reason: REASON_UNSAFE_FILE };
+        } else if (stat.size !== undefined && stat.size > 0) {
+          outcome = { written: false, reason: "non-empty-file" };
         } else {
           fsOps.ftruncateSync(fd, 0);
           try {
@@ -286,15 +291,32 @@ export interface OpsMigrationJobContext {
   sink?: TerminationMessageSink;
 }
 
+function isOpsMigrationBundleEntrypoint(entrypoint: string): boolean {
+  return entrypoint === OPS_MINSKY_JS || entrypoint.endsWith(`/${OPS_MINSKY_JS}`);
+}
+
+function matchesOpsMigrationArgv(argv: readonly string[]): boolean {
+  if (argv.length < 2 + OPS_MIGRATE_ARGS.length) return false;
+  let index = 1;
+  if (argv[index] === "run") {
+    index++;
+    if (index >= argv.length) return false;
+  }
+  const entrypoint = argv[index];
+  if (typeof entrypoint !== "string" || !isOpsMigrationBundleEntrypoint(entrypoint)) {
+    return false;
+  }
+  const argsStart = index + 1;
+  if (argv.length !== argsStart + OPS_MIGRATE_ARGS.length) return false;
+  for (let i = 0; i < OPS_MIGRATE_ARGS.length; i++) {
+    if (argv[argsStart + i] !== OPS_MIGRATE_ARGS[i]) return false;
+  }
+  return true;
+}
+
 export function isOpsMigrationJobContext(context: Omit<OpsMigrationJobContext, "sink">): boolean {
   if (context.dryRun || context.tlsDir !== undefined) return false;
-  const argv = context.argv ?? process.argv;
-  if (argv.length !== 2 + OPS_MIGRATE_ARGS.length) return false;
-  const entrypoint = argv[1];
-  if (typeof entrypoint !== "string" || entrypoint.length === 0) return false;
-  for (let i = 0; i < OPS_MIGRATE_ARGS.length; i++) {
-    if (argv[2 + i] !== OPS_MIGRATE_ARGS[i]) return false;
-  }
+  if (!matchesOpsMigrationArgv(context.argv ?? process.argv)) return false;
   return isMigrationJobEnvironment(context.env ?? process.env);
 }
 

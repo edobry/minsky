@@ -30,6 +30,7 @@ const FAKE_DB_URL = "postgres://migrate@db.local:5432/minsky";
 const BUN_BIN = "/usr/local/bin/bun";
 const DIST_MINSKY_JS = "/app/dist/minsky.js";
 const OPS_ARGV = [BUN_BIN, DIST_MINSKY_JS, "persistence", "migrate", "--execute"];
+const OPS_ARGV_WITH_RUN = [BUN_BIN, "run", "dist/minsky.js", "persistence", "migrate", "--execute"];
 const REVIEWER_ARGV = [BUN_BIN, "/app/services/reviewer/scripts/migrate.ts"];
 const FAKE_COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const FAKE_REVISION = `main@sha1:${FAKE_COMMIT}`;
@@ -79,7 +80,7 @@ function makeFakeTerminationFs(options?: {
   const openCalls: { path: string; flags: number }[] = [];
   const truncateCalls: number[] = [];
   const closedFds: number[] = [];
-  let content = options?.initialContent ?? "stale-content";
+  let content = options?.initialContent ?? "";
   let openFd = 0;
 
   const fsOps: TerminationFileFs = {
@@ -110,6 +111,7 @@ function makeFakeTerminationFs(options?: {
       return {
         isFile: () => options?.isFile ?? true,
         nlink: options?.nlink ?? 1,
+        size: Buffer.byteLength(content, "utf8"),
       };
     },
     ftruncateSync(fd: number, len = 0): void {
@@ -398,6 +400,18 @@ describe("createExistingTerminationFileSink", () => {
     expect(fake.closedFds).toEqual([42]);
   });
 
+  test("refuses a non-empty termination file without truncating existing content", () => {
+    const fake = makeFakeTerminationFs({ initialContent: "previous-message" });
+    const sink = createExistingTerminationFileSink(DEFAULT_TERMINATION_MESSAGE_PATH, fake.fsOps);
+
+    const outcome = writeApprovalRequiredTerminationMessage(["0005_drop_old"], sink);
+
+    expect(outcome).toEqual({ written: false, reason: "non-empty-file" });
+    expect(fake.truncateCalls).toEqual([]);
+    expect(fake.getContent()).toBe("previous-message");
+    expect(fake.closedFds).toEqual([42]);
+  });
+
   test("never creates a missing termination file", () => {
     const fake = makeFakeTerminationFs({ missing: true });
     const sink = createExistingTerminationFileSink(DEFAULT_TERMINATION_MESSAGE_PATH, fake.fsOps);
@@ -546,6 +560,14 @@ describe("migration Job context detection and command reporters", () => {
       isOpsMigrationJobContext({ dryRun: false, tlsDir: undefined, env: jobEnv, argv: OPS_ARGV })
     ).toBe(true);
     expect(
+      isOpsMigrationJobContext({
+        dryRun: false,
+        tlsDir: undefined,
+        env: jobEnv,
+        argv: OPS_ARGV_WITH_RUN,
+      })
+    ).toBe(true);
+    expect(
       isOpsMigrationJobContext({ dryRun: true, tlsDir: undefined, env: jobEnv, argv: OPS_ARGV })
     ).toBe(false);
     expect(
@@ -570,6 +592,29 @@ describe("migration Job context detection and command reporters", () => {
         tlsDir: undefined,
         env: jobEnv,
         argv: [BUN_BIN, DIST_MINSKY_JS, "persistence", "migrate", "--to", "postgres", "--execute"],
+      })
+    ).toBe(false);
+    expect(
+      isOpsMigrationJobContext({
+        dryRun: false,
+        tlsDir: undefined,
+        env: jobEnv,
+        argv: [BUN_BIN, "/app/dist/minsky-aot", "persistence", "migrate", "--execute"],
+      })
+    ).toBe(false);
+    expect(
+      isOpsMigrationJobContext({
+        dryRun: false,
+        tlsDir: undefined,
+        env: jobEnv,
+        argv: [
+          BUN_BIN,
+          "run",
+          "/app/node_modules/minsky/bin/cli.js",
+          "persistence",
+          "migrate",
+          "--execute",
+        ],
       })
     ).toBe(false);
   });
