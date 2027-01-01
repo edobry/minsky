@@ -3,6 +3,7 @@ import { goalOwner, registeredChat } from "./supervisor-register";
 
 const NOW = Date.parse("2027-01-01T20:00:00.000Z");
 const HOLDER = "c9f33917-7e06-4208-9e55-1adc88d3d860";
+const HOOKS_HOLDER = "41acaad3-4b4f-4035-b461-b6565e1cb89b";
 const SUPERVISOR_SUPERVISOR_AREA = "supervisor-supervisor";
 const CONDUCTOR_COORDINATOR_AREA = "conductor-coordinator";
 
@@ -61,6 +62,13 @@ function chatFor(area: string): string {
 }
 
 describe("supervisor register chat map", () => {
+  test("registeredChat accepts emoji-prefixed live session titles", () => {
+    expect(registeredChat("🪝 Hooks supervisor")).toBe(true);
+    expect(goalOwner({ hooks: activeRow(HOOKS_HOLDER) }, "🪝 Hooks supervisor", NOW)?.app).toBe(
+      "grok"
+    );
+  });
+
   test("registeredChat rejects partial slug-like names", () => {
     expect(registeredChat("Rules")).toBe(false);
     expect(registeredChat("hooks")).toBe(false);
@@ -89,13 +97,11 @@ describe("supervisor register chat map", () => {
 
   test("goalOwner resolves grok holders for hooks mesh and remote", () => {
     const register = {
-      hooks: activeRow("41acaad3-4b4f-4035-b461-b6565e1cb89b"),
+      hooks: activeRow(HOOKS_HOLDER),
       mesh: activeRow("515e25e3-43af-4e8f-961f-a4527f283208"),
       remote: activeRow("f48686df-84d3-4382-a519-c6d9d0b368f9"),
     };
-    expect(goalOwner(register, chatFor("hooks"), NOW)?.holder).toBe(
-      "41acaad3-4b4f-4035-b461-b6565e1cb89b"
-    );
+    expect(goalOwner(register, chatFor("hooks"), NOW)?.holder).toBe(HOOKS_HOLDER);
     expect(goalOwner(register, chatFor("mesh"), NOW)?.holder).toBe(
       "515e25e3-43af-4e8f-961f-a4527f283208"
     );
