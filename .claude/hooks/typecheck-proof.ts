@@ -45,7 +45,7 @@ import {
   type MachinePlaces,
   type WithoutPlace,
 } from "../../src/utils/machine-slots";
-import { execSync } from "./types";
+import { execSync, TSGO_EXECUTABLE } from "./types";
 import type { ExecOptions, ExecResult } from "./types";
 import { getFireLogStateDir } from "./fire-log";
 
@@ -267,7 +267,7 @@ function reachable(reach: Reach | null, dir: string): boolean {
 /** Mirror tsgoCheckArgs without pulling application dependencies into the hook. */
 function checkArgs(checker: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const args = ["--noEmit"];
-  if (basename(checker) === "tsgo" && env.CI !== "true" && env.CI !== "1") {
+  if (checker.endsWith(TSGO_EXECUTABLE) && env.CI !== "true" && env.CI !== "1") {
     args.push("--checkers", "2");
   }
   return args;
@@ -332,9 +332,13 @@ export function fingerprintRoot(
     const [top, head] = rev.stdout.split("\n");
     if (!top || !head) return { ok: false, reason: "git rev-parse gave no commit" };
 
+    // Parallel index preload spent more CPU than it saved in elapsed time on a warm
+    // checkout. Disable it for this scan only, keeping the full set of paths.
     const status = exec(
       [
         "git",
+        "-c",
+        "core.preloadIndex=false",
         "--no-optional-locks",
         "status",
         "--porcelain=v2",

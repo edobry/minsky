@@ -2,6 +2,7 @@
  * Session PR Create Subcommand
  */
 
+import { preflightDescription } from "../../repository/pr-publication-check";
 import type { PullRequestInfo } from "../session-db";
 import { createGitService } from "../../git";
 import { sessionPr } from "./pr-command";
@@ -115,6 +116,10 @@ export async function sessionPrCreate(
     options
   );
 
+  // The GitHub adapter has verified and removed the local line. Use the prepared body
+  // first so a file-backed description or appended draft reason survives unchanged.
+  const checkedBody = preflightDescription(result.body) ?? preflightDescription(params.body);
+
   // Best-effort: file a quality.review Ask on successful PR creation.
   // Failure here must NOT fail the PR creation response.
   if (askRepository) {
@@ -131,7 +136,7 @@ export async function sessionPrCreate(
         parentSessionId: sessionId,
         parentTaskId: taskId,
         title: prNumber != null ? `Review PR #${prNumber}` : "Review PR",
-        question: params.body ?? "Review the changes in this PR.",
+        question: checkedBody ?? params.body ?? "Review the changes in this PR.",
         contextRefs: prUrl
           ? [
               {
@@ -152,6 +157,7 @@ export async function sessionPrCreate(
 
   return {
     ...result, // Includes url field from sessionPrImpl
+    ...(checkedBody !== undefined ? { body: checkedBody } : {}),
     pullRequest: undefined, // Will be populated from session record if needed
   };
 }

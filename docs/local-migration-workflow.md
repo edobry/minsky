@@ -6,10 +6,50 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 (`packages/domain/src/storage/migrations/pg`) and the Reviewer's
 (`services/reviewer/migrations/pg`). Both are applied by the same code.
 
+## Check a committed workspace before merge
+
+For Minsky's own migrations, verify the exact current main and pull request commits
+on GitHub. Use the full commit IDs and the full project and workspace UUIDs
+from the candidate's workspace record. Run the installed CLI at the root of a
+trusted, registered task workspace in the same project and repository. The
+reader looks up the caller's registration before it reads the candidate's.
+Passing a project ID cannot establish your scope.
+
+Direct stdio MCP connections can use their own workspace directory. A shared
+HTTP server, including a local shim, cannot use its launch directory to identify
+the caller. If the connection has no verified workspace, use the installed CLI
+from the registered workspace.
+
+```sh
+minsky persistence preview-migrations "$workspace_id" \
+  --project-id "$project_id" --base-commit "$main_commit" \
+  --head-commit "$pr_commit"
+```
+
+The shared command `persistence.preview-migrations` checks the task branch
+and compares its head and local `origin/main` with the two supplied commits.
+Git reads committed objects with isolated settings. The reader checks the
+snapshot blobs and verifies the format and parent IDs of new snapshots.
+A clone that borrows objects must use
+the configured main checkout of the same repository. The comparison skips
+uncommitted edits and never fetches, resumes a managed checkout or runs
+the candidate's code. A mismatched ref, edited history, missing file or
+unsupported tree stops the comparison. Verify both revisions again before
+continuing. Reviewer migrations use a separate tree.
+
+The report gives the SQL hash and journal time for each migration in the base
+and each addition. For new files it lists statement kinds and the loaded rule's
+judgment in `needsApprovalByPolicy`. The policy revision identifies the list of
+kinds that can proceed without approval. `targetChecked` is always false, even
+when there are no additions. This report cannot establish which files the target
+already has, authorize a migration or replace a target preview.
+
 ## The steps
 
 1. **Write.** The database change comes first and the code that needs it second, in two
-   merges. Run the preview on your branch:
+   merges. For Minsky, compare the committed source first. Before the authorized
+   target preview, confirm that the running build reads the exact candidate tree
+   and the configuration points at the intended database. Then run
 
    ```
    minsky persistence migrate
@@ -28,43 +68,97 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 
 3. **Merge.**
 
-4. **Apply.** Whoever merges runs the command right after the merge:
+4. **Apply.** Recheck the entire pending set under the intended build on the
+   authorized target after merge. Stop if the tree, order, tag, file hash,
+   approval requirement or pending set differs from the reviewed preview.
+   Resolve any extra pending file before applying. Whoever merges runs the
+   command once those checks and any required approvals are in place.
 
    ```
    minsky persistence migrate --execute
    ```
 
-   The Reviewer applies its own migrations when its pod starts
-   (`bun services/reviewer/scripts/migrate.ts`).
+   This is for Minsky's own migrations, because the programs on the Mac load the new code
+   right after the merge. The Reviewer's own go in when its new version is brought into
+   the cluster: [`deploy.ts`](../deploy/minikube/DEPLOY.md#migrations) runs
+   `bun services/reviewer/scripts/migrate.ts` in a Job first, and swaps the version only
+   when that has succeeded. For Ops it does the same with the command above, which
+   applies what nobody has applied until then. A refused change stops the new version,
+   and the old one goes on.
 
 5. **Check.** The command ends with one line that compares the ledger with the files.
    `/health` of the Minsky server reports the same. If they differ, the deploy check fails.
 
 ## When the operator is asked
 
-The command reads every statement of a pending migration with Postgres' own parser and
-sorts it into one of these kinds. A table counts as new only if the same file creates it
-without `IF NOT EXISTS`: with it, the table may be there already, with data.
+A merged migration goes in without an Ask when every statement adds to the schema
+or changes a limit while preserving existing data and protections. Use the preview to
+check. A new nullable column and an ordinary index are common examples. A single
+`UPDATE` in the same file makes that file require approval.
 
-| Kind                 | Examples                                                                                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| adds                 | a new table, view, type or enum value; a new column that may be empty or has a constant default; an ordinary index                                                                                          |
-| changes a limit      | a constraint or default added, or replaced later in the same file under the same name on the same table; `SET NOT NULL` and `DROP NOT NULL`; an ordinary index removed                                      |
-| weakens a protection | a constraint removed for good or replaced by one of another kind; a unique index removed or replaced by an ordinary one; a removed index that no other file creates; a foreign key with `ON DELETE CASCADE` |
-| slow index           | an index on JSON contents or on vectors (`gin`, `hnsw`, `ivfflat`)                                                                                                                                          |
-| touches stored data  | `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `UPDATE`, `DELETE`, `INSERT`, a changed column type, a rename, a new column that rewrites the table                                                                |
-| unknown              | everything else: `DO` blocks, functions, triggers, rights, row security, extensions                                                                                                                         |
+| Kind                 | Examples                                                                                                                    | Needs approval |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| adds                 | New table, view, type or enum value, ordinary index, empty or constant-default column of a recognized built-in type         | No             |
+| changes a limit      | Add a simple null check, set `NOT NULL`, change a default, rename an index                                                  | No             |
+| weakens a protection | Drop a constraint, `NOT NULL`, a view or an index, replace a view, add a foreign key that can change or delete related rows | Yes            |
+| slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                | Yes            |
+| touches stored data  | Drop a table or column, change its type, rename it, rewrite rows, insert, update, delete or truncate                        | Yes            |
+| unknown              | Unreadable SQL, unavailable parser, procedural code, triggers, rights, row security or extensions                           | Yes            |
 
-Which kinds go in without a yes is one list in
-`packages/domain/src/persistence/migration-rule.ts`. **Today that list is empty: every
-migration needs the operator's yes on a live database.**
+The command uses Postgres' parser. Each action in an `ALTER TABLE` is checked even
+on a new table. Only an unconditional creation in this file counts as a new table.
+Dropping a constraint or index requires approval even if the file recreates it
+under the same name. Minsky and Reviewer keep separate migration histories in
+one database. Either can replace an ordinary index with a unique one. Even a
+schema-qualified name in the original history cannot prove that removing the
+index will preserve uniqueness.
 
-The yes is found by the command itself, without a flag: an `authorization.approve` ask
-whose title or question names the migration and whose metadata names it with its file
-hash, answered with yes by the operator. The operator reads the title and the question,
-not the metadata. So a migration that only the metadata names has no yes, and the refusal
-says so. An answer that an agent gave does not count. So the same command works by hand,
-in a pod and in a job.
+An ordinary index must use B-tree with a built-in default comparison for every
+key. A table and its columns declared in the file can establish this when the
+table name includes its schema and the column types are known built-ins. For
+existing columns, the target preview checks the actual types and their default
+operator classes in the Postgres catalogs. The command checks again under the
+table lock just before building. A changed key type can stop the whole run.
+A source-only check cannot resolve existing columns, so it reports them as
+unknown. The same checks apply when adding a primary key or unique constraint
+to an existing table.
+
+Other access methods, explicit operator classes, expressions and filters beyond
+the simple null checks below need approval. Postgres can call custom code even
+when an index names only plain columns or a function is declared `IMMUTABLE`.
+An exclusion constraint also invokes comparison operators, so it needs approval.
+
+Postgres can run functions while checking existing rows, including through an
+operator or a cast. When adding a table or column constraint with `ALTER TABLE`,
+the command recognizes `IS NULL` and `IS NOT NULL` on bare column names and their
+Boolean combinations. Other `CHECK` expressions require approval. So does
+`VALIDATE CONSTRAINT`, since the statement names the constraint without showing
+its expression.
+
+`CREATE TABLE … PARTITION OF` requires approval. Postgres evaluates the partition
+bounds when it creates the table. A function in a bound can change stored data
+before the partition receives its first row. The rule covers default partitions too.
+
+Adding a foreign key with `ALTER TABLE` requires approval, including a
+`REFERENCES` clause on a new column. Postgres can call a custom equality
+operator from the referenced index while validating existing rows. `NO ACTION`
+and `RESTRICT` govern later updates and deletes. Neither guarantees a safe
+validation. Foreign keys that cascade changes or reset related values also
+need approval because they can change or remove stored data.
+
+A column of a custom type may rewrite existing rows even with a literal default or no
+explicit default. A source comparison alone cannot prove what an unqualified name
+like `text`, `jsonb` or `now()` means. The target preview checks whether `pg_catalog`
+comes first in the effective search path. Execution checks again on the connection
+applying the SQL and rolls the batch back if that proof no longer holds. Within one
+driver call only the first statement can rely on the check. Use explicit names like
+`pg_catalog.jsonb` when the SQL must stand on its own. The rule is in
+`packages/domain/src/persistence/migration-rule.ts`.
+
+The command finds the operator's yes on an `authorization.approve` Ask. Its title or
+question must name the migration, and the metadata must match the tag and exact file
+hash. Neither a reply from an agent nor a typed yes whose receipt says the question
+was not shown grants approval. The same checks apply by hand, in a pod and in a job.
 
 All pending migrations go in together, in one transaction. If one of them lacks its yes,
 none is applied.
@@ -73,7 +167,9 @@ A database counts as live unless its server says that it is a throwaway
 (`-c cluster_name=minsky-throwaway`). A first installation needs no yes either: the run
 filled the empty database from the snapshot itself, or the tree's ledger is empty and none
 of the tables that the tree's files create exists. An empty ledger beside such tables is a
-lost ledger, not a first installation, and the rule applies.
+lost ledger. For a table created without a schema, a matching name in any schema
+prevents the command from assuming a first installation. Check and restore the history first. Preview and execution keep every file subject
+to approval when a live database has an empty ledger and cannot be verified as new.
 
 ## What the command guarantees
 
@@ -88,8 +184,9 @@ lost ledger, not a first installation, and the rule applies.
 - **Limits.** A statement waits at most 5 seconds for a table that another session holds;
   the run is then tried again, up to three times. The whole run may take 60 seconds from
   the moment it holds the lock, all tries together. At a limit nothing stays changed. The server counts the remaining time for each statement, so a piece of a file that holds several statements can end after the limit; the run is then undone as well. An
-  approved ask can allow more time with `"maxSeconds"` in its metadata; a waiting second
-  run then waits that much longer too.
+  approved Ask naming a pending migration and its exact hash can allow more time with
+  `"maxSeconds"` in its metadata. This also covers a migration that ordinarily needs
+  no Ask. A waiting second run then waits that much longer too.
 - **No migration is passed over.** A migration is applied only if its date in
   `meta/_journal.json` is later than every applied one. A file with an older date that is
   not in the ledger is refused with its name. So is a file that was edited after it was

@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { log } from "@minsky/shared/logger";
+import {
+  isPublicReviewCommand,
+  publicReviewFailure,
+  readPublicReviewInput,
+} from "./public-review-input";
 import type { ProjectContext } from "../types/project";
+import { discoveryCatalog, type DiscoveryScope } from "./discovery-catalog";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { convertBooleanText, findBooleanParams, type BooleanTextLog } from "./boolean-text";
 import type { MinskyMCPServer, ToolDefinition, ToolProgressReporter } from "./server";
@@ -263,7 +269,11 @@ export class CommandMapper {
    * @param server The MinskyMCPServer instance
    * @param projectContext Optional project context containing repository information
    */
-  constructor(server: MinskyMCPServer, projectContext?: ProjectContext) {
+  constructor(
+    server: MinskyMCPServer,
+    projectContext?: ProjectContext,
+    private readonly executionLog: Pick<typeof log, "debug" | "error"> = log
+  ) {
     this.server = server;
     this.projectContext = projectContext;
 
@@ -292,6 +302,11 @@ export class CommandMapper {
    */
   private normalizeMethodName(methodName: string): string {
     return methodName.replace(/[^a-zA-Z0-9._-]/g, "");
+  }
+
+  /** Unlike the diagnostic name list, this reflects only accepted registrations. */
+  getDiscoveryCatalog(scope?: DiscoveryScope) {
+    return discoveryCatalog(this.server.getTools(), scope);
   }
 
   /**
@@ -483,7 +498,16 @@ export class CommandMapper {
 
     // mt#6139: a boolean sent as text is converted here, for every tool.
     const booleanParams = booleanParamsOf(command);
+    // Normalization can erase punctuation from an unrelated command name.
+    const review = isPublicReviewCommand(command.name);
     const readArgs = (args: Record<string, unknown> | undefined): Record<string, unknown> => {
+      if (review) {
+        // Don't pass a review through the ordinary debug/json allowances or boolean coercion.
+        return readPublicReviewInput(
+          args,
+          (key) => (!declaredParamKeys || declaredParamKeys.has(key)) && !booleanParams.has(key)
+        );
+      }
       // mt#2778: reject undeclared params before the handler runs.
       enforceDeclaredParams(normalizedName, args || {}, declaredParamKeys);
       return convertBooleanText(normalizedName, args || {}, booleanParams, {
@@ -492,111 +516,70 @@ export class CommandMapper {
       });
     };
 
-    // Build the tool definition — eager or lazy path.
-    let toolDefinition: ToolDefinition;
+    // Both eager and cached lazy handlers must check each new call before logging.
+    const capturedContext = this.projectContext;
+    const wrap = (
+      invoke: NonNullable<typeof command.handler>,
+      lazy: boolean
+    ): NonNullable<ToolDefinition["handler"]> => {
+      const suffix = lazy ? " (lazy-resolved)" : "";
+      return async (args, progress, callerCapabilities, callSignal) => {
+        let validating = true;
+        try {
+          if (review) callSignal?.throwIfAborted();
+          const input = review ? readArgs(args) : undefined;
+          this.executionLog.debug(`Executing MCP command${suffix}`, {
+            methodName: normalizedName,
+            ...(!review && { args: args || {} }),
+            hasProjectContext: !!capturedContext,
+          });
+          validating = false;
+          // Capabilities, progress and cancellation belong to this call, including on reuse.
+          const result = await invoke(
+            input ?? readArgs(args),
+            capturedContext,
+            progress,
+            callerCapabilities,
+            callSignal
+          );
+          if (review) callSignal?.throwIfAborted();
+          this.executionLog.debug(`MCP command executed successfully${suffix}`, {
+            methodName: normalizedName,
+            resultType: typeof result,
+          });
+          return result;
+        } catch (caught) {
+          const error = review ? publicReviewFailure(caught, callSignal, validating) : caught;
+          this.executionLog.error(`MCP command execution failed${suffix}`, {
+            methodName: normalizedName,
+            error: getLoggableErrorSummary(error),
+            ...(!review && { args: args || {} }),
+          });
+          throw error;
+        }
+      };
+    };
+
+    const toolDefinition: ToolDefinition = {
+      name: normalizedName,
+      description: command.description,
+      inputSchema,
+      connectorInputSchema,
+      mutating: command.mutating,
+      readsPresence: command.readsPresence,
+      requiresInit: command.requiresInit,
+    };
 
     if (command.handler) {
-      // Eager (legacy) path: wrap handler inline as before.
-      const eagerHandler = command.handler;
-      const capturedContext = this.projectContext;
-      toolDefinition = {
-        name: normalizedName,
-        description: command.description,
-        inputSchema,
-        connectorInputSchema,
-        mutating: command.mutating,
-        readsPresence: command.readsPresence,
-        requiresInit: command.requiresInit,
-        handler: async (args, progress, callerCapabilities, callSignal) => {
-          try {
-            log.debug("Executing MCP command", {
-              methodName: normalizedName,
-              args: args || {},
-              hasProjectContext: !!capturedContext,
-            });
-
-            // mt#4451: `callerCapabilities` rides the same request-scoped path
-            // as `progress` — forwarded, never captured at registration time,
-            // because it describes THIS call's connection.
-            const result = await eagerHandler(
-              readArgs(args),
-              capturedContext,
-              progress,
-              callerCapabilities,
-              callSignal
-            );
-
-            log.debug("MCP command executed successfully", {
-              methodName: normalizedName,
-              resultType: typeof result,
-            });
-
-            return result;
-          } catch (error) {
-            log.error("MCP command execution failed", {
-              methodName: normalizedName,
-              error: getLoggableErrorSummary(error),
-              args: args || {},
-            });
-            throw error;
-          }
-        },
-      };
+      toolDefinition.handler = wrap(command.handler, false);
     } else if (command.getHandler) {
-      // mt#1792 lazy path: store a getHandler thunk that wraps the
-      // CommandMapper logging + context-injection concerns around the
-      // resolved handler function. The thunk is resolved once on first
-      // call by the CallTool dispatch in server.ts and cached on
-      // tool.handler for subsequent calls.
-      const lazyGetHandler = command.getHandler;
-      const capturedContext = this.projectContext;
-      toolDefinition = {
-        name: normalizedName,
-        description: command.description,
-        inputSchema,
-        connectorInputSchema,
-        mutating: command.mutating,
-        readsPresence: command.readsPresence,
-        requiresInit: command.requiresInit,
-        getHandler: async () => {
-          const resolvedFn = await lazyGetHandler();
-          // Return a wrapped handler that injects project context + logging,
-          // matching the eager path's behaviour exactly.
-          return async (
-            args: Record<string, unknown>,
-            progress?: ToolProgressReporter,
-            callerCapabilities?: ClientCapabilityRegistry,
-            callSignal?: AbortSignal
-          ) => {
-            try {
-              log.debug("Executing MCP command (lazy-resolved)", {
-                methodName: normalizedName,
-                args: args || {},
-                hasProjectContext: !!capturedContext,
-              });
-              // mt#4451: same request-scoped forwarding as the eager path above.
-              const result = await resolvedFn(
-                readArgs(args),
-                capturedContext,
-                progress,
-                callerCapabilities,
-                callSignal
-              );
-              log.debug("MCP command executed successfully (lazy-resolved)", {
-                methodName: normalizedName,
-                resultType: typeof result,
-              });
-              return result;
-            } catch (error) {
-              log.error("MCP command execution failed (lazy-resolved)", {
-                methodName: normalizedName,
-                error: getLoggableErrorSummary(error),
-                args: args || {},
-              });
-              throw error;
-            }
-          };
-        },
+      const resolve = command.getHandler;
+      toolDefinition.getHandler = async () => {
+        try {
+          return wrap(await resolve(), true);
+        } catch (error) {
+          throw review ? publicReviewFailure(error, undefined, false) : error;
+        }
       };
     } else {
       throw new Error(

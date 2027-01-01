@@ -17,7 +17,8 @@ minsky observability capacity pace-plan '<plan as JSON>'            # preview, w
 minsky observability capacity pace-plan '<plan as JSON>' --execute  # records it
 ```
 
-Over MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+Over standalone stdio MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
+The personal daemon's capacity read permission does not authorize this operation.
 
 Without `--execute` the command prints the plan as it would be stored and the plan it would
 replace, and writes nothing. With it, the plan is added to the history and becomes the plan in
@@ -54,13 +55,102 @@ A day in `course` ends at the time the plan states. The read does no time-zone a
 own: "today" is the course day that covers the present moment, and with no course there is no
 "today".
 
+## Area priorities
+
+Open **Conductor → Area priorities** below the Claude forecast. If the shell shows all projects,
+choose one in the panel. **Set order** or **Edit order** opens a draft. Add areas, move them with
+the arrow buttons, remove one or clear the list. The buttons also work with Tab and Enter.
+**Undo** steps back through the draft. **Review changes** shows what the new order would mean.
+Only **Save order** changes the stored preference. If another tab saved first, compare your
+draft with the new order before replacing it.
+
+The current order belongs to the project on this host. The private SQLite file that stores pace
+plans keeps one row per project and no edit history. The project ID and a change counter guard
+against stale writes. The private `POST /api/conductor/area-priorities` endpoint accepts a local,
+authenticated browser or the [configured owner](configuration-guide.md). The editor uses
+`read` and `save` for a flat list. Earlier `priority` notes appear separately when available.
+A provider plan change or a supervisor transfer leaves the project ranking intact.
+
+The handover register supplies area keys. The editor counts Minsky tasks marked ready, in
+progress or blocked in this project. One `area:<key>` tag assigns the task for counting.
+Topic tags grant no membership or authority. Missing, unrecognized and conflicting tags appear
+as gaps. An in-progress task can have zero or several workers. A missing register or unreadable
+task source leaves the saved order intact and counts unavailable.
+
+### Tied priorities and chat preferences
+
+Use the same endpoint with a single project slug in `project` and one of these `action` values.
+
+| Action           | Request and result                                                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read-policy`    | Read `saved` (state, revision token and policy) and `effective` (current ranks, unresolved labels and chat checks).                                     |
+| `preview-policy` | Send `expected` equal to `saved.token` and a complete `policy`. The reply adds `preview` without writing.                                               |
+| `save-policy`    | Send the same fields to replace that revision. Read the returned `saved` and `effective` again because the appointment or provider evidence can change. |
+
+Start from `saved.policy`. Keep `version` at 2 and `projectId` unchanged. Each entry in `groups`
+holds peer keys in `areas` and unverified labels in `unresolved`. Groups are ordered. Other
+registered areas stay equal unless explicitly listed in `excluded`. A matching label alone
+does not rank a registered key. An old flat order reads as one key per group.
+
+Each `chats` entry specifies `area`, `app`, `conversation` and `binding`. A `holder` binding needs
+`since`, `tenure` and `revision`. A `direct` binding needs its assignment `reference`. Set a
+positive `weight`, an `exemption` or both. Weights 100 and 50 divide one area's ordinary share
+in a two-to-one ratio. An exemption needs `scope`, `evidence`, `effect` set to
+`exempt-from-pacing`, `startsAt` in UTC milliseconds and a `review`. The review's `kind` is
+`until-superseded` or `period`. A period also needs `pool`, `plan`, `period`, `revision` and
+`expiresAt` in UTC milliseconds. The service must independently verify new chat preferences.
+The register alone cannot do this. Exempt work still uses provider capacity.
+
+On `409 conflict`, reread and compare before trying again. A saved tie, unresolved label,
+exclusion or chat preference makes the flat editor return `409 grouped-policy`. Use
+`read-policy` to inspect it. To restore flat editing, deliberately save only single-key
+groups with empty `unresolved`, `excluded` and `chats` arrays. This removes those preferences.
+To clear the ranking as well, save empty `groups`. An unreadable preference returns
+`503 unavailable`. Avoid replacing it with an empty draft.
+
+### Comparing possible starts
+
+**Compare schedules** uses the displayed order, including unsaved changes. Use **Edit
+assumptions** to set hypothetical requests, job lengths, existing work, model groups and
+eligibility. The comparison covers one hour. It assumes no replenishment within that hour.
+The two Antigravity groups, Gemini and Other, each need room in both windows. Supply estimated
+additional starts rather than percentages. A stale reading makes that group ineligible.
+A simulated start consumes a place and both allowances for the chosen group.
+
+To pin an area's requests to a model, enter its name next to the group. In the allowances below,
+clear **reading missing or stale** for that model and enter its remaining starts for each window.
+If only one model window has a separate cap, use the group value for the other window. A pin waits
+while its limits are unknown. Starting it consumes both the model and group allowances. Areas
+using the same model name within a group share that limit, ignoring case and surrounding spaces.
+Model names are scenario inputs. Conductor never substitutes another model.
+
+Strict rank considers the highest eligible area first. Equal time chooses the least worker time
+already served or committed. Weighted time divides that total by the area's explicit weight.
+All weights start at one. Rank breaks ties. When an area is waiting, another can take its
+opening and finish. The original area competes again at the next opening. Existing workers
+finish even when starts are on hold. The bars count only time within the hour, while allocation
+charges the whole reservation immediately. For an area with work already in progress, each
+comparison separates minutes on its existing worker from minutes assigned to new starts.
+
+Open **Supervisor brief** and copy the assumptions and recommendations to the supervisor
+conversation to share exactly this comparison. Only the order persists. The preview observes
+no live worker queue. It cannot see or control manual starts, external agents or background
+services. Supervisors must check actual capacity, holds, dependencies, model restrictions and
+machine load before starting work.
+
+Before testing live scheduling, compare the same eligible requests including refusals, count
+commitments only once, and measure wait by area, completions through review and unused
+allowance. Decide how unassigned work and long waits should be treated. A live allocator would
+also need to coordinate simultaneous requests for the last place.
+
 ## The read
 
 ```bash
 minsky observability capacity pace --json
 ```
 
-Over MCP the tool is `capacity_pace`. The Cockpit serves the same payload at
+Use `capacity_pace` over standalone stdio MCP or the authenticated personal MCP daemon.
+It reads the provider signed in on the Mac. The Cockpit serves the native fields at
 `POST /api/conductor/pace` (body `{}`, `Content-Type: application/json`), under the same rule as the
 Conductor readings: a direct local request or the verified owner over Tailscale, never cached. It
 answers 200 with the read, 503 when the read cannot be put together, 403 when the request is
@@ -116,6 +206,59 @@ payload:
 
 The payload carries numbers, times and state codes. It carries no sentence to show: the words
 belong to the page. It holds no account, subscription or binding identifier.
+
+### Combined pace on the private read
+
+The default `liveFleetHost()` has no protected workload reader. Even with current Claude and
+Codex readings it returns native comparisons alone. The server needs a trusted
+`readWork(projectId, asOf)` that ties the queue, reservation journal, effective setting and
+exemption evidence to the same project, revision and time. The independent provider list must
+match the workload. A missing contributor leaves a subtotal unless the host verifies that the
+provider is outside this mix. An occupied slot or an already assigned job cannot fill a new
+placement. If there is no running or eligible work, the feasible rate can be zero even when
+provider capacity remains.
+
+Connecting the reader enables a private comparison. Only the scheduler can authorize a start
+after it rechecks the current assignment, reservations and allowance.
+
+When the service can identify a workload, the private HTTP response can also include
+`fleetPace` version 1. Its `asOf` matches `assembledAt`. The `mixId` identifies the same mix of
+accepted jobs throughout. A percentage point on one account may buy a different amount of work
+on another. The service estimates jobs per hour for that mix before combining provider rates.
+
+Each interval in `history` and `outlook` includes its start and excludes its end. Times are UTC
+milliseconds. Each supported rate includes a central value, bounds, a basis, an observation time
+and a validity limit. An unknown rate is null with a reason.
+
+- `availableRate` combines independent provider capacity under any shared limits. Those limits
+  have their own observation and expiry, even when the queue is empty. Each provider keeps its
+  reserves, renewal times and observations. A renewal time alone supplies no new balance.
+- `feasibleCeiling` accounts for eligible demand, machine capacity, commitments and exempt work.
+  A flexible job can use only one share of capacity across its eligible providers. A reservation
+  reduces the capacity available for new work. Running work needs an occupied machine and funding
+  for the same job on the same provider in every applicable window. It contributes at most the
+  smallest remaining rate those windows fund. Exempt work draws from the allowance first,
+  including any part of a reservation already in the exempt forecast. When the remaining allowance
+  covers only some claims and their shares are unknown, the ceiling stays unknown.
+  The service keeps job identities private.
+- `effectivePace` requires an applied setting and dated evidence for any exceptions. On a private
+  503 the evidence must be independent of Claude. A proposed plan alone leaves it unknown.
+- `observedRate` uses measured history. It is always null in the outlook.
+
+If a provider lacks a conversion, `coverage.knownSubtotal` reports only the supported part.
+Shared limits still apply to the known providers in each group. Both combined capacity figures
+stay null. Each source keeps its dated periods where available.
+`firstConstraint` names a provider and the limit that first reduces its available rate.
+Overlapping estimates alone cannot establish when that reduction took place.
+`firstUncoveredAt` marks the start of a sustained shortfall after eligible substitutions.
+For example, an applied rate of 6 jobs per hour can survive a fall from 8 to 7. A later fall to
+4 leaves 2 jobs per hour uncovered. A null event alone gives no assurance about future supply.
+
+The service omits `fleetPace` when it cannot identify a mix. Failure of the optional calculation
+leaves the native response intact. A private 503 for `not-signed-in` or `store-unavailable`
+can include independent evidence. It keeps the original reason and includes no Claude readings.
+Neither the assignment details nor account identifiers appear in the projection. This read
+does not start work or change the pace.
 
 ### Unknown is a value
 

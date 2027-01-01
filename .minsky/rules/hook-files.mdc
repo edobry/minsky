@@ -31,6 +31,7 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
 path.
 
+- **Standing goal** (`standing-goal`) — after confirmed delivery, pauses one unrelated start in the same chat. No pause on an uncertain read. See `docs/standing-goals.md`.
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
 - **Out-of-band merge** (`out-of-band-merge-guard`) — unconfirmed OOB. `MINSKY_ACK_OOB_MERGE`.
@@ -81,6 +82,7 @@ path.
   out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
   prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
 - **Live cluster** (`block-live-cluster-deletion`) — a command that deletes `local-minsky`, its backup or old database containers, or prunes docker. `MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion`.
+- **Codex app** (`block-codex-app-open`) — `open` or `osascript` that raises the ChatGPT app, `-g` included: it takes Eugene's keyboard. `MINSKY_HOOK_OVERRIDE=block-codex-app-open`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.

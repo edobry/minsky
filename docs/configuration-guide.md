@@ -118,6 +118,8 @@ compile:
   targets:
     - claude.md
     - claude-rules
+    - agents.md
+    - cursor-rules-ts
 ```
 
 - The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
@@ -878,7 +880,7 @@ The backend cannot tell from headers which Serve listener delivered a request: `
 through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
 proves the request came through the HTTPS listener.
 
-The verified owner can use these five POST routes.
+The verified owner can use these six POST routes.
 
 - `POST /api/asks/<id>/resolve` answers an ask.
 - `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
@@ -905,8 +907,12 @@ The verified owner can use these five POST routes.
   and Claude/GPT groups, with weekly and five-hour windows. Concurrent authorized requests
   share one check. The server retains no completed result for the next request.
 - `POST /api/conductor/pace` returns the pace plan and forecast.
+- `POST /api/conductor/area-priorities` reads or replaces the [area order](conductor-pace.md#area-priorities)
+  for one project. This lets the configured owner edit the same order from a phone. The response
+  includes registered area keys, handover phases and task counts. It omits chat IDs and task text.
+  Saving changes only this preference. It cannot transfer an area or start work.
 
-Disabling owner access withdraws all four remote Conductor reads. Direct loopback access still
+Disabling owner access withdraws all remote Conductor reads and edits. Direct loopback access still
 requires the local Cockpit credential.
 
 A request is accepted only when ALL of these hold:
@@ -938,8 +944,9 @@ What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHe
 - **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
   reach it too, but they can already get full access through the loopback cookie, so this adds
   nothing for them.
-- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks and read the
-  host's Conductor readings. Keep that account and its devices protected.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks, view the host's
+  Conductor readings and replace a project's saved area priorities. Keep that account and its
+  devices protected.
 
 Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
 the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale
@@ -975,6 +982,13 @@ cockpit:
 - Read once at startup, like the rest of this section. Restart the daemon after changing it.
 
 Building, signing and installing the app: `cockpit-android/README.md`.
+
+## Saving other apps' chats (`transcriptCapture`)
+
+The Cockpit always saves Claude Code's chats. `transcriptCapture.antigravity: true` lets it save those
+of Google's Antigravity as well, the desktop app's and the `agy` command's. Default: `false`, because
+the first pass also stores every chat that is already there. Read when the Cockpit starts. Details:
+[Antigravity, stored chats](architecture/antigravity.md#stored-chats).
 
 ## Deployment Configuration
 

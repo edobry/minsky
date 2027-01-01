@@ -78,6 +78,17 @@ export function buildAgentMd(agent: AgentDefinition): string {
   return compiled.replace(/^---\n/, `---\n${COMPILE_GENERATED_BANNER}\n`);
 }
 
+/**
+ * True when `content` opens with the YAML frontmatter delimiter followed on
+ * line 2 by Minsky's generation banner — the exact header `buildAgentMd`
+ * emits. Used to identify previously generated `.claude/agents/*.md` profiles
+ * whose source has since been removed, without risking hand-authored files
+ * that happen to mention similar words in their body.
+ */
+export function isClaudeAgentBannerOutput(content: string): boolean {
+  return content.startsWith(`---\n${COMPILE_GENERATED_BANNER}\n`);
+}
+
 /** Build the claude-agents target, injecting a dynamic-import function for tests. */
 function makeClaudeAgentsTarget(
   dynamicImport: DynamicImportFn = realDynamicImport
@@ -88,11 +99,12 @@ function makeClaudeAgentsTarget(
       displayName: "Claude Agents",
       outputDirSegments: [".claude", "agents"],
       outputExtension: ".md",
-      // .claude/agents/ contains both compiled and hand-authored *.md files
-      // (the hand-authored ones are the existing Claude Code agents in this repo).
-      // Skip orphan detection so --check doesn't flag them as stale.
+      // .claude/agents/ contains both compiled and hand-authored *.md files.
+      // Generic orphan detection stays off so hand-authored files are never
+      // flagged; `isOwnBannerOutput` handles banner-marked obsolete profiles.
       sharedOutputDirectory: true,
       buildContent: buildAgentMd,
+      isOwnBannerOutput: isClaudeAgentBannerOutput,
     },
     dynamicImport
   );

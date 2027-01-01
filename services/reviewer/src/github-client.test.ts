@@ -23,6 +23,7 @@ import { CHINESE_WALL_MARKER, MINSKY_REVIEWER_BOT_LOGIN } from "./prior-review-s
 import { parseProvenance, serializeProvenance } from "./review-provenance";
 import { secondReviewHeader, secondReviewOutcomeAt, withSecondReviewHeader } from "./second-review";
 import { composeReviewBody } from "./compose-review";
+import { publicFailureReason } from "./status-comment";
 import { annotateReviewBody } from "./review-log-builders";
 import type { ReviewToolCall } from "./output-tools";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
@@ -1871,18 +1872,20 @@ describe("fetchPullRequestContext — too-large diff (mt#4434)", () => {
   });
 
   test("fails loudly when BOTH paths are unavailable", async () => {
-    // Diff refused AND no per-file patches (fetchListFiles returns [] on error
-    // and above MAX_FILES_FETCHED). An empty diff would reach the model as a PR
-    // with no changes — indistinguishable from "nothing to review".
+    // Diff refused AND no per-file patches (empty successful listing). An empty
+    // diff would reach the model as a PR with no changes — indistinguishable from
+    // "nothing to review".
     const octokit = buildContextOctokit(async () => {
       throw tooLargeError();
     }, []);
 
-    // The message must START with "too large" so `sanitizeReason` allowlists it
-    // rather than collapsing it into "an internal error occurred. Use `/review`
-    // to retry." — retry advice that cannot work for a deterministic size cap.
-    await expect(fetchPullRequestContext(octokit, "edobry", "minsky", 3412)).rejects.toThrow(
+    const request = fetchPullRequestContext(octokit, "edobry", "minsky", 3412);
+    await expect(request).rejects.toThrow(
       /^too large to review — split the PR or review it locally/
+    );
+    // The public advice survives, without copying diagnostics from the exception.
+    expect(await request.catch(publicFailureReason)).toBe(
+      "too large to review — split the PR or review it locally; retrying will not help."
     );
   });
 });

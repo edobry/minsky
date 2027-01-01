@@ -257,7 +257,8 @@ export function App() {
   const queryClient = useQueryClient();
   // mt#4731: the task-graph page (the one APP_LEVEL_PROP_WIDGET_IDS member)
   // previously polled unscoped regardless of the selected project.
-  const { selectedSlug, queryParam } = useProject();
+  const priorityProject = useProject();
+  const { selectedSlug, queryParam } = priorityProject;
 
   // ---------------------------------------------------------------------------
   // minsky:// deep-link handler (mt#2528, ADR-023).
@@ -696,7 +697,7 @@ export function App() {
             path="/conductor"
             element={
               <ErrorBoundary id="conductor-page">
-                <ConductorPage />
+                <ConductorPage priorityProject={priorityProject} />
               </ErrorBoundary>
             }
           />

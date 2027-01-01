@@ -1,0 +1,40 @@
+name: Benchmark planner
+
+# Checks the standalone package in deploy/benchmarks. It installs only that package's own
+# lockfile, holds no secrets and reads the repository only.
+on:
+  pull_request:
+    paths:
+      - "deploy/benchmarks/**"
+      - ".github/workflows/benchmark-planner.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark-planner:
+    name: benchmark-planner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      # `cd` in the command, not `working-directory`: scripts/test-reachability.ts reads only the
+      # command, and would take a bare `bun test` for one over the whole repository.
+      - name: Install
+        run: cd deploy/benchmarks && bun install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck
+        run: cd deploy/benchmarks && bun run typecheck
+
+      - name: Test
+        run: cd deploy/benchmarks && bun test

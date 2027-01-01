@@ -33,6 +33,22 @@ import {
   type Outbox,
 } from "./backup-alarm";
 
+import {
+  buildMigrationFailureFinding,
+  evaluateMigrationFailure,
+  FLUX_MIGRATION_LABEL,
+  MIGRATION_NAMESPACE,
+  MIGRATION_STEP,
+  migrationRevision,
+  migrationSourceReady,
+  needsMigrationPodQuery,
+  resolveFollowedSteps,
+  safeShortRevision,
+  type K8sCondition,
+  type K8sInventoryEntry,
+  type K8sOwnerReference,
+} from "./migration-alarm";
+
 /** What Flux follows, as `flux/follow.yaml` of the repository names it. */
 export const FOLLOWED = { namespace: "flux-system", source: "infra", steps: ["trial", "services"] };
 /** Flux puts this label on everything it applies. Its value is the step. */
@@ -56,8 +72,13 @@ const UNVERIFIED = [BAD_SIGNATURE, "VerificationError"];
 const BY_HAND = "Minsky: the cluster was changed by hand";
 const AGAIN = "Minsky: the cluster follows Minsky-Infra again";
 
-/** What the two `kubectl` calls answered. A call that failed leaves its part out. */
-export type Reading = { flux?: unknown; workloads?: unknown; failure?: string };
+/** What the `kubectl` calls answered. A call that failed leaves its part out. */
+export type Reading = {
+  flux?: unknown;
+  workloads?: unknown;
+  migrationPods?: unknown;
+  failure?: string;
+};
 export type Finding = {
   /** The same key is the same problem. It is reported once. */
   key: string;
@@ -72,26 +93,33 @@ export type Finding = {
 export type Given = Record<string, string[]>;
 export type Look = { seen: boolean; paused: boolean; findings: Finding[]; given: Given };
 
-type Condition = { type?: string; status?: string; reason?: string; message?: string };
+type Condition = K8sCondition;
 type Owner = { manager?: string; subresource?: string; time?: string; fieldsV1?: unknown };
 type Thing = {
   kind?: string;
   metadata?: {
     name?: string;
     namespace?: string;
+    uid?: string;
     generation?: number;
+    deletionTimestamp?: string;
     labels?: Record<string, string>;
+    annotations?: Record<string, string>;
+    ownerReferences?: K8sOwnerReference[];
     managedFields?: Owner[];
   };
   spec?: {
     suspend?: boolean;
     timeout?: string;
     interval?: string;
-    dependsOn?: { name?: string }[];
+    dependsOn?: { name?: string; namespace?: string }[];
     replicas?: number;
     template?: {
-      metadata?: { labels?: Record<string, string> };
-      spec?: { containers?: { image?: string }[] };
+      metadata?: {
+        labels?: Record<string, string>;
+        annotations?: Record<string, string>;
+      };
+      spec?: { containers?: { name?: string; image?: string }[] };
     };
   };
   status?: {
@@ -100,6 +128,7 @@ type Thing = {
     lastAppliedRevision?: string;
     lastAttemptedRevision?: string;
     observedGeneration?: number;
+    inventory?: { entries?: K8sInventoryEntry[] };
     updatedReplicas?: number;
     availableReplicas?: number;
   };
@@ -274,14 +303,15 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
   const named = (kind: string, name: string) =>
     flux.find((one) => one.kind === kind && one.metadata?.name === name);
   const source = named("GitRepository", followed.source);
-  const steps = followed.steps.flatMap((name) => {
+  const stepNames = resolveFollowedSteps(flux, followed);
+  const steps = stepNames.flatMap((name) => {
     const step = named("Kustomization", name);
     return step ? [{ name, step }] : [];
   });
   const seen = source !== undefined;
   const missing = [
     ...(source ? [] : [followed.source]),
-    ...followed.steps.filter((name) => !steps.some((step) => step.name === name)),
+    ...stepNames.filter((name) => !steps.some((step) => step.name === name)),
   ];
   if (!source || missing.length)
     return {
@@ -336,6 +366,7 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
 
   // A step behind a troubled one is not judged: one cause, one message.
   const troubled = new Set<string>();
+  let migrationFailed = false;
   for (const { name, step, timeout } of limits) {
     const before = list(step.spec?.dependsOn).map((one) => one?.name ?? "");
     const ready = condition(step, "Ready");
@@ -343,36 +374,72 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
     const attempted = step.status?.lastAttemptedRevision;
     if (before.some((one) => troubled.has(one))) {
       troubled.add(name);
+      if (migrationFailed && before.includes(MIGRATION_STEP)) continue;
     } else if (ready?.status === "False" && !WAITS.includes(ready.reason ?? "")) {
       troubled.add(name);
-      const who = refusedVersions(name, workloads);
-      const isNew = attempted !== applied;
-      findings.push({
-        key: `refused:${name}:${attempted ?? "unknown"}`,
-        title: isNew ? REFUSED : NOT_FOLLOWING,
-        afterMs: 0,
-        text: [
-          who.length ? who.join(" ") : `Flux could not carry out the step ${name}.`,
-          isNew
-            ? `Minsky-Infra was tried at commit ${short(attempted)}. The cluster runs ${short(applied)}.`
-            : `It fails at commit ${short(applied)} of Minsky-Infra, which was running.`,
-          said(ready),
-        ].join(" "),
-      });
+      if (name === MIGRATION_STEP) {
+        migrationFailed = true;
+        const evaluation = evaluateMigrationFailure({
+          step,
+          fetchedRevision: migrationSourceReady(source) ? fetched : undefined,
+          workloads,
+          migrationPods: reading.migrationPods,
+          fluxNamespace: followed.namespace,
+          commitOfImage: commitOf,
+        });
+        findings.push(
+          buildMigrationFailureFinding({
+            evaluation,
+            attempted,
+            applied,
+            refusedTitle: REFUSED,
+            notFollowingTitle: NOT_FOLLOWING,
+          })
+        );
+        // Missing Jobs already explain a generic failure. Send one alarm for this step.
+        continue;
+      } else {
+        const who = refusedVersions(name, workloads);
+        const isNew = attempted !== applied;
+        findings.push({
+          key: `refused:${name}:${attempted ?? "unknown"}`,
+          title: isNew ? REFUSED : NOT_FOLLOWING,
+          afterMs: 0,
+          text: [
+            who.length ? who.join(" ") : `Flux could not carry out the step ${name}.`,
+            isNew
+              ? `Minsky-Infra was tried at commit ${short(attempted)}. The cluster runs ${short(applied)}.`
+              : `It fails at commit ${short(applied)} of Minsky-Infra, which was running.`,
+            said(ready),
+          ].join(" "),
+        });
+      }
     } else if (ready?.status !== "True" || (fetched !== undefined && applied !== fetched)) {
       // Also at the commit that runs: a step that is not ready is at work or stuck, and only
       // its own limit tells which. Until then it is no problem, and never "all fine".
       troubled.add(name);
       const behind = fetched !== undefined && applied !== fetched;
-      findings.push({
-        key: `behind:${name}`,
-        mark: `${applied}>${fetched}`,
-        title: NOT_FOLLOWING,
-        afterMs: timeout,
-        text: behind
-          ? `The step ${name} has not taken over commit ${short(fetched)} of Minsky-Infra. The cluster runs ${short(applied)}. ${said(ready)}`
-          : `The step ${name} is not ready at commit ${short(applied)} of Minsky-Infra. ${said(ready)}`,
-      });
+      if (name === MIGRATION_STEP) {
+        findings.push({
+          key: `behind:${name}`,
+          mark: `${migrationRevision(applied)}>${migrationRevision(fetched)}`,
+          title: NOT_FOLLOWING,
+          afterMs: timeout,
+          text: behind
+            ? `The step ${name} has not taken over commit ${safeShortRevision(fetched)} of Minsky-Infra. The cluster runs ${safeShortRevision(applied)}.`
+            : `The step ${name} is not ready at commit ${safeShortRevision(applied)} of Minsky-Infra.`,
+        });
+      } else {
+        findings.push({
+          key: `behind:${name}`,
+          mark: `${applied}>${fetched}`,
+          title: NOT_FOLLOWING,
+          afterMs: timeout,
+          text: behind
+            ? `The step ${name} has not taken over commit ${short(fetched)} of Minsky-Infra. The cluster runs ${short(applied)}. ${said(ready)}`
+            : `The step ${name} is not ready at commit ${short(applied)} of Minsky-Infra. ${said(ready)}`,
+        });
+      }
     }
     if (applied && !workloads.some((one) => one.metadata?.labels?.[STEP_LABEL] === name))
       findings.push(check(`Nothing that the step ${name} applied can be found.`));
@@ -498,7 +565,7 @@ export function note(before: FollowState, look: Look, nowMs: number): FollowStat
 export const gitopsAlarmJob = (s: { home: string; profile: string }) =>
   lookJob("dev.minsky.gitops-alarm", import.meta.path, s, [s.profile], ["kubectl"]);
 
-/** The two questions of one look, as `kubectl` commands. Both only read. */
+/** The questions of one look, as `kubectl` commands. All only read. */
 export function questions(home: string, profile: string) {
   const get = (...what: string[]) => [
     "kubectl",
@@ -519,6 +586,11 @@ export function questions(home: string, profile: string) {
       `--selector=${STEP_LABEL}`,
       "--show-managed-fields",
       "deployments.apps,jobs.batch"
+    ),
+    migrationPods: get(
+      `--namespace=${MIGRATION_NAMESPACE}`,
+      `--selector=${FLUX_MIGRATION_LABEL}`,
+      "pods"
     ),
   };
 }
@@ -556,11 +628,17 @@ async function look(home: string, profile: string, standIn: string | undefined) 
   const before: FollowState = { ...FRESH, ...stored };
   const commands = questions(home, profile);
   const [flux, workloads] = await Promise.all([ask(commands.flux), ask(commands.workloads)]);
-  const reading = {
+  const baseReading: Reading = {
     flux: flux.answer,
     workloads: workloads.answer,
     failure: flux.failure ?? workloads.failure,
   };
+  let migrationPods: unknown;
+  if (!baseReading.failure && needsMigrationPodQuery(baseReading, FOLLOWED, commitOf)) {
+    const pods = await ask(commands.migrationPods);
+    migrationPods = pods.answer;
+  }
+  const reading: Reading = { ...baseReading, migrationPods };
   const now = Date.now();
   const state = note(before, judge(reading, before.given), now);
   // Before the cluster has ever followed a repository, the job does nothing.

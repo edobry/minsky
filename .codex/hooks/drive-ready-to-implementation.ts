@@ -18,7 +18,7 @@
 // then "Next is `/implement-task mt#3305`. Want me to go, or stop here?" after
 // the READY transition. Both handed back a decision the corpus says is not the
 // principal's. The rule was already present in three places (`/plan-task`
-// Step 4's confabulated-halt-rationale list, `CLAUDE.md §Skill-chain
+// Step 4's confabulated-halt-rationale list, `key-workflows.mdc §Skill-chain
 // semantics`, and mt#1478's shipped skill-text amendments) and the
 // ask-routing-deferral detector caught it — one turn late. Prose naming a
 // rationale as invalid does not stop an agent from acting on it.
@@ -41,7 +41,7 @@
 // @see mt#3373 — this hook's task
 // @see mt#1561 — parent umbrella (auto-mode structural skill-chaining)
 // @see .minsky/hooks/drive-pr-to-convergence.ts — architectural precedent
-// @see CLAUDE.md §Skill-chain semantics — the rule this hook enforces at the moment of transition
+// @see key-workflows.mdc §Skill-chain semantics — the rule this hook enforces at the moment of transition
 
 import { execWithPath, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
@@ -114,7 +114,8 @@ export function buildReadyChainWalkReminder(taskId: string | null): string {
   const target = taskId === null ? "the task" : taskId;
   const invocation = taskId === null ? "/implement-task" : `/implement-task ${taskId}`;
   return [
-    `${target} is now READY. Walk the chain forward per \`CLAUDE.md §Skill-chain semantics\` —`,
+    `${target} is now READY. Walk the chain forward per the \`key-workflows\` rule`,
+    "(`rules_get key-workflows`, or .minsky/rules/key-workflows.mdc) —",
     "the principal is NOT the next actor, and READY is not a hand-off point.",
     "",
     "**Required next action (do not end the turn here):**",

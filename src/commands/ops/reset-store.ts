@@ -16,14 +16,18 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const MAX_BYTES = 64 * 1024;
+export const RESET_CACHE_LIMIT = 64 * 1024;
 const MARKERS = {
+  observations: "codex-observations.json",
+  reports: "codex-reset-reports.json",
+  receipt: "codex-reset-receipt.json",
   review: "codex-reset-review.json",
   notice: "codex-reset-notice.json",
+  newsReceipt: "codex-reset-delivered.json",
   pace: "codex-reset-pace.json",
   applied: "codex-reset-applied.json",
 } as const;
-type Purpose = keyof typeof MARKERS;
+type Purpose = keyof typeof MARKERS | { page: number };
 const PRIVATE_MODE = 0o600;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const CREATE_FLAGS =
@@ -48,7 +52,7 @@ export interface ResetCacheIo {
   nonce(): string;
 }
 
-function localCache(): ResetCacheIo {
+export function localCache(): ResetCacheIo {
   return {
     dir: join(homedir(), ".local/state/minsky/conductor"),
     uid: process.getuid?.(),
@@ -77,6 +81,11 @@ function cachePath(io: ResetCacheIo, purpose: Purpose): string {
   ) {
     throw new Error("Unsafe cache directory");
   }
+  if (typeof purpose === "object") {
+    const { page } = purpose;
+    if (!Number.isSafeInteger(page) || page < 0) throw new Error("Invalid observation page");
+    return join(io.dir, `codex-observations-${page}.json`);
+  }
   if (!Object.hasOwn(MARKERS, purpose)) throw new Error("Unknown marker");
   return join(io.dir, MARKERS[purpose]);
 }
@@ -87,7 +96,7 @@ function checkFile(stat: CacheStat, uid: number | undefined): void {
     !stat.isFile() ||
     stat.nlink !== 1 ||
     (stat.mode & 0o7777) !== PRIVATE_MODE ||
-    stat.size > MAX_BYTES
+    stat.size > RESET_CACHE_LIMIT
   ) {
     throw new Error("Unsafe cache file");
   }
@@ -153,7 +162,7 @@ export async function writePrivateReset<T>(
     const path = checkDestination(io, purpose);
     const content = JSON.stringify(parse(state));
     const bytes = Buffer.byteLength(content);
-    if (bytes > MAX_BYTES) throw new Error("Oversized reset cache");
+    if (bytes > RESET_CACHE_LIMIT) throw new Error("Oversized reset cache");
 
     const temp = `${path}.${io.nonce()}.tmp`;
     const fd = io.open(temp, CREATE_FLAGS, PRIVATE_MODE);

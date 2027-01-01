@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { takeMachineSlot } from "./machine-slots";
 import {
   ancestorInputs,
@@ -22,8 +22,19 @@ import {
   interpreterSearchPath,
   localLookups,
 } from "./typecheck-inputs";
-import { ALWAYS_CHECKED } from "./typecheck-projects";
-import { TSGO_BIN_RELATIVE } from "./tsgo-binary";
+import {
+  ALWAYS_CHECKED,
+  CONDITIONAL_PROOF_PROJECTS,
+  OWN_FOLDERS,
+  isTypecheckInput,
+} from "./typecheck-projects";
+import {
+  TSGO_BIN_RELATIVE,
+  TSGO_COMPILER,
+  TSGO_EXECUTABLE,
+  TSGO_PACKAGE,
+  TSGO_PLATFORM,
+} from "./tsgo-binary";
 
 export interface TypecheckRequest {
   root: string;
@@ -46,6 +57,7 @@ export interface RecordPass {
 }
 
 export interface ProofStore {
+  collectFor?: (config: string) => boolean;
   interpreter?: string;
   lock(
     key: string,
@@ -104,41 +116,121 @@ function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-// Only this pinned env-shebang wrapper and resolver have been checked for
-// direct invocation. They launch the platform binary by absolute path and
-// do not search PATH again. An upgrade changing either file checks in full
-// until the new launch contract is verified by the real compiler smoke.
-const WRAPPER_DIGEST = "9c1cafc211e40982009b2d7e5cbc49c4bfd37dc9d81d46ae1d5a1426dc6811f4";
-const RESOLVER_DIGEST = "c5129510e996c11de85f733c99f563291315613adbbcbe58988fcb12890e8984";
+// Reuse requires the official launcher, the JS it imports and the matching resolver.
+// A new or unrecognized installation still runs its own normal, fresh check.
+const LAUNCHER_FILES = {
+  "bin/tsc": "2219f428a7e55aaf1f7ad85b9b0f0cf5078aeb76ccc9a7c6036c92d48f492ffd",
+  "lib/tsc.js": "9c6ad88c8d3d040610d30368ee6bfcdca9499701e00361622206b99df7048cd3",
+  "lib/getExePath.js": "083bf332df9da3e16e19ad65c458255f14467aaa8f607e4adaa19b461a495bfa",
+};
 
 function verifiedLauncher(root: string, checker: string) {
-  const compiler = join(root, "node_modules", "@typescript", "native-preview");
-  const wrapper = join(compiler, "bin/tsgo.js");
-  const resolver = join(compiler, "lib/getExePath.js");
+  const compiler = join(root, TSGO_COMPILER);
   const manifest = join(compiler, "package.json");
-  const executable = join(`${compiler}-${process.platform}-${process.arch}`, "lib/tsgo");
+  const executable = join(root, TSGO_EXECUTABLE);
+  const platformManifest = join(root, TSGO_PLATFORM, "package.json");
   const env = "/usr/bin/env";
   if (
     process.env.CI === "true" ||
     process.env.CI === "1" ||
-    realpathSync(checker) !== wrapper ||
-    realpathSync(resolver) !== resolver ||
-    JSON.parse(readFileSync(manifest, "utf8")).imports?.["#getExePath"] !== "./lib/getExePath.js" ||
-    createHash("sha256").update(readFileSync(wrapper)).digest("hex") !== WRAPPER_DIGEST ||
-    createHash("sha256").update(readFileSync(resolver)).digest("hex") !== RESOLVER_DIGEST
+    realpathSync(executable) !== executable ||
+    realpathSync(platformManifest) !== platformManifest ||
+    realpathSync(manifest) !== manifest ||
+    JSON.parse(readFileSync(manifest, "utf8")).name !== TSGO_PACKAGE
   ) {
     throw new Error("Unsupported typecheck launcher");
   }
+  // The resolver walks up from the CLI directory. A nearer manifest would
+  // select a different executable from the one the proof fingerprints.
+  for (let dir = compiler; dir !== root; dir = dirname(dir)) {
+    if (
+      dir === dirname(dir) ||
+      lstatSync(join(dir, TSGO_PLATFORM, "package.json"), { throwIfNoEntry: false })
+    ) {
+      throw new Error("Unsupported typecheck platform layout");
+    }
+  }
+  const scripts = Object.entries(LAUNCHER_FILES).map(([file, expected]) => {
+    const path = join(compiler, file);
+    if (
+      realpathSync(path) !== path ||
+      createHash("sha256").update(readFileSync(path)).digest("hex") !== expected
+    ) {
+      throw new Error("Unsupported typecheck launcher");
+    }
+    return path;
+  });
   const { interpreter, identity } = ancestorInputs(root);
-  const files = [checker, wrapper, resolver, manifest, executable, env].map((path) => {
+  const files = [...scripts, manifest, platformManifest, executable, env].map((path) => {
     const stat = lstatSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mode}`;
   });
   // Absolute interpreter invocation bypasses the kernel's check on the
   // wrapper. Check those permissions last, immediately before launch.
   accessSync(env, constants.X_OK);
+  accessSync(executable, constants.X_OK);
   accessSync(checker, constants.X_OK);
   return { interpreter, identity: JSON.stringify([identity, process.env.PATH, files]) };
+}
+
+// Match the standalone hook's Git deadline. Bound both the status output and each saved
+// input list independently. A larger project can still be checked normally.
+const GIT_TIMEOUT_MS = 3_000;
+const MAX_RESULT_BYTES = 4 * 1024 * 1024;
+
+/** A hint for whether to collect a new result. Git never establishes a match. */
+export function collectionHint(readStatus: () => string): (config: string) => boolean {
+  let paths: string[] | undefined;
+  return (config) => {
+    if (!paths) {
+      paths = [];
+      try {
+        const status = readStatus();
+        // Porcelain v1 with -z and --no-renames has one XY-prefixed record per path.
+        if (status.endsWith("\0")) {
+          paths = status
+            .split("\0")
+            .map((entry) => entry.slice(3))
+            .filter(isTypecheckInput);
+        }
+      } catch {
+        // intentional-swallow: the ordinary check runs without recording a result.
+      }
+    }
+    const own = OWN_FOLDERS[config] ?? [];
+    return paths.some((path) => path === config || own.some((prefix) => path.startsWith(prefix)));
+  };
+}
+
+function changedInputs(root: string): string {
+  const inputs = CONDITIONAL_PROOF_PROJECTS.flatMap((config) => [
+    config,
+    ...(OWN_FOLDERS[config] ?? []),
+  ]);
+  const result = Bun.spawnSync(
+    [
+      "git",
+      "--no-optional-locks",
+      "-c",
+      "core.preloadIndex=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--no-renames",
+      "--untracked-files=all",
+      "--",
+      ...inputs,
+    ],
+    {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_RESULT_BYTES,
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  if (result.exitCode !== 0 || result.signalCode || result.stderr.length) return "";
+  return result.stdout.toString();
 }
 
 /** Keep branch files, including a symlinked cache and another user's cache, out of the trust path. */
@@ -176,6 +268,7 @@ export function localTypecheckStore(
     return {
       interpreter,
       now: Date.now,
+      collectFor: collectionHint(() => changedInputs(root)),
       async lock(key, waitUntil, reportWait) {
         const dir = join(base, key);
         privateFolder(dir);
@@ -188,13 +281,14 @@ export function localTypecheckStore(
       read(key) {
         const path = file(key);
         const stat = lstatSync(path, { throwIfNoEntry: false });
-        if (!stat) return "";
+        if (!stat || stat.size > MAX_RESULT_BYTES) return "";
         if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== uid || stat.mode & 0o077) {
           throw new Error("Untrusted typecheck result");
         }
         return readFileSync(path, "utf8");
       },
       write(key, value) {
+        if (Buffer.byteLength(value) > MAX_RESULT_BYTES) return;
         const temp = join(base, key, randomUUID());
         writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
         renameSync(temp, file(key));
@@ -220,7 +314,7 @@ function isList(value: unknown, root: string): value is string[] {
 
 function matches(store: ProofStore, key: string, request: TypecheckRequest): boolean {
   const raw = store.read(key);
-  if (!raw) return false;
+  if (!raw || Buffer.byteLength(raw) > MAX_RESULT_BYTES) return false;
   const proof: unknown = JSON.parse(raw);
   if (
     !proof ||
@@ -257,13 +351,17 @@ export async function runWithProof(
 ): Promise<void> {
   if (!store) return run();
   const { root, checker, args, waitUntil } = request;
-  // Only pay the proof cost for projects that every commit will repeat.
+  // A commit has already selected its projects. It can read an existing result
+  // without paying for Git or collecting the compiler’s resolution trace.
   const project = args.indexOf("-p");
   const config = project < 0 ? undefined : args[project + 1];
-  if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
+  if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) {
+    if (!config || !CONDITIONAL_PROOF_PROJECTS.includes(config)) return run();
+    if (request.caller === "validation" && !store.collectFor?.(config)) return run();
+  }
   // Distinct runtime selections must not share a pass. Inert PATH entries
   // can differ between the CLI and hook when both select the same binary.
-  const key = digest([10, root, checker, store.interpreter, args, LIST_INPUTS]);
+  const key = digest([11, root, checker, store.interpreter, args, LIST_INPUTS]);
   let release: (() => void) | undefined;
   let ancestors: ReturnType<typeof ancestorInputs> | undefined;
   try {

@@ -69,17 +69,23 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { createGrokReader } from "./conductor-grok-reading";
+import { readGrokUsage } from "../adapters/shared/commands/grok-usage";
 import { createAntigravityReader } from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  GROK_READING_PATH,
   ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
   CONDUCTOR_PACE_PATH,
+  CONDUCTOR_PRIORITIES_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
+import { liveFleetHost, type FleetHost } from "../adapters/shared/commands/conductor-fleet";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { getCachedPersistenceProvider } from "./db-providers";
@@ -518,13 +524,22 @@ export interface CockpitServerOptions {
    * state. Never set in production.
    */
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  /** Test-only, together with a synthetic assessment. */
+  overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideGrokUsage?: typeof readGrokUsage;
+  overrideGrokNow?: () => number;
   overrideConductorUsage?: typeof readAntigravityUsage;
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
    * the real route and its access rule without reading any local state. Never set in production.
    */
   overrideConductorPace?: ConductorPaceDeps["read"];
+  /** Trusted service composition. The default has no registered scheduling transaction. */
+  conductorFleet?: FleetHost;
+  /** Test-only replacement for the owner-checked service evidence. */
+  overrideConductorFleet?: ConductorPaceDeps["readFleet"];
+  overrideAreaPriorities?: AreaPrioritySources;
   /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
    * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
@@ -668,7 +683,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF) admits the configured
     // owner on the configured HTTPS origin for ask resolution and the exact
-    // read-only Conductor paths listed below.
+    // Conductor reads and area preference route listed below.
     // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
@@ -686,12 +701,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          // Every Conductor handler verifies the owner again before reading.
+          // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
+            GROK_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
+            CONDUCTOR_PRIORITIES_PATH,
           ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
@@ -716,6 +733,23 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         }
         res.json(reading);
       });
+      const readGrok = createGrokReader(
+        opts.overrideGrokUsage ?? readGrokUsage,
+        opts.overrideGrokNow
+      );
+      app.post(GROK_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, GROK_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const reading = await readGrok();
+        if (!reading) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json(reading);
+      });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -730,12 +764,19 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
-        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+        ...(opts.overrideConductorAssess
+          ? { assess: opts.overrideConductorAssess, requestRefresh: opts.overrideConductorRefresh }
+          : {}),
       });
+      mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      const fleetHost =
+        opts.conductorFleet ?? (opts.overrideConductorPace ? undefined : liveFleetHost());
       mountConductorPaceRoute(app, {
+        ...(fleetHost ? { fleetHost } : {}),
         identityPolicy,
         ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
+        ...(opts.overrideConductorFleet ? { readFleet: opts.overrideConductorFleet } : {}),
       });
     }
   }
@@ -994,6 +1035,18 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
 
   if (!opts.dev) {
     const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
+
+    // Vite copies the icon beside the index. Keep a missing icon out of the SPA fallback.
+    const icon = path.join(webDistDir, "favicon.svg");
+    app.get("/favicon.svg", (_req, res) => {
+      if (!fs.existsSync(icon)) {
+        res.status(404).json({ error: "Icon not found" });
+      } else if (embedded) {
+        res.type("image/svg+xml").send(fs.readFileSync(icon));
+      } else {
+        res.sendFile(icon);
+      }
+    });
 
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);

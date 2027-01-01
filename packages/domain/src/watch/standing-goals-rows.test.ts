@@ -7,12 +7,15 @@ import { describe, expect, test } from "bun:test";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { MAX_ROWS } from "./hourly-watch-readers";
 import { decideGoal } from "./standing-goals";
 import {
   assembleGoals,
   goalsToRead,
+  queryGoalQuestions,
   queryGoalRows,
   queryMarkedTasks,
+  TASKS_PER_LOOK,
   type EventRow,
   type GoalRows,
   type ResolvedMark,
@@ -399,6 +402,7 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
   const WORKER_ROWS = `${WORKERS_QUERY} `;
   /** The table of the links between tasks. Only the walk and the statement for needs read it. */
   const LINKS_TABLE = "task_relationships";
+  const ASKS = "from asks";
   const DEEPER = "mt#12";
   const NEEDED = "mt#90";
   const OLDEST_WORKSPACE = NOW - 9 * DAY;
@@ -417,7 +421,13 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
 
   /** A goal with a step, a step below that one, and a task the lower step needs. */
   function fakeTree(
-    answers: { workspaces?: unknown[]; links?: unknown[]; workers?: unknown[] } = {}
+    answers: {
+      workspaces?: unknown[];
+      links?: unknown[];
+      workers?: unknown[];
+      members?: unknown[];
+      asks?: unknown[];
+    } = {}
   ) {
     const dialect = new PgDialect();
     const seen: Statement[] = [];
@@ -426,6 +436,8 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
         const built = dialect.sqlToQuery(query);
         const text = built.sql.replace(/\s+/g, " ");
         seen.push({ text, params: built.params });
+        if (text.includes(ASKS)) return answers.asks ?? [];
+        if (answers.members && text.includes("with recursive")) return answers.members;
         if (text.includes(LINKS_QUERY)) return answers.links ?? LINKS;
         if (text.includes(NEEDS_QUERY)) return [{ step: DEEPER, needs: NEEDED }];
         if (text.includes(WORKSPACES_QUERY)) return answers.workspaces ?? WORKSPACES;
@@ -454,6 +466,129 @@ describe("the queries read by the ids of the goals' tasks, whatever the history 
     ].sort();
   const walks = (seen: Statement[]): Statement[] =>
     seen.filter((entry) => entry.text.includes("with recursive"));
+
+  test("only the hourly read retains a closed question as evidence of a wait", async () => {
+    const at = NOW - MINUTE;
+    const full = fakeTree({ asks: [{ task: STEP, id: null, created: at }] });
+    const home = fakeTree({ members: [{ goal: GOAL, tasks: [GOAL, STEP] }] });
+
+    const hourly = await queryGoalRows(full.db, [GOAL], [], NOW);
+    const refreshed = await queryGoalQuestions(home.db, [GOAL], NOW);
+
+    expect(hourly.asks).toContainEqual({ task: STEP, id: "", closed: true, createdMs: at });
+    expect(single(full.seen, ASKS).text).toContain("max(created_at)");
+    expect(single(home.seen, ASKS).text).not.toContain("max(created_at)");
+    // GoalQuestions omits goals without open questions. Null would mean an incomplete read.
+    expect(refreshed.has(GOAL)).toBe(false);
+  });
+
+  test("a tool check reads only open asks or waits since the notice without grouping old history", async () => {
+    const noticeMs = NOW - HOUR;
+    const at = NOW - MINUTE;
+    const { db, seen } = fakeTree({ asks: [{ task: STEP, id: null, created: at }] });
+    const rows = await queryGoalRows(db, [GOAL], [], NOW, noticeMs);
+    expect(rows.asks).toContainEqual({ task: STEP, id: "", closed: true, createdMs: at });
+    const query = single(seen, ASKS);
+    expect(query.params).toContain(noticeMs);
+    expect(query.text).toContain("created_at >=");
+    expect(query.text).toContain("coalesce(responded_at, closed_at");
+    expect(query.text).not.toMatch(/group by|max\(created_at\)/i);
+    expect(query.params).toContain(MAX_ROWS);
+  });
+
+  test("refresh reads open questions once by task and keeps the owner for nested goals", async () => {
+    const question = { id: "ask#1", task: DEEPER, created: NOW - MINUTE };
+    const { db, seen } = fakeTree({
+      members: [
+        { goal: GOAL, tasks: [GOAL, STEP, DEEPER] },
+        { goal: STEP, tasks: [STEP, DEEPER] },
+      ],
+      asks: [question],
+    });
+
+    const refreshed = await queryGoalQuestions(db, [GOAL, STEP], NOW);
+
+    const expected = [{ id: question.id, taskId: DEEPER, createdMs: question.created }];
+    expect(refreshed.get(GOAL)).toEqual(expected);
+    expect(refreshed.get(STEP)).toEqual(expected);
+    expect(walks(seen)).toHaveLength(1);
+    const questions = single(seen, ASKS);
+    expect(taskIds(questions)).toEqual([GOAL, STEP, DEEPER]);
+    expect(questions.text).toContain("parent_task_id in ($");
+    expect(questions.text).toContain("coalesce(responded_at, closed_at");
+    expect(questions.text).toContain("kind <> 'quality.review'");
+    expect(questions.text).toContain("title not like 'Commit authorization:%'");
+    expect(questions.params).toContain(NOW);
+  });
+
+  test("the question read limits rows before sorting by time and then id", async () => {
+    const { db, seen } = fakeTree({
+      members: [{ goal: GOAL, tasks: [GOAL, STEP] }],
+      asks: [
+        { task: STEP, id: "ask#6", created: NOW },
+        { task: GOAL, id: "ask#7", created: NOW - MINUTE },
+        { task: STEP, id: "ask#5", created: NOW },
+      ],
+    });
+
+    const refreshed = await queryGoalQuestions(db, [GOAL], NOW);
+
+    expect(refreshed.get(GOAL)?.map((ask) => ask.id)).toEqual(["ask#7", "ask#5", "ask#6"]);
+    const questions = single(seen, ASKS);
+    expect(questions.text).toContain("limit $");
+    expect(questions.params).toContain(MAX_ROWS);
+    expect(questions.text).not.toMatch(/order by/i);
+  });
+
+  test("the question read rejects overflow instead of showing a partial list", async () => {
+    const { db } = fakeTree({
+      members: [{ goal: GOAL, tasks: [GOAL] }],
+      asks: Array.from({ length: MAX_ROWS }, (_, i) => ({
+        task: GOAL,
+        id: `ask#${i + 1}`,
+        created: NOW,
+      })),
+    });
+
+    await expect(queryGoalQuestions(db, [GOAL], NOW)).rejects.toThrow("incomplete");
+  });
+
+  function growth(descendants: number) {
+    const children = Array.from({ length: descendants }, (_, i) => `mt#${100 + i}`);
+    const question = { id: "ask#23", task: DEEPER, created: NOW };
+    const { db, seen } = fakeTree({
+      members: [
+        { goal: GOAL, tasks: [GOAL, ...children] },
+        { goal: STEP, tasks: [STEP, DEEPER] },
+      ],
+      asks: [question],
+    });
+    return { db, seen, question };
+  }
+
+  test("a goal that grows past the limit is unread while a small goal keeps its question", async () => {
+    const { db, seen, question } = growth(TASKS_PER_LOOK + 1);
+
+    const refreshed = await queryGoalQuestions(db, [GOAL, STEP], NOW);
+
+    expect(refreshed.get(GOAL)).toBeNull();
+    expect(refreshed.get(STEP)).toEqual([{ id: question.id, taskId: DEEPER, createdMs: NOW }]);
+    expect(taskIds(single(seen, ASKS))).toEqual([STEP, DEEPER]);
+    expect(walks(seen)).toHaveLength(1);
+  });
+
+  test("the question read shares the limit across goals and counts only descendants", async () => {
+    const fits = growth(TASKS_PER_LOOK - 1);
+    const over = growth(TASKS_PER_LOOK);
+
+    const atLimit = await queryGoalQuestions(fits.db, [GOAL, STEP], NOW);
+    const aboveLimit = await queryGoalQuestions(over.db, [GOAL, STEP], NOW);
+
+    expect(atLimit.has(GOAL)).toBe(false);
+    expect(taskIds(single(fits.seen, ASKS))).toHaveLength(TASKS_PER_LOOK + 2);
+    expect(aboveLimit.get(GOAL)).toBeNull();
+    expect(taskIds(single(over.seen, ASKS))).toEqual([STEP, DEEPER]);
+  });
 
   test("the events are read by the ids of the goals' tasks, in one statement", async () => {
     const { db, seen } = fakeTree();

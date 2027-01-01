@@ -32,6 +32,7 @@ import type { McpServerTransport } from "../../../mcp/transport-locality";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import { CAPACITY_PLANS_COMMAND_ID, registerCapacityPlansCommand } from "./capacity-plans";
 
+const UNTRUSTED_CALLER = "untrusted-caller";
 const NOW = STARTED_AT + 5 * 3_600_000;
 
 interface Plans {
@@ -115,7 +116,7 @@ describe("capacity.plans execution", () => {
     ] as const) {
       const { fs, run } = setup({}, ...transports);
       const result = await run(caller);
-      expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+      expect(result).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
       expect(result.programs).toBeUndefined();
       expect(fs.reads).toEqual([]);
     }
@@ -139,6 +140,85 @@ describe("capacity.plans execution", () => {
       expect(text).toContain("PR reviewer");
       expect(leaked(text)).toEqual([]);
     }
+  });
+});
+
+describe("Grok Build quota on capacity.plans", () => {
+  function probe(
+    http = false,
+    fails = false,
+    payAsYouGo: Record<string, unknown> = { mode: "disabled" }
+  ) {
+    const registry = createSharedCommandRegistry();
+    let calls = 0;
+    registerCapacityPlansCommand(registry, () => ({
+      env: () => ({}),
+      transports: () => new Set<McpServerTransport>(http ? ["http"] : ["stdio"]),
+      now: () => NOW,
+      signIns: async () => {
+        throw new Error("unrelated sign-in");
+      },
+      agyUsage: async () => {
+        throw new Error("unrelated provider");
+      },
+      grokUsage: async () => {
+        calls++;
+        if (fails) throw new Error("private-marker");
+        return JSON.stringify({
+          status: "ok",
+          plan: "Premium",
+          period: "weekly",
+          usedPercent: 24,
+          resetsAt: new Date(NOW + 3_600_000).toISOString(),
+          payAsYouGo,
+          partialFailure: null,
+          email: "private-marker",
+        });
+      },
+    }));
+    const command = registry.getCommand(CAPACITY_PLANS_COMMAND_ID);
+    if (!command) throw new Error("missing command");
+    return {
+      schema: command.parameters.program?.schema,
+      run: async () => (await command.execute({ program: "grok" }, { interface: "mcp" })) as Plans,
+      calls: () => calls,
+    };
+  }
+
+  test("reads only Grok when selected and projects its balance into text and structured output", async () => {
+    const local = probe();
+    expect(local.schema?.safeParse("grok").success).toBe(true);
+    const result = await local.run();
+    expect(local.calls()).toBe(1);
+    expect(result.programs).toHaveLength(1);
+    expect(result.programs[0]).toMatchObject({ program: "grok", availability: "headroom" });
+    expect(result.message).toContain("76%");
+    expect(JSON.stringify(result)).not.toContain("private-marker");
+  });
+
+  test.each([
+    { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+    { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+    { usedCents: null, detail: "$1.00 limit, usage unknown" },
+  ])("preserves the CLI amount and caveat for $detail", async ({ usedCents, detail }) => {
+    const meter = { mode: "limited", usedCents, limitCents: 100 };
+    const result = await probe(false, false, meter).run();
+    expect(result.programs[0]).toMatchObject({
+      payAsYouGo: meter,
+      paidUsage: "unverified",
+      includedOnly: false,
+    });
+    expect(result.message).toContain(`Grok CLI reports ${detail}.`);
+    expect(result.message).toContain("Usage & Billing may show a different total.");
+  });
+
+  test("authorizes before querying and suppresses client diagnostics", async () => {
+    const remote = probe(true);
+    expect(await remote.run()).toMatchObject({ reason: UNTRUSTED_CALLER });
+    expect(remote.calls()).toBe(0);
+    const failed = await probe(false, true).run();
+    expect(failed.programs[0]).toMatchObject({ program: "grok", availability: "unknown" });
+    expect(JSON.stringify(failed)).not.toContain("private-marker");
   });
 });
 
@@ -228,7 +308,7 @@ describe("Antigravity quota on capacity.plans", () => {
     const other = probe("pro");
     const offline = probe(undefined);
 
-    expect((await untrusted.run(AGY)).reason).toBe("untrusted-caller");
+    expect((await untrusted.run(AGY)).reason).toBe(UNTRUSTED_CALLER);
     expect((await other.run("codex")).programs[0]?.program).toBe("codex");
     expect((await offline.run()).kind).toBe("plans");
     expect([untrusted.calls(), other.calls(), offline.calls()]).toEqual([0, 0, 0]);

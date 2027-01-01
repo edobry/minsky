@@ -17,6 +17,8 @@ import { MCP_ADVERTISED_VERSION } from "./advertised-version";
 // remain top-level since TS erases them at runtime.
 import type { MinskyMCPServer } from "../../mcp/server";
 import { CommandMapper } from "../../mcp/command-mapper";
+import { withDaemonHostReads } from "../../mcp/transport-locality";
+import { reserveStdoutForProtocol } from "../../mcp/protocol-stdout";
 import { RetryingInitController } from "../../mcp/init-retry";
 import { log, setProcessRole } from "@minsky/shared/logger";
 import { SharedErrorHandler } from "../../adapters/shared/error-handling";
@@ -62,6 +64,7 @@ import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 export { MCP_CATEGORY_ADAPTERS } from "./discovery-config";
 import { setHostedMode } from "@minsky/domain/configuration/guard";
 import { hasLocalGitCapability } from "@minsky/domain/utils/git-exec";
+import { macServiceCommit } from "../../mac-service-build";
 import { isHostedMcpServer, resolveMcpTransport } from "../../cli-discriminators";
 import { MCPConnectionTracker } from "../../mcp/client-capabilities";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
@@ -458,7 +461,8 @@ export function createHttpApp(express: typeof import("express")): import("expres
  */
 export function createMcpAuthGate(
   staticToken: string | undefined,
-  oauthProviderRef: OAuthProviderRef
+  oauthProviderRef: OAuthProviderRef,
+  localDaemon = false
 ): import("express").RequestHandler {
   return async (req, res, next) => {
     const oauthProvider = oauthProviderRef.current;
@@ -467,8 +471,18 @@ export function createMcpAuthGate(
     // Static-bearer path: existing agentId logic (Layer 1 / Layer 2 from _meta).
     // No agentId injection needed — caller may declare their own via _meta.
     const authRequired = staticToken !== undefined || !!oauthProvider;
-    if (!authRequired || (staticToken !== undefined && checkBearerAuth(header, staticToken))) {
+    if (!authRequired) {
       next();
+      return;
+    }
+    if (staticToken !== undefined && checkBearerAuth(header, staticToken)) {
+      // ADR-038 authenticates the personal shim with this bearer. A generic
+      // HTTP bearer or an OAuth identity does not confer the host's sign-ins.
+      if (localDaemon && req.method === "POST") {
+        withDaemonHostReads(res, next);
+      } else {
+        next();
+      }
       return;
     }
 
@@ -841,7 +855,11 @@ async function startHttpServer(
   });
 
   // Set up MCP endpoint, behind the auth gate.
-  const authGate = createMcpAuthGate(auth.enabled ? auth.token : undefined, oauthProviderRef);
+  const authGate = createMcpAuthGate(
+    auth.enabled ? auth.token : undefined,
+    oauthProviderRef,
+    options.localDaemon
+  );
   app.all(options.endpoint, authGate, async (req, res) => {
     try {
       await server.handleHttpRequest(req, res);
@@ -979,7 +997,8 @@ async function startHttpServer(
   // bundle), never just the checkout's HEAD, which can name a merge a stale
   // bundle does not contain. Unknown is omitted, not guessed.
   const runtimeIdentity: McpRuntimeIdentity = buildRuntimeIdentity({
-    commit: resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
+    commit:
+      macServiceCommit ?? resolveLoadedBuildCommit(import.meta.dir, defaultLoadedBuildCommitDeps),
     // `timeOrigin` is the process start in epoch ms, not this route's registration.
     startedAt: new Date(performance.timeOrigin).toISOString(),
     // Reported on a loopback listener only; a hosted one omits it.
@@ -1678,6 +1697,12 @@ export function createStartCommand(
         // mutating `options` in between could drift apart.
         const transportType = resolveMcpTransport(options).transport;
 
+        // Reserved since the start of the process. With the inspector it serves no client.
+        const protocolOutput =
+          transportType === "stdio" && !options.withInspector
+            ? reserveStdoutForProtocol()
+            : undefined;
+
         // Validate HTTP configuration if using HTTP transport
         if (transportType === "http") {
           const port = parseInt(options.port, 10);
@@ -1772,6 +1797,7 @@ export function createStartCommand(
           projectContext,
           transportType: transportType as "stdio" | "http",
           connectionTracker,
+          ...(protocolOutput && { protocolOutput }),
           ...(instructionsBundle && { instructions: instructionsBundle }),
           ...(transportType === "http" && {
             httpConfig: {

@@ -1,7 +1,13 @@
 import type { SystemEventInput } from "../storage/schemas/system-events-schema";
 import { DEFAULT_LIST_CAP } from "../utils/list-pagination";
 import { TaskStatus } from "./taskConstants";
-import { SIZING_VERSION, sizingFits, workerHistory } from "./task-sizing-calibration";
+import {
+  capacityV1,
+  SIZING_VERSION,
+  sizingFits,
+  sizingMedians,
+  workerHistory,
+} from "./task-sizing-calibration";
 import { sizingFeatures, type SizingInput, type SizingRejection } from "./task-sizing-features";
 import { demandBand, demandPrediction, type DemandInputs } from "./task-sizing-model";
 
@@ -21,6 +27,15 @@ export const sizingReference = {
   byWorker: workerHistory,
   breadthLimits: sizingFits.breadth.boundaries,
   workloadLimits: sizingFits.workload.boundaries,
+} as const;
+
+// Save once in the READY event. This is conditional on a model already
+// being known. It offers no counterfactual about a different assignment.
+export const sizingComparison = {
+  ...sizingReference,
+  method: "model-median-v1",
+  medians: sizingMedians,
+  capacity: capacityV1,
 } as const;
 
 type Reason =
@@ -123,5 +138,8 @@ export async function sizingAtReady(
     return event;
   }
   const sizing = (await estimateTasks([id], read, true)).get(id);
-  return { ...event, payload: { ...payload, sizing } };
+  return {
+    ...event,
+    payload: { ...payload, sizing, ...(sizing?.state === "estimated" && { sizingComparison }) },
+  };
 }

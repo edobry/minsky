@@ -28,9 +28,11 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  isPrimeInvocation,
   needsSharedCommands,
   registrationCommand,
   isHostedMcpServer,
+  commandLineServesStdio,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
@@ -42,6 +44,8 @@ const command = (...segments: string[]) =>
 describe("loading shared CLI commands", () => {
   // The completion manifest lists the public tree independently of this invocation.
   // A request for a shared command does not also construct the direct command groups.
+  // Updating expectation per mt#7171: `prime` is registered directly in src/cli.ts
+  // (offline hook command, not in the shared MCP command registry).
   const direct = new Set([
     "behaviors",
     "cockpit",
@@ -53,6 +57,7 @@ describe("loading shared CLI commands", () => {
     "lint",
     "mcp",
     "ops",
+    "prime",
     "setup",
   ]);
   interface ListedCommand {
@@ -73,7 +78,11 @@ describe("loading shared CLI commands", () => {
 
   // The root command and registry are singletons. Use a clean process for each construction
   // so a previous command cannot make the compiler appear to register shared commands.
-  function registeredCommands(argument: string | string[], expectedPaths: string[]) {
+  function registeredCommands(
+    argument: string | string[],
+    expectedPaths: string[],
+    readSql = false
+  ) {
     const args = typeof argument === "string" ? [argument] : argument;
     const probe = `
       process.argv = [process.execPath, "minsky", ...${JSON.stringify(args)}];
@@ -91,8 +100,9 @@ describe("loading shared CLI commands", () => {
         }
         const shared = require.resolve("./src/adapters/shared/commands/index");
         const factory = require.resolve("./src/adapters/cli/cli-command-factory");
+        const parser = require.resolve("libpg-query");
         const tokenizer = require.resolve("@minsky/domain/ai/tokenization/index");
-        console.log(JSON.stringify({
+        const registration = {
           paths: pathsOf(root.commands).sort(),
           loaded: Object.hasOwn(require.cache, shared),
           factoryLoaded: Object.hasOwn(require.cache, factory),
@@ -100,12 +110,27 @@ describe("loading shared CLI commands", () => {
           tasks: names.includes("tasks"),
           compile: names.includes("compile"),
           context: names.includes("context"),
-        }));
+        };
+        // A registration might start a parser import without awaiting it. Observe it through
+        // container shutdown and the end of the child process.
+        process.once("exit", () => {
+          console.log(JSON.stringify({
+            ...registration,
+            parserLoaded: Object.hasOwn(require.cache, parser),
+          }));
+        });
+        if (${readSql}) {
+          const { readTreeFacts } = await import("./packages/domain/src/persistence/migration-rule");
+          const tree = await readTreeFacts(["CREATE TABLE example (id integer);"]);
+          if (!tree.readable || !tree.tables.includes("public.example")) {
+            throw new Error("the SQL control did not read its table");
+          }
+        }
       } finally {
         await container.close();
       }
     `;
-    const result = spawnSync(process.execPath, ["--no-env-file", "-e", probe], {
+    const result = spawnSync(process.execPath, ["--no-env-file", "--no-install", "-e", probe], {
       env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
       encoding: "utf8",
       timeout: 15000,
@@ -124,10 +149,15 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
     });
+  }, 20000);
+
+  test("the registration probe detects a real SQL read before shutdown", () => {
+    expect(registeredCommands("compile", ["compile"], true).parserLoaded).toBe(true);
   }, 20000);
 
   const nonInteractive = "--non-interactive";
@@ -136,6 +166,7 @@ describe("loading shared CLI commands", () => {
       loaded: false,
       factoryLoaded: false,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: false,
       compile: true,
       context: false,
@@ -198,6 +229,7 @@ describe("loading shared CLI commands", () => {
     expect(registeredCommands("tasks", sharedPaths)).toMatchObject({
       loaded: true,
       factoryLoaded: true,
+      parserLoaded: false,
       tasks: true,
     });
   }, 20000);
@@ -208,6 +240,7 @@ describe("loading shared CLI commands", () => {
       loaded: true,
       factoryLoaded: true,
       tokenizerLoaded: false,
+      parserLoaded: false,
       tasks: true,
       compile: true,
       context: true,
@@ -634,5 +667,35 @@ describe("resolveMcpTransport — the single source (mt#4322)", () => {
     expect(isHostedMcpServer({ http: true, hasLocalWorkspace: true })).toBe(false);
     expect(isHostedMcpServer({ localDaemon: true })).toBe(false);
     expect(isHostedMcpServer({ http: true, localDaemon: true })).toBe(false);
+  });
+});
+
+describe("commandLineServesStdio", () => {
+  test.each([
+    [["mcp", "start"], true],
+    [["--any-flag", "mcp", "start", "--repo", "/made-up"], true],
+    [["mcp", "start", "--http", "--port", "3000"], false],
+    [["mcp", "start", "--local-daemon"], false],
+    [["mcp", "start", "--with-inspector"], false],
+    [["mcp", "start", "--help"], false],
+    [["mcp", "status"], false],
+    [["cockpit", "start"], false],
+  ])("%j: %p", (args, expected) => {
+    expect(commandLineServesStdio(["bun", "cli.ts", ...args])).toBe(expected);
+  });
+});
+
+describe("isPrimeInvocation and needsSharedCommands for prime (mt#7171)", () => {
+  test("matches top-level minsky prime and rejects subcommands or other commands", () => {
+    expect(isPrimeInvocation(command("prime"))).toBe(true);
+    expect(isPrimeInvocation(command("compile"))).toBe(false);
+    expect(isPrimeInvocation(command("tasks", "prime"))).toBe(false);
+  });
+
+  test("needsSharedCommands skips shared registration for explicit prime invocation", () => {
+    expect(needsSharedCommands("prime")).toBe(false);
+    expect(needsSharedCommands("compile")).toBe(false);
+    expect(needsSharedCommands("tasks")).toBe(true);
+    expect(needsSharedCommands(undefined)).toBe(true);
   });
 });

@@ -438,6 +438,8 @@ export interface Ask {
     answeredVia?: AnswerPath;
     /** Set with `answeredVia: "chat"`: where he typed the answer, beside the ask as it stood. */
     inChat?: InChatAnswer;
+    /** Context from the person answering. Never part of the choice or approval signal. */
+    note?: string;
     /** Kind-specific response payload. */
     payload: unknown;
     /** Attention cost, computed and written when the Ask closes. */

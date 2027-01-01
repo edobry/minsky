@@ -38,6 +38,7 @@ import {
   type SizingReader,
 } from "@minsky/domain/tasks/task-sizing";
 import { sizingFrom, sizingSuffix } from "./task-sizing";
+import { feedbackFrom, feedbackLine, safeFeedback, type FeedbackReader } from "./sizing-feedback";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
 import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
@@ -45,6 +46,7 @@ import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
 import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "./peer-activity";
 import { directionsField, renderDirectionsField, type DirectionFieldDeps } from "./direction-field";
+import { areaDirectionsField, renderAreaDirectionsField } from "./area-direction-field";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
 export interface BlockingAskInfo {
@@ -71,7 +73,8 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
     private readonly getTaskGraphService?: () => TaskGraphService,
     private readonly getTaskService?: () => TaskServiceInterface,
     private readonly getAskRepository?: () => Promise<AskRepository | null>,
-    private readonly readSizing: SizingReader = sizingFrom(getPersistenceProvider)
+    private readonly readSizing: SizingReader = sizingFrom(getPersistenceProvider),
+    private readonly readFeedback: FeedbackReader = feedbackFrom(getPersistenceProvider)
   ) {
     super();
   }
@@ -316,6 +319,15 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
           this.readSizing
         )
       : undefined;
+    const feedback = sizing
+      ? await safeFeedback(this.readFeedback, {
+          scope: projectScope,
+          caller: ctx.interface,
+          workspace: params.workspace,
+          repo: params.repo,
+          allProjects: params.allProjects,
+        })
+      : undefined;
     const wantJson = params.json || ctx.format === "json";
     if (wantJson) {
       // mt#5462: each task carries a web `link` when `mcp.entityLinks` is configured.
@@ -340,7 +352,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       // "Breaking Changes" section.
       return {
         tasks: enrichedTasks,
-        ...(sizing && { sizingReference }),
+        ...(sizing && { sizingReference, sizingFeedback: feedback?.summary }),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -376,7 +388,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return {
         success: true,
         count: tasks.length,
-        output: lines.join("\n"),
+        output: [...lines, ...(feedback ? [feedbackLine(feedback.summary)] : [])].join("\n"),
         ...truncation,
         ...(projectScope && { projectScope }),
       };
@@ -397,7 +409,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return display;
     });
 
-    return this.formatResult(
+    const display = this.formatResult(
       {
         success: true,
         count: tasks.length,
@@ -412,6 +424,8 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       },
       false
     );
+    // The list formatter returns just the task lines, even on an empty page.
+    return feedback ? `${display}\n${feedbackLine(feedback.summary)}` : display;
   }
 }
 
@@ -993,11 +1007,27 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         message +=
           "\nDuplicate check skipped. Search for an existing task before relying on this one.";
       }
+
+      // mt#7007: a new task that is linked to no direction list is shown the list of its area.
+      const areaDirections = await areaDirectionsField(
+        {
+          id: result.id,
+          title: result.title,
+          spec: specContent,
+          tags: result.tags ?? tags ?? [],
+          projectId: result.projectId,
+        },
+        { getTaskService: this.getTaskService, getTaskGraphService: this.getTaskGraphService },
+        { directions }
+      );
+      if (areaDirections) message += `\n${renderAreaDirectionsField(areaDirections)}`;
+
       return this.formatResult(
         this.createSuccessResult(result.id, message, {
           task: result,
           ...(skipped && { duplicateCheck: "skipped" }),
           ...(directions && { directions }),
+          ...(areaDirections && { areaDirections }),
           ...(depsAdded.length > 0 && { depsAdded }),
           ...(depsWarnings.length > 0 && { depsWarnings }),
           ...(fanInAnnotations.length > 0 && { fanIn: fanInAnnotations }),

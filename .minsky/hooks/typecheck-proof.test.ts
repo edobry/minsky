@@ -18,7 +18,6 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -34,7 +33,7 @@ import {
   typecheckRunLogPath,
 } from "./typecheck-proof";
 import { repeatStateFile, retainedRootsFile } from "./typecheck-on-stop";
-import { execSync, typecheckRootsStateFile } from "./types";
+import { execSync, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { ExecOptions, ExecResult } from "./types";
 
 const PROOF_AFTER_WAIT = "proof-after-wait";
@@ -102,15 +101,19 @@ function makeProject(): Project {
   const root = join(base, "repo");
   const control = join(base, "control");
   const stateDir = join(base, "state");
-  const pkg = join(root, "node_modules", "fakets");
-  mkdirSync(join(pkg, "bin"), { recursive: true });
-  mkdirSync(join(root, "node_modules", ".bin"));
+  const pkg = join(
+    root,
+    "node_modules",
+    "@typescript",
+    `typescript-${process.platform}-${process.arch}`
+  );
+  mkdirSync(join(pkg, "lib"), { recursive: true });
   mkdirSync(control);
-  const checker = join(pkg, "bin", "tsgo");
+  const checker = join(pkg, "lib", process.platform === "win32" ? "tsc.exe" : "tsc");
   writeFileSync(checker, checkerScript(control));
   chmodSync(checker, 0o755);
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "fakets", version: "1.0.0" }));
-  symlinkSync("../fakets/bin/tsgo", join(root, "node_modules", ".bin", "tsgo"));
+  expect(resolveTsgoBinary(root)).toBe(checker);
   writeFileSync(join(root, ".gitignore"), "node_modules\nvirtual-*.test.ts\nout\n");
   writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: ["a.ts", "c.ts"] }));
   writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
@@ -125,7 +128,7 @@ function makeProject(): Project {
     root,
     control,
     stateDir,
-    checker: join(root, "node_modules", ".bin", "tsgo"),
+    checker,
     sessionId,
     env: { ...process.env, HOME: home, MINSKY_STATE_DIR: stateDir },
   };
@@ -238,10 +241,11 @@ describe("typecheck-on-stop reuses a pass for an unchanged tree", () => {
         "another checker version",
         () =>
           writeFileSync(
-            join(p.root, "node_modules", "fakets", "package.json"),
+            join(dirname(p.checker), "..", "package.json"),
             JSON.stringify({ name: "fakets", version: "2.0.0" })
           ),
       ],
+      ["the native executable changed in place", () => appendFileSync(p.checker, "# revision\n")],
       ["a package installed", () => mkdirSync(join(p.root, "node_modules", "left-pad"))],
       [
         "an ignored source file",
@@ -837,6 +841,35 @@ describe("checkRootWithProof", () => {
     expect(result).toMatchObject({ kind: "pass", via: "check", proofWritten: false });
     expect(result.note).toContain("changed during the check");
     expect(readProof(proofPaths(p.root, p.env).proof)).toBeNull();
+  });
+});
+
+describe("fingerprintRoot Git status", () => {
+  test("disables parallel preload only for the full status scan and rejects a failed scan", () => {
+    const calls: string[][] = [];
+    const exec = (cmd: string[]): ExecResult => {
+      calls.push(cmd);
+      return cmd.includes("rev-parse")
+        ? { exitCode: 0, stdout: "/project\nhead", stderr: "", timedOut: false }
+        : { exitCode: 1, stdout: "", stderr: "status failed", timedOut: false };
+    };
+
+    const result = fingerprintRoot("/project", "/checker", exec);
+
+    expect(calls.filter((cmd) => cmd.includes("core.preloadIndex=false"))).toEqual([
+      [
+        "git",
+        "-c",
+        "core.preloadIndex=false",
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+      ],
+    ]);
+    expect(result).toEqual({ ok: false, reason: "git status failed" });
   });
 });
 

@@ -38,6 +38,9 @@ import type { ReviewerConfig } from "./config";
 import type { ReviewerDb } from "./db/client";
 import type { PullRequestContext } from "./github-client";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
+import { createLogger, log, LogMode, withReviewLogger, type LogContext } from "./logger";
+import { claudeFileTools, executeFileTool } from "./providers";
+import { providerReview } from "./review-drain";
 
 const CONCURRENT_INFLIGHT = "concurrent_inflight";
 const SKIP_LOG_EVENT = "runReview.skipped_concurrent_inflight";
@@ -197,7 +200,9 @@ describe("runReview — concurrent_inflight skip (mt#4895 L2)", () => {
     // `markerResult.heldBy` — the label of whoever ALREADY holds the marker — and
     // the computed one is only ever passed INTO acquireMarker, so it is not
     // observable here. What is observable, and what the L4 script correlates on,
-    // is the delivery id.
+    // is the delivery id. Use the sweeper's actual timestamp-PR form, since
+    // arbitrary delivery headers are no longer propagated across a review.
+    const sweepId = "sweeper-1798107957395-4895";
     const { db } = makeFakeDb({ acquired: false, heldBy: "webhook" });
     const captured = captureConsoleLogs();
 
@@ -208,7 +213,7 @@ describe("runReview — concurrent_inflight skip (mt#4895 L2)", () => {
         "minsky",
         4895,
         "someone-else",
-        "sweeper-abc",
+        sweepId,
         PR_CONTEXT.headSha,
         baseDeps(db)
       );
@@ -217,7 +222,7 @@ describe("runReview — concurrent_inflight skip (mt#4895 L2)", () => {
     }
 
     const logged = findLogEvent(captured.logs, SKIP_LOG_EVENT);
-    expect(logged?.["delivery_id"]).toBe("sweeper-abc");
+    expect(logged?.["delivery_id"]).toBe(sweepId);
   });
 
   // ── Negative control ────────────────────────────────────────────────────────
@@ -312,5 +317,183 @@ describe("runReview — concurrent_inflight skip (mt#4895 L2)", () => {
     } finally {
       silenced.restore();
     }
+  });
+});
+
+describe("concurrent review log identity", () => {
+  const sameDelivery = "425defa1-c67e-4fd6-88b4-777e2c28bceb";
+  const scan = "sweeper-1798107957395-4639";
+
+  test("Claude file callbacks belong to the review that supplied them", async () => {
+    const rows: Array<[string, unknown]> = [];
+    const root = createLogger(LogMode.STRUCTURED, "info", (_level, message, fields) => {
+      rows.push([message, fields?.review_attempt]);
+    });
+    const read = withReviewLogger(
+      sameDelivery,
+      7,
+      () =>
+        claudeFileTools(
+          {
+            readFile: async () => {
+              log.info("inside file reader");
+              return null;
+            },
+            listDirectory: async () => null,
+          },
+          CONFIG.modelTimeoutMs
+        ),
+      root,
+      () => "first"
+    );
+    await withReviewLogger(
+      sameDelivery,
+      7,
+      async () => {
+        await read("read_file", { path: "first.ts" });
+        log.info("after relay");
+      },
+      root,
+      () => "second"
+    );
+    expect(rows).toEqual([
+      ["inside file reader", "first"],
+      ["reviewer.read_file_result", "first"],
+      ["after relay", "second"],
+    ]);
+  });
+
+  for (const second of [sameDelivery, scan]) {
+    test(`keeps both invocations distinct with delivery ${second}`, async () => {
+      const events: Array<{ message: string; fields: LogContext }> = [];
+      const logger = createLogger(LogMode.STRUCTURED, "debug", (_level, message, fields) => {
+        events.push({ message, fields: fields ?? {} });
+      });
+      const firstRead = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const run = async (delivery: string, path: string) => {
+        await runReview(
+          CONFIG,
+          PR_CONTEXT.owner,
+          PR_CONTEXT.repo,
+          PR_CONTEXT.number,
+          "author",
+          delivery,
+          PR_CONTEXT.headSha,
+          {
+            logger,
+            octokitFactory: async () =>
+              ({}) as Awaited<ReturnType<NonNullable<RunReviewDeps["octokitFactory"]>>>,
+            prContextFetcher: async () => PR_CONTEXT,
+            appIdentityFetcher: async () => {
+              await executeFileTool(
+                {
+                  readFile: async () => {
+                    if (path === "first.ts") {
+                      firstRead.resolve();
+                      await release.promise;
+                    }
+                    return null;
+                  },
+                  listDirectory: async () => null,
+                },
+                "read_file",
+                { path },
+                CONFIG.githubTimeoutMs
+              );
+              throw new Error(PAST_THE_GATE);
+            },
+          }
+        );
+      };
+      const first = expect(run(sameDelivery, "first.ts")).rejects.toThrow(PAST_THE_GATE);
+      try {
+        await firstRead.promise;
+        await expect(run(second, "second.ts")).rejects.toThrow(PAST_THE_GATE);
+      } finally {
+        release.resolve();
+        await first;
+      }
+      const starts = events.filter((e) => e.message === "runReview_start").map((e) => e.fields);
+      const reads = events
+        .filter((e) => e.message === "reviewer.read_file_result")
+        .map((e) => e.fields);
+      expect(starts.map((e) => e.delivery_id)).toEqual([sameDelivery, second]);
+      expect(new Set(starts.map((e) => e.review_attempt)).size).toBe(2);
+      for (const { fields } of events) {
+        expect(fields.review_attempt).toEqual(expect.any(String));
+        expect(fields.pr_number).toBe(PR_CONTEXT.number);
+      }
+      expect(reads.map((e) => [e.path, e.delivery_id, e.review_attempt])).toEqual([
+        ["second.ts", second, starts[1]?.review_attempt],
+        ["first.ts", sameDelivery, starts[0]?.review_attempt],
+      ]);
+      logger.info("after");
+      expect(events.at(-1)?.fields).toEqual({});
+    });
+  }
+
+  test("the provider label uses the same safe delivery value as the review log", async () => {
+    const labels: Array<string | undefined> = [];
+    const reviewIds: unknown[] = [];
+    const logger = createLogger(LogMode.STRUCTURED, "info", (_level, message, fields) => {
+      if (message === "runReview_start") reviewIds.push(fields?.delivery_id);
+    });
+    for (const delivery of [sameDelivery, scan, "unrecognized delivery"]) {
+      await expect(
+        runReview(
+          CONFIG,
+          PR_CONTEXT.owner,
+          PR_CONTEXT.repo,
+          PR_CONTEXT.number,
+          "author",
+          delivery,
+          PR_CONTEXT.headSha,
+          {
+            logger,
+            octokitFactory: async () =>
+              ({}) as Awaited<ReturnType<NonNullable<RunReviewDeps["octokitFactory"]>>>,
+            prContextFetcher: async () => PR_CONTEXT,
+            appIdentityFetcher: async () => ({ login: "reviewer" }),
+            priorReviewFetcher: async () => [],
+            reviewerCaller: async () => {
+              labels.push(providerReview.getStore());
+              throw new Error(PAST_THE_GATE);
+            },
+            timingRecorder: async () => {},
+          }
+        )
+      ).rejects.toThrow(PAST_THE_GATE);
+    }
+    const expectedIds = [sameDelivery, scan, "unknown"];
+    expect(reviewIds).toEqual(expectedIds);
+    const prefix = `${PR_CONTEXT.owner}/${PR_CONTEXT.repo}#${PR_CONTEXT.number} delivery=`;
+    expect(labels).toEqual(expectedIds.map((delivery) => `${prefix}${delivery}`));
+  });
+
+  test("a skipped invocation has one attempt identity from the first log", async () => {
+    const rows: LogContext[] = [];
+    const logger = createLogger(LogMode.STRUCTURED, "debug", (_level, _message, fields) => {
+      rows.push(fields ?? {});
+    });
+    const { db } = makeFakeDb({ acquired: false, heldBy: "sweeper" });
+    const result = await runReview(
+      CONFIG,
+      PR_CONTEXT.owner,
+      PR_CONTEXT.repo,
+      PR_CONTEXT.number,
+      "author",
+      scan,
+      PR_CONTEXT.headSha,
+      baseDeps(db, { logger })
+    );
+    expect(result.reason).toBe(CONCURRENT_INFLIGHT);
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(rows.map((row) => row.review_attempt)).size).toBe(1);
+    expect(rows[0]).toMatchObject({
+      delivery_id: scan,
+      pr_number: PR_CONTEXT.number,
+      review_attempt: expect.any(String),
+    });
   });
 });

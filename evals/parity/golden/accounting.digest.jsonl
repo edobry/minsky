@@ -1,0 +1,113 @@
+{"schema":2,"target":{"module":"accounting","fn":"digest","sysPath":["agent"]},"source":{"path":"agent/accounting.py","sha256":"358ee737aa203af76bd97d9f3ef2abb4a1cb373ef355904befeb612a801677b0"},"python":"3.13.18","inputs":"12 hand-picked, then 100 generated (fast-check, seed 1278103318)","coverage":{"coveredFunctions":["digest"],"uncoveredLines":[],"unenteredFunctions":{"_claude_norm":[184,194],"_message_ids":[150,151],"_messages_usage":[154,167],"_model_usage_total":[173,181],"_parse_lines":[25,32],"_sum":[142,147],"classify_claude":[233,246],"classify_codex":[249,254],"claude_observed":[197,209],"claude_overage_ok":[223,230],"claude_usage":[101,139],"codex_api_equivalent":[266,274],"codex_observed":[61,75],"codex_paid_credits":[78,96],"codex_usage":[37,58],"harness_fingerprint":[298,300],"model_fallback":[212,220],"tree_digest":[285,295]}}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["abc"],"outcome":{"ok":true,"value":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}
+{"args":["\u00e9"],"outcome":{"ok":true,"value":"4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c"}}
+{"args":["\ud83d\ude00"],"outcome":{"ok":true,"value":"f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9"}}
+{"args":["\ud83d"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 0: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["a\ude00b"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ude00' in position 1: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"00ff"}],"outcome":{"ok":true,"value":"06eb7d6a69ee19e5fbdf749018d3d2abfa04bcbd1365db312eb86dc7169389b8"}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[true],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"59805600155b"}],"outcome":{"ok":true,"value":"9ae65ec040e458047e0535cba4fe1f71323669e7f45abe1e6b17f0515bb85758"}}
+{"args":[{"t":[{"t":[{"f":"1e+21"},{"t":[]},"$$\ud80b\udf96",{"s":[null,{"f":"1358.359375"}]}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["1n"],"outcome":{"ok":true,"value":"741d14df730e53a5a019a710116f696db4ec23a132b74cf6fbb3cf7617e68313"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["W`j"],"outcome":{"ok":true,"value":"60d6c0d5f4a1c1f15d4925dd4fe33e58f7ae47b2fa4b7a4da302297da5c3dda4"}}
+{"args":["\udae4\udf2a\ud96c\udfe4\ud885\udf8d\ud944\uded5\u10d6\udbe9\udd51"],"outcome":{"ok":true,"value":"b273bb573e3ce1240369153d4b301411e07efef80d3d61a19ce6a659a1c3f5fb"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["\u2e1e\ud83d\ude02\ud800\udf80\u3284"],"outcome":{"ok":true,"value":"1a9a7b45423630a6d089fc826b6c5123993a9b1ba8f2db6b17efb59b90646397"}}
+{"args":[{"b":"ad0611f90000"}],"outcome":{"ok":true,"value":"deb5c4eb9415157f4e0baecb4927d4d054300e7f9b05856510d8a9139b5e06f6"}}
+{"args":[{"b":"bbfca628d6e7"}],"outcome":{"ok":true,"value":"2174dda73a463357c0c09df48064a443108e7035d16145159420a3fdb604836f"}}
+{"args":[{"b":"1026"}],"outcome":{"ok":true,"value":"63e1d4b274af7f33ac20876df53213cf2db0064681e65ff7122bc84490a391b9"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"3ada1b527642284419"}],"outcome":{"ok":true,"value":"bf8d7587665f5960c1175acaf6dc1f39c00d5450e45d194a798f290a2ff1c204"}}
+{"args":[{"b":"01"}],"outcome":{"ok":true,"value":"4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"}}
+{"args":["\u007f"],"outcome":{"ok":true,"value":"620bfdaa346b088fb49998d92f19a7eaf6bfc2fb0aee015753966da1028cb731"}}
+{"args":["true"],"outcome":{"ok":true,"value":"b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"}}
+{"args":[{"b":"03c7b25f6f8ff8"}],"outcome":{"ok":true,"value":"121b6c75c267d5ead367f8d4b83b7f02042c2383a839ddef9bb305f3d002130e"}}
+{"args":[{"b":"1b9bcd591f"}],"outcome":{"ok":true,"value":"4d0034b1b8a591812cf483e79349755ef6563b35932e8252fea7a326044d26eb"}}
+{"args":[[null,{"s":[{"f":"2821.932"}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud950\udcae\u6c88\ud8d5\udce1\uda29\udcd1"],"outcome":{"ok":true,"value":"b43cd4c1de8efa9ad544225a25f453b0031942bfb8e3de036d75a7e3611363d2"}}
+{"args":[{"b":"220207fdacfb63"}],"outcome":{"ok":true,"value":"eb75239600c21eb2de58e2736742864e28dc3da0151aab19d17468a1fedf44bb"}}
+{"args":[false],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\udb48\ude80\uf0e3"],"outcome":{"ok":true,"value":"3e830d0481add68a2dbffd88684dc5fdac4457fd2d9328ed1dc9052badd6effd"}}
+{"args":[{"b":"275c60b1eca5"}],"outcome":{"ok":true,"value":"4faa1be1ef5383d11f1e3f4af487474ddd88a83c6608a1bf3a8cf03564fc99dc"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"t":[[]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"05a1"}],"outcome":{"ok":true,"value":"d05fc9063d71cd1d3dbc4c82847457cae8724dfea57863d987dc67bb002540a4"}}
+{"args":[{"b":"33049ae403bc02"}],"outcome":{"ok":true,"value":"e201feb286f376fb639f8b6fb149df432f52d7c4128e67b5f7cafccd389ef9e3"}}
+{"args":[{"b":"ed04c700202c59"}],"outcome":{"ok":true,"value":"3d166d257ac81abc9b9850277cf6c54c4da8964b6ec5f3ee4f35c9385100cf71"}}
+{"args":["Y[|"],"outcome":{"ok":true,"value":"1dd3594bfc9283064fa08956083d5ff60365364a90de35992c8d005bccac6c4a"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["\uda13\ude9f"],"outcome":{"ok":true,"value":"fdd012958f713ee9e2527b27bff70369eb0956302f5ab7578800cbf9af42d834"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["\udb42\udfc7\ud9ae\udc35\u7a0d"],"outcome":{"ok":true,"value":"2791f436d839ca370363657b24acaa22b4a84bf2998f854c1e6fa6f7deb28354"}}
+{"args":["\ud811\uddcf\ufef0\u070a\u2eea"],"outcome":{"ok":true,"value":"97b6abd10699435fe207c4507614f84ac31ec21845bbfcfa730efa9523eeb1c3"}}
+{"args":["\ude00\u0085\u65e5\u672c\u8a9e"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ude00' in position 0: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["w~b;@"],"outcome":{"ok":true,"value":"6dd780c1e20e6648ac45149479adb66ede39b75263ff9d0f9a7fc7d3f511acd9"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"4ca2"}],"outcome":{"ok":true,"value":"aed727a336d4c36d35aee4660d8343b7046cbfaecf649f226594a567f629a75c"}}
+{"args":["\n\ud9e1\ude18\ud820\udc3f"],"outcome":{"ok":true,"value":"9f402b03b4c844963512d860465dddb97ab0bb6ee0f5133fb030ec10a9add22b"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["call"],"outcome":{"ok":true,"value":"7edb360f06acaef2cc80dba16cf563f199d347db4443da04da0c8173e3f9e4ed"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":["\uda89\ude5e\udb59\ude30\ud8b8\udd49\ud8b6\udc0a\ud83b\udc0a"],"outcome":{"ok":true,"value":"2df4b712d0231beaea9df2c5810c3f3ef47ca5d4f493cfeda1fad0a6ac478fba"}}
+{"args":["t("],"outcome":{"ok":true,"value":"71e11446bbd6b2c88efd96a13a21760769181dadb1df036f424e56916c6f0032"}}
+{"args":[[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"2273bb6b8075af"}],"outcome":{"ok":true,"value":"c8cede9e32417fd2e137838074ad311e3c2088b5e814510c8f6f5d40378a24c4"}}
+{"args":[{"b":"033b07969e"}],"outcome":{"ok":true,"value":"f4ce8ffa06dcf4733a63627b194863ce6bedadc1612f99532eaf890f632c9bfc"}}
+{"args":["\ud918\udf86\ud847\udfe5\udb0f\udf3e\uda7d\udd59\ud940\udc97\ud884\ude22"],"outcome":{"ok":true,"value":"288ba2121c74cd4da726ed72a33ded11626fa4309eba4a6ec28a8f2f844248dc"}}
+{"args":["\udbd9\udf65\uda1a\udcc7\uda84\udd1b\ueee4"],"outcome":{"ok":true,"value":"b044215591b744012ff1fb5133f85e9e94d2910781264a82dd87c60795a6d78e"}}
+{"args":[{"b":"88"}],"outcome":{"ok":true,"value":"4f362f9093bb8e7012f466224ff1237c0746d8c8f660b16699f5036ccba9c64a"}}
+{"args":["\u2028"],"outcome":{"ok":true,"value":"9302ba54172cedf06896cf1fdb15db2e3021647909340ba8ad4cb16cbc0f5e1a"}}
+{"args":[{"b":"2b00fd1097f1fe1d"}],"outcome":{"ok":true,"value":"3ece7c20f4aa77813c452e86640293382be629cbd2280064bedb95791ee48ab3"}}
+{"args":["\ud801\udd20\u16f5\u2446\ud822\udef4"],"outcome":{"ok":true,"value":"dd75ea40d3863679d0b747383c5efeb28a6db02736a14d953fa4d624d6085d53"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"0101fefdffac"}],"outcome":{"ok":true,"value":"b232a30aa1dcc0cfc474a0ba2db06e818bb95083c480e4a46567f6856e241f28"}}
+{"args":[{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"f760"}],"outcome":{"ok":true,"value":"211ba644cf6eba2e22c52e34b1a67a52cfc13c1f76c17118d5088f1855982a78"}}
+{"args":[{"t":[{"d":[]},{"d":[[{"i":"153357113132"},{"t":["uP&",{"i":"9007199254740990"},{"z":["\udaa0\ude1c",false]},null]}],[{"i":"833"},null],[null,{"d":[[null,{"f":"-625.1106"}],[{"b":"38c36c4605cb"},true],[{"b":""},null],[{"i":"-213"},"g46O@4"]]}]]},{"t":[]},{"s":[]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["-"],"outcome":{"ok":true,"value":"3973e022e93220f9212c18d0d0c543ae7c309e46640da93a4a0314de999f5112"}}
+{"args":[{"b":"9a03f67da901055e"}],"outcome":{"ok":true,"value":"5359519cc9f51bce1065d8d7d5eaff23901b526a3e4ec8d3b26b935b0bf0bae6"}}
+{"args":["\udab9\ude96\udbff\udffc\u0005\udbaa\udd23\ud811\udcd4"],"outcome":{"ok":true,"value":"193cfd2fd96eab6f05ce08d91e9d4fa19c177c4ac05c94649c33d5159ac8c619"}}
+{"args":[{"b":"3383"}],"outcome":{"ok":true,"value":"9f654df476bb0989e6ed6504273ee00328ddcca9333543d3fd5d5151d86c8245"}}
+{"args":[{"b":"a47a4361b5b0ded9"}],"outcome":{"ok":true,"value":"6c8cc7ef9f9903195b6db9ebde2df1014e82498d57d226ee9ba2b4363d8a2f91"}}
+{"args":[{"b":""}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[[{"t":[null,{"f":"0"}]},{"t":[false,{"f":"1e+22"},["\ud822\udec0\ud808\udd7b"],{"b":"90632a5feb5fde"}]}],[{"f":"-4.880474023486478e-200"},[]],[null,{"f":"2.2250738585072014e-308"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"28eb01"}],"outcome":{"ok":true,"value":"3359a63d67f78ac052801155f7c8ea5eaa236614a14b9e0f1e7252c2d8933333"}}
+{"args":["\u20b5\u272c\ud809\udc14\u1c02"],"outcome":{"ok":true,"value":"5586aebd887dce56f76fc9034f4303d658208f6ba314f2ec9260529b43b0dfcf"}}
+{"args":[{"b":"1e0204dc0c228485c1fb"}],"outcome":{"ok":true,"value":"496bb953d8ee569e891187282921c3b5d3ed3daff0de08ce88b31e6d57738947"}}
+{"args":["\ud99d\udf3f\ud8e7\udce2\udb6d\ude5f"],"outcome":{"ok":true,"value":"f96bc172dee2ce7ae35d68e4a20ac0012471dc65397a8adfc1d3062107c9c1bf"}}
+{"args":["9J`!J\"xW"],"outcome":{"ok":true,"value":"8b571814cded2a84dfdf6d214bf4f2bf9ac6ddf7a9ccb223086b32cb84eb2ecc"}}
+{"args":["#%!+YyM"],"outcome":{"ok":true,"value":"dec34127a2bfb8f45e7cca79d98dc00554531791a80945ceb79230d26ac99db6"}}
+{"args":[{"b":"0286df"}],"outcome":{"ok":true,"value":"e28d4411201c62e10db21c96613859c3ab16f591b8f54c9e58e448e2f6bfe83f"}}
+{"args":[{"b":"0101"}],"outcome":{"ok":true,"value":"9dcf97a184f32623d11a73124ceb99a5709b083721e878a16d78f596718ba7b2"}}
+{"args":[""],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"b":"810fb6"}],"outcome":{"ok":true,"value":"f7500997340bf55673de4fcacd52dea5d94d7257c6536e7ff02e1959beaf2c51"}}
+{"args":["%xYzTae"],"outcome":{"ok":true,"value":"4edafbc91c02787d21566bb21856de461391f82ec7adde802d0211f8b1d8fab5"}}
+{"args":[{"b":"b0"}],"outcome":{"ok":true,"value":"f4f97c88c409dcf3789b5b518da3f7d266c488066e97a606e38a150779880735"}}
+{"args":["\""],"outcome":{"ok":true,"value":"8a331fdde7032f33a71e1b2e257d80166e348e00fcb17914f48bdb57a1c63007"}}
+{"args":["9010"],"outcome":{"ok":true,"value":"bb0a6ed87fd9e9a343dcef3421c852fcf09fa83f01c51d82883dfae18c59a89f"}}
+{"args":["\uffff"],"outcome":{"ok":true,"value":"2c34e62119d9c5fc3aa11640bd7945d6bf309acc6e99d8054f54ae5110e343f6"}}
+{"args":[{"b":"896d04"}],"outcome":{"ok":true,"value":"e98033cb8a83121a062e607f84937328103f69efc4862929fb4fd47d1c5241ab"}}
+{"args":[[{"t":[[]]},{"t":[""]},{"t":[{"z":[{"f":"1.7976931348623157e+308"},{"f":"2.621075232242346e-291"}]}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-1099511627769"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"55efcd5959ef4864"}],"outcome":{"ok":true,"value":"81112fb4ac63ca89bc1d7ccd1f8f30cbad7aa090f0db19d7dbb84746c8eb0aad"}}
+{"args":[{"t":[{"d":[[{"i":"-590"},{"t":[]}],[{"f":"0.1"},{"z":["\ud882\uddb8\uda52\udd7c\ud8b7\udef2\uda31\ude84","\uda96\udd77\ud8ec\udfc6\udbad\udd65\udbfb\udfc3\udb9e\uddc8"]}],[{"i":"-796"},{"b":""}],[{"f":"-646.1106"},{"s":[false]}]]},{"f":"9999999999999998"},[null,{"z":[]},{"t":[]},{"d":[[{"t":[]},null]]}],false]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[[null,{"t":[{"i":"76"},{"s":["^IYh",false]}]}],[{"f":"-50066.125"},{"d":[]}],[{"f":"-1.9089615907426676e-43"},{"t":[]}],["K*GO1Wm'",[[{"z":[]},{"f":"10000000000000000"}],{"b":"9f642d162eeafbec06bc"}]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["n,ri]<uv"],"outcome":{"ok":true,"value":"30adab20574a6da7787166e71f171760a44b5719e771a2bbac796ecc5235532d"}}
+{"args":[{"b":"00394d47060b302b24"}],"outcome":{"ok":true,"value":"1a38dc5a300cb52875dc29f0535670aeb360c76c23f20b1486ebff3743a5649d"}}
+{"args":[{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"object supporting the buffer API required","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"05"}],"outcome":{"ok":true,"value":"e77b9a9ae9e30b0dbdb6f510a264ef9de781501d7b6b92ae89eb059c5ab743db"}}
+{"args":["a"],"outcome":{"ok":true,"value":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"}}
+{"args":["true"],"outcome":{"ok":true,"value":"b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"}}
+{"args":["[]"],"outcome":{"ok":true,"value":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"}}
+{"args":[{"b":"a19c"}],"outcome":{"ok":true,"value":"92b432f20cd37634ca27691066a6fe46a55e651d3d4029d54e62ff067c513c01"}}
+{"args":["K;p"],"outcome":{"ok":true,"value":"6b90a0d3fddc9866c633af7a9f89d6e30421c4c7ce3b2c3416dc6c8268f375c2"}}
+{"args":[{"b":"aa653b"}],"outcome":{"ok":true,"value":"b45b65004e8142bcf71fb1bad3292a5d30b4a48c255b534942e706f1bc1d9da3"}}

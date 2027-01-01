@@ -172,6 +172,18 @@ export interface ScopedRuleDeliveryDeps {
   /** When the conversation was last condensed; 0 when unknown. */
   renewedAt?: RenewedAt;
   /**
+   * How long a shown rule is remembered for a known conversation.
+   * `SCOPED_RULE_CONVERSATION_TTL_MS` by default, for the reasons given there. A longer time needs
+   * `renewedAt`: while that fails, the default counts.
+   */
+  conversationTtlMs?: number;
+  /** What the block says above the rules. By default the lifetimes given here for Minsky's tools. */
+  note?: string;
+  /** What a rule is remembered by. By default its name, or its path for a Codex caller. */
+  shownKey?: (rule: { name: string; path: string; body: string }) => string;
+  /** Told what went wrong inside. The answer of the file tool stands either way. */
+  onFault?: (error: unknown) => void;
+  /**
    * Generates the workspace's files from `.minsky/` without blocking. Started when the rules
    * folder is absent and the loader says it would be generated; at most one at a time per
    * workspace, and after a failure not before `SCOPED_RULE_GENERATE_RETRY_MS`. Without it an
@@ -220,13 +232,14 @@ export function firstSentence(body: string): string {
  */
 function memoryOf(
   caller: string | undefined,
-  sessionDir: string
+  sessionDir: string,
+  conversationTtlMs: number = SCOPED_RULE_CONVERSATION_TTL_MS
 ): { key: string; ttl: number; conversation: string | null } {
   const parsed = caller ? parseAgentId(caller) : null;
   if (caller && parsed?.scope === "conv") {
     return {
       key: `${caller}|${sessionDir}`,
-      ttl: SCOPED_RULE_CONVERSATION_TTL_MS,
+      ttl: conversationTtlMs,
       conversation: conversationIdFromAgentId(caller),
     };
   }
@@ -271,8 +284,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     let signal = 0;
     try {
       signal = conversation && deps.renewedAt ? deps.renewedAt(conversation) : 0;
-    } catch {
-      // intentional-swallow: without the signal the time limit still ends the memory
+    } catch (error) {
+      // Without the signal only time can end the memory, so a longer lifetime does not hold.
+      signal = deps.now() - SCOPED_RULE_CONVERSATION_TTL_MS;
+      deps.onFault?.(error);
     }
     return Math.max(workerStart, Number.isFinite(signal) ? signal : 0);
   }
@@ -392,7 +407,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         rules.push({ name, path, ...rule });
       } catch (error) {
         // The cache must retain failed reads as well as failed directory probes.
-        unread.push(scopedRulePath(file));
+        const path = scopedRulePath(file);
+        unread.push(path);
+        const reason = error instanceof Error ? error.message : String(error);
+        deps.onFault?.(new Error(`${path}: ${reason}`, { cause: error }));
         if (error instanceof FrontMatterRefusedError) {
           (deps.reportRefused ?? ((message) => log.error(message)))(error.message);
         }
@@ -401,7 +419,8 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     // A workspace's rules are of use for five seconds: without this a server that
     // runs for weeks would keep the rule texts of every workspace it ever served.
     dropExpired(cache, deps.now(), RULE_CACHE_MS);
-    const note = unread.length ? `${BLOCK_NOTE} Could not read: ${unread.join(", ")}` : BLOCK_NOTE;
+    const own = deps.note ?? BLOCK_NOTE;
+    const note = unread.length ? `${own} Could not read: ${unread.join(", ")}` : own;
     const entry = { at: deps.now(), rules, note };
     // A source-only answer must not hide completed output on the next read.
     if (!incomplete) {
@@ -424,7 +443,11 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     const matching = loaded.rules.filter((rule) => rule.matches(files));
     if (matching.length === 0) return null;
 
-    const { key: memoryKey, ttl, conversation } = memoryOf(request.caller, sessionDir);
+    const {
+      key: memoryKey,
+      ttl,
+      conversation,
+    } = memoryOf(request.caller, sessionDir, deps.conversationTtlMs);
     const key = viewKey(memoryKey, request.view);
     const now = deps.now();
     const shown = Object.entries(deps.store.get(key));
@@ -440,7 +463,7 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     for (const rule of matching) {
       // Codex can see a source during compilation and a same-name handwritten override
       // afterward. Remember each path once, even when the rule names are identical.
-      const shownKey = request.view === "codex" ? rule.path : rule.name;
+      const shownKey = deps.shownKey?.(rule) ?? (request.view === "codex" ? rule.path : rule.name);
       const seen = live[shownKey]?.level;
       if (seen === "full") continue;
       const base = {
@@ -473,8 +496,9 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     deliver(request) {
       try {
         return deliverUnguarded(request);
-      } catch {
+      } catch (error) {
         // intentional-swallow: a rule is an addition; the file tool's own answer stands
+        deps.onFault?.(error);
         return null;
       }
     },

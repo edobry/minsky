@@ -224,6 +224,17 @@ GRANT SELECT, INSERT ON public.review_timing, public.reviewer_convergence_metric
   TO minsky_reviewer, minsky_native_reviewer;
 GRANT SELECT, INSERT, UPDATE ON public.reviewer_findings
   TO minsky_reviewer, minsky_native_reviewer;
+-- Older restores can predate the Reviewer evidence migration.
+DO $$
+BEGIN
+  IF to_regclass('public.reviewer_pass_evidence') IS NOT NULL THEN
+    REVOKE INSERT, UPDATE, DELETE ON public.reviewer_pass_evidence
+      FROM minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops;
+    REVOKE DELETE ON public.reviewer_pass_evidence FROM minsky_reviewer, minsky_native_reviewer;
+    GRANT SELECT, INSERT, UPDATE ON public.reviewer_pass_evidence
+      TO minsky_reviewer, minsky_native_reviewer;
+  END IF;
+END $$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.reviewer_inflight_reviews, public.reviewer_submission_failures,
   public.reviewer_webhook_events

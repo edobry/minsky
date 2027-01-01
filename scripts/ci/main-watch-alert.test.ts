@@ -19,8 +19,11 @@ interface FakeIssue extends OpenIssue {
   comments: string[];
 }
 
-/** An in-memory issue tracker behind the three `gh` calls the script makes. */
-function fakeGh(initial: Array<Pick<OpenIssue, "title" | "body">> = []) {
+/** An in-memory issue tracker behind the `gh` calls the script makes. */
+function fakeGh(
+  initial: Array<Pick<OpenIssue, "title" | "body">> = [],
+  onComment: (issue: FakeIssue) => void = () => {}
+) {
   const issues: FakeIssue[] = [];
   const calls: string[][] = [];
   const add = (title: string, body: string | null, labels: string) =>
@@ -37,6 +40,8 @@ function fakeGh(initial: Array<Pick<OpenIssue, "title" | "body">> = []) {
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1] ?? "";
   const gh: GhRunner = (args) => {
     calls.push(args);
+    const single = /\/issues\/(\d+)$/.exec(args[1] ?? "")?.[1];
+    if (single !== undefined) return `${issues[Number(single) - 1]?.state}\n`;
     if (args[0] === "api") {
       return issues
         .filter((issue) => issue.state === "open" && issue.labels.includes("main-red"))
@@ -48,7 +53,14 @@ function fakeGh(initial: Array<Pick<OpenIssue, "title" | "body">> = []) {
       return "";
     }
     if (args[1] === "comment") {
-      issues[Number(args[2]) - 1]?.comments.push(flag(args, "--body"));
+      const issue = issues[Number(args[2]) - 1];
+      issue?.comments.push(flag(args, "--body"));
+      if (issue) onComment(issue);
+      return "";
+    }
+    if (args[1] === "reopen") {
+      const issue = issues[Number(args[2]) - 1];
+      if (issue) issue.state = "open";
       return "";
     }
     throw new Error(`unexpected gh call: ${args.join(" ")}`);
@@ -116,6 +128,17 @@ describe("alertMainRed", () => {
 
     expect(issues).toHaveLength(2);
     expect(issues[0]?.comments).toEqual([]);
+  });
+
+  it("opens the issue again when it was closed while the failure was being reported", () => {
+    const { gh, issues } = fakeGh([{ title: issueTitle("Deploy MCP"), body: null }], (issue) => {
+      issue.state = "closed";
+    });
+
+    expect(alertMainRed(failedRun(), gh)).toEqual({ action: "reopened", issue: 1 });
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({ state: "open" });
+    expect(issues[0]?.comments[0]).toContain(FIRST_SHA);
   });
 
   it("comments on a standing issue filed under the old SHA-bearing title", () => {

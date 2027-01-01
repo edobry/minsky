@@ -13,40 +13,25 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 
-const APP = z.enum(["claude", "antigravity", "codex"]);
-const label = z
-  .string()
-  .min(1)
-  .refine((s) => s.trim() === s && !/[\r\n\0]/.test(s));
-const successor = z.object({ id: label, app: APP });
-const areaSchema = z
-  .object({
-    holder: label.nullable(),
-    app: APP.nullable(),
-    phase: z.enum(["active", "preparing", "released"]),
-    next: successor.optional(),
-    note: label.optional(),
-    since: label,
-    log: z.array(z.string()),
-  })
-  .refine((area) => {
-    if (area.phase === "released") {
-      return area.holder === null && area.app === null && !!area.next && !!area.note;
-    }
-    if (!area.holder || !area.app) return false;
-    if (area.phase === "active") return !area.next;
-    return !!area.next && area.next.id !== area.holder;
-  });
+import {
+  APP,
+  label,
+  readRegister,
+  registerPath,
+  type Area,
+} from "@minsky/domain/watch/supervisor-register";
 
-type Area = z.infer<typeof areaSchema>;
+import { enrollment, enrollmentHelp, firstAppointment } from "./enrollment";
+
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
 const nomination = { ...mutation, to: label, app: APP };
 const request = z.discriminatedUnion("command", [
+  enrollment,
   z.strictObject({ command: z.literal("status") }),
   z.strictObject({ command: z.literal("check"), ...target }),
   z.strictObject({ command: z.literal("prepare"), ...nomination }),
@@ -55,7 +40,7 @@ const request = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("claim"), ...mutation }),
 ]);
 type Request = z.infer<typeof request>;
-type Change = Exclude<Request, { command: "status" | "check" }>;
+type Change = Exclude<Request, { command: "status" | "check" | "enroll" }>;
 
 function parse(args: string[]): Request {
   const { values, positionals, tokens } = parseArgs({
@@ -67,6 +52,8 @@ function parse(args: string[]): Request {
       app: { type: "string" },
       to: { type: "string" },
       note: { type: "string" },
+      direction: { type: "string" },
+      confirm: { type: "string" },
       execute: { type: "boolean" },
     },
   });
@@ -74,10 +61,11 @@ function parse(args: string[]): Request {
   const parsed = request.safeParse({ command, ...(area === undefined ? {} : { area }), ...values });
   const count = tokens.filter((token) => token.kind === "option").length;
   if (!parsed.success || positionals.length > 2 || count !== Object.keys(values).length) {
+    if (command === "enroll") throw new Error(enrollmentHelp);
     throw new Error(
       "Use status or check|prepare|cancel|release|claim AREA --by ID. " +
         "Prepare, cancel and release need --to ID --app claude|antigravity|codex. Release also needs --note FILE. " +
-        "Add --execute to apply a change."
+        "Add --execute to apply a change. For a first appointment use enroll --help."
     );
   }
   return parsed.data;
@@ -90,28 +78,6 @@ export interface Register {
   tryLock(): boolean;
   wait(): Promise<void>;
   unlock(): void;
-}
-
-function readRegister(contents: string): Record<string, Area> {
-  let data: unknown;
-  try {
-    data = JSON.parse(contents);
-  } catch {
-    throw new Error("Invalid ownership register JSON.");
-  }
-  if (
-    !data ||
-    typeof data !== "object" ||
-    Array.isArray(data) ||
-    !Object.keys(data).length ||
-    Object.entries(data).some(
-      ([key, row]) => !label.safeParse(key).success || !areaSchema.safeParse(row).success
-    )
-  ) {
-    throw new Error("Invalid ownership register. Check the holder, successor and phase.");
-  }
-  // Validate in place so older or newer writers' additional fields survive a round trip.
-  return data as Record<string, Area>;
 }
 
 function requireHolder(area: Area, by: string): void {
@@ -170,6 +136,7 @@ export async function runOwner(
   register: Register,
   nowMs: number = Date.now()
 ): Promise<string> {
+  if (args.length === 2 && args[0] === "enroll" && args[1] === "--help") return enrollmentHelp;
   const input = parse(args);
   const write = "execute" in input && input.execute;
   if (write) {
@@ -180,7 +147,13 @@ export async function runOwner(
   }
 
   try {
-    const all = readRegister(register.read());
+    const source = register.read();
+    const all = readRegister(source);
+    if (input.command === "enroll") {
+      const result = firstAppointment(input, source, all, nowMs);
+      if (write && result.updated !== undefined) register.replace(result.updated);
+      return result.summary;
+    }
     if (input.command === "status") {
       return Object.entries(all)
         .map(([name, area]) =>
@@ -253,9 +226,7 @@ function localRegister(path: string): Register {
 }
 
 if (import.meta.main) {
-  const path =
-    process.env.OWNERS_FILE ??
-    join(homedir(), ".local", "share", "minsky", "supervisor-handover", "owners.json");
+  const path = registerPath(homedir(), process.env.OWNERS_FILE);
   try {
     console.log(await runOwner(Bun.argv.slice(2), localRegister(path)));
   } catch (error) {

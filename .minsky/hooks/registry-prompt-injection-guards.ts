@@ -195,6 +195,31 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     canary: { input: {}, expects: "warn" },
   },
   {
+    name: "cloud-reconnect",
+    effects: [advisoryEffect()],
+    tuningOwnership: "advisory",
+    event: "UserPromptSubmit",
+    module: () => import("./cloud-reconnect").then((m) => ({ run: m.run })),
+    timeoutMs: 5000,
+    denyCapable: false,
+    // mt#7045: asks Claude to call a tool before it works on the request.
+    contextPriority: ACTION_REQUEST_PRIORITY,
+    // The longest text, with a session id of 40 characters; `cloud-reconnect.test.ts`
+    // measures it. Above 600 it would raise `MERGED_CONTEXT_BUDGET_CHARS`.
+    attentionCost: { denialMessageSizeChars: 474, optionCount: 0 },
+    // Outside a cloud session the part is silent, so in canary mode it reads a machine
+    // in memory that is not connected, and never this computer's state folder.
+    canary: {
+      input: {},
+      expects: "warn",
+      setup: async () => {
+        const { CANARY_MODE_ENV } = await import("./types");
+        process.env[CANARY_MODE_ENV] = "1";
+        return {};
+      },
+    },
+  },
+  {
     name: "inject-dispatch-watchdog",
     effects: [advisoryEffect()],
     tuningOwnership: "advisory",

@@ -227,3 +227,397 @@ describe("Reviewer history", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+const enhanced = { ...options, passes: "1" };
+const firstPass = {
+  index: 0,
+  parentIndex: null,
+  role: "primary",
+  mode: "initial",
+  scope: "full",
+  provider: "alpha",
+  model: "one",
+  outcome: "returned",
+  calls: 3,
+  retries: 1,
+  supplied: 1,
+  total: 1,
+  unit: "diff",
+  coverage: "partial",
+  truncated: true,
+};
+const secondPass = {
+  ...firstPass,
+  index: 1,
+  parentIndex: 0,
+  role: "second",
+  mode: "verification",
+  provider: "beta",
+  model: "two",
+  total: null,
+  truncated: null,
+  coverage: "unknown",
+};
+const evidenceKey = { owner: base.owner, repo: base.repo, pr: base.pr, sha, iteration: 1 };
+const passTable = "reviewer_pass_evidence";
+const availabilityProbe = "to_regclass";
+const evidenceRow = { ...evidenceKey, passes: [firstPass, secondPass] };
+const withBranch = { ...post, branch: "feature/index" };
+
+function archive(rows: Row[], records: Row[] = [withBranch, timing], available = true) {
+  const batches: unknown[] = [];
+  const query: QueryRowsFn = async (sql, params, fail) => {
+    if (sql.includes(availabilityProbe)) return [{ available }];
+    if (sql.includes(passTable)) {
+      batches.push(JSON.parse(String(params?.[0])));
+      return rows;
+    }
+    return reader(records).query(sql, params, fail);
+  };
+  return { query, batches };
+}
+
+describe("Reviewer history enrichment", () => {
+  test("joins once per authorized review and requires every observed field on one pass", async () => {
+    const other = { ...post, owner: "outsider", id: "other" };
+    const source = archive([evidenceRow], [withBranch, timing, other]);
+    const found = await readReviewerHistory(
+      {
+        ...enhanced,
+        branch: "INDEX",
+        lens: "verification",
+        observedProvider: "beta",
+        observedModel: "two",
+      },
+      source.query,
+      now
+    );
+    expect(source.batches).toEqual([[evidenceKey]]);
+    expect(found.total).toBe(1);
+    expect(found.rows).toMatchObject([
+      {
+        id: post.id,
+        branch: withBranch.branch,
+        provider: timing.provider,
+        model: timing.model,
+        passes: [firstPass, secondPass],
+      },
+    ]);
+    expect(found.enrichment).toMatchObject({ passes: "available", titles: false });
+    for (const selection of [
+      { lens: "initial", observedModel: "two" },
+      { observedProvider: "alpha", observedModel: "two" },
+      { observedModel: timing.model },
+      { model: "two" },
+      { branch: "different" },
+    ]) {
+      const missing = await readReviewerHistory({ ...enhanced, ...selection }, source.query, now);
+      expect(missing.total).toBe(0);
+    }
+  });
+
+  test("separates cycles, skips, null replays and ambiguous targets before filtering or paging", async () => {
+    const next = { ...withBranch, iteration: 2, id: "next" };
+    const repeating = { ...timing, id: "later", at: new Date(now + day), model: "later" };
+    const nextTiming = { ...timing, id: "charge", iteration: 2 };
+    const { query, batches } = archive(
+      [{ ...evidenceRow, iteration: null }, evidenceRow, { ...evidenceRow, iteration: 2 }],
+      [withBranch, timing, repeating, next, nextTiming, { ...timing, iteration: 0, id: "skip" }]
+    );
+    const result = await readReviewerHistory(enhanced, query, now);
+    expect(batches).toEqual([[{ ...evidenceKey, iteration: 2 }]]);
+    expect(result.rows.filter((row) => row.passes)).toMatchObject([{ id: "next" }]);
+    const replayed = archive([{ ...evidenceRow, iteration: null }]);
+    const unbound = await readReviewerHistory(enhanced, replayed.query, now);
+    expect(unbound.rows[0]?.passes).toBeNull();
+  });
+
+  test("does not promote a single valid sibling or label an incomplete read as no matches", async () => {
+    const broken = { ...evidenceRow, passes: [{ ...firstPass, calls: -1 }] };
+    for (const bad of [
+      [evidenceRow, broken],
+      [broken, evidenceRow],
+    ]) {
+      const source = archive(bad);
+      const baseResult = await readReviewerHistory(enhanced, source.query, now);
+      expect(baseResult.total).toBe(1);
+      expect(baseResult.rows[0]?.passes).toBeNull();
+      expect(baseResult.unavailable).toContain("passes");
+      const filtered = await readReviewerHistory(
+        { ...enhanced, lens: "initial" },
+        source.query,
+        now
+      );
+      expect(filtered.total).toBeNull();
+    }
+  });
+
+  test("older schema, database outage, overflow and a successful empty read are distinct", async () => {
+    const older = archive([], undefined, false);
+    const empty = archive([]);
+    const fail: QueryRowsFn = async (sql, params, onFailure) => {
+      if (!sql.includes(passTable)) return empty.query(sql, params, onFailure);
+      if (sql.includes(availabilityProbe)) return [{ available: true }];
+      onFailure?.();
+      return [];
+    };
+    for (const [query, status] of [
+      [older.query, "missing"],
+      [fail, "error"],
+      [archive(Array(10001).fill(evidenceRow)).query, "overflow"],
+      [empty.query, "available"],
+    ] as const) {
+      const result = await readReviewerHistory(enhanced, query, now);
+      expect(result.enrichment?.passes).toBe(status);
+      expect(result.total).toBe(1);
+      expect(result.rows[0]?.passes).toBeNull();
+      const filtered = await readReviewerHistory({ ...enhanced, observedModel: "one" }, query, now);
+      expect(filtered.total).toBe(status === "available" ? 0 : null);
+    }
+    expect(older.batches).toEqual([]);
+  });
+
+  test.each(["probe", "lookup"])(
+    "a stalled pass %s returns base history and retains the slot until SQL settles",
+    async (stage) => {
+      const timeout = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<Row[]>();
+      const entered = Promise.withResolvers<void>();
+      let starts = 0;
+      const gate = createHistoryGate(() => ({
+        elapsed: ++starts === 1 ? timeout.promise : Promise.withResolvers<void>().promise,
+        clear: () => {},
+      }));
+      const normal = archive([evidenceRow]);
+      const query: QueryRowsFn = async (sql, params, onFailure) => {
+        if (sql.includes(passTable) && sql.includes(availabilityProbe) === (stage === "probe")) {
+          entered.resolve();
+          return pending.promise;
+        }
+        return normal.query(sql, params, onFailure);
+      };
+      const current = gate((optional) => readReviewerHistory(enhanced, query, now, optional));
+      await entered.promise;
+      timeout.resolve();
+      const result = await current;
+      expect(result).toMatchObject({
+        status: "partial",
+        total: 1,
+        rows: [{ id: post.id, passes: null }],
+      });
+      expect(result?.unavailable).toContain("passes");
+      expect(await gate(async () => 2)).toBeNull();
+      pending.resolve(stage === "probe" ? [{ available: true }] : [evidenceRow]);
+      // Finish the promise-only query chain before the next event-loop turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await gate(async () => 3)).toBe(3);
+      expect(result?.rows[0]?.passes).toBeNull();
+      expect(normal.batches).toHaveLength(0);
+    }
+  );
+
+  test("an empty or mixed observed search reports otherwise eligible unknown records", async () => {
+    const filter = { ...enhanced, observedModel: "one" };
+    const empty = await readReviewerHistory(filter, archive([]).query, now);
+    expect(empty).toMatchObject({ status: "partial", total: 0, enrichment: { unclassified: 1 } });
+    const records = [
+      withBranch,
+      timing,
+      { ...withBranch, id: "next", iteration: 2, branch: "other" },
+      { ...timing, id: "later", iteration: 2 },
+    ];
+    const mixed = archive([evidenceRow], records);
+    const found = await readReviewerHistory(filter, mixed.query, now);
+    expect(found).toMatchObject({ status: "partial", total: 1, enrichment: { unclassified: 1 } });
+    expect(found.rows.map((row) => row.id)).toEqual([post.id]);
+    const scoped = await readReviewerHistory({ ...filter, branch: "index" }, mixed.query, now);
+    expect(scoped).toMatchObject({ status: "available", total: 1 });
+  });
+
+  test("unknown matches outside a selected hour make the period totals partial only", async () => {
+    const at = new Date(now - day + 3_600_000);
+    const fullDay = archive(
+      [evidenceRow],
+      [
+        withBranch,
+        timing,
+        { ...withBranch, id: "later-post", iteration: 2, at },
+        { ...timing, id: "later-timing", iteration: 2, at },
+      ]
+    );
+    const filter = { ...enhanced, observedModel: "one", postedFrom: base.at.toISOString() };
+    const result = await readReviewerHistory(filter, fullDay.query, now);
+    expect(result).toMatchObject({
+      status: "partial",
+      total: 1,
+      rows: [{ id: post.id }],
+      enrichment: { passes: "available", periodUnclassified: 1 },
+    });
+    expect(result.enrichment).not.toHaveProperty("unclassified");
+    expect(result.unavailable).toContain("observed identity");
+    const selected = await readReviewerHistory(
+      { ...filter, postedFrom: at.toISOString() },
+      fullDay.query,
+      now
+    );
+    expect(selected).toMatchObject({
+      status: "partial",
+      total: 0,
+      enrichment: { unclassified: 1, periodUnclassified: 1 },
+      totals: result.totals,
+      buckets: result.buckets,
+    });
+  });
+
+  test("a missing selected label is unknown unless another known label rules the pass out", async () => {
+    const query = archive([{ ...evidenceRow, passes: [{ ...firstPass, model: null }] }]).query;
+    const filter = { ...enhanced, observedModel: "two" };
+    expect(await readReviewerHistory(filter, query, now)).toMatchObject({
+      status: "partial",
+      total: 0,
+      enrichment: { unclassified: 1 },
+    });
+    expect(
+      await readReviewerHistory({ ...filter, observedProvider: "beta" }, query, now)
+    ).toMatchObject({ status: "available", total: 0 });
+  });
+
+  test("a selected posting bar includes its lower edge only and never a timing-only row", async () => {
+    const end = Date.parse("2026-03-09T00:00:00Z");
+    const lower = end - day;
+    const at = new Date(lower);
+    const another = { ...post, at: new Date(lower + 3600000), iteration: 2, id: "right" };
+    const source = archive([], [{ ...post, at }, another, { ...timing, at, iteration: 3 }]);
+    const result = await readReviewerHistory(
+      { ...enhanced, postedFrom: at.toISOString() },
+      source.query,
+      end
+    );
+    expect(result.rows.map((row) => row.id)).toEqual([post.id]);
+    expect(result.buckets[0]?.from).toBe(at.toISOString());
+  });
+
+  test("a skipped pass cannot satisfy an observed model or provider filter", async () => {
+    const empty = archive([
+      {
+        ...evidenceRow,
+        passes: [
+          {
+            ...firstPass,
+            calls: 0,
+            retries: 0,
+            coverage: "skipped",
+            outcome: "skipped",
+            supplied: 0,
+          },
+        ],
+      },
+    ]);
+    for (const active of [{ observedModel: "one" }, { observedProvider: "alpha" }]) {
+      const result = await readReviewerHistory({ ...enhanced, ...active }, empty.query, now);
+      expect(result.total).toBe(0);
+    }
+  });
+
+  test("invalid intervals fail before reading and valid bar selection leaves counts intact", async () => {
+    const source = reader([post, { ...post, at: new Date(now - 1), id: "later", iteration: 2 }]);
+    for (const time of [now, now - day - 1, now - day + 1]) {
+      await expect(
+        readReviewerHistory(
+          { ...options, postedFrom: new Date(time).toISOString() },
+          source.query,
+          now
+        )
+      ).rejects.toThrow("Invalid posting interval");
+    }
+    expect(source.calls).toEqual([]);
+    const result = await readReviewerHistory(
+      { ...options, postedFrom: new Date(now - day).toISOString() },
+      source.query,
+      now
+    );
+    expect(result.total).toBe(1);
+    expect(result.totals?.posted).toBe(2);
+  });
+
+  test("another spelling of a repository cannot donate a pass to an exact history join", async () => {
+    const variant = { ...evidenceRow, owner: "Team" };
+    for (const rows of [[variant], [evidenceRow, variant], [variant, evidenceRow]]) {
+      const result = await readReviewerHistory(enhanced, archive(rows).query, now);
+      expect(result.rows[0]?.passes).toBeNull();
+      expect(result.enrichment?.passes).toBe("invalid");
+      expect(result.total).toBe(1);
+    }
+  });
+
+  test("case collisions leave both history records unassigned, even after a model filter", async () => {
+    const source = archive(
+      [evidenceRow],
+      [
+        post,
+        timing,
+        { ...post, owner: "Team", id: "copy-p" },
+        { ...timing, owner: "Team", id: "copy-t", model: "other" },
+      ]
+    );
+    const result = await readReviewerHistory(
+      { ...enhanced, project: "all", model: timing.model },
+      source.query,
+      now
+    );
+    expect(result.rows).toMatchObject([{ id: post.id, passes: null }]);
+    expect(result.enrichment?.passes).toBe("invalid");
+    expect(source.batches).toHaveLength(0);
+  });
+
+  test("the selected bar must be from the snapshot displayed in the overview", async () => {
+    const initial = await readReviewerHistory(enhanced, archive([evidenceRow]).query, now);
+    const bar = {
+      ...enhanced,
+      postedFrom: initial.from,
+      until: initial.until,
+      overview: initial.snapshot,
+    };
+    const found = await readReviewerHistory(bar, archive([evidenceRow]).query, now);
+    expect(found.total).toBe(1);
+    expect(found.snapshot).not.toBe(initial.snapshot);
+    await expect(readReviewerHistory(bar, archive([]).query, now)).rejects.toThrow(
+      "History changed"
+    );
+    await expect(
+      readReviewerHistory(
+        {
+          ...bar,
+          snapshot: found.snapshot,
+          offset: "1",
+          postedFrom: new Date(now - 3600000).toISOString(),
+        },
+        archive([evidenceRow]).query,
+        now
+      )
+    ).rejects.toThrow("History changed");
+  });
+
+  test("pass lookup rejects repeated indices and impossible quantities, preserving timing", async () => {
+    for (const passes of [[firstPass, firstPass], [{ ...firstPass, supplied: 2 }]]) {
+      const result = await readReviewerHistory(
+        enhanced,
+        archive([{ ...evidenceRow, passes }]).query,
+        now
+      );
+      expect(result.rows[0]).toMatchObject({ model: timing.model, passes: null });
+      expect(result.enrichment?.passes).toBe("invalid");
+    }
+  });
+
+  test("rejects changed evidence or a different selection on a subsequent page", async () => {
+    const initial = await readReviewerHistory(enhanced, archive([evidenceRow]).query, now);
+    const paging = { ...enhanced, until: initial.until, snapshot: initial.snapshot, offset: "1" };
+    await expect(readReviewerHistory(paging, archive([]).query, now)).rejects.toThrow(
+      "History changed"
+    );
+    await expect(
+      readReviewerHistory({ ...paging, branch: "index" }, archive([evidenceRow]).query, now)
+    ).rejects.toThrow("History changed");
+  });
+});

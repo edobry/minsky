@@ -192,8 +192,7 @@ const confined = {
   readOnlyRootFilesystem: true,
   capabilities: { drop: ["ALL"] },
 };
-const migrateTls = "migrate-db-tls";
-const tlsVolume = (name: string, secretName: string) => ({
+export const tlsVolume = (name: string, secretName: string) => ({
   name,
   secret: {
     secretName,
@@ -201,33 +200,6 @@ const tlsVolume = (name: string, secretName: string) => ({
     items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
   },
 });
-
-/**
- * Applies the Reviewer's own pending migrations before a new version starts. Only this
- * container has the login that may change tables. The Reviewer itself only compares.
- */
-function migrate(image: string) {
-  const mountPath = "/run/migrate-tls";
-  return {
-    name: "migrate",
-    image,
-    imagePullPolicy: "Never",
-    workingDir: "/app",
-    command: ["bun", "run", "services/reviewer/scripts/migrate.ts"],
-    env: [
-      { name: "HOME", value: tmp },
-      { name: "NODE_ENV", value: "production" },
-      { name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR", value: mountPath },
-      { name: postgresUrl, valueFrom: { secretKeyRef: { name: "migrate-env", key: postgresUrl } } },
-    ],
-    volumeMounts: [
-      { name: "tmp", mountPath: tmp },
-      { name: migrateTls, mountPath, readOnly: true },
-    ],
-    securityContext: confined,
-    resources: { limits: { memory: "512Mi" } },
-  };
-}
 
 /**
  * Waits for the network and fetches the claude program (pod-start.ts). It has no secret and
@@ -290,11 +262,6 @@ export function workload(
         resources: { requests: { storage: "1Gi" } },
       },
     });
-  // The schema first: when it cannot be applied, nothing else has to be fetched.
-  const initContainers = [
-    ...(clientTls && app === "reviewer" ? [migrate(image)] : []),
-    ...(claude ? [prepare(image)] : []),
-  ];
   const grace = { db: 30, reviewer: 2100, ops: 120 };
   const tls = "db-tls";
   const tlsPath = "/run/db-tls";
@@ -326,11 +293,10 @@ export function workload(
     volumes: [
       { name: "state", persistentVolumeClaim: { claimName } },
       ...(clientTls ? [tlsVolume(tls, `${app}-${tls}`)] : []),
-      ...(clientTls && app === "reviewer" ? [tlsVolume(migrateTls, migrateTls)] : []),
       ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
       ...(claude ? [{ name: "claude", persistentVolumeClaim: { claimName: claude } }] : []),
     ],
-    ...(initContainers.length ? { initContainers } : {}),
+    ...(claude ? { initContainers: [prepare(image)] } : {}),
     containers: [
       {
         name: app,

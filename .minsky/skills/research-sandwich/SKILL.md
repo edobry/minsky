@@ -1,130 +1,117 @@
 ---
 name: research-sandwich
 description: >-
-  Deep research pass with the Fable-bookended fan-out pattern: plan (decompose into
-  independent workstreams), fan out (fresh subagents research in parallel), synthesize.
-  Use for research, prior-art, or landscape surveys — or an explicit "plan, fan out,
-  synthesize". NOT for a single-fact lookup; sandwiching a one-liner is waste.
+  Plan, investigate and synthesize broad research, prior art or a landscape
+  survey for a durable decision. Use independent workers when permitted or
+  separate passes in one conversation. Skip single-fact lookups.
 user-invocable: true
 ---
 
 # Research Sandwich
 
-A three-phase orchestration for a research or investigation question too broad for one
-context to cover well: **Fable plans -> subagents fan out -> Fable synthesizes.** The Fable
-advisor tier is the frontier model (`model: "fable"`); the fan-out tier is Sonnet workers.
-The name is the topology: a Fable slice on top and bottom, parallel workers in the middle.
+Use this skill when a decision needs several independent lines of evidence and a
+durable result. For example, deciding how to allocate workers might require reading
+the scheduler, observing the UI, comparing other systems and checking the research.
+For a question one source can settle, look it up directly.
 
-This skill is orchestration only — no scripts. It is the research-shaped sibling of
-`/orchestrate` (which coordinates _implementation_ tasks). Validated repeatedly: the
-2026-07-22 context-injection audit (four collectors + one synthesis, `mem#682`), the mt#3100
-Layer-2 design pass, the rule-corpus surveys (`mem#695` / `mem#693`).
+**Write the plan first. Collect a memo for each question. Read the evidence again
+before drawing conclusions.** Keep those three steps in that order, even when one
+conversation does all the work.
 
-## When to use it
+## Choose by capability
 
-Use it when ALL of these hold:
+Use the [four complexity tiers from LiteLLM](https://docs.litellm.ai/docs/proxy/auto_routing)
+as a vocabulary for the work. Select an available model suited to the job. The table gives
+examples for this skill. Providers define their own lineups and the models in a
+row can differ in strength.
 
-- The question benefits from **multiple independent angles** (prior art + codebase grounding +
-  competitive landscape + theory), not one search.
-- **Breadth exceeds one context** — a single agent would either go shallow on each angle or run
-  out of budget.
-- The output is a **durable artifact** (a decision record, a vocabulary / mental-model doc, an
-  RFC input), not a chat answer.
+| Capability tier | Research job | [Claude](https://platform.claude.com/docs/en/models/overview) | [GPT](https://developers.openai.com/api/docs/models) | [Gemini](https://antigravity.google/docs/models/) |
+| --- | --- | --- | --- | --- |
+| Simple | Extract a fact from a known source | Haiku | Luna | Hydrogen |
+| Medium | Investigate one bounded question | Sonnet | Terra | Helium |
+| Complex | Trace a mechanism across systems or reconcile difficult sources | Opus | Sol | Carbon |
+| Reasoning | Decompose the decision and challenge the final synthesis | Fable | Astra | Neon |
 
-Do NOT use it for: a single-fact lookup, a one-source question, anything a direct
-search-and-read answers in a few tool calls. Sandwiching a one-liner burns a Fable planner,
-N subagents, and a Fable synthesizer to answer what one `Grep` would. When unsure, do the
-cheap direct search first; escalate to the sandwich only if it fans out.
+The tier describes the work. A model can cover several tiers. Reasoning effort is
+a separate setting. Use model IDs offered by the active launcher. Keep the tier
+names out of model parameters.
 
-## Phase 1 — Fable plans (the decomposition)
+Before dispatch, check the user's instructions, the harness's delegation rules
+and each worker's access to the tools it needs. Follow the project's subagent
+routing and prompt generation rules. Check with Conductor before scaling up and
+respect its current limits on starts and capacity. A recommendation alone cannot
+authorize a launch. Do not change accounts, buy capacity or use a
+reset to satisfy this skill.
 
-Dispatch ONE Fable advisor (`subagent_type: "Plan"`, `model: "fable"`, background) to produce a
-**research plan**, not to do the research. Give it:
+- **Parallel.** With permission and room, use one Reasoning planner, fresh Medium
+  collectors in parallel, then one Reasoning synthesizer. Use Complex for a
+  collector that must reconcile difficult evidence. A Simple lookup may support a
+  collector but cannot settle a disputed interpretation.
+- **Limited concurrency.** Use the current conversation for planning and synthesis
+  when suitable. Run only as many independent collectors as permitted. Check capacity
+  before each further wave. A second wave can exhaust a shared allowance even if the
+  first fit. Finish uncovered questions locally when possible.
+- **One conversation.** If additional starts are unavailable, disallowed or uncertain,
+  do each step here. Save the plan and each memo as you go so an investigation can
+  outlast the context window. Reopen the key sources in a separate critical pass.
+  Describe this as a self-check. Never claim independent review for it.
 
-- The **question** and _why it matters_ (the muddle to resolve, the decision it feeds).
-- The **current state** it must ground against — name the specific artifacts / code / mechanisms
-  so the plan maps prior art back to _our_ situation, not generic literature.
-- The **downstream pipeline** ("your workstreams go to fan-out subagents, then a Fable
-  synthesizer") so it scopes workstreams to be independently farmable and non-overlapping.
+Explicit model, provider, source and independence requirements take precedence
+over those choices. If one cannot be met, explain the gap and get approval before
+substituting. Continue work that does not depend on that choice.
 
-Require the plan to return, per workstream: a title, the crisp question, 3-6 concrete search
-leads (named literature / systems / terms, curated — not a checklist to accept wholesale), what a
-good answer returns (including "map back to our mechanism X"), and the mode (web / codebase /
-both). Also require: what each workstream hands the synthesizer, and the cross-cutting
-**tensions** the synthesis must resolve. Cap at **4-7 workstreams** so the fan-out stays
-manageable.
+## 1. Plan
 
-## Phase 2 — Fan out (one subagent per workstream)
+Give the planner the question, the decision it informs, the relevant Minsky
+mechanisms and the intended deliverable. Write down the competing explanations
+and what evidence would change the answer. Return the plan before gathering evidence.
 
-For each workstream, dispatch a fresh subagent (`Explore` or `general-purpose` for
-web+read research; `model: "sonnet"`; background). Pass the workstream's brief close to
-verbatim from the plan. Hard-won constraints, each glossed with the incident it came from:
+For a broad survey, aim for four to seven independent questions. Use fewer when
+they cover the decision. For each, specify the question, three to six promising
+leads, where to look (web, code, live behavior or a combination), the local
+mechanism to compare and the evidence the answer should return. Name the tensions
+to resolve in synthesis. If a question needs another's answer, sequence it after
+that result or redraw the boundary before launching collectors.
 
-- **One workstream per subagent.** Do not bundle — each is one fresh attention budget
-  (`mem#308`: a subagent handed more than one concern — or more than ~6-8 files — degrades on
-  all of them rather than shedding the extras).
-- **No cross-dependencies** between workstreams (the plan enforced this; verify before
-  dispatch). If two overlap on a source or claim, that is a synthesis job, not a fan-out
-  dependency.
-- **Ground every finding.** Web research must map back to the named Minsky mechanism the
-  workstream illuminates, and cite sources — an ungrounded lit-review is not the deliverable.
-- **Wave discipline.** A single wave of 4-7 background subagents is fine from a fresh session;
-  a _second_ wave later in a long session risks the per-account rate cap (`mem#274`). If the
-  session is already deep, run a smaller wave or space them.
-- Give every workstream a **fixed return shape** so the synthesizer merges without re-deriving
-  (e.g. vocabulary table / mechanism-mapping / where-a-known-good-design-fits / settled-vs-
-  unsettled tag / open-questions). Instruct each to return that **structured memo**, not prose
-  narration — its final message IS the return value.
+## 2. Collect
 
-## Phase 3 — Fable synthesizes
+Give each collector its own brief and the memo format below. Use a fresh context
+with one concern per worker. Split a brief that spans more than six to eight files. Keep collection
+read-only. For web research, open primary sources and include direct links. For
+claims about behavior, inspect the implementation and observe the behavior when
+possible. Distinguish an offered feature from what is actually enabled here.
 
-Dispatch ONE Fable advisor (`subagent_type: "Plan"`, `model: "fable"`) with ALL workstream
-memos. Its job: assemble one coherent deliverable — the vocabulary + mental model, how each of
-our mechanisms maps onto the established concept ("X is the crude version of <named thing>"),
-where we are reinventing and what the known-good design is — and **resolve the cross-cutting
-tensions** the planner named. Require it to:
+Return one compact memo per question, also when working alone.
 
-- **Distinguish the settled layer** (mature, canonical answers exist) from the **unsettled
-  layer** (emerging, may have no canonical answer) — treat them differently.
-- **Verify, don't inherit.** This is the load-bearing guardrail: the failure family this
-  project keeps hitting is _inheriting a framing without checking it_ (`mem#674`). The
-  synthesizer must flag any claim it could not ground, not launder a collector's assertion into
-  a conclusion.
-- **Propose candidate vocabulary as OPTIONS** — naming is principal-reserved
-  (`principal-context.mdc`); never lock a name.
+- **Finding.** Answer the question and connect it to the named Minsky mechanism.
+- **Evidence.** Give the primary URL or file and symbol, observation, and relevant
+  date or version. Separate measured results from vendor claims and inference.
+- **Challenge.** Give contrary evidence, limitations and what remains unknown.
+- **Implication.** Say what the finding changes about the decision.
 
-## Land the deliverable durably
+If a collector fails or lacks access, preserve its question. Try another permitted
+source or investigate it directly. Mark any remaining gap and its consequence.
+Never turn a missing memo into evidence of absence.
 
-The synthesis output is durable work — it must land somewhere pull-able, per the communication
-contract (chat is not the storage layer). Choose by shape: a **Minsky task** spec / `## Findings`
-(feeds implementation), a **memory** (a durable frame / reference), a **doc** under `docs/`, or a
-**Notion page** (a strategic artifact — often via `/draft-rfc` or `/draft-adr`). Report the
-pointer in chat; do not paste the synthesis into the scroll.
+## 3. Synthesize
 
-## Guardrails
+Read the plan and account for every question, including gaps. Reopen the primary
+evidence for each material claim. If you cannot verify a claim, mark it as
+unverified where it appears or omit it. Say what evidence is missing, and make
+any recommendation that depends on it conditional. Never count a repeated
+assertion as independent corroboration.
 
-- **Report the register.** A research sandwich runs several background agents over minutes.
-  Emit heartbeats per `user-preferences.mdc §Progress heartbeats`; relay what matters from each
-  phase, not raw agent transcripts.
-- **The planner is not optional.** Skipping Phase 1 and hand-decomposing forfeits the frontier
-  model's decomposition — which is the point. If the question is small enough that you'd skip
-  the planner, it is small enough to skip the whole sandwich.
-- **Sequence, don't batch, across phases.** Phase 2 needs Phase 1's plan; Phase 3 needs Phase
-  2's memos. Within a phase, fan out in parallel.
-- **Cost is real.** This spends a Fable planner + N Sonnet workers + a Fable synthesizer. It is
-  justified by breadth and a durable deliverable, not by "this would be thorough."
+Try to disprove the leading interpretation. When sources conflict, compare
+their scope, dates, definitions and measurements.
+Explain which evidence decides the issue or leave it open. A collector's confidence
+alone cannot establish a fact.
 
-## Composition
+Resolve the tensions in the plan, distinguish established practice from emerging
+work and connect the recommendation to the original decision. State trade-offs,
+alternatives and what would change the recommendation. Offer candidate names as
+options for the principal.
 
-Stacks with `/draft-rfc` and `/draft-adr` (the sandwich produces the research input; those
-skills author the artifact) and `/orchestrate` (implementation coordination, once the research
-names the work). It does not call them — it hands off via the durable deliverable.
-
-## Resolving the citations
-
-Every citation above is glossed inline, so the skill is usable without resolving any of them.
-Resolve one when you want the originating incident:
-
-- `mem#NNN` is a Minsky memory record — `mcp__minsky__memory_get` with `id: "mem#274"`.
-- `<name>.mdc` is a Minsky rule — `mcp__minsky__rules_get` with the name minus the extension.
-- `mt#NNNN` is a Minsky task — `mcp__minsky__tasks_get`.
+Save the result in the requested artifact or a suitable task's Findings section,
+document or decision record. Follow the project's progress cadence and send a
+short conclusion with a link. The result can feed `/draft-rfc`, `/draft-adr` or
+`/orchestrate` when the user wants to proceed.

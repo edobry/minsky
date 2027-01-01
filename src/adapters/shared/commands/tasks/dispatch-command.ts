@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Task Dispatch Command
  *
@@ -55,7 +56,7 @@ import {
   conversationIdFromAgentId,
   resolveCallerActorId,
 } from "@minsky/domain/agent-identity/index";
-import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors";
+import { MinskyError, ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors";
 import { isDispatchModelId, DISPATCH_MODELS } from "@minsky/domain/ai/dispatch-models";
 import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import {
@@ -75,7 +76,18 @@ import { WORKER_INSTRUCTIONS_DESCRIPTION } from "../session/worker-instructions-
 import { startDispatchSession } from "./dispatch-session-start";
 import type { DispatchSessionStarter } from "./dispatch-session-start";
 
+import {
+  DEFAULT_MODEL_NOTICE,
+  checkWorkerWorkspace,
+  explicitWorker,
+  planWorker,
+  preparedWorker,
+  targetPrompt,
+  workerParameters,
+} from "../session/worker-handoff";
+
 const tasksDispatchParams = {
+  ...workerParameters,
   title: {
     schema: z.string().optional(),
     description:
@@ -148,9 +160,16 @@ const tasksDispatchParams = {
       "like 'plus tests' or 'do NOT convert the render sites'.",
     required: false,
   },
-  intent: {
-    schema: z.enum(["read-only", "implementation"]).optional(),
+  principalHoldQuote: {
+    schema: z.string().optional(),
     description:
+      "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+    required: false,
+  },
+  intent: {
+    schema: z.enum(["read-only", "implementation", "parent-publishes"]).optional(),
+    description:
+      'Use "parent-publishes" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. ' +
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched " +
@@ -166,7 +185,7 @@ const tasksDispatchParams = {
   model: {
     schema: z.string().optional(),
     description:
-      "Dispatch model (mt#3043) — which model the subagent should run on. One of the " +
+      "With targetClient, use an exact worker model and an existing taskId. Otherwise, select a legacy Claude model. One of the " +
       "dispatch-model registry ids (sonnet | opus | haiku | fable; see " +
       "packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker " +
       "uses). Returned to the caller as `suggestedModel` so it can be passed as the harness " +
@@ -250,7 +269,12 @@ function validateDispatchMode(p: DispatchParams): void {
         "operator confusion — omit `description` when dispatching an existing task."
     );
   }
-  if (p.model !== undefined && !isDispatchModelId(p.model)) {
+  if (explicitWorker(p) && !p.taskId) {
+    throw new ValidationError(
+      "Use taskId for an explicit handoff. Retry with that same task after a failed launch."
+    );
+  }
+  if (!explicitWorker(p) && p.model !== undefined && !isDispatchModelId(p.model)) {
     throw new ValidationError(
       `Unknown dispatch model "${p.model}". Valid ids: ` +
         `${DISPATCH_MODELS.map((m) => m.id).join(" | ")}. The dispatch-model registry is the ` +
@@ -366,7 +390,8 @@ export function createTasksDispatchCommand(
    * pre-mt#3017 behavior — well before it could stall Step 5.
    */
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
-  startSession: DispatchSessionStarter = startDispatchSession
+  startSession: DispatchSessionStarter = startDispatchSession,
+  authorPathKind?: AuthorPathKind
 ) {
   const taskDeps = () => ({
     persistenceProvider: getPersistenceProvider(),
@@ -424,7 +449,25 @@ export function createTasksDispatchCommand(
       // Validated before the harness check (like the evidence gate above) so input-shape errors
       // are deterministic regardless of environment/harness capability.
       validateDispatchMode(p);
+      const { refuseUnauthorizedImplementationHold, generateSubagentPrompt, parseScopeFileList } =
+        await import("@minsky/domain/session/prompt-generation");
+      refuseUnauthorizedImplementationHold({
+        instructions: p.instructions,
+        intent: p.intent,
+        type: p.type,
+        principalHoldQuote: p.principalHoldQuote,
+      });
       const isExistingTaskMode = Boolean(p.taskId);
+      const plan = explicitWorker(p) ? await planWorker(p, context?.interface) : undefined;
+      // Validate before walking task status, creating a task, or starting a workspace.
+      if (plan || !isExistingTaskMode) parseScopeFileList(p.scope, "/");
+      // A process can identify the client without identifying a conversation.
+      // Explicit preparation in that case must not create or advance work.
+      const existingOnly =
+        plan &&
+        (plan.catalogSource === "reported" ||
+          plan.parentClient === "unknown" ||
+          !conversationIdFromAgentId(workspaceActor(p.callerActorId, context?.interface)));
 
       // mt#5153 (closes mt#4510 SC1-2): over MCP the caller's identity is the
       // witness — this tool runs inside the shared daemon, whose environment is
@@ -435,7 +478,7 @@ export function createTasksDispatchCommand(
         callerAgentId: typeof p.callerActorId === "string" ? p.callerActorId : null,
       });
 
-      if (!hasNativeSubagentSupport(harness)) {
+      if (!plan && !hasNativeSubagentSupport(harness)) {
         const witness =
           typeof p.callerActorId === "string"
             ? `the MCP client identity ${p.callerActorId}`
@@ -445,8 +488,8 @@ export function createTasksDispatchCommand(
           error:
             `Standalone agent loop not yet available. ` +
             `Detected harness: "${harness}" (from ${witness}). ` +
-            `Subagent dispatch needs Claude Code today; from another harness, ` +
-            `use session_start → session_generate_prompt and dispatch the prompt yourself.`,
+            `For explicit preparation, supply taskId, targetClient and model, or use ` +
+            `session_generate_prompt in your existing workspace. Launch separately on a supported client.`,
           harness,
         };
       }
@@ -476,7 +519,15 @@ export function createTasksDispatchCommand(
 
         const { TASK_STATUS } = await import("@minsky/domain/tasks/taskConstants");
 
-        const { status, walked } = await walkTaskToReady(taskId, taskDeps());
+        // Never walk a task or allocate a workspace on a reported catalog or an unknown caller.
+        const { status, walked } = existingOnly
+          ? { status: (await getTaskService().getTask(taskId))?.status, walked: [] }
+          : await walkTaskToReady(taskId, taskDeps());
+        if (existingOnly && status !== TASK_STATUS.IN_PROGRESS) {
+          throw new MinskyError(
+            "Use an in-progress task with an existing workspace. Check the task and workspace before preparing a worker."
+          );
+        }
         statusWalk.push(...walked);
 
         if (status !== TASK_STATUS.READY) {
@@ -507,6 +558,11 @@ export function createTasksDispatchCommand(
             const existingSession = await dispatchSessionProvider.getSessionByTaskId(taskId);
             const { SessionStatus } = await import("@minsky/domain/session/types");
 
+            if (plan && (!existingSession?.sessionId || existingSession.taskId !== taskId)) {
+              throw new MinskyError(
+                "Check the task's workspace identity. No new workspace was started."
+              );
+            }
             if (existingSession && existingSession.status === SessionStatus.CREATED) {
               resumedSessionId = existingSession.sessionId;
               log.debug("[tasks.dispatch] Detected stranded dispatch — resuming", {
@@ -548,9 +604,6 @@ export function createTasksDispatchCommand(
       } else {
         // New-task mode: create the task, optionally wire a parent edge.
         log.debug("[tasks.dispatch] Creating task", { title: p.title, parent: p.parentTaskId });
-        // A prose scope is refused here: past this point the call has created a task.
-        const { parseScopeFileList } = await import("@minsky/domain/session/prompt-generation");
-        parseScopeFileList(p.scope, "/");
 
         const { createTaskFromTitleAndSpec } = await import("@minsky/domain/tasks");
         const taskResult = await createTaskFromTitleAndSpec(
@@ -628,10 +681,20 @@ export function createTasksDispatchCommand(
       }
 
       // Step 4: Generate the subagent prompt
+      if (plan) {
+        const record = await dispatchSessionProvider.getSession(sessionId);
+        checkWorkerWorkspace(record, taskId, sessionId, "dispatch");
+        if (plan.target.workerContext === "synthetic") {
+          return {
+            ...preparedWorker(plan, p, taskId, sessionId),
+            premise,
+            statusWalk,
+            mode: "existing",
+            resumed: Boolean(resumedSessionId),
+          };
+        }
+      }
       log.debug("[tasks.dispatch] Generating prompt", { taskId, type: p.type });
-      const { generateSubagentPrompt, parseScopeFileList } = await import(
-        "@minsky/domain/session/prompt-generation"
-      );
       const { resolveSessionDirectory } = await import(
         "@minsky/domain/session/resolve-session-directory"
       );
@@ -664,19 +727,22 @@ export function createTasksDispatchCommand(
         scope,
         scopeNotes: p.scopeNotes,
         intent: p.intent,
+        principalHoldQuote: p.principalHoldQuote,
         model: p.model,
         directions,
         // mt#5413: the caller-resolved harness, not the daemon's environment —
         // without it the generator re-detects from `process.env`, reads
         // `standalone`, and embeds every skill body inline (~150 KB).
         harness,
+        ...(plan && { ...targetPrompt(plan, p, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the
       // prompt to the caller — see the parallel comment in
       // session/prompt-command.ts for the full rationale. Best-effort;
       // never blocks dispatch on a store-write failure.
-      if (p.intent === "read-only") {
+      // Explicit plans have no launch yet. A workspace-wide restriction here could block the owner.
+      if (!plan && p.intent === "read-only") {
         try {
           const { declareReadOnlyIntent } = await import(
             "@minsky/domain/session/dispatch-intent-writer"
@@ -701,6 +767,18 @@ export function createTasksDispatchCommand(
         } catch (err) {
           log.warn(`[tasks.dispatch] dispatch-intent declaration write threw: ${err}`);
         }
+      }
+
+      if (plan) {
+        return {
+          ...preparedWorker(plan, p, taskId, sessionId, promptResult),
+          premise,
+          statusWalk,
+          mode: "existing",
+          resumed: Boolean(resumedSessionId),
+          sessionDir,
+          ...(directions && { directions }),
+        };
       }
 
       // TODO(mt#441): When native subagent dispatch ships, set _meta["io.minsky/agent_id"]
@@ -808,6 +886,7 @@ export function createTasksDispatchCommand(
         harness,
         prompt: promptResult.prompt,
         suggestedModel: promptResult.suggestedModel,
+        ...(p.model === undefined && { modelNotice: DEFAULT_MODEL_NOTICE }),
         agentType: promptResult.agentType,
         skillsEmbedded: promptResult.skillsEmbedded,
         scopeWarning: promptResult.scopeWarning,

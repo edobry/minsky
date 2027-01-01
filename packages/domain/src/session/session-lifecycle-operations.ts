@@ -12,7 +12,14 @@ import {
 } from "./session-context-resolver";
 import { getCurrentSessionContext } from "../workspace";
 import type { SessionProviderInterface, Session } from "./";
-import { deriveSessionLiveness, SessionStatus, type SessionRecord } from "./types";
+import {
+  deriveSessionLiveness,
+  SESSION_SHORT_ID_PREFIX,
+  SessionStatus,
+  type SessionRecord,
+} from "./types";
+import { formatShortId } from "../utils/short-id";
+import { classifyEntityIdInput } from "../utils/id-prefix-resolver";
 import { isManagedPath } from "../utils/managed-workspace-path";
 import { releaseCloveWorkspace, type confirmCloveRelease } from "./clove/storage";
 import { log } from "@minsky/shared/logger";
@@ -391,6 +398,16 @@ export async function deleteSessionImpl(
   return { deleted };
 }
 
+function matchesWorkspaceAlias(input: string, record: SessionRecord): boolean {
+  const alias = classifyEntityIdInput(input);
+  if (alias.kind === "prefix") return record.sessionId.startsWith(alias.normalized);
+  return (
+    alias.kind === "short_id" &&
+    alias.prefix === SESSION_SHORT_ID_PREFIX &&
+    record.shortId === formatShortId(alias.prefix, alias.n)
+  );
+}
+
 /**
  * Gets session directory based on parameters
  * Using proper dependency injection for better testability
@@ -401,21 +418,16 @@ export async function getSessionDirImpl(
     sessionDB: SessionProviderInterface;
   }
 ): Promise<string> {
-  let resolvedId: string;
-
   if (params.task && !params.sessionId) {
-    // Find session by task ID
     const validatedTaskId = TaskIdSchema.parse(params.task);
     const session = await deps.sessionDB.getSessionByTaskId(validatedTaskId);
-
     if (!session) {
       throw new ResourceNotFoundError(describeMissingTaskSession(validatedTaskId));
     }
+    return deps.sessionDB.getRepoPath(session);
+  }
 
-    resolvedId = session.sessionId;
-  } else if (params.sessionId) {
-    resolvedId = params.sessionId;
-  } else {
+  if (!params.sessionId) {
     throw new ResourceNotFoundError(`🚫 Session Directory: Missing Required Parameter
 
 You must provide either a session ID or task ID to get the session directory.
@@ -435,13 +447,18 @@ You must provide either a session ID or task ID to get the session directory.
   • Check current session: minsky session inspect`);
   }
 
-  const session = await deps.sessionDB.getSession(resolvedId);
-
+  const session = await deps.sessionDB.getSession(params.sessionId);
   if (!session) {
-    throw new ResourceNotFoundError(`Session "${resolvedId}" not found`);
+    throw new ResourceNotFoundError(`Session "${params.sessionId}" not found`);
   }
 
-  return deps.sessionDB.getSessionWorkdir(resolvedId);
+  if (session.sessionId !== params.sessionId && !matchesWorkspaceAlias(params.sessionId, session)) {
+    // A repair can reconstruct a different legacy directory for the same task.
+    // Recheck the original ID unless the selected record confirms the alias.
+    return deps.sessionDB.getSessionWorkdir(params.sessionId);
+  }
+  // getRepoPath still validates the checkout through the provider's backing store.
+  return deps.sessionDB.getRepoPath(session);
 }
 
 /**

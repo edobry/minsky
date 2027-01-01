@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight } from "lucide-react";
-import { Link } from "react-router-dom";
+import { RefreshCw } from "lucide-react";
+import { ReviewerQueueList, reference, repository, verdicts } from "./ReviewerQueueList";
 import type { ReviewerQueueDetail, ReviewerQueueSnapshot } from "../../routes/reviewer-queue";
+import { ReviewerPasses } from "./ReviewerPasses";
 import { Button } from "../components/ui/button";
 import { TRACKED_CHANGESETS_FRESH_MS, type TrackedRequest } from "../pages/ChangesetsPage";
 
@@ -13,29 +14,22 @@ const queuePath = "/api/reviewer/queue";
 const listKey = (project: string | null) => ["reviewer-queue", project] as const;
 const headChanged = "Head changed or pull request closed during the detail check.";
 const muted = "text-xs text-muted-foreground";
-const smallLink = "underline underline-offset-2";
-const labels = {
-  unreviewed: "No review yet",
-  running: "Running",
-  delayed: "Delayed",
-  skipped: "Skipped",
-  stale: "Stale",
-  failed: "Failed",
-  posted: "Posted",
-  unknown: "Unknown",
-};
-const verdicts = {
-  approved: "Approved",
-  changes_requested: "Changes requested",
-  commented: "Commented",
-};
-
-function repository(row: Row) {
-  return `${row.owner}/${row.repo}`;
-}
-
-function reference(row: Row) {
-  return `${repository(row)}#${row.pr}`;
+const smallLink = "inline-block py-0.5 font-medium text-primary underline underline-offset-2";
+function findingLabel(value: string | null) {
+  switch (value) {
+    case null:
+      return "Unevaluated";
+    case "bypassed":
+      return "Downgraded by Reviewer";
+    case "fixed-by-code-change":
+      return "Cited file changed";
+    case "resolved-without-code-change":
+      return "No change recorded for cited file";
+    case "dismissed-as-FP":
+      return "Dismissed · unverified";
+    default:
+      return "Unknown";
+  }
 }
 
 function queryPath(project: string | null, row?: Row) {
@@ -49,52 +43,8 @@ function queryPath(project: string | null, row?: Row) {
   return params.size ? `${queuePath}?${params}` : queuePath;
 }
 
-function duration(ms: number) {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
-}
-
 function utc(at: string) {
   return `${at.slice(0, 10)} ${at.slice(11, 19)} UTC`;
-}
-
-function Passes({ row }: { row: Row }) {
-  return (
-    <section className="space-y-1">
-      <h4 className="font-medium">Observed passes</h4>
-      {!row.passes?.length && (
-        <p className={muted}>Provider, model, lens and coverage unknown for this review.</p>
-      )}
-      {row.passes?.map((pass) => (
-        <div className="text-xs" key={pass.index}>
-          <p>
-            {pass.role} · {pass.mode ?? "unknown lens"} ·{" "}
-            {pass.calls > 0
-              ? `${pass.provider ?? "Unknown provider"} / ${pass.model ?? "unknown model"}`
-              : "No model call recorded"}
-          </p>
-          <p className="text-muted-foreground">
-            {pass.scope === "incremental"
-              ? "Incremental diff"
-              : pass.scope === "full"
-                ? "Full diff"
-                : "Scope unknown"}
-            {" · "}
-            {pass.supplied} of {pass.total ?? "unknown"} {pass.unit}
-            {" · "}
-            {pass.coverage} delivery{pass.truncated === true ? " · truncated" : ""}
-            {" · "}
-            {pass.outcome} · {pass.calls} {pass.calls === 1 ? "call" : "calls"} ·{" "}
-            {pass.retries ?? "unknown"} {pass.retries === 1 ? "retry" : "retries"}
-          </p>
-        </div>
-      ))}
-    </section>
-  );
 }
 
 interface PullProps {
@@ -152,18 +102,33 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
   const ci = query.data?.ci;
   const threads = query.data?.threads;
   return (
-    <div className="grid gap-3 border-t bg-muted/30 p-3 text-xs [overflow-wrap:anywhere] sm:grid-cols-2">
-      <section className="space-y-1">
-        <h4 className="font-medium">Review evidence</h4>
+    <div className="grid gap-3 border-t px-3 pt-3 text-xs [overflow-wrap:anywhere] sm:grid-cols-2 sm:gap-x-5 sm:px-4">
+      <section className="space-y-1 text-muted-foreground">
+        <h3 className="font-medium text-foreground">Review evidence</h3>
+        <p className="text-foreground">{row.reason}</p>
         <p>
           Branch · <code>{row.branch}</code>
         </p>
-        <p>
-          Latest · <code>{row.sha}</code>
+        <p
+          className={
+            row.reviewed && row.reviewed !== row.sha ? "text-warn-amber" : "text-foreground"
+          }
+        >
+          {!row.reviewed
+            ? "Reviewed commit unknown"
+            : row.reviewed === row.sha
+              ? "Reviewed latest commit"
+              : "Reviewed a different commit"}
         </p>
         <p>
-          Reviewed · <code>{row.reviewed ?? "Unknown"}</code>
+          {row.reviewed !== row.sha && <span>Latest · </span>}
+          <code className="block select-all">{row.sha}</code>
         </p>
+        {row.reviewed && row.reviewed !== row.sha && (
+          <p>
+            Reviewed · <code className="block select-all">{row.reviewed}</code>
+          </p>
+        )}
         {row.reviewUrl && (
           <a href={row.reviewUrl} className={smallLink}>
             Bot review
@@ -192,30 +157,8 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
           {row.deliverySince && ` · since ${utc(row.deliverySince)}`}
         </p>
       </section>
-      <Passes row={row} />
       <section className="space-y-1">
-        <h4 className="font-medium">Recorded findings</h4>
-        {row.findings?.length ? (
-          <ul>
-            {row.findings.map((item, index) => (
-              <li key={index}>
-                {item.severity} ·{" "}
-                <code>
-                  {item.file}
-                  {item.line !== null ? `:${item.line}` : ""}
-                </code>
-                {" · "}
-                {item.disposition ?? "Unevaluated"}
-              </li>
-            ))}
-            {row.moreFindings && <li>More findings in the review</li>}
-          </ul>
-        ) : (
-          <p className={muted}>No finding locations confirmed.</p>
-        )}
-      </section>
-      <section className="space-y-1">
-        <h4 className="font-medium">Checks and discussions</h4>
+        <h3 className="font-medium">Checks and discussions</h3>
         {query.isPending ? (
           <p role="status">Loading CI and threads…</p>
         ) : query.isError ? (
@@ -225,9 +168,18 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
         ) : (
           <>
             <p>
-              {ci
-                ? `CI · ${ci.passed} passed · ${ci.failed} failed · ${ci.pending} pending${ci.incomplete ? " · partial" : ""}`
-                : "CI unavailable"}
+              {ci ? (
+                <>
+                  CI · {ci.passed} passed ·{" "}
+                  <span className={ci.failed > 0 ? "font-medium text-destructive" : undefined}>
+                    {ci.failed} failed
+                  </span>
+                  {" · "}
+                  {ci.pending} pending{ci.incomplete && " · partial"}
+                </>
+              ) : (
+                "CI unavailable"
+              )}
             </p>
             <p>
               {threads
@@ -253,103 +205,51 @@ function Detail({ row, project, request, stale }: PullProps & { stale: boolean }
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
+          variant="ghost"
+          className="-ml-2 gap-1.5 px-2 text-xs text-muted-foreground aria-disabled:opacity-50"
+          aria-disabled={query.isFetching}
+          onClick={() => {
+            if (!query.isFetching) void query.refetch();
+          }}
         >
-          Refresh details
+          <RefreshCw className="size-3" aria-hidden="true" /> Refresh details
         </Button>
       </section>
-    </div>
-  );
-}
-
-function QueueItem({
-  row,
-  project,
-  stale,
-  grouped,
-  request,
-}: PullProps & {
-  stale: boolean;
-  grouped: boolean;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const ref = reference(row);
-  const state = row.state === "posted" && row.verdict ? verdicts[row.verdict] : labels[row.state];
-  const since =
-    row.elapsedMs == null
-      ? `${row.activityFromPR ? "PR updated" : "Last activity"} ${duration(row.quietMs)} ago`
-      : `Running for ${duration(row.elapsedMs)}`;
-  const urgent =
-    row.state === "failed" || row.state === "delayed" || row.verdict === "changes_requested";
-  return (
-    <li className="min-w-0">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,32%)_auto]">
-        <div className="min-w-0 [overflow-wrap:anywhere]">
-          <Link
-            id={`review-${row.changesetId}`}
-            to={`/changeset/${encodeURIComponent(row.changesetId)}`}
-            className="font-medium hover:underline"
-          >
-            <span className="mr-2 font-mono text-xs text-muted-foreground">{ref}</span>
-            {row.title}
-          </Link>
-          <p className={muted}>
-            {stale ? "Last seen" : row.draft ? "Draft" : "Open"} · <code>{row.branch}</code> ·{" "}
-            <code>{row.sha.slice(0, 8)}</code>
-          </p>
-          {!stale && <p className={muted}>{since}</p>}
-        </div>
-        <div className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
-          {stale ? (
-            <span>Current status unknown</span>
-          ) : (
-            <>
-              <p className={urgent ? "font-medium text-destructive" : "font-medium"}>{state}</p>
-              {row.state !== "posted" && row.verdict && (
-                <p
-                  className={
-                    row.verdict === "changes_requested" ? "font-medium text-destructive" : "text-xs"
-                  }
-                >
-                  Standing review · {verdicts[row.verdict]}
-                </p>
-              )}
+      <section className="space-y-1">
+        <h3 className="font-medium">Recorded findings</h3>
+        {row.findings?.length ? (
+          <>
+            <ul className="space-y-1">
+              {row.findings.map((item, index) => (
+                <li key={index}>
+                  {item.severity} ·{" "}
+                  <code className="break-words">
+                    {item.file}
+                    {item.line !== null ? `:${item.line}` : ""}
+                  </code>
+                  {" · "}
+                  {findingLabel(item.disposition)}
+                </li>
+              ))}
+              {row.moreFindings && <li>More findings in the review</li>}
+            </ul>
+            {row.findings.some(
+              ({ disposition }) =>
+                disposition === "fixed-by-code-change" ||
+                disposition === "resolved-without-code-change"
+            ) && (
               <p className={muted}>
-                {[
-                  grouped ? null : row.reason,
-                  row.failures && row.failures > 1 ? `${row.failures} consecutive failures` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                File changes compare the exact path between the finding and approving commits.
+                Renames or reverts can hide a change. A change alone cannot confirm a fix.
               </p>
-            </>
-          )}
-        </div>
-        {!stale && (
-          <div className="col-start-2 row-start-1 text-right sm:col-start-3">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label={`Details for ${ref}`}
-              aria-expanded={expanded}
-              onClick={() => setExpanded(!expanded)}
-            >
-              Details
-              {expanded ? (
-                <ChevronDown aria-hidden="true" size={14} />
-              ) : (
-                <ChevronRight aria-hidden="true" size={14} />
-              )}
-            </Button>
-            {!expanded && <p className={muted}>CI not loaded</p>}
-          </div>
+            )}
+          </>
+        ) : (
+          <p className={muted}>No finding locations confirmed.</p>
         )}
-      </div>
-      {expanded && <Detail project={project} row={row} request={request} stale={stale} />}
-    </li>
+      </section>
+      <ReviewerPasses passes={row.passes} />
+    </div>
   );
 }
 
@@ -420,33 +320,29 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
       Math.max(visibleAt, nowMs(), data.receivedAt ?? 0) - dated >= TRACKED_CHANGESETS_FRESH_MS);
   const stale = query.isRefetchError || query.isPaused || Boolean(expired);
   const rows = data?.rows ?? [];
-  const repeated = new Map<string, number>();
-  for (const row of rows) {
-    if (row.state === "failed" || row.state === "unknown") {
-      repeated.set(row.reason, (repeated.get(row.reason) ?? 0) + 1);
-    }
-  }
-  const outstanding = rows.filter(
-    (row) => row.state !== "posted" || row.verdict === "changes_requested"
-  );
-  const oldest = outstanding.reduce<Row | null>(
-    (chosen, row) => (!chosen || row.quietMs > chosen.quietMs ? row : chosen),
-    null
-  );
   return (
-    <section aria-labelledby="open-prs" className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="open-prs" className="font-semibold">
+    <section
+      aria-labelledby="open-prs"
+      data-short={!!data && rows.length < 3}
+      className="peer min-w-0 overflow-hidden rounded-lg border bg-card data-[short=true]:col-span-full [&>p]:px-4 [&>p]:pb-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-1 pt-3 sm:px-4">
+        <h2 id="open-prs" tabIndex={-1} className="scroll-mt-4 text-base font-semibold">
           Open pull requests
         </h2>
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          disabled={query.isFetching}
-          onClick={() => void refetch()}
+          variant="ghost"
+          aria-label="Refresh queue"
+          title="Refresh queue"
+          className="size-8 p-0 aria-disabled:opacity-50"
+          aria-disabled={query.isFetching}
+          onClick={() => {
+            if (!query.isFetching) void refetch();
+          }}
         >
-          Refresh queue
+          <RefreshCw className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
       {query.isPending ? (
@@ -454,12 +350,12 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
       ) : !data ? (
         <>
           <p role="alert">Live queue unavailable.</p>
-          {fallback}
+          <div className="px-4 pb-4">{fallback}</div>
         </>
       ) : (
         <>
           {stale && (
-            <p role="alert">
+            <p role="alert" className="text-xs text-warn-amber">
               {query.isRefetchError
                 ? "Refresh failed."
                 : expired
@@ -468,56 +364,15 @@ export function ReviewerQueue({ project, refreshSignal, fallback, request, nowMs
               Current reviews and activity are unknown.
             </p>
           )}
-          {!stale &&
-            [...repeated].map(
-              ([reason, count]) =>
-                count > 1 && (
-                  <p key={reason} className="text-sm">
-                    {count} PRs · {reason}
-                  </p>
-                )
+          <ReviewerQueueList
+            rows={rows}
+            stale={stale}
+            timestamp={utc(data.at)}
+            unavailable={data.unavailable}
+            renderDetail={(row) => (
+              <Detail project={project} row={row} request={request} stale={stale} />
             )}
-          {data.unavailable.length > 0 && (
-            <p role="status">
-              Partial queue · unavailable or incomplete {data.unavailable.join(", ")}.
-            </p>
-          )}
-          <div className={`flex flex-wrap items-center justify-between gap-2 ${muted}`}>
-            <p>
-              Snapshot from {utc(data.at)} · {rows.length} shown
-            </p>
-            {!stale && oldest && (
-              <button
-                type="button"
-                className={smallLink}
-                aria-controls={`review-${oldest.changesetId}`}
-                onClick={() => {
-                  const link = document.getElementById(`review-${oldest.changesetId}`);
-                  link?.focus({ preventScroll: true });
-                  link?.scrollIntoView?.({ block: "center" });
-                }}
-              >
-                Longest without activity · {reference(oldest)}
-              </button>
-            )}
-          </div>
-          {!rows.length && !data.unavailable.length && !stale && (
-            <p>No open or draft pull requests.</p>
-          )}
-          {rows.length > 0 && (
-            <ul className="divide-y rounded-md border bg-card">
-              {rows.map((row) => (
-                <QueueItem
-                  key={`${project}/${reference(row)}@${row.sha}`}
-                  project={project}
-                  request={request}
-                  row={row}
-                  stale={stale}
-                  grouped={(repeated.get(row.reason) ?? 0) > 1}
-                />
-              ))}
-            </ul>
-          )}
+          />
         </>
       )}
     </section>

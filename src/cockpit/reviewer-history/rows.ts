@@ -1,3 +1,6 @@
+import type { Pass } from "../reviewer-queue/activity";
+import { listPriceUsd } from "./list-price";
+
 type Raw = Record<string, unknown>;
 type Join = "matched" | "ambiguous" | "unmatched" | "head-only";
 type Verdict = "approve" | "request_changes" | "comment";
@@ -17,9 +20,14 @@ function timestamp(raw: Raw) {
   return (raw.at instanceof Date ? raw.at : new Date(String(raw.at))).toISOString();
 }
 function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: number) {
+  const model = typeof timing?.model === "string" ? timing.model : null;
+  const input = optional(timing?.input);
+  const output = optional(timing?.output);
+  const cached = optional(timing?.cached);
   return {
     id: String(r.id),
     repository: `${r.owner}/${r.repo}`,
+    branch: r.source === "post" && typeof r.branch === "string" && r.branch ? r.branch : null,
     pr: Number(r.pr),
     sha: String(r.sha),
     iteration: join === "head-only" ? null : optional(r.iteration),
@@ -29,17 +37,21 @@ function row(r: Raw, join: Join, outcome: Outcome, timing?: Raw, findings?: numb
     outcome,
     source: join === "head-only" ? "failure" : r.source === "post" ? "post" : "timing",
     provider: typeof timing?.provider === "string" ? timing.provider : null,
-    model: typeof timing?.model === "string" ? timing.model : null,
+    model,
     executionMs: outcome === "skipped" ? null : optional(timing?.ms),
     findings: findings ?? null,
-    inputTokens: optional(timing?.input),
-    outputTokens: optional(timing?.output),
-    cachedTokens: optional(timing?.cached),
+    inputTokens: input,
+    outputTokens: output,
+    cachedTokens: cached,
     reasoningTokens: optional(timing?.reasoning),
-    estimatedUsd: optional(timing?.cost),
+    // The Reviewer stores no cost for a review that ran on a subscription plan.
+    estimatedUsd: optional(timing?.cost) ?? listPriceUsd({ model, input, cached, output }),
   };
 }
-export type HistoryRow = ReturnType<typeof row>;
+export type HistoryRow = Omit<ReturnType<typeof row>, "branch"> & {
+  branch?: string | null;
+  passes?: Pass[] | null;
+};
 
 // Keep the two streams separate when the same iteration has multiple candidates.
 // Rows are evidence records, not a count of distinct runs.
@@ -49,7 +61,7 @@ export function historyRows(
   failures: Raw[],
   from: string,
   until: string
-) {
+): HistoryRow[] {
   const groups = new Map<string, { posts: Raw[]; timings: Raw[] }>();
   for (const r of records) {
     const id = key(r);

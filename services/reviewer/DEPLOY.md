@@ -6,7 +6,8 @@
 > `deploy/minikube/deploy.ts --service reviewer` ([how](../../deploy/minikube/DEPLOY.md)). Check what
 > is running with `deployment_wait-for-latest service=reviewer notBefore=<merge time>
 expectCommitSha=<merge sha>`, or by reading `commit` and `startedAt` from the reviewer's `/health`.
-> Everything below describes the Railway path, kept so the service can move back by setting `PLATFORM`
+> [Optional service settings](#optional-service-settings) lists the defaults on either platform.
+> The Railway steps below apply if the service moves back by setting `PLATFORM`
 > to `"railway"` in `deploy.config.ts` and re-enabling the workflow.
 
 Stateless Node service. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely. Any Node-compatible host works — the service is stateless beyond its environment variables.
@@ -78,8 +79,8 @@ CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
 shared migration opt-in conflicts with verification. With the Reviewer
 variable unset, startup applies migrations. On a live database it refuses to start
 the new version while a pending migration lacks the operator's yes. In the local cluster
-the old version has ended by then, see `deploy/minikube/DEPLOY.md`. The rule and how to get
-the yes:
+a Job applies the migrations before the swap, so the old version keeps running when one is
+refused, see `deploy/minikube/DEPLOY.md`. The rule and how to get the yes:
 [local migration workflow](../../docs/local-migration-workflow.md).
 
 For rollback, keep verification enabled on compatible builds. They accept
@@ -164,6 +165,112 @@ railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
 ```
+
+### Optional service settings
+
+These defaults apply when the service starts without an override. A deployment can
+supply other values. For the local cluster, follow the [Minikube runbook](../../deploy/minikube/DEPLOY.md).
+The Railway commands on this page apply only to Railway deployments.
+
+#### Listener, logs and access
+
+| Setting                                  | Default   | Effect                                                                                                                                                              |
+| ---------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                   | `3000`    | HTTP listener port.                                                                                                                                                 |
+| `LOG_LEVEL`                              | `info`    | Minimum severity. Accepts `debug`, `info`, `warn` and `error`. Unknown values select `info`.                                                                        |
+| `MINSKY_LOG_MODE`                        | Automatic | Uses `HUMAN` on a terminal and `STRUCTURED` otherwise. Only those uppercase spellings override detection.                                                           |
+| `REVIEWER_AUTH_HEALTH_FAILURE_THRESHOLD` | `3`       | Consecutive GitHub credential failures before authentication is marked unhealthy. Requires a positive integer at startup.                                           |
+| `REVIEWER_RETRIGGER_TOKEN`               | Unset     | Authorizes the retrigger route only. It falls back to `MINSKY_MCP_AUTH_TOKEN` and refuses requests without either. Alert testing still needs its own authorization. |
+| `REVIEWER_DISABLE_STALENESS_EXIT`        | Unset     | When running from a Git checkout, `1` or `true` disables the watcher that exits on a relevant source change.                                                        |
+
+#### Models and request budgets
+
+| Setting                              | Default          | Effect                                                                                                                                                                    |
+| ------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REVIEWER_MODEL`                     | Provider default | Selects the model. The code defaults to `gpt-5` for OpenAI, `gemini-2.5-pro` for Google and `claude-opus-5-6` for Anthropic. Check availability separately.               |
+| `REVIEWER_EXPERIMENT_MODEL`          | Unset            | A candidate runs on even PR numbers. Odd numbers keep the configured model. A recognized foreign provider leaves the configured model in place.                           |
+| `REVIEWER_CHUNK_CONCURRENCY`         | `3`              | Maximum parallel parts of one split review. Invalid or nonpositive values fall back to three.                                                                             |
+| `REVIEWER_SECOND_REVIEW`             | `false`          | Only literal `true` enables an additional review for eligible changes. Each qualifying change can cost another full review.                                               |
+| `REVIEWER_MODEL_TIMEOUT_MS`          | `120000`         | Positive integer timeout per API request in milliseconds. With Claude subscription access this limits each file tool call. The CLI review has a separate 30-minute limit. |
+| `REVIEWER_GITHUB_TIMEOUT_MS`         | `30000`          | GitHub request budget in milliseconds. Requires a positive integer.                                                                                                       |
+| `REVIEWER_TOOLLOOP_RETRY_ON_TIMEOUT` | Enabled          | Allows one retry after an OpenAI tool loop timeout. When set, only `true` and `1` keep the retry enabled.                                                                 |
+| `REVIEWER_TOOLLOOP_RETRY_TIMEOUT_MS` | `120000`         | Timeout for the OpenAI tool loop retry in milliseconds. A missing, unparseable or nonpositive value uses the default.                                                     |
+
+The [local Minikube settings](../../deploy/minikube/reviewer-settings.ts) turn on
+`REVIEWER_SECOND_REVIEW`. Before posting an approval, Reviewer checks the full diff
+for [migration files, destructive SQL, recursive deletes and scripts that change live data](src/diff-risk.ts).
+A match requires a second review unless the same commit already passed that check.
+A first review that requests changes stops there.
+
+#### Review decisions
+
+The service reads these switches for each review. Each accepts `true`, `1`, `yes`
+or `on`, ignoring case and surrounding whitespace. All other values leave it off.
+
+| Setting                                          | Default | Effect                                                                                                                                                           |
+| ------------------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REVIEWER_INCREMENTAL_DIFF_ENABLED`              | Off     | Requests the changes since the prior review when eligible. A second review still uses the full diff.                                                             |
+| `REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED`            | Off     | On follow-up, downgrades findings outside the reviewed diff. Only a successful incremental fetch limits that diff to the fixes. Otherwise it covers the full PR. |
+| `REVIEWER_MONOTONICITY_RECOVERY_ENABLED`         | Off     | Downgrades blockers that match prior nonblocking or pre-existing findings under the severity rules.                                                              |
+| `REVIEWER_COMPOSITION_CONVERGENCE_ENABLED`       | Off     | Uses stored round history to downgrade blockers when their count has not decreased and no new evidence supports them.                                            |
+| `REVIEWER_REFUTATION_RECOVERY_ENABLED`           | Off     | Downgrades a repeated blocker when it ignores an author's rebuttal available in that round.                                                                      |
+| `REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED` | Off     | Checks structural claims such as duplicate declarations against the reviewed code before posting.                                                                |
+
+#### Recovery and retention
+
+The recovery age, recovery row limit and retention period must be positive
+integers. The service checks these at startup, even when recovery is off.
+
+| Setting                                        | Default   | Effect                                                                                                                       |
+| ---------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `REVIEWER_BOOT_RECOVERY_ENABLED`               | Enabled   | Recovers interrupted reviews at startup. Only the exact value `false` disables recovery.                                     |
+| `REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`            | `3600000` | Age limit in milliseconds (one hour) for all recovery candidates, including requests exempt from the row limit.              |
+| `REVIEWER_BOOT_RECOVERY_MAX_ROWS`              | `20`      | Caps ordinary candidate rows before filtering and grouping. Both stored `/review` and held `/retrigger` requests are exempt. |
+| `REVIEWER_INFLIGHT_MARKER_TTL_MS`              | `180000`  | Time to expiry after a claim or heartbeat, in milliseconds. Values below `120000` select the default.                        |
+| `MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS` | `90`      | Age in days beyond which the daily cleanup removes webhook events.                                                           |
+
+A claim can be taken over early if its process is known to have exited. If a
+different process at the same location is still running, the service waits
+until the claim is more than 30 minutes past expiry before taking it over.
+
+#### Background jobs
+
+The switches in this table require the exact value `true` when set. An interval
+or a startup flag cannot turn on a disabled job. The service checks intervals,
+lookback periods, timeouts and counts at startup, even for disabled jobs.
+Leave a numeric setting unset or empty to use its default. A nonempty value
+that is not a positive integer stops startup.
+
+Leave both repository settings unset to let the review sweeper cover the GitHub
+App installation. If the lookup fails, it falls back to `edobry/minsky`. Setting
+either value selects one repository, using the fallback for the missing part.
+The [merge-state sweeper](#recovery-layer-activation) uses each workspace’s
+repository URL and falls back to that pair only if it cannot identify the repository.
+
+For non-draft PRs, the review sweeper reads only the tier marker in the PR
+body. It skips Tier 1 and checks Tier 3. Without a marker, it applies the
+Tier 2 setting even if the webhook would classify the PR as Tier 3.
+
+| Setting                                    | Default    | Effect                                                                                                                              |
+| ------------------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `SWEEPER_REPO_OWNER`                       | `edobry`   | Owner to use when selecting a single repository or falling back.                                                                    |
+| `SWEEPER_REPO_NAME`                        | `minsky`   | Repository name to use with that owner.                                                                                             |
+| `SWEEPER_ENABLED`                          | `false`    | Checks non-draft PRs for missing reviews. Skips Tier 2 and unmarked PRs unless `MINSKY_REVIEWER_TIER2_ENABLED` is on.               |
+| `SWEEPER_INTERVAL_MS`                      | `600000`   | Time between review sweeps in milliseconds (ten minutes). Positive intervals below `300000` trigger a warning.                      |
+| `SWEEPER_BOOT_CATCHUP_ENABLED`             | `true`     | Runs a review sweep at startup if the review sweeper is enabled.                                                                    |
+| `MERGE_STATE_SWEEPER_BOOT_CATCHUP_ENABLED` | `true`     | Runs a merge-state sweep at startup if the merge-state sweeper is enabled.                                                          |
+| `MERGE_STATE_SWEEPER_GITHUB_TIMEOUT_MS`    | `30000`    | GitHub request budget in milliseconds for merge-state sweeps.                                                                       |
+| `ADOPTION_SWEEPER_ENABLED`                 | `false`    | Checks recently completed tasks for missing call sites and files follow-ups. Requires `MINSKY_MCP_URL` and `MINSKY_MCP_AUTH_TOKEN`. |
+| `ADOPTION_SWEEPER_INTERVAL_MS`             | `86400000` | Time between adoption checks in milliseconds (one day).                                                                             |
+| `ADOPTION_SWEEPER_LOOKBACK_DAYS`           | `14`       | Days of completed tasks to check.                                                                                                   |
+| `PR_WATCH_ENABLED`                         | `true`     | Checks registered PR watches. Requires the domain container.                                                                        |
+| `PR_WATCH_POLL_INTERVAL_MS`                | `60000`    | Time between PR watch checks in milliseconds.                                                                                       |
+| `ASKS_RECONCILE_ENABLED`                   | `false`    | Reconciles registered quality review Asks with their results. Requires the domain container.                                        |
+| `ASKS_RECONCILE_POLL_INTERVAL_MS`          | `30000`    | Time between Ask checks in milliseconds.                                                                                            |
+| `FINDINGS_AGGREGATION_ENABLED`             | `false`    | Logs recurring finding categories from the Reviewer database. Requires a database connection.                                       |
+| `FINDINGS_AGGREGATION_INTERVAL_MS`         | `86400000` | Time between summaries in milliseconds (one day).                                                                                   |
+| `FINDINGS_AGGREGATION_WINDOW_DAYS`         | `5`        | Days of findings in each summary.                                                                                                   |
+| `FINDINGS_AGGREGATION_TOP_N`               | `5`        | Maximum number of categories in each summary.                                                                                       |
 
 ### Time to finish reviews at a stop (optional)
 

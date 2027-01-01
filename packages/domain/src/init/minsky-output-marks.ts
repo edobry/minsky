@@ -17,9 +17,18 @@ import {
 import { CLAUDE_RULES_BANNER } from "../compile/targets/claude-rules";
 import { REFERENCE_FILE_BANNER } from "../compile/targets/claude-skills";
 import {
+  ANTIGRAVITY_CHECK_LIST_DESCRIPTION,
+  ANTIGRAVITY_HOOK_NAME,
+  ANTIGRAVITY_STARTER_BANNER,
+} from "../compile/targets/antigravity-hooks";
+import {
   CODEX_HOOK_LIST_DESCRIPTION,
   CODEX_HOOK_WITHHELD_BANNER,
 } from "../compile/targets/codex-hook-manifest";
+import {
+  CURSOR_HOOK_LIST_DESCRIPTION,
+  CURSOR_HOOK_WITHHELD_BANNER,
+} from "../compile/targets/cursor-hook-manifest";
 import { hasBannerAtEmittedPosition } from "../compile/targets/cursor-rules-ts";
 import { HOOK_COMPILE_BANNER, HOOK_SHEBANG } from "../compile/targets/hook-copy-target";
 
@@ -65,20 +74,23 @@ const hookScript: MinskyOutputMark = (content) => {
   return first === HOOK_SHEBANG && second === HOOK_COMPILE_BANNER;
 };
 
-/** JSON has no comment to carry a banner: the compile writes its own `description` instead. */
-const codexHookList: MinskyOutputMark = (content) => {
-  try {
-    const parsed: unknown = JSON.parse(content);
-    return (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      (parsed as { description?: unknown }).description === CODEX_HOOK_LIST_DESCRIPTION
-    );
-  } catch {
-    // intentional-swallow: a file that is not JSON is not the list the compile writes.
-    return false;
-  }
-};
+/** JSON has no comment to carry a banner, so a value or a key in it says who wrote the file. */
+const jsonObject =
+  (ours: (parsed: Record<string, unknown>) => boolean): MinskyOutputMark =>
+  (content) => {
+    try {
+      const parsed: unknown = JSON.parse(content);
+      return (
+        typeof parsed === "object" && parsed !== null && ours(parsed as Record<string, unknown>)
+      );
+    } catch {
+      // intentional-swallow: a file that is not JSON is not the list the compile writes.
+      return false;
+    }
+  };
+
+const grokAdapter: MinskyOutputMark = (content) =>
+  content.includes("Translate Grok Build / Agents Window hook I/O");
 
 /**
  * The mark for each output place of `TARGET_OUTPUT_PATHS`. `generated-outputs.test.ts` checks
@@ -93,8 +105,20 @@ export const MINSKY_OUTPUT_MARKS: Readonly<Record<string, MinskyOutputMark>> = {
   ".claude/rules/": claudeRuleFile,
   ".claude/agents/": underFrontmatterOpener(COMPILE_GENERATED_BANNER),
   ".claude/hooks/": hookScript,
+  ".cursor/hooks.json": jsonObject((list) => list.description === CURSOR_HOOK_LIST_DESCRIPTION),
+  ".cursor/hooks/": grokAdapter,
+  ".cursor/hooks.withheld.md": onFirstLine(CURSOR_HOOK_WITHHELD_BANNER),
   ".codex/hooks/": hookScript,
-  ".codex/hooks.json": codexHookList,
+  ".codex/hooks.json": jsonObject((list) => list.description === CODEX_HOOK_LIST_DESCRIPTION),
   ".codex/hooks.withheld.md": onFirstLine(CODEX_HOOK_WITHHELD_BANNER),
   ".codex/agents/": onFirstLine(COMPILE_GENERATED_BANNER),
+  ".agents/rules/": underFrontmatterOpener(COMPILE_GENERATED_BANNER),
+  ".agents/minsky-hook.sh": (content) => linesOf(content)[1] === ANTIGRAVITY_STARTER_BANNER,
+  ".agents/minsky-hooks.json": jsonObject(
+    (list) => list.description === ANTIGRAVITY_CHECK_LIST_DESCRIPTION
+  ),
+  // Minsky's hook alone: a file that also holds a person's hooks is theirs.
+  ".agents/hooks.json": jsonObject(
+    (list) => Object.keys(list).length === 1 && Object.hasOwn(list, ANTIGRAVITY_HOOK_NAME)
+  ),
 };

@@ -41,15 +41,17 @@ import {
 import { execSync } from "../.minsky/hooks/types";
 import { createInputReader } from "../src/utils/typecheck-inputs";
 import { localTypecheckStore, type ProofStore } from "../src/utils/typecheck-proof";
-import { TSGO_BIN_RELATIVE } from "../src/utils/tsgo-binary";
+import {
+  TSGO_BIN_RELATIVE,
+  TSGO_COMPILER as compiler,
+  TSGO_EXECUTABLE as nativePath,
+  TSGO_PLATFORM as platformPackage,
+} from "../src/utils/tsgo-binary";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "typecheck-proof-")));
 const root = join(base, "checkout with spaces");
 const checker = join(root, TSGO_BIN_RELATIVE);
 const targets = [{ label: "root" }];
-const compiler = "node_modules/@typescript/native-preview";
-const platformPackage = `${compiler}-${process.platform}-${process.arch}`;
-const nativePath = join(platformPackage, "lib/tsgo");
 const consumer = "src/consumer.ts";
 const source = [
   'import { value } from "local-dep";',
@@ -154,12 +156,13 @@ async function smokeEditAdmission() {
     assert.equal(freePlaces(), free);
     let launches = 0;
     const start = performance.now();
-    const result = checkEditedRoot(root, checker, {
+    const nativeChecker = join(root, nativePath);
+    const result = checkEditedRoot(root, nativeChecker, {
       places,
       env,
       sleep: () => assert.fail("Edit must not queue behind a busy pool"),
       exec(cmd, options) {
-        if (cmd[0] === checker) {
+        if (cmd[0] === nativeChecker) {
           launches++;
           assert.equal(freePlaces(), 0, "any available place must be held at compiler launch");
         }
@@ -196,18 +199,118 @@ async function smokeEditAdmission() {
   assert.equal(freePlaces(), places.defaultLimit);
 }
 
+async function smokeScriptInputs(openStore: () => ProofStore | undefined) {
+  const tsconfig = "tsconfig.scripts.json";
+  const script = "scripts/consumer.ts";
+  const dependency = "scripts/data/index.ts";
+  const shadow = "scripts/data.ts";
+  const config = JSON.stringify({ extends: "./tsconfig.json", include: ["scripts"] });
+  const body = [
+    'import { units } from "./data";',
+    'import { value } from "local-dep";',
+    "const unused = units;",
+    "export const count: number = units;",
+    "export const name: string = value;",
+  ].join("\n");
+  const good = "export const units = 1;";
+  const bad = 'export const units = "one";';
+  const manifest = "node_modules/local-dep/package.json";
+  const places = machineTypecheckPlaces();
+  // This fixture has no Git index. Ask validation to collect the scripts result and
+  // exercise the real compiler, filesystem checks and read-only commit path.
+  const storeForCall = () => {
+    const store = openStore();
+    assert(store);
+    return { ...store, collectFor: (project: string) => project === tsconfig };
+  };
+  let launches = 0;
+  const validate = async () => {
+    const result = await runChecksInPlaces(
+      [
+        {
+          label: tsconfig,
+          tsconfig,
+          check: (record) =>
+            liveValidateCommandDeps.runTypecheckTarget(
+              root,
+              tsconfig,
+              checker,
+              tsconfig,
+              undefined,
+              record
+            ),
+        },
+      ],
+      { places, proof: { root, checker, env: process.env, store: storeForCall() } }
+    );
+    return result.errors.map((error) => error.code);
+  };
+  const commit = (fresh = false) =>
+    runTypecheckTargets(
+      [{ label: tsconfig, tsconfig }],
+      checker,
+      root,
+      async (command, options) => {
+        launches++;
+        return execAsync(command, options);
+      },
+      places && { places },
+      process.env,
+      fresh ? { ...storeForCall(), lock: async () => undefined } : storeForCall()
+    );
+  put(tsconfig, config);
+  put(script, body);
+  put(dependency, good);
+  for (const [path, edit, repair, code] of [
+    [script, body.replace("number = units", "number = value"), body, "TS2322"],
+    [dependency, bad, good, "TS2322"],
+    [shadow, bad, null, "TS2322"],
+    [
+      tsconfig,
+      JSON.stringify({
+        extends: "./tsconfig.json",
+        include: ["scripts"],
+        compilerOptions: { noUnusedLocals: true },
+      }),
+      config,
+      "TS6133",
+    ],
+    [manifest, '{"types":"other.d.ts"}', initial[manifest] ?? "", "TS2322"],
+  ] as const) {
+    assert.deepEqual(await validate(), []);
+    const before = launches;
+    assert.deepEqual(await commit(), []);
+    assert.equal(launches, before, "identical scripts should reuse a full validation");
+    put(path, edit);
+    const changed = await commit();
+    assert.equal(launches, before + 1);
+    assert.equal(changed.length, 1);
+    assert(changed[0]?.output.includes(code));
+    assert.deepEqual(changed, await commit(true));
+    assert.deepEqual(await validate(), [code]);
+    assert.deepEqual(await commit(), changed);
+    if (repair === null) rmSync(join(root, path));
+    else put(path, repair);
+    assert.deepEqual(await commit(), []);
+    assert.equal(launches, before + 4);
+  }
+  rmSync(join(root, tsconfig));
+  rmSync(join(root, "scripts"), { recursive: true });
+  console.log("PASS conditional scripts, dependency, shadowing, config, manifest and repairs");
+}
+
 async function smoke() {
   for (const [path, content] of Object.entries(initial)) put(path, content);
   for (const name of [compiler, platformPackage]) {
     cpSync(name, join(root, name), { recursive: true });
   }
-  mkdirSync(dirname(checker), { recursive: true });
-  symlinkSync(join(root, compiler, "bin/tsgo.js"), checker);
+  assert.equal(realpathSync(checker), join(root, compiler, "bin/tsc"));
   const account = () => ({ homedir: join(base, "home"), uid: userInfo().uid });
   const openStore = () => localTypecheckStore(root, checker, process.env, account);
   const store = openStore();
   assert(store, "Run this smoke outside CI with the pinned wrapper and a supported native runtime");
   await smokeEditAdmission();
+  await smokeScriptInputs(openStore);
   let calls = 0;
   const exec: typeof execAsync = async (command, options) => {
     calls++;
@@ -266,11 +369,30 @@ async function smoke() {
   assert.deepEqual(await native(), []);
   console.log("PASS direct and shell invocations agree with spaces in the checkout path");
 
+  // An unchanged wrapper and unchanged package versions do not prove the executable is intact.
+  const binary = join(root, nativePath);
+  const saved = `${binary}.saved`;
+  renameSync(binary, saved);
+  try {
+    assert.equal(openStore(), undefined);
+    assert.equal((await check()).length, 1, "a missing binary must fail despite a saved pass");
+    writeFileSync(binary, "#!/bin/sh\nexit 49\n", { mode: 0o755 });
+    assert.equal((await check()).length, 1, "a changed binary must not reuse a pass");
+  } finally {
+    renameSync(saved, binary);
+  }
+  assert.equal(calls, 3);
+  const shadowPackage = join(compiler, platformPackage);
+  put(join(shadowPackage, "package.json"), "{}");
+  assert.equal(openStore(), undefined, "the resolver would select a nearer platform package");
+  rmSync(join(root, shadowPackage), { recursive: true });
+  console.log("PASS absent, replaced and shadowed native executable");
+
   const manifest = `${compiler}/package.json`;
   const pin = await Bun.file(join(root, manifest)).json();
   put(manifest, JSON.stringify({ ...pin, version: "0.0.1-test" }));
   assert.deepEqual(await check(), []);
-  assert.equal(calls, 2, "an installed compiler change must recheck");
+  assert.equal(calls, 4, "the package change must run after the two executable failures");
   console.log("PASS compiler package change and CI exclusion");
 
   // A commit arriving during validation must reuse its success after the lock.

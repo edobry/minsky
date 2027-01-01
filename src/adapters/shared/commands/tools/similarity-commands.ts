@@ -4,6 +4,7 @@
  * Implements search and similar commands for tools using the same patterns
  * as tasks and rules similarity commands.
  */
+import { ToolSearchCatalog } from "@minsky/domain/tools/similarity/tool-search-catalog";
 import { z } from "zod";
 import type {
   CommandExecutionContext,
@@ -13,6 +14,7 @@ import type {
 import { sharedCommandRegistry } from "../../command-registry";
 import { createLogger } from "@minsky/shared/logger";
 import { CommonParameters } from "../../common-parameters";
+import type { ToolSimilarityServiceConfig } from "@minsky/domain/tools/similarity/tool-similarity-service";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 
 const log = createLogger();
@@ -79,12 +81,70 @@ const toolsSearchParams = {
 
 // === Enhanced Result Interface ===
 
+function requestCatalog(
+  ctx: CommandExecutionContext | undefined,
+  registry: ToolSimilarityServiceConfig["registry"] = sharedCommandRegistry
+) {
+  if (ctx?.interface === "mcp" || ctx?.getMcpCatalog) {
+    return new ToolSearchCatalog(ctx.getMcpCatalog?.() ?? [], registry);
+  }
+  return undefined;
+}
+
 interface EnhancedToolResult {
   id: string;
   score?: number;
   name?: string;
   description?: string;
   category?: string;
+}
+
+/**
+ * Enhance search results with tool details for better CLI output
+ */
+function enhanceSearchResults(
+  searchResults: Array<{ id: string; score?: number }>,
+  includeDetails: boolean = false,
+  catalog?: ToolSearchCatalog
+): EnhancedToolResult[] {
+  const enhanced: EnhancedToolResult[] = [];
+
+  for (const result of searchResults) {
+    try {
+      const tool = catalog
+        ? catalog.resolve(result.id)
+        : sharedCommandRegistry.getCommand(result.id);
+
+      if (tool) {
+        enhanced.push({
+          id: result.id,
+          score: result.score,
+          name: tool.name,
+          description: includeDetails ? tool.description : undefined,
+          category: tool.category,
+        });
+      } else if (!catalog) {
+        // Tool not found, include minimal info
+        enhanced.push({
+          id: result.id,
+          score: result.score,
+          name: "(Tool not found)",
+          category: "UNKNOWN",
+        });
+      }
+    } catch (error) {
+      if (catalog) throw error;
+      // Error loading tool, include minimal info
+      enhanced.push({
+        id: result.id,
+        score: result.score,
+        name: "(Error loading tool)",
+        category: "ERROR",
+      });
+    }
+  }
+
+  return enhanced;
 }
 
 // === Command Classes ===
@@ -95,51 +155,10 @@ export class ToolsSimilarCommand {
   readonly description = "Find tools similar to the given tool using embeddings";
   readonly parameters = toolsSimilarParams;
 
-  constructor(private readonly getPersistenceProvider: () => PersistenceProvider) {}
-
-  /**
-   * Enhance search results with tool details for better CLI output
-   */
-  private async enhanceSearchResults(
-    searchResults: Array<{ id: string; score?: number }>,
-    includeDetails: boolean = false
-  ): Promise<EnhancedToolResult[]> {
-    const enhanced: EnhancedToolResult[] = [];
-
-    for (const result of searchResults) {
-      try {
-        const tool = sharedCommandRegistry.getCommand(result.id);
-
-        if (tool) {
-          enhanced.push({
-            id: result.id,
-            score: result.score,
-            name: tool.name,
-            description: includeDetails ? tool.description : undefined,
-            category: tool.category,
-          });
-        } else {
-          // Tool not found, include minimal info
-          enhanced.push({
-            id: result.id,
-            score: result.score,
-            name: "(Tool not found)",
-            category: "UNKNOWN",
-          });
-        }
-      } catch (error) {
-        // Error loading tool, include minimal info
-        enhanced.push({
-          id: result.id,
-          score: result.score,
-          name: "(Error loading tool)",
-          category: "ERROR",
-        });
-      }
-    }
-
-    return enhanced;
-  }
+  constructor(
+    private readonly getPersistenceProvider: () => PersistenceProvider,
+    private readonly options: Omit<ToolSimilarityServiceConfig, "catalog"> = {}
+  ) {}
 
   async execute(params: InferParams<typeof toolsSimilarParams>, ctx?: CommandExecutionContext) {
     const toolId = params.toolId;
@@ -150,12 +169,16 @@ export class ToolsSimilarCommand {
     const { createToolSimilarityService } = await import(
       "@minsky/domain/tools/similarity/tool-similarity-service"
     );
-    const service = await createToolSimilarityService({}, this.getPersistenceProvider());
+    const catalog = requestCatalog(ctx, this.options.registry);
+    const service = await createToolSimilarityService(
+      { ...this.options, catalog },
+      this.getPersistenceProvider()
+    );
 
     const searchResults = await service.similarToTool(toolId, limit, threshold);
 
     // Enhance results with tool details for better usability
-    const enhancedResults = await this.enhanceSearchResults(searchResults, params.details);
+    const enhancedResults = enhanceSearchResults(searchResults, params.details, catalog);
 
     const result = {
       success: true,
@@ -197,51 +220,10 @@ export class ToolsSearchCommand {
   readonly description = "Search for tools using natural language queries";
   readonly parameters = toolsSearchParams;
 
-  constructor(private readonly getPersistenceProvider: () => PersistenceProvider) {}
-
-  /**
-   * Enhance search results with tool details for better CLI output
-   */
-  private async enhanceSearchResults(
-    searchResults: Array<{ id: string; score?: number }>,
-    includeDetails: boolean = false
-  ): Promise<EnhancedToolResult[]> {
-    const enhanced: EnhancedToolResult[] = [];
-
-    for (const result of searchResults) {
-      try {
-        const tool = sharedCommandRegistry.getCommand(result.id);
-
-        if (tool) {
-          enhanced.push({
-            id: result.id,
-            score: result.score,
-            name: tool.name,
-            description: includeDetails ? tool.description : undefined,
-            category: tool.category,
-          });
-        } else {
-          // Tool not found, include minimal info
-          enhanced.push({
-            id: result.id,
-            score: result.score,
-            name: "(Tool not found)",
-            category: "UNKNOWN",
-          });
-        }
-      } catch (error) {
-        // Error loading tool, include minimal info
-        enhanced.push({
-          id: result.id,
-          score: result.score,
-          name: "(Error loading tool)",
-          category: "ERROR",
-        });
-      }
-    }
-
-    return enhanced;
-  }
+  constructor(
+    private readonly getPersistenceProvider: () => PersistenceProvider,
+    private readonly options: Omit<ToolSimilarityServiceConfig, "catalog"> = {}
+  ) {}
 
   async execute(params: InferParams<typeof toolsSearchParams>, ctx?: CommandExecutionContext) {
     const query = params.query;
@@ -252,15 +234,19 @@ export class ToolsSearchCommand {
     const { createToolSimilarityService } = await import(
       "@minsky/domain/tools/similarity/tool-similarity-service"
     );
-    const service = await createToolSimilarityService({}, this.getPersistenceProvider());
+    const catalog = requestCatalog(ctx, this.options.registry);
+    const service = await createToolSimilarityService(
+      { ...this.options, catalog },
+      this.getPersistenceProvider()
+    );
 
     // Immediate progress hint to stderr unless JSON/quiet
-    if (!params.quiet && !params.json && ctx?.format !== "json") {
+    if (!catalog && !params.quiet && !params.json && ctx?.format !== "json") {
       log.cliWarn(`Searching for tools matching: "${query}" ...`);
     }
 
     // Optional human-friendly diagnostics (no global debug needed)
-    if (params.details) {
+    if (params.details && !catalog) {
       try {
         const cfg = await (await import("@minsky/domain/configuration")).getConfiguration();
         const provider = cfg.embeddings?.provider || cfg.ai?.defaultProvider || "openai";
@@ -278,11 +264,11 @@ export class ToolsSearchCommand {
       }
     }
 
-    const searchResults = await service.searchByText(query, limit, threshold);
+    const searchResults = await service.searchByText(query, limit, threshold, params.category);
 
-    // Apply category filter if provided (client-side for now)
+    // The CLI retains its shared-registry filter. MCP already restricted the candidates.
     let filteredResults = searchResults;
-    if (params.category) {
+    if (!catalog && params.category) {
       filteredResults = searchResults.filter((result) => {
         const tool = sharedCommandRegistry.getCommand(result.id);
         return tool && tool.category === params.category;
@@ -290,7 +276,7 @@ export class ToolsSearchCommand {
     }
 
     // Enhance results with tool details for better usability
-    const enhancedResults = await this.enhanceSearchResults(filteredResults, params.details);
+    const enhancedResults = enhanceSearchResults(filteredResults, params.details, catalog);
 
     const result = {
       success: true,

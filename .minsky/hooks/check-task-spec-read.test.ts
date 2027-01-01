@@ -19,6 +19,7 @@ import {
 import {
   normalizeTaskId,
   resolveTargetTaskId,
+  codexSpecReads,
   specWasSurfaced,
   specWasAuthored,
   specWasSurfacedInAnyTranscript,
@@ -1698,6 +1699,178 @@ describe("Codex spec evidence", () => {
       expect(specWasSurfaced([item({ ...call.payload, input: rejected }), response], target)).toBe(
         false
       );
+    }
+  });
+
+  // mt#6596: the old recovery call could clip a long body even when the JSON still parsed.
+  test("an output directive is not the literal read, whatever the result length", () => {
+    const wrapped = item({
+      ...call.payload,
+      input: `// @exec: {"max_output_tokens":16000}\n${input}`,
+    });
+    for (const length of [80, 16665, 47000]) {
+      const body = `BEGIN${"x".repeat(Math.floor(length / 2) - 8)}MIDDLE${"y".repeat(length - Math.floor(length / 2) - 6)}END`;
+      const full = output({ ...result, content: body });
+      expect(codexSpecReads([call, full])).toEqual([{ id: target, content: body }]);
+      expect(codexSpecReads([wrapped, full])).toEqual([]);
+      const omitted = body.replace("MIDDLE", "…9573 tokens truncated…");
+      expect(codexSpecReads([call, output({ ...result, content: omitted })])).toEqual([]);
+      const mixed = output(result);
+      const blocks = full.payload.output as unknown[];
+      const clipped = item({
+        ...full.payload,
+        output: [blocks[0], { type: "input_text", text: JSON.stringify(result).slice(0, -2) }],
+      });
+      expect(codexSpecReads([call, clipped])).toEqual([]);
+      expect(
+        codexSpecReads([
+          call,
+          item({
+            ...full.payload,
+            output: [...blocks, ...(mixed.payload.output as unknown[]).slice(1)],
+          }),
+        ])
+      ).toEqual([]);
+    }
+  });
+
+  describe("long specifications", () => {
+    const raw = `BEGIN\n${"x".repeat(23300)}\n${BANNER_LINE}\n## Summary\n${"y".repeat(23700)}\nEND`;
+    const parts = raw.match(/[\s\S]{1,4096}/g) ?? [];
+    const sha256 = new Bun.CryptoHasher("sha256").update(raw).digest("hex");
+    const series = parts.map((content, index) => ({
+      ...result,
+      content,
+      page: { number: index + 1, total: parts.length, sha256 },
+    }));
+    function pair(number: number, value: unknown = series[number - 1], suffix = "", attempt = "") {
+      const id = `page_${number}${attempt}`;
+      const script = input.replace("})).content", `,page:${number}})).content`);
+      return [
+        item({ ...call.payload, input: script + suffix, call_id: id }),
+        output(value, id),
+      ] satisfies [TranscriptLine, TranscriptLine];
+    }
+    const start = pair(1);
+    const rest = series.slice(2).flatMap((_, i) => pair(i + 3));
+    const complete = [...start, ...pair(2), ...rest];
+
+    test("the denial gives a literal first page and following it satisfies both actions", () => {
+      for (const tool of [SESSION_START_TOOL, STATUS_SET_TOOL]) {
+        const recovery = buildDenialReason(tool, taskId);
+        expect(recovery.split("\n")).toContain(String(start[0].payload.input).replace(/;$/, ""));
+        const id = resolveTargetTaskId(tool, { taskId, status: "READY" });
+        expect(specWasSurfaced(complete, id)).toBe(true);
+        expect(specWasSurfaced(complete.slice(0, -1), id)).toBe(false);
+      }
+      expect(codexSpecReads(complete)).toEqual([{ id: target, content: raw }]);
+      expect(specWasSurfaced(complete, "mt902")).toBe(false);
+      const one = {
+        ...result,
+        page: {
+          number: 1,
+          total: 1,
+          sha256: new Bun.CryptoHasher("sha256").update(result.content).digest("hex"),
+        },
+      };
+      expect(codexSpecReads(pair(1, one))).toEqual([{ id: target, content: result.content }]);
+    });
+
+    test("the middle banner reaches both advisories only after the last validated page", () => {
+      const full = buildTranscriptTree(complete, {});
+      expect(unreadAskTaskIds(full, undefined, [taskId])).toEqual([]);
+      expect(falsifiedAskTaskIds(full, undefined, [taskId])).toEqual([taskId]);
+      const partial = buildTranscriptTree(complete.slice(0, -2), {});
+      expect(unreadAskTaskIds(partial, undefined, [taskId])).toEqual([taskId]);
+      expect(falsifiedAskTaskIds(partial, undefined, [taskId])).toEqual([]);
+    });
+
+    test("rejects gaps, repeats, reordered pages and attempts to credit a single fragment", () => {
+      const two = pair(2);
+      for (const lines of [
+        [...start, ...rest],
+        [...two, ...start, ...rest],
+        [...start, ...two, ...pair(2, undefined, "", "again"), ...rest],
+        [...start, ...pair(2, series[1], ' text("other")'), ...rest],
+        [call, output(series[0])],
+        pair(1, result),
+        [...start, two[0], output(series[1], "unrelated"), ...rest],
+      ])
+        expect(codexSpecReads(lines)).toEqual([]);
+    });
+
+    test("a fresh complete read recovers after a missing reply or a changed revision", () => {
+      const restarted = series.flatMap((_, i) => pair(i + 1, undefined, "", "restart"));
+      const interrupted = [...start, pair(2)[0]];
+      expect(codexSpecReads([...interrupted, ...restarted])).toEqual([
+        { id: target, content: raw },
+      ]);
+      const first = series[0];
+      if (!first) throw new Error("Missing first fixture page");
+      const old = pair(1, { ...first, page: { ...first.page, sha256: "0".repeat(64) } });
+      expect(codexSpecReads([...old, ...restarted])).toEqual([{ id: target, content: raw }]);
+    });
+
+    test("a later reused id disqualifies only the affected evidence", () => {
+      const again = item({ ...call.payload, input: 'text("other")' });
+      expect(codexSpecReads([call, output(result), again])).toEqual([]);
+      expect(codexSpecReads([...complete, start[0]])).toEqual([]);
+      expect(codexSpecReads([...start, start[0], ...pair(2), ...rest])).toEqual([]);
+      expect(codexSpecReads([...complete, start[1]])).toEqual([]);
+      expect(codexSpecReads([call, output(result), again, ...complete])).toEqual([
+        { id: target, content: raw },
+      ]);
+    });
+
+    test("a failed or unanswered page requires restarting from page one", () => {
+      const [request, reply] = pair(2);
+      const failed = item({ ...request.payload, status: "failed" });
+      const retry = pair(2, undefined, "", "retry");
+      for (const interrupted of [[failed], [request], [failed, reply]]) {
+        const lines = [...start, ...interrupted, ...retry, ...rest];
+        expect(codexSpecReads(lines)).toEqual([]);
+      }
+      expect(codexSpecReads([...start, request, ...pair(3), reply, ...rest.slice(2)])).toEqual([]);
+    });
+
+    test("cannot pair two different requests sharing a call id", () => {
+      const [request, reply] = pair(2);
+      const duplicate = [request, reply].map((line) =>
+        item({ ...line.payload, call_id: start[0].payload.call_id })
+      );
+      expect(codexSpecReads([...start, ...duplicate, ...rest])).toEqual([]);
+      const unrelated = item({ ...request.payload, input: 'text("other")' });
+      expect(codexSpecReads([...start, request, unrelated, reply, ...rest])).toEqual([]);
+    });
+
+    test("matches every page to its task, revision and position and checks the assembled text", () => {
+      const second = series[1];
+      if (!second) throw new Error("Missing second fixture page");
+      for (const change of [
+        { success: false },
+        { taskId: "mt#902" },
+        { task: { id: "mt#902" } },
+        { content: second.content.slice(1) },
+        { content: `z${second.content.slice(1)}` },
+        { page: null },
+        { page: { ...second.page, number: 3 } },
+        { page: { ...second.page, total: 3 } },
+        { page: { ...second.page, sha256: "0".repeat(64) } },
+      ]) {
+        const bad = pair(2, { ...second, ...change });
+        expect(codexSpecReads([...start, ...bad, ...rest])).toEqual([]);
+      }
+    });
+  });
+
+  test("a page request alone cannot count through the ordinary MCP or CLI path", () => {
+    const use = assistantToolUseWithId("p", SPEC_GET_TOOL, { taskId, page: 1 });
+    const lines = [use, toolResultJson("p", { ...result, content: BANNER_LINE })];
+    expect(specWasSurfaced(lines, target)).toBe(false);
+    const path = buildTranscriptTree(lines, {});
+    expect(falsifiedAskTaskIds(path, undefined, [taskId])).toEqual([]);
+    for (const option of ["--page=1", "--page 1"]) {
+      expect(cliSpecEngagements(`${CLI_SPEC_GET_TARGET} ${option}`, MANIFEST)).toEqual([]);
     }
   });
 

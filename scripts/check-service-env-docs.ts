@@ -1,58 +1,12 @@
 #!/usr/bin/env bun
 /**
- * Every env var a service reads must be documented in its DEPLOY.md (mt#1566).
- *
- * ## Why this exists
- *
- * mt#1558: `services/reviewer/src/db/client.ts` read a Postgres connection
- * string from an env var that `services/reviewer/DEPLOY.md` did not list. The
- * deploy followed the runbook correctly and the service crashed, because the
- * runbook was incomplete. Nothing in CI could have caught it — typecheck sees
- * the code compile, tests run against mocked env, lint sees style. Nothing
- * compares what the code READS against what the operator is TOLD.
- *
- * ## Why a literal `process.env.X` sweep is not enough
- *
- * Measured on `services/reviewer` at 2026-09-04, the three read patterns below
- * yield 28 / 25 / 13 distinct names for a union of 59. A scanner that saw only
- * the first would miss `MINSKY_REVIEWER_APP_ID`, `MINSKY_REVIEWER_PRIVATE_KEY`,
- * `MINSKY_REVIEWER_WEBHOOK_SECRET`, `OPENAI_API_KEY`, `REVIEWER_PROVIDER`,
- * `REVIEWER_MODEL` and `PORT` — i.e. every secret a deployer must set, plus the
- * model selection. It would report them as absent from the codebase rather than
- * as undocumented, which is the silent direction.
- *
- * So all three are extracted:
- *
- *   1. `process.env.X` / `process.env["X"]`      — direct reads
- *   2. `requireEnv("X")` / `optionalEnv("X",…)`  — the config.ts helper family
- *      / `parsePositiveIntEnv("X",…)`
- *   3. `…_ENV_VARS` / `…_ENV_VAR_NAMES` consts  — exported name registries
- *
- * Pattern 3 is CONVENTION-BOUND, and that is a deliberate limit rather than an
- * oversight: a registry named outside the convention is invisible here. The
- * three that exist today all conform (`RECOVERY_FLAG_ENV_VARS`,
- * `REVIEWER_CALLTIME_ENV_VAR_NAMES`, `CONNECTION_STRING_ENV_VARS`), and the
- * convention is cheap to keep. A registry that must not follow it should be
- * added to pattern 2's helper list instead.
- *
- * ## Why the grandfather list is printed rather than silent
- *
- * 39 of the 59 were undocumented when this shipped. An exemption list that size
- * is not configuration — it is the gap the check exists to prevent, wearing the
- * check's own badge. So the list is printed on every run with its count and its
- * age, and `check-service-env-docs.test.ts` asserts it may only SHRINK. New and
- * changed vars are enforced from the first commit; the backlog is visible and
- * monotonically decreasing. Burn-down: mt#4990.
- *
- * ## Usage
- *
- *     bun scripts/check-service-env-docs.ts            # check, exit non-zero on failure
- *     bun scripts/check-service-env-docs.ts --json     # machine-readable
- *     bun scripts/check-service-env-docs.ts --list     # print the current undocumented set
- *
- * The census test runs the same functions, so CI coverage needs no workflow.
+ * Check each service's operator settings against DEPLOY.md. Run with --list or --json.
+ * Resolve literal and same-file constant reads, config helpers and nested registries.
+ * Follow a constructor's process.env fallback through this.env to a local helper.
+ * Dynamic keys and imported constants remain out of scope.
  */
 
+import ts from "typescript";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,123 +14,209 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVICES_DIR = join(REPO_ROOT, "services");
 
-/** An env-var name as it appears in code: SCREAMING_SNAKE, at least 4 chars. */
-const ENV_NAME = String.raw`[A-Z][A-Z0-9_]{3,}`;
-
-/**
- * The `config.ts` helper family. A read through one of these is invisible to a
- * `process.env` sweep — the name is an ARGUMENT, not a property access. Adding a
- * new helper here is what keeps it visible.
- */
 export const ENV_HELPER_NAMES = ["requireEnv", "optionalEnv", "parsePositiveIntEnv"] as const;
 
-/**
- * Registry declarations are matched by NAME, per the convention documented
- * above: a `const` whose identifier ends in `_ENV_VARS` or `_ENV_VAR_NAMES`.
- */
-const REGISTRY_DECL =
-  /(?:const|let|var)\s+[A-Z][A-Z0-9_]*_ENV_VARS?(?:_NAMES)?\s*(?::[^=]+)?=\s*([[{])/g;
-
-/**
- * Strip comments so a name mentioned only in prose is not counted as a read.
- *
- * LINE-PRESERVING: a block comment is replaced by its own newlines rather than
- * by nothing (PR #3638 R1, BLOCKING). Collapsing them shifts every subsequent
- * line, and the reported location is computed on this output — measured drift
- * was 231 lines on `services/reviewer/src/server.ts`, i.e. a `file:line` that
- * points at unrelated code. That is worse than omitting the line entirely,
- * because it looks authoritative.
- */
+// Keep the exported line-preserving utility. The scanner now uses source positions directly.
 export function stripComments(src: string): string {
   return src
     .replace(/\/\*[\s\S]*?\*\//g, (m) => "\n".repeat((m.match(/\n/g) ?? []).length))
     .replace(/\/\/.*$/gm, "");
 }
 
-/** Pattern 1 — `process.env.X` and `process.env["X"]`. */
-export function extractDirectReads(code: string): string[] {
-  const re = new RegExp(
-    String.raw`process\.env\.(${ENV_NAME})|process\.env\[\s*["'](${ENV_NAME})["']\s*\]`,
-    "g"
-  );
-  return [...code.matchAll(re)].map((m) => m[1] ?? m[2]).filter((n): n is string => Boolean(n));
-}
+const REGISTRY = /^[A-Z][A-Z0-9_]*_ENV_VARS?(?:_NAMES)?$/;
+const HELPERS = new Set<string>(ENV_HELPER_NAMES);
+type Kind = "direct" | "helper" | "registry";
+type SettingRead = { name: string; line: number; kind: Kind };
 
-/** Pattern 2 — `requireEnv("X")` and friends. */
-export function extractHelperReads(code: string): string[] {
-  const re = new RegExp(
-    String.raw`\b(?:${ENV_HELPER_NAMES.join("|")})\(\s*["'](${ENV_NAME})["']`,
-    "g"
-  );
-  return [...code.matchAll(re)].map((m) => m[1]).filter((n): n is string => Boolean(n));
-}
-
-/**
- * Pattern 3 — SCREAMING_SNAKE string literals inside a `*_ENV_VARS` /
- * `*_ENV_VAR_NAMES` declaration.
- *
- * Bounded by bracket depth from the declaration's opening `[`/`{`, so a literal
- * in the next declaration down is not swept in. Depth counting is why this is
- * not a single regex: a registry of tuples nests one level.
- */
-export function extractRegistryNames(code: string): string[] {
-  const names: string[] = [];
-  for (const decl of code.matchAll(REGISTRY_DECL)) {
-    if (decl.index === undefined) continue;
-    const open = decl.index + decl[0].length - 1;
-    let depth = 0;
-    let end = open;
-    // String-aware (PR #3638 R1, NON-BLOCKING): a `"}"` or `"]"` inside a
-    // string literal would otherwise close the registry early and truncate the
-    // name set — a silent under-read, which is this check's worst direction.
-    let quote: string | null = null;
-    for (let i = open; i < code.length; i++) {
-      const ch = code[i];
-      if (quote) {
-        if (ch === "\\") i++;
-        else if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'" || ch === "`") {
-        quote = ch;
-        continue;
-      }
-      if (ch === "[" || ch === "{") depth++;
-      else if (ch === "]" || ch === "}") {
-        depth--;
-        if (depth === 0) {
-          end = i;
-          break;
-        }
-      }
-    }
-    const body = code.slice(open, end + 1);
-    const lit = new RegExp(String.raw`["'](${ENV_NAME})["']`, "g");
-    for (const m of body.matchAll(lit)) if (m[1]) names.push(m[1]);
+function unwrap(node: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    node = node.expression;
   }
-  return names;
+  return node;
 }
 
-/** Every env-var name a source tree reads, by any of the three patterns. */
-export function extractEnvNames(code: string): string[] {
-  const stripped = stripComments(code);
-  return [
-    ...extractDirectReads(stripped),
-    ...extractHelperReads(stripped),
-    ...extractRegistryNames(stripped),
-  ];
+// Resolve local declarations without following imports, loading libraries or reading tsconfig.
+function bind(file: ts.SourceFile) {
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) => (name === file.fileName ? file : undefined);
+  const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
+  return (node: ts.Node) => {
+    const symbol = checker.getSymbolAtLocation(node);
+    // Imports have an alias declaration, often without a valueDeclaration.
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) return symbol.declarations?.[0];
+    return symbol?.valueDeclaration;
+  };
 }
 
-/**
- * Names that are structurally NOT operator-facing, so absence from a runbook is
- * correct rather than a gap (SC3).
- *
- * `RAILWAY_*` is injected by the platform — an operator never sets it, and
- * documenting it would tell them to. The explicit list is for reads that only
- * ever happen under a test harness. Both are exclusions rather than grandfather
- * entries because they are permanent: a grandfather entry is debt to burn down,
- * and these will never be documented.
- */
+function constantValue(binding: ts.Declaration | undefined) {
+  if (!binding || !ts.isVariableDeclaration(binding) || !binding.initializer) return;
+  if (ts.isVariableDeclarationList(binding.parent) && binding.parent.flags & ts.NodeFlags.Const)
+    return unwrap(binding.initializer);
+}
+
+function isProcessModule(node: ts.Node | undefined): boolean {
+  if (!node || !ts.isStringLiteral(node)) return false;
+  return node.text === "node:process" || node.text === "process";
+}
+
+function importsProcess(binding: ts.Declaration, resolve: ReturnType<typeof bind>): boolean {
+  if (ts.isImportEqualsDeclaration(binding)) {
+    const ref = binding.moduleReference;
+    if (binding.isTypeOnly || !ts.isExternalModuleReference(ref)) return false;
+    return isProcessModule(ref.expression);
+  }
+  const init = constantValue(binding);
+  if (init && ts.isCallExpression(init) && ts.isIdentifier(init.expression)) {
+    return (
+      init.expression.text === "require" &&
+      !resolve(init.expression) &&
+      init.arguments.length === 1 &&
+      isProcessModule(init.arguments[0])
+    );
+  }
+  if (
+    ts.isImportSpecifier(binding) &&
+    (binding.isTypeOnly || binding.propertyName?.text !== "default")
+  )
+    return false;
+  const entry = ts.findAncestor(binding, ts.isImportDeclaration);
+  return !!entry && !entry.importClause?.isTypeOnly && isProcessModule(entry.moduleSpecifier);
+}
+
+function isEnvField(node: ts.Expression): node is ts.PropertyAccessExpression {
+  return (
+    ts.isPropertyAccessExpression(node) &&
+    node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+    node.name.text === "env"
+  );
+}
+
+function writesOnly(node: ts.Node): boolean {
+  const p = node.parent;
+  if (ts.isDeleteExpression(p)) return true;
+  return (
+    ts.isBinaryExpression(p) &&
+    p.left === node &&
+    p.operatorToken.kind === ts.SyntaxKind.EqualsToken
+  );
+}
+
+function readSettings(code: string): SettingRead[] {
+  if (
+    !code.includes("process") &&
+    !code.includes("_ENV_VAR") &&
+    !ENV_HELPER_NAMES.some((name) => code.includes(name))
+  )
+    return [];
+  const file = ts.createSourceFile("service.ts", code, ts.ScriptTarget.Latest, true);
+  const reads: SettingRead[] = [];
+  const fields = new Set<ts.Declaration>();
+  const calls: ts.CallExpression[] = [];
+  const uses: ts.ElementAccessExpression[] = [];
+  let lookup: ReturnType<typeof bind> | undefined;
+  const declaration = (node: ts.Node) => (lookup ??= bind(file))(node);
+
+  function isEnv(node: ts.Expression): boolean {
+    if (!ts.isPropertyAccessExpression(node) || node.name.text !== "env") return false;
+    const base = node.expression;
+    if (!ts.isIdentifier(base) || base.text !== "process") return false;
+    const binding = declaration(base);
+    return !binding || importsProcess(binding, declaration);
+  }
+
+  function record(kind: Kind, name: string, node: ts.Node) {
+    if (!/^[A-Z][A-Z0-9_]{3,}$/.test(name)) return;
+    const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    reads.push({ kind, name, line });
+  }
+
+  function registry(node: ts.Node) {
+    if (ts.isStringLiteral(node)) record("registry", node.text, node);
+    ts.forEachChild(node, registry);
+  }
+
+  function inspect(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      if (!node.initializer || !REGISTRY.test(node.name.text)) return;
+      const value = unwrap(node.initializer);
+      if (ts.isObjectLiteralExpression(value) || ts.isArrayLiteralExpression(value))
+        registry(value);
+    } else if (ts.isPropertyAccessExpression(node)) {
+      if (isEnv(node.expression) && !writesOnly(node)) record("direct", node.name.text, node);
+    } else if (ts.isElementAccessExpression(node) && !writesOnly(node)) {
+      const key = node.argumentExpression;
+      if (ts.isIdentifier(key)) uses.push(node);
+      if (ts.isStringLiteral(key) && isEnv(node.expression)) record("direct", key.text, node);
+    } else if (ts.isCallExpression(node)) {
+      const fn = node.expression;
+      const name = ts.isPropertyAccessExpression(fn) ? fn.name : fn;
+      const arg = node.arguments[0];
+      if (ts.isIdentifier(name) && HELPERS.has(name.text) && arg && ts.isStringLiteral(arg)) {
+        record("helper", arg.text, node);
+      }
+      if (ts.isIdentifier(fn) && node.arguments.some(isEnvField)) calls.push(node);
+    } else if (ts.isBinaryExpression(node) && isEnvField(node.left)) {
+      if (
+        node.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+        !ts.isBinaryExpression(node.right)
+      )
+        return;
+      if (node.right.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken) return;
+      if (!isEnv(unwrap(node.right.right)) || !ts.findAncestor(node, ts.isConstructorDeclaration))
+        return;
+      const field = declaration(node.left.name);
+      if (field) fields.add(field);
+    }
+  }
+
+  function visit(node: ts.Node) {
+    inspect(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+
+  // Collect calls before resolving reads. The helper can precede the class.
+  const params = new Set<ts.Declaration>();
+  for (const call of calls) {
+    const fn = declaration(call.expression);
+    if (!fn || !ts.isFunctionDeclaration(fn)) continue;
+    call.arguments.forEach((arg, index) => {
+      if (!isEnvField(arg)) return;
+      const field = declaration(arg.name);
+      const param = fn.parameters[index];
+      if (field && fields.has(field) && param) params.add(param);
+    });
+  }
+  for (const use of uses) {
+    if (!isEnv(use.expression)) {
+      if (!params.size || !ts.isIdentifier(use.expression)) continue;
+      const param = declaration(use.expression);
+      if (!param || !params.has(param)) continue;
+    }
+    const value = constantValue(declaration(use.argumentExpression));
+    if (value && ts.isStringLiteral(value)) record("direct", value.text, use);
+  }
+  return reads.sort((a, b) => a.line - b.line);
+}
+
+function extractor(kind?: Kind) {
+  return (code: string) =>
+    readSettings(code)
+      .filter((read) => !kind || read.kind === kind)
+      .map((read) => read.name);
+}
+
+export const extractDirectReads = extractor("direct");
+export const extractHelperReads = extractor("helper");
+export const extractRegistryNames = extractor("registry");
+export const extractEnvNames = extractor();
+
+// Platform settings and test switches are never operator configuration.
 export const PLATFORM_INJECTED_PREFIXES = ["RAILWAY_"] as const;
 export const NOT_OPERATOR_FACING = [
   "RUN_INTEGRATION_TESTS",
@@ -195,11 +235,7 @@ function walkTs(dir: string): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) out.push(...walkTs(full));
-    // Test files and ambient declarations are not the DEPLOYED service (PR
-    // #3638 R1, NON-BLOCKING). A var read only by `*.test.ts` under `src/` is
-    // read by the harness, not by the container an operator deploys, so
-    // demanding a runbook entry for it is a false positive — and counting it
-    // inflates the debt. `.d.ts` declares types and reads nothing.
+    // Exclude the harness and ambient declarations from the deployed source.
     else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts") && !entry.endsWith(".d.ts"))
       out.push(full);
   }
@@ -235,42 +271,36 @@ export function loadGrandfather(): Grandfather {
   return JSON.parse(readFileSync(path, "utf8")) as Grandfather;
 }
 
+export function undocumentedNames(read: string[], doc: string): string[] {
+  const tokens = new Set(doc.match(/[a-zA-Z0-9_]+/g));
+  return read.filter((name) => !tokens.has(name));
+}
+
+export function envReadLocations(code: string): Map<string, number> {
+  const locations = new Map<string, number>();
+  for (const { name, line } of readSettings(code)) {
+    if (!locations.has(name)) locations.set(name, line);
+  }
+  return locations;
+}
+
 export function auditService(service: string, grandfather: Grandfather): ServiceReport {
   const dir = join(SERVICES_DIR, service);
-  const srcFiles = walkTs(join(dir, "src"));
-
-  // Name -> first `path:line` that reads it. The location is what makes the
-  // failure actionable (SC2): "X is undocumented" sends the reader hunting,
-  // "X is undocumented, read at src/foo.ts:41" does not. Located on the
-  // COMMENT-STRIPPED source so a prose mention cannot supply the line.
   const locations = new Map<string, string>();
-  const names = new Set<string>();
-  for (const file of srcFiles) {
-    const stripped = stripComments(readFileSync(file, "utf8"));
-    const found = extractEnvNames(stripped);
-    if (found.length === 0) continue;
+  for (const file of walkTs(join(dir, "src"))) {
     const rel = file.slice(dir.length + 1);
-    const lines = stripped.split("\n");
-    for (const name of found) {
-      names.add(name);
-      if (locations.has(name)) continue;
-      const idx = lines.findIndex((l) => l.includes(name));
-      locations.set(name, idx >= 0 ? `${rel}:${idx + 1}` : rel);
+    for (const [name, line] of envReadLocations(readFileSync(file, "utf8"))) {
+      if (!locations.has(name)) locations.set(name, `${rel}:${line}`);
     }
   }
-  const read = [...names].filter(isOperatorFacing).sort();
+  const read = [...locations.keys()].filter(isOperatorFacing).sort();
 
   const docPath = join(dir, "DEPLOY.md");
   const hasDeployDoc = existsSync(docPath);
   const doc = hasDeployDoc ? readFileSync(docPath, "utf8") : "";
-
-  const undocumented = read.filter((n) => !doc.includes(n));
+  const undocumented = undocumentedNames(read, doc);
   const exempt = new Set(grandfather.names[service] ?? []);
-  // A service with NO DEPLOY.md has nothing to be missing FROM. Failing it per
-  // var would report the same finding once per env var and drown the one that
-  // matters — that it deploys with no runbook at all, which `main` reports
-  // separately. Silence here is scoped, not general: `hasDeployDoc: false` is
-  // on the report, so a caller cannot mistake this for a clean pass.
+  // A missing runbook is a single service finding, never one failure per name.
   const failing = hasDeployDoc ? undocumented.filter((n) => !exempt.has(n)) : [];
   const staleGrandfathered = [...exempt].filter((n) => !undocumented.includes(n)).sort();
 

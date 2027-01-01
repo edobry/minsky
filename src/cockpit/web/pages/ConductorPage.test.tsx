@@ -1,14 +1,8 @@
 import { resetExample } from "../lib/conductor-reset.fixtures";
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import {
-  QueryClient,
-  QueryClientProvider,
-  focusManager,
-  onlineManager,
-} from "@tanstack/react-query";
-import type { ComponentProps, ReactElement } from "react";
-import { ConductorPage as Page } from "./ConductorPage";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { activityName, ConductorPage, findBalance, renderPage } from "./conductor-page.fixtures";
 import type { ClaudeFetch } from "../lib/conductor-claude";
 import {
   CLAUDE_NOW,
@@ -24,17 +18,6 @@ import {
   assessmentOf,
 } from "../lib/conductor-reading.fixtures";
 import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
-
-// Isolate the local Codex integration unless a test provides its own source. These tests are
-// about the calculators, so the plan view above them is left out; it has its own tests.
-function ConductorPage(props: ComponentProps<typeof Page>) {
-  return <Page loadAntigravity={null} loadCodex={null} loadPlan={null} {...props} />;
-}
-
-function renderPage(page: ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
-}
 
 afterEach(() => {
   cleanup();
@@ -199,9 +182,15 @@ test("distinguishes upcoming renewals from weekly constraints and optional thres
   expect(screen.getByText(/Nothing is scheduled to renew in the next 30 min/)).toBeDefined();
 });
 
-test("shows the tradeoff before any calculator and treats reset availability as an assumption", async () => {
+// The separately labeled scenario follows the calculator and stays closed until opened.
+test("keeps the Fable tradeoff available and treats reset availability as an assumption", async () => {
   await workload();
-  expect(screen.getByText("If a reset is available")).toBeDefined();
+  const scenario = screen.getByText("Compare usage with elapsed time and model a Fable reset");
+  expect(scenario.closest("details")?.open).toBe(false);
+  fireEvent.click(scenario);
+  expect(screen.getByText("If a reset is available").closest("details")).toBe(
+    scenario.closest("details")
+  );
   expect(screen.getByText(/10 more shared points/)).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "Expires first" }));
   expect(screen.getByText(/would expire before the work ends/)).toBeDefined();
@@ -290,8 +279,13 @@ test.each([
   ["denied", /isn’t verified as the owner/],
 ] as const)("withholds the calculator and says why (%s)", async (reason, copy) => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "unavailable", reason })} />);
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
-  expect(screen.getByText(copy)).toBeDefined();
+  // The empty state explains why estimates are unavailable even if Antigravity has data.
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
+  const explanation = screen.getByText(copy);
+  expect(explanation.closest("tr")?.getAttribute("aria-label")).toBe("Claude");
+  expect(explanation.closest("details")).toBeNull();
 });
 
 test("a failed request says why instead of staying on loading", async () => {
@@ -302,13 +296,17 @@ test("a failed request says why instead of staying on loading", async () => {
       }}
     />
   );
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
 test("an unreadable automatic reading is reported as unavailable, never shown", async () => {
   renderPage(<ConductorPage loadClaude={async () => ({ status: "ok", text: "{}" })} />);
-  expect(await screen.findByText("No automatic readings available")).toBeDefined();
+  expect(
+    await screen.findByText("Workload estimates need a Claude or Codex reading.")
+  ).toBeDefined();
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
@@ -362,7 +360,7 @@ test("an unavailable account has no manual override or fabricated balance", asyn
   renderPage(
     <ConductorPage loadClaude={async () => ({ status: "unavailable", reason: "no-reading" })} />
   );
-  await screen.findByText("No automatic readings available");
+  await screen.findByText("Workload estimates need a Claude or Codex reading.");
   expect(document.querySelector('input[type="file"]')).toBeNull();
   expect(screen.queryByLabelText("Paste local reading")).toBeNull();
   expect(document.body.textContent).not.toMatch(
@@ -681,10 +679,6 @@ test("the stamp does not promise comparisons when the data is incomplete", async
   expect(stamp.textContent).not.toMatch(/comparisons resume/);
 });
 
-const findBalance = async (text: string) => {
-  const section = await screen.findByRole("region", { name: "Subscription capacity" });
-  return within(section).findByText(text);
-};
 test("loads weekly Codex limits automatically while Claude is unavailable", async () => {
   renderPage(
     <ConductorPage
@@ -832,7 +826,24 @@ test("stopped checks leave dated balances visible without suggesting an automati
   renderPage(
     <ConductorPage loadClaude={async () => stopped(CLAUDE_NOW - 141_000)} now={() => CLAUDE_NOW} />
   );
-  await screen.findByText(stoppedNotice);
+  const notice = await screen.findByText(stoppedNotice);
+  const row = within(screen.getByRole("region", { name: "Work outlook" })).getByRole("row", {
+    name: "Claude",
+  });
+  expect(row.contains(notice)).toBe(true);
+  expect(notice.closest("details")).toBeNull();
+  // A stopped collector still uses the same local 24-hour clock as the activity
+  // indicator, with seconds for the observation and minutes in the limit details.
+  const observed = new Date(CLAUDE_NOW - 141_000);
+  const local = { hour: "numeric", minute: "2-digit", hourCycle: "h23" } as const;
+  expect(row.textContent).toContain(
+    observed.toLocaleTimeString(undefined, { ...local, second: "2-digit" })
+  );
+  const evidence = screen.getByRole("region", { name: "Remaining allowance" });
+  expect(evidence.textContent).toContain(observed.toLocaleTimeString(undefined, local));
+  expect(row.textContent).toContain("Last 60%");
+  expect(row.textContent).toContain("Dec");
+  expect(row.textContent).not.toContain("Updating");
   expect(screen.queryByText(/Comparisons resume with the next reading/)).toBeNull();
   expect(screen.getByText(AGED_COMPARISON)).toBeDefined();
   expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
@@ -1124,13 +1135,16 @@ test("draws a hypothetical reset as its own marks above 12 runs, inside the plot
   await workload();
   fireEvent.click(screen.getByRole("checkbox", { name: /Compare/ }));
   expect(marks("[data-reset-mark]")).toHaveLength(0);
-  expect(document.body.textContent).toContain("Dashed line");
+  // The all-provider chart also uses dashed lines for renewals. Only the
+  // workload plot should switch from a line to marks when the count rises.
+  const calculator = screen.getByText("Estimate a workload").closest("details")!;
+  expect(calculator.textContent).toContain("Dashed line");
   fireEvent.change(screen.getByRole("spinbutton", { name: "Research runs", hidden: true }), {
     target: { value: "13" },
   });
   // Three allowances at zero, the last fit, the first miss and the entered count.
   expect(marks("[data-reset-mark]")).toHaveLength(12);
-  expect(document.body.textContent).not.toContain("Dashed line");
+  expect(calculator.textContent).not.toContain("Dashed line");
   expect(screen.getByText("Hollow marks · With reset")).toBeDefined();
   expect(
     screen.getByRole("button", {
@@ -1379,36 +1393,6 @@ describe("usable Fable under the shared week (mt#5798)", () => {
   });
 });
 
-test("shows weekly Codex alone with the forecast expanded", async () => {
-  renderPage(
-    <ConductorPage
-      now={() => CLAUDE_NOW}
-      loadClaude={null}
-      loadCodex={async () => codexSample()}
-      loadPlan={async () => ({ state: "cant-tell", reason: "network", detail: null })}
-    />
-  );
-  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  const codex = within(overview.getByRole("group", { name: "Codex" }));
-  await codex.findByText("83%");
-  expect(codex.queryByText("5 hours")).toBeNull();
-  // The forecast now opens by default on phones and desktops.
-  expect(screen.getByText("Claude usage forecast").closest("details")?.open).toBe(true);
-});
-
-test("marks the last Codex balance stale separately from missing Claude data", async () => {
-  renderPage(
-    <ConductorPage
-      now={() => CLAUDE_NOW}
-      loadClaude={null}
-      loadCodex={async () => codexSample(17, CLAUDE_NOW - 120000)}
-    />
-  );
-  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
-  expect((await overview.findByText(/Last reading ·/)).textContent).toMatch(/Dec/);
-  expect(overview.getByText("No reading")).toBeDefined();
-});
-
 test("an earliest Claude check is not an update in progress", async () => {
   renderPage(
     <ConductorPage
@@ -1455,130 +1439,3 @@ test.each(["pending", "settled"])(
     expect(visits).toEqual([true, false, true, false]);
   }
 );
-
-const checking = "Checking for updates";
-const standby = "Last check";
-const activityName = "Reading activity";
-const liveInterval = 5_000;
-
-test("checks stored balances on an open page and shows all outstanding reads", async () => {
-  startFakeClock();
-  const claude = Promise.withResolvers<ClaudeFetch>();
-  const codex = Promise.withResolvers<ClaudeFetch>();
-  const visits: boolean[] = [];
-  let codexChecks = 0;
-  let planChecks = 0;
-  let groupChecks = 0;
-  renderPage(
-    <ConductorPage
-      loadClaude={async (_signal, visit) => {
-        visits.push(!!visit);
-        return visits.length === 1 ? ok(CLAUDE_NOW) : claude.promise;
-      }}
-      loadCodex={async () => (++codexChecks === 1 ? codexSample() : codex.promise)}
-      loadAntigravity={async () => {
-        groupChecks++;
-        return { observedAt: CLAUDE_NOW, groups: [] };
-      }}
-      loadPlan={async () => {
-        planChecks++;
-        return { state: "cant-tell", reason: "network", detail: null };
-      }}
-      now={() => CLAUDE_NOW}
-    />
-  );
-  await findBalance("83% left");
-  await screen.findByText(standby, { exact: false });
-  await passTime(liveInterval);
-  expect(visits).toEqual([true, false]);
-  expect(codexChecks).toBe(2);
-  expect(groupChecks).toBe(1);
-  expect(planChecks).toBe(1);
-  expect(await screen.findByText(checking)).toBeDefined();
-  expect(await findBalance("83% left")).toBeDefined();
-  await passTime(liveInterval);
-  expect(visits).toEqual([true, false]);
-  expect(codexChecks).toBe(2);
-  codex.resolve(codexSample(26));
-  expect(await findBalance("74% left")).toBeDefined();
-  expect(screen.getByText(checking)).toBeDefined();
-  claude.resolve({ status: "unavailable", reason: "network" });
-  await screen.findByText(standby, { exact: false });
-  expect(screen.queryByText(checking)).toBeNull();
-});
-
-test("the last automatic check advances without redating an unchanged reading", async () => {
-  startFakeClock();
-  let now = CLAUDE_NOW;
-  renderPage(<ConductorPage loadClaude={async () => ok(CLAUDE_NOW)} now={() => now} />);
-  const activity = await screen.findByRole("group", { name: activityName });
-  const checkedAt = () => activity.querySelector("time")?.getAttribute("datetime");
-  await waitFor(() => expect(checkedAt()).toBe(new Date(now).toISOString()));
-  const observed = screen.getByText(/Claude: last observed/).textContent?.split(" · ")[0] ?? "";
-  expect(observed).toContain("last observed");
-  now += liveInterval;
-  await passTime(liveInterval);
-  await waitFor(() => expect(checkedAt()).toBe(new Date(now).toISOString()));
-  expect(screen.getByText(/Claude: last observed/).textContent?.split(" · ")[0]).toBe(observed);
-  expect(activity.getAttribute("aria-busy")).toBe("false");
-});
-
-test("losing the connection leaves an outstanding check busy until it settles", async () => {
-  startFakeClock();
-  const online = onlineManager.isOnline();
-  const held = Promise.withResolvers<ClaudeFetch>();
-  try {
-    onlineManager.setOnline(true);
-    renderPage(<ConductorPage loadClaude={() => held.promise} />);
-    const activity = await screen.findByRole("group", { name: activityName });
-    await screen.findByText(checking);
-    onlineManager.setOnline(false);
-    await passTime(0);
-    expect(activity.textContent).toContain(checking);
-    expect(activity.getAttribute("aria-busy")).toBe("true");
-    held.resolve(ok(CLAUDE_NOW));
-    await screen.findByText("Waiting for connection");
-    expect(activity.getAttribute("aria-busy")).toBe("false");
-  } finally {
-    held.resolve(ok(CLAUDE_NOW));
-    onlineManager.setOnline(online);
-  }
-});
-
-test("an offline page waits, reconnects without a reload and cancels on unmount", async () => {
-  startFakeClock();
-  const online = onlineManager.isOnline();
-  const queued = Promise.withResolvers<ClaudeFetch>();
-  const signals: (AbortSignal | undefined)[] = [];
-  try {
-    onlineManager.setOnline(false);
-    const { unmount } = renderPage(
-      <ConductorPage
-        loadClaude={async (signal) => {
-          signals.push(signal);
-          return signals.length === 1 ? ok(CLAUDE_NOW) : queued.promise;
-        }}
-        now={() => CLAUDE_NOW}
-      />
-    );
-    const activity = screen.getByRole("group", { name: activityName });
-    expect(activity.textContent).toContain("Waiting for connection");
-    expect(activity.getAttribute("aria-busy")).toBe("false");
-    expect(signals).toHaveLength(0);
-    onlineManager.setOnline(true);
-    await screen.findByText(/Claude: last observed/);
-    await screen.findByText(standby, { exact: false });
-    expect(signals).toHaveLength(1);
-    await passTime(liveInterval);
-    await screen.findByText(checking);
-    expect(activity.getAttribute("aria-busy")).toBe("true");
-    expect(signals).toHaveLength(2);
-    unmount();
-    expect(signals[1]?.aborted).toBe(true);
-    await passTime(liveInterval * 2);
-    expect(signals).toHaveLength(2);
-  } finally {
-    onlineManager.setOnline(online);
-    queued.resolve(ok(CLAUDE_NOW));
-  }
-});

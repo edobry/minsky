@@ -294,6 +294,31 @@ describe("InterceptorsPage — health and cost (mt#4057 slice 2)", () => {
     expect(screen.getByTestId("attention-graduation-overdue").textContent).toContain("1");
   });
 
+  test("marks review figures as partial and names the unavailable log", async () => {
+    renderPage(payload(), {
+      status: "ready",
+      snapshot: snapshot({
+        calibrationUnavailable: [{ logName: "example", reason: "missing" }],
+        calibrationReviewDue: [
+          {
+            logName: "healthy",
+            mappedGuardName: "healthy",
+            reason: "past-threshold",
+            injectedFiresSinceLastReview: 12,
+          },
+        ],
+      }),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("interceptors-calibration-unavailable")).toBeTruthy()
+    );
+    const warning = screen.getByTestId("interceptors-calibration-unavailable").textContent;
+    expect(warning).toContain("partial");
+    expect(warning).toContain("example");
+    expect(screen.getByText(/all declared calibration logs/i)).toBeTruthy();
+    expect(screen.getByTestId("attention-review-due").textContent).toContain("1");
+  });
+
   test("a failed source renders as unavailable, NEVER as zero", async () => {
     // The constraint that outlived slice 1's absence discipline: "0 broken"
     // and "we could not check" are opposite messages, and the second one is

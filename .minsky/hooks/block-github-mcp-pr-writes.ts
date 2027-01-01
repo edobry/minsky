@@ -1,11 +1,7 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block GitHub MCP PR-write tools in favor of their Minsky equivalents.
-//
-// Rationale: Minsky provides MCP tools for all identity-bearing PR write operations
-// that route through TokenProvider, record provenance, and apply tier-aware routing.
-// Using the GitHub MCP server's write tools bypasses all of this and produces the
-// silent identity drift documented in mt#1030. This hook intercepts the GitHub
-// write tool calls and denies them with a pointer to the Minsky equivalent.
+// Route identity-bearing GitHub PR writes through Minsky. The GitHub MCP
+// server rules apply by name. The Codex connector identifies the project in
+// its input. A missing target must remain visible as an inconclusive check.
 //
 // The decision lives in `packages/domain/src/detectors/github-mcp-pr-write-denial.ts`
 // (mt#4374's first extraction wave). This file is the thin binding: parse the
@@ -18,7 +14,7 @@
 import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
-import { checkToolDenial } from "@minsky/domain/detectors/github-mcp-pr-write-denial";
+import { assessGitHubPrWrite } from "@minsky/domain/detectors/github-mcp-pr-write-denial";
 
 /** This guard's fire-log identifier (mt#5081). */
 export const GUARD_NAME = "block-github-mcp-pr-writes";
@@ -31,15 +27,19 @@ export const GUARD_NAME = "block-github-mcp-pr-writes";
 if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
-  const reason = checkToolDenial(input.tool_name);
+  const result = assessGitHubPrWrite(input.tool_name, input.tool_input);
 
-  if (reason) {
+  if (result.decision === "deny") {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: reason,
+        permissionDecisionReason: result.reason,
       },
+    });
+  } else if (result.decision === "warn") {
+    writeOutput({
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: result.reason },
     });
   }
 
@@ -49,7 +49,7 @@ if (import.meta.main) {
   recordFireLogEntry({
     guardName: GUARD_NAME,
     event: "PreToolUse",
-    decision: reason ? "deny" : "allow",
+    decision: result.decision,
     guardOutcome: "decided",
     durationMs: Date.now() - startMs,
     toolName: input.tool_name,

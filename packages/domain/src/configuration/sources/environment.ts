@@ -280,6 +280,9 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // mt#5584 — the dispatch ledger's opt-in (`capacity/dispatch-ledger-recorder.ts`); same
   // reason as above, registered here because it was missing.
   MINSKY_DISPATCH_LEDGER: "tunable",
+  // mt#6879 — set by one-shot `mcp call` / `inspect` / `tools` on the spawned
+  // `mcp start` child so that child honors local CLI selection. Not a guard override.
+  MINSKY_HONOR_LOCAL_CLI_SELECTION: "tunable",
   // scripts/classify-empty-half-postgres-urls.ts (mt#4965) — comma-separated
   // sha256 hex digests of known-live credential VALUES, supplied by an operator
   // so the classifier can run mem#634's decisive hash-match discriminator
@@ -683,6 +686,10 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // per-process on/off flag for a script, not configuration, so it must never become a
   // config path. Verified by environment.test.ts: set it, load config, no `worker` key.
   MINSKY_WORKER_INTERVALS: "tunable", // scripts/run-worker-interval.ts — opt-in for recording worker lifecycles
+
+  // The private Cockpit address that a Claude cloud machine asks to confirm its Tailnet route.
+  // Set in the Claude environment; no address belongs in the code.
+  MINSKY_CLOUD_COCKPIT_URL: "tunable", // scripts/cloud-workspace/claude-tailnet.ts
 };
 
 /**

@@ -34,6 +34,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
   "Turn-end-own-work": ["turn-end-own-work-check"],
   "Turn-end-unwaited-ask": ["turn-end-unwaited-ask-check"],
+  "Handed-back-work": ["handed-back-work-check"],
   "Code-mechanism-assertion": ["code-mechanism-assertion-detector"],
   "Negative-existence-claim": ["negative-existence-claim-detector"],
   "Secret-request-in-chat": ["secret-request-in-chat-detector"],
@@ -92,6 +93,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   // injects, after a compaction.
   "After-compaction text": ["session-start"],
   "Memory-capture notice": ["inject-memory-capture"],
+  "Cloud reconnect notice": ["cloud-reconnect"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
   // These two were swapped. `record-agent-dispatch` is the PreToolUse half that writes the
@@ -144,6 +146,8 @@ export const ROSTER_NO_CATALOG_PEER: Record<string, string> = {
 
 /** Non-blocking catalog entries deliberately absent from the roster, with the reason. */
 export const ROSTER_EXEMPT: Record<string, string> = {
+  "cloud-key-tool":
+    "joins a cloud machine with the key in a tool's answer and replaces the answer; its two refusals only keep a key from being made where it is of no use (mt#7061)",
   "record-connector-call":
     "writes the one-use record the connector dispatch check reads; surfaces nothing (mt#5989)",
   "claude-hooks-compile-regen":
@@ -169,6 +173,8 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
   "stop-at-decision-scan": "retired in fbf4c3e95, retained for historical fire-log records",
+  "temporary-mechanism-check":
+    "warn-only git pre-commit step (not a harness hook) — documented in docs/architecture/hooks/temporary-mechanism-precommit-check.md and .minsky/behaviors/limits-on-a-temporary-mechanism/BEHAVIOR.md (mt#7168)",
   "ensure-compiled":
     "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

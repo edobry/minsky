@@ -10,9 +10,14 @@ chat's last answer to it, the goal is one line on the list on the Cockpit's firs
 what the chat did since, until it moves. An open question below a goal is on that list at once.
 Nobody's phone rings.
 
-The Main goals card shows the hourly snapshot for the whole Cockpit instance. Selecting a
-project leaves the same goals, counts and notes on the card. The card shows an instance-scope
-cue while a project is selected.
+The Main goals card shows the whole Cockpit instance. Selecting a project leaves the same
+goals, counts and notes on the card. A label explains this while a project is selected.
+
+The time on the card is when the hourly check last assessed progress. The card checks open
+questions for those goals when you open Home, when you return to the tab and every minute
+while the page is active. Answered questions leave the list and new ones appear on the next
+successful read. If the questions cannot be checked, the card says so and keeps the
+progress report. Reading the card sends no messages.
 
 ## Marking a main goal
 
@@ -56,7 +61,9 @@ too. A step that is being worked on still moves.
 
 One look reads at most 250 tasks below all goals together, the smallest goals first. A goal
 that does not fit reads as "could not look", by itself, with the number of its tasks; the
-other goals are judged as usual.
+other goals are judged as usual. Between hourly checks, the card applies the same limit
+to open descendants when it reads questions. If a goal outgrows the limit, the card says
+it could not check that goal's questions and keeps the other goals' results.
 
 The exit code is 0 only if every marked goal was read. It is 1 if a look failed as a whole and
 2 if a look worked but a goal in it could not be read: too many tasks below it, or a task below
@@ -119,22 +126,30 @@ depend directly on the last task closed under the goal first. If several tasks c
 that time, all of them count. Within that group and then among the remaining steps, the
 newest filings come first. A missing filing date sorts last in its group. Task ID breaks ties.
 
-The message asks only for answers the list can then show:
+Once the check sends a notice, it keeps the original time and the IDs of the steps it
+named. Work on another task under the same goal cannot restart the clock. If a step is
+later split into smaller tasks, work on one of those tasks counts for the named step.
 
-- start a step, or link a task the chat already works under below the goal;
-- file what the goal waits for as an ask on the task that waits;
-- set that task BLOCKED and give the reason as a line `Blocked: <reason>` in its spec.
+The chat can answer in three ways.
 
-What a chat writes in its own text reaches nobody else, so the message does not ask for it.
+- Start a named step. For a goal with no open child task, file the next one.
+- Record a wait. File an ask on the task that waits, or set it BLOCKED and give the reason
+  on a line beginning with `Blocked:` in its spec. An ask that closes before the next
+  hourly look still counts as an answer.
+- Explain why other work goes first. Put the exact `Priority <notice time>:` prefix
+  supplied by the hook and the reason on one line at the top of the goal spec. The next
+  look shows the reason on the list. Starting a named step clears that line.
 
-The message arrives with the chat's next Minsky tool result, the way an answered question does.
-A standstill is a goal, the moment it last moved and the chat that carries the mark. After new
-work, a later standstill is a new one and is told again. A chat that takes a mark over is told
-too, whatever the chat before it was told. Whoever looks, the Cockpit or the watch of the
-night, finds the message that is already there and writes no second one. Only two looks that
-begin within the same few milliseconds could both write it; the chat would then read the same
-text twice. The record that a chat was told is kept for as long as the standstill lasts, so a
-goal that stands still for weeks is told once.
+Claude receives the message with a Minsky tool result. A Codex supervisor receives it
+through its tool hook. The handover register binds a supervisor name to an area, app,
+conversation and start of the current term. A change of holder or term requires a new
+notice. A name collision or uncertain handover cannot authorize a pause.
+
+After confirmed receipt, the first identified start of unrelated work pauses once.
+The refusal names the goal, when it stopped and how to answer. The chat can retry.
+An answer before the start prevents the pause. Opaque worker prompts, subagents, and a
+failed or expired look never cause a pause. The next hourly look can still list the
+goal when the chat makes no more calls. See [how the hook works](architecture/hooks/standing-goal.md).
 
 **Two hours later the goal is on the list**, and its line says what the chat did since it was
 told:
@@ -148,8 +163,8 @@ told:
 | made every step wait       | A line at once, as blocked: each step that waits for another open task, or was filed for later, with what it waits for. See the table below.              |
 | none of these              | "Its chat was told at …, and nothing followed."                                                                                                           |
 
-The line stays until the goal moves. "Told" is said only of the chat that carries the mark
-now: after a mark moved, the new chat is told itself and its two hours run from then.
+An unrelated change below the goal leaves an unanswered notice on the original schedule.
+When the goal moves to another chat, its two hours run from the new notice.
 
 Some lines need no message, each with its reason. A goal can have two lines: its open
 questions, and its state.
@@ -159,7 +174,7 @@ questions, and its state.
 | waits for an answer       | At once, and whatever else the goal does: an open question on the goal task, on a step or on a task between them. One line per goal, with the task of each question and a link to each.                                                                                                                                                                                                                                                  |
 | blocked                   | At once when no step can start and the goal, a step or a task between them is BLOCKED. The line gives the reason from that task's spec, or says that the spec gives none. If no step can start because steps wait for another open task or are filed for later, the card shows those holds whether or not the chat was told. One line names up to three held tasks. If the chat was told of this standstill, the line includes the time. |
 | cannot reach this chat    | After five hours of standstill: no running chat has the name, several chats share it, or the client cannot receive the message.                                                                                                                                                                                                                                                                                                          |
-| its chat is idle          | After five hours: the chat runs but makes no calls, so a message would not arrive.                                                                                                                                                                                                                                                                                                                                                       |
+| its chat is idle          | After five hours, the check has seen too little recent activity to send a message.                                                                                                                                                                                                                                                                                                                                                       |
 | messages are switched off | After five hours, while the switch below is off.                                                                                                                                                                                                                                                                                                                                                                                         |
 | could not look            | At once: the goal could not be read.                                                                                                                                                                                                                                                                                                                                                                                                     |
 
@@ -212,8 +227,9 @@ because short times on every goal would tell real chats.
 
 No table was added. That a chat was told is the message itself: a row in the table through
 which answered questions reach a chat. Its key names the goal, the moment it last moved and the
-chat. When it was written is when the chat was told, and when it was handed over is when the
-chat received it. The list is not stored: it follows from the look and from those rows.
+chat. The row records the steps, the owner when registered, receipt and the one pause.
+Writing or draining a row alone cannot prove delivery. The list shows an unconfirmed
+pickup when there is no receipt. Each look rebuilds the list from the tasks and these rows.
 
 The row is kept for as long as its standstill lasts. The cleanup of that table runs every six
 hours and removes other delivered rows after eight days; the age of this row plays no part. It
@@ -222,7 +238,7 @@ happens after it moved and stood still anew or after its mark went to another ch
 that moved and has not stood still since keeps its last row until then: one row per marked
 goal.
 
-The time of the last look and the marks it saw are a small file,
+The time of the last look, the marks it saw and the notices the hook should check share a file,
 `standing-goals/looks.json` in Minsky's state folder. A narrowed look, to some tasks in a try
 or to some chats in the hourly watch, neither reads nor writes it.
 

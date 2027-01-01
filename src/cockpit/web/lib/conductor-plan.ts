@@ -11,6 +11,7 @@
  */
 import { LAST_READING_MAX_AGE_MS } from "@minsky/shared/constants";
 import type { z } from "zod";
+import { independentFleet, readFleetPace, type FleetPace } from "./conductor-fleet";
 import {
   LEVEL_IDS,
   READ_PARTS,
@@ -69,7 +70,7 @@ export const NEEDS_WORDS: Record<NeedsItem, { text: string; link: string }> = {
   },
   "plan-ended": { text: "The plan has ended: choose the next one.", link: "Open the question" },
   "choose-plan": {
-    text: "Choose a plan: tell Conductor what you want this week.",
+    text: "Choose a weekly budget for Claude.",
     link: "Open the question",
   },
 };
@@ -116,7 +117,7 @@ export type CantTellReason =
 
 export type PlanReading =
   | { state: "read"; read: PaceRead }
-  | { state: "cant-tell"; reason: CantTellReason; detail: string | null };
+  | { state: "cant-tell"; reason: CantTellReason; detail: string | null; fleetPace?: FleetPace };
 
 const cantTell = (reason: CantTellReason, detail: string | null = null): PlanReading => ({
   state: "cant-tell",
@@ -193,8 +194,6 @@ function supportsAssignment(read: PaceRead, usedPercent: number): boolean {
     plan.state !== "active" ||
     plan.chosenAt > assembledAt ||
     (plan.validUntil.known && plan.validUntil.value <= assembledAt) ||
-    roster.state !== "stated" ||
-    !(roster.working.length || roster.resting.length) ||
     plan.targets.some((target) => target.level === "shared-week") ||
     plan.dailySharePoints.known ||
     plan.pacePerHourNow?.known ||
@@ -203,6 +202,25 @@ function supportsAssignment(read: PaceRead, usedPercent: number): boolean {
     (plan.stopLinePercent.known && usedPercent >= plan.stopLinePercent.value)
   ) {
     return false;
+  }
+  if (roster.state === "stated") {
+    if (!(roster.working.length || roster.resting.length)) return false;
+  } else {
+    // A reserve can stand alone. A missing roster or a damaged budget cannot.
+    const { reservePoints, stopLinePercent } = plan;
+    if (
+      roster.reason !== "not-in-plan" ||
+      !reservePoints.known ||
+      !stopLinePercent.known ||
+      !Number.isFinite(reservePoints.value) ||
+      !Number.isFinite(stopLinePercent.value) ||
+      reservePoints.value < 0 ||
+      reservePoints.value > 100 ||
+      stopLinePercent.value < 0 ||
+      stopLinePercent.value > 100 - reservePoints.value
+    ) {
+      return false;
+    }
   }
   const shared = levels.filter((level) => level.level === "shared-week");
   const windows = levels.filter((level) => level.level === "five-hour");
@@ -219,6 +237,57 @@ function supportsAssignment(read: PaceRead, usedPercent: number): boolean {
     (window.state === "unknown" ||
       (window.usedPercent >= 0 && window.usedPercent < 100 && window.renewsAt > assembledAt))
   );
+}
+
+// Only the service's measured forecast for this same observation and stop
+// describes the protected week. The planned rate and full-exhaustion time do not.
+export function measuredWeekStop(read: PaceRead, now: number): When | null {
+  const { plan, forecast } = read;
+  const week = read.levels.find((level) => level.level === "shared-week");
+  if (
+    isUnread(read, "forecast") ||
+    plan.state !== "active" ||
+    !plan.stopLinePercent.known ||
+    week?.state !== "read"
+  )
+    return null;
+  const { usedPercent, readAt, renewsAt, stopLinePercent, paces } = forecast.inputs;
+  if (
+    !usedPercent.known ||
+    usedPercent.value !== week.usedPercent ||
+    !readAt.known ||
+    readAt.value !== week.readAt ||
+    !renewsAt.known ||
+    renewsAt.value !== week.renewsAt ||
+    !stopLinePercent.known ||
+    stopLinePercent.value !== plan.stopLinePercent.value ||
+    !paces.some(
+      (pace) =>
+        pace.known &&
+        pace.readings >= 2 &&
+        pace.perHour >= 0 &&
+        pace.from < pace.to &&
+        pace.to === week.readAt
+    )
+  )
+    return null;
+  const when = forecast.measured.withoutReset.newWorkStops;
+  const end = plan.validUntil.known
+    ? Math.min(week.renewsAt, plan.validUntil.value)
+    : week.renewsAt;
+  if (when.state === "renews-first") {
+    return when.renewsAt === week.renewsAt && end === week.renewsAt && end > now ? when : null;
+  }
+  if (
+    when.state !== "at" ||
+    when.earliest <= now ||
+    when.latest < when.earliest ||
+    when.latest > end ||
+    when.earliest >= week.renewsAt ||
+    (when.open ? when.latest !== week.renewsAt : when.latest >= week.renewsAt)
+  )
+    return null;
+  return when;
 }
 
 /** Each part of a pace read, checked on its own. Null when no part checks. */
@@ -260,12 +329,14 @@ function partsOf(body: Record<string, unknown>): PaceRead | null {
     events: items("events", itemSchemas.events),
     unread,
   };
+  const fleet = readFleetPace(body.fleetPace, read.assembledAt);
+  if (fleet) read.fleetPace = fleet;
   const { verdict } = read;
   if (verdict.value === "no-pace-target" && !supportsAssignment(read, verdict.usedPercent)) {
     unread.push("verdict");
     return { ...read, verdict: { value: "unknown", reason: UNREAD } };
   }
-  return unread.length < READ_PARTS.length ? read : null;
+  return fleet || unread.length < READ_PARTS.length ? read : null;
 }
 
 /** The one way an answer of the pace read reaches the page. Never throws. */
@@ -295,7 +366,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export async function fetchPaceRead(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  now: () => number = Date.now
 ): Promise<PlanReading> {
   let res: Response;
   const bound = AbortSignal.timeout(timeoutMs);
@@ -322,6 +394,10 @@ export async function fetchPaceRead(
   }
   const reading = checkPaceRead(body);
   if (res.ok) return reading;
+  if (res.status === 503 && reading.state === "cant-tell") {
+    const fleetPace = independentFleet(body, now());
+    if (fleetPace) return { ...reading, fleetPace };
+  }
   // A failing status carries a reading only when the read itself says why it is unknown.
   return reading.state === "cant-tell" && reading.reason !== "unknown-shape"
     ? reading

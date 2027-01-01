@@ -12,13 +12,20 @@ import { parse } from "yaml";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { describePart } from "../../scripts/run-tests-main-sharded";
 
+interface Step {
+  id?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+  "continue-on-error"?: boolean | string;
+}
 interface Job {
   needs?: string[];
   if?: string;
   env?: Record<string, string>;
   strategy?: { matrix?: { part?: string[] } };
   outputs?: Record<string, string>;
-  steps: { run?: string; env?: Record<string, string> }[];
+  steps: Step[];
 }
 type Jobs = Record<string, Job>;
 type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
@@ -36,6 +43,8 @@ function jobOf(jobs: Jobs, name: string): Job {
   return job;
 }
 
+const OPS_JOB = "test-suites";
+const REJECTED = ["failure", "cancelled", "skipped"];
 const GATES = [
   { gate: "test-unit", leg: "test-unit-part" },
   { gate: "build", leg: "test-unit-part" },
@@ -71,6 +80,7 @@ function reportOf(part: string, planned = part): string {
 function outputsOf(leg: Job): Record<string, string> {
   const commands = leg.steps.map((step) => step.run ?? "").join("\n");
   const outputs: Record<string, string> = {};
+  if (leg.outputs?.ops) outputs.ops = "success";
   for (const [suite, command] of Object.entries(SUITE_COMMANDS)) {
     if (!commands.includes(command)) continue;
     for (const part of leg.strategy?.matrix?.part ?? []) {
@@ -104,6 +114,181 @@ test("the number of parts is written once, and the gates below are tested with i
   }
 });
 
+const RIPGREP_JOBS = ["test-unit-part", "test-forced-tz-part", OPS_JOB];
+const installRipgrep = (job: string) => {
+  const step = jobOf(CI_JOBS, job).steps.find((s) => s.id === "rg-install");
+  if (!step?.run) throw new Error("missing ripgrep install");
+  return step.run;
+};
+
+// Run the real workflow decision in a shell with no system installer on PATH. Only this
+// fixture's binaries and functions can be called. The hash and executable probes are real.
+const PACKAGE_FIXTURE = String.raw`
+set -eu
+root=$(mktemp -d)
+trap '/bin/rm -rf -- "$root"' EXIT
+export HOME="$root" RUNNER_TEMP="$root" GITHUB_PATH="$root/path" GITHUB_OUTPUT="$root/output"
+export RG_DEB_CACHE_HIT=true RG_DEB_SHA256=2687f86ed6784b8a5fca36e6c468e12aa44dc3c7e8137e3160d1a95079bdcd02
+export BASH_ENV="$root/stubs"
+mkdir "$root/tools" "$root/rg-deb"
+step=$1
+shift
+for tool in bash basename chmod cp cut awk head mkdir mktemp; do
+  set -- "$@" "$(command -v "$tool")"
+done
+if command -v sha256sum >/dev/null; then set -- "$@" "$(command -v sha256sum)"; fi
+ln -s "$@" "$root/tools/"
+printf approved > "$root/rg-deb/ripgrep.deb"
+printf approved > "$root/ripgrep_1.deb"
+case "$CASE" in
+  miss|offline|bad-install|stale) RG_DEB_CACHE_HIT=false ;;
+  wrong-file) RG_DEB_CACHE_HIT=false; printf different > "$root/ripgrep_1.deb" ;;
+  corrupt) printf corrupt > "$root/rg-deb/ripgrep.deb" ;;
+esac
+cat > "$BASH_ENV" <<'FAKES'
+if ! command -v sha256sum >/dev/null; then sha256sum() { /usr/bin/shasum -a 256 "$@"; }; fi
+timeout() { shift; "$@"; }
+sleep() { :; }
+dpkg() { [[ "$1" == --print-architecture ]] && printf amd64; }
+dpkg-deb() {
+  echo read >> "$HOME/events"
+  if [[ "$1" == -f ]]; then
+    case "$3" in
+      Architecture) printf amd64 ;;
+      Depends) printf 'libexample (>= 1)' ;;
+      Package) printf ripgrep ;;
+    esac
+  elif [[ "$1" == -x ]]; then
+    mkdir -p "$3/usr/bin"
+    printf '#!/bin/bash\necho cached >> "$HOME/events"\n[[ "$CASE" != broken ]]\n' > "$3/usr/bin/rg"
+    printf other > "$3/usr/bin/unrelated"
+  else return 1; fi
+}
+dpkg-checkbuilddeps() {
+  [[ "$*" == *"libexample (>= 1)"* ]] && [[ "$CASE" != missing-lib ]]
+}
+sudo() {
+  echo "$*" >> "$HOME/events"
+  [[ "$*" == "timeout 90 apt-get update" ]] && return 0
+  [[ "$*" == "timeout 90 apt-get install -y ripgrep" && "$CASE" != offline ]] || return 1
+  printf '#!/bin/bash\n[[ "$CASE" != bad-install ]]\n' > "$HOME/tools/rg"
+  chmod +x "$HOME/tools/rg"
+}
+apt-cache() {
+  if [[ "$CASE" == stale ]]; then echo 'SHA256: different'; else echo "SHA256: $RG_DEB_SHA256"; fi
+}
+find() { echo "$HOME/ripgrep_1.deb"; }
+FAKES
+export PATH="$root/tools"
+result=0
+bash -e -c "$step" >&2 || result=$?
+if [[ -s "$GITHUB_PATH" ]]; then
+  read -r bin < "$GITHUB_PATH"
+  [[ "$bin" == "$root/"* && -x "$bin/rg" && ! -e "$bin/unrelated" ]] || exit 70
+  PATH="$bin:$PATH" rg --version >&2 || exit 71
+  echo published
+fi
+if [[ -s "$GITHUB_OUTPUT" ]]; then /bin/cat "$GITHUB_OUTPUT"; fi
+if [[ -s "$root/events" ]]; then /bin/cat "$root/events"; fi
+exit "$result"
+`;
+
+function provisionRipgrep(scenario: string) {
+  const run = Bun.spawnSync(["bash", "-c", PACKAGE_FIXTURE, "fixture", installRipgrep(OPS_JOB)], {
+    cwd: join(import.meta.dir, "../.."),
+    env: { PATH: process.env.PATH, CASE: scenario },
+    timeout: 10_000,
+  });
+  return { code: run.exitCode, events: run.stdout.toString().trim().split("\n") };
+}
+
+describe("CI ripgrep provisioning", () => {
+  const apt = "timeout 90 apt-get install -y ripgrep";
+  const published = "published";
+  const save = "save=true";
+
+  test("all three jobs publish only the verified executable without a system install", () => {
+    for (const job of RIPGREP_JOBS) expect(installRipgrep(job)).toBe(installRipgrep(OPS_JOB));
+    const { code, events } = provisionRipgrep("hit");
+    expect(code).toBe(0);
+    expect(events).toContain(published);
+    expect(events).toContain("cached");
+    expect(events.some((event) => event.startsWith("timeout "))).toBe(false);
+    expect(events).not.toContain(save);
+  });
+
+  test.each(["miss", "corrupt", "missing-lib", "broken", "stale", "wrong-file"])(
+    "%s uses apt without publishing the cached tool",
+    (scenario) => {
+      const { code, events } = provisionRipgrep(scenario);
+      expect(code).toBe(0);
+      expect(events).toContain(apt);
+      expect(events).not.toContain(published);
+      expect(events.includes("cached")).toBe(scenario === "broken");
+      if (scenario === "corrupt" || scenario === "miss") expect(events).not.toContain("read");
+      expect(events.includes(save)).toBe(scenario !== "stale" && scenario !== "wrong-file");
+    }
+  );
+
+  test.each(["offline", "bad-install"])("%s fails the job", (scenario) => {
+    const { code, events } = provisionRipgrep(scenario);
+    expect(code).toBe(1);
+    expect(events.filter((line) => line === apt)).toHaveLength(scenario === "offline" ? 3 : 1);
+    expect(events).not.toContain(published);
+  });
+});
+
+describe("private Ops checks", () => {
+  test("run once outside the main matrix even if a previous step failed", () => {
+    const jobs = ciJobs();
+    const invocations = Object.entries(jobs).flatMap(([job, leg]) =>
+      leg.steps.filter((s) => s.run?.includes("bun run test:ops")).map((step) => ({ job, step }))
+    );
+    expect(invocations.map(({ job }) => job)).toEqual([OPS_JOB]);
+    const suites = jobOf(jobs, OPS_JOB);
+    expect(suites.strategy).toBeUndefined();
+    expect(suites.needs).toBeUndefined();
+    expect(suites.if).toBeUndefined();
+    const step = invocations[0]?.step;
+    expect(step?.if).toBe("${{ !cancelled() }}");
+    expect(step?.["continue-on-error"]).toBeUndefined();
+    expect(step?.run?.trim().split("\n")).toEqual([
+      'pg_bin="$(pg_config --bindir)"',
+      'export PATH="$pg_bin:$PATH"',
+      "bun run test:ops",
+    ]);
+    expect(step?.id).toBe("ops");
+    expect(suites.outputs?.ops).toBe("${{ steps.ops.outcome }}");
+  });
+
+  describe.each(["test-unit", "build"])("%s requires Ops", (gate) => {
+    test("rejects an absent or unsuccessful suite job", () => {
+      const needs = healthyNeeds(ciJobs(), gate);
+      const suites = needs[OPS_JOB];
+      if (!suites) throw new Error(`${gate} must require ${OPS_JOB}`);
+      for (const result of REJECTED) {
+        suites.result = result;
+        expect({ result, exit: runGate(gate, needs).exitCode }).toEqual({ result, exit: 1 });
+      }
+      delete needs[OPS_JOB];
+      expect(runGate(gate, needs).exitCode).toBe(1);
+    });
+
+    test("rejects a green job missing the Ops result or reporting a non-pass", () => {
+      const needs = healthyNeeds(ciJobs(), gate);
+      const suites = needs[OPS_JOB];
+      if (!suites) throw new Error(`${gate} must require ${OPS_JOB}`);
+      expect(runGate(gate, needs).exitCode).toBe(0);
+      delete suites.outputs.ops;
+      expect(runGate(gate, needs).exitCode).toBe(1);
+      for (const ops of REJECTED) {
+        suites.outputs.ops = ops;
+        expect({ ops, exit: runGate(gate, needs).exitCode }).toEqual({ ops, exit: 1 });
+      }
+    });
+  });
+});
+
 const CASES = GATES.flatMap((gate) =>
   LAYOUTS.map((parts) => ({ ...gate, parts, count: parts.length }))
 );
@@ -130,7 +315,7 @@ describe.each(CASES)("the check $gate, over $leg in $count part(s)", ({ gate, le
     expect(exitCode).toBe(0);
   });
 
-  test.each(["failure", "cancelled", "skipped"])("is red when the leg is %s", (result) => {
+  test.each(REJECTED)("is red when the leg is %s", (result) => {
     const { exitCode, output } = afterChange((handed) => {
       handed.result = result;
     });
