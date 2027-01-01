@@ -60,9 +60,15 @@ export function readAuthoredText(input: ToolHookInput): string | null {
 }
 
 export function toolSucceeded(input: ToolHookInput): boolean {
+  const tool = stripMcpPrefix(input.tool_name ?? "");
+  const toolInput = input.tool_input;
+  if (tool === "tasks_edit" && toolInput?.execute !== true) return false;
+  if (toolInput?.dryRun === true) return false;
+
   const result = input.tool_result;
   if (!result || typeof result !== "object") return false;
   if (result["dryRun"] === true) return false;
+  if ("wouldBeRefused" in result && result.wouldBeRefused) return false;
   if ("success" in result) return result.success === true;
   return true;
 }
