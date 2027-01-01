@@ -59,10 +59,12 @@ import {
   listPathsAtRef,
   readFileAtRef,
   submitReview,
+  type PullRequestContext,
   type ReviewThread,
   type BlockingSummary,
   type SubmittedReview,
 } from "./github-client";
+import { UnavailableDiffError } from "./diff-reconstruction";
 import type { ReviewerDb } from "./db/client";
 import type { ConvergenceMetricInput } from "./metrics";
 import {
@@ -115,7 +117,7 @@ import { resolveDiffScope } from "./incremental-diff-scope";
 import { pinReviewToHead, submitReviewWithGuards } from "./guarded-submit";
 import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import type { OpenAIStreamError } from "./subscription-limit-error";
-import { recordFailedReview } from "./submission-failure-tracker";
+import { recordDiffTooLargeFailure, recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
 import { runStructuralClaimVerification, matchPathsForFileRef } from "./structural-claim-verifier";
 import {
@@ -572,13 +574,27 @@ async function runBoundReview(
 
   const octokit = await (deps.octokitFactory ?? createOctokit)(config);
 
-  const pr = await (deps.prContextFetcher ?? fetchPullRequestContext)(
-    octokit,
-    owner,
-    repo,
-    prNumber,
-    config.githubTimeoutMs
-  );
+  let pr: PullRequestContext;
+  try {
+    pr = await (deps.prContextFetcher ?? fetchPullRequestContext)(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      config.githubTimeoutMs
+    );
+  } catch (err: unknown) {
+    if (err instanceof UnavailableDiffError && deps.db !== undefined && err.headSha) {
+      await recordDiffTooLargeFailure(deps.db, {
+        owner,
+        repo,
+        prNumber,
+        headSha: err.headSha,
+        message: err.message,
+      });
+    }
+    throw err;
+  }
   const tier = await resolveTier({ owner, repo, prNumber }, pr.body, deps.persistenceProvider);
 
   // Classify the PR scope (mt#1188): drives prompt-variant selection to
