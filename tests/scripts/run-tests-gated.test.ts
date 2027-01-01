@@ -33,6 +33,7 @@ import { discoverTestFiles } from "../../scripts/run-tests-main";
 const NO_SUMMARY_REASON = "no completion summary";
 const ONE_FAILING_REASON = "1 failing test(s)";
 const TWO_FAILING_REASON = "2 failing test(s)";
+const ADDITIONAL_TESTS = "additional tests";
 
 // ---------------------------------------------------------------------------
 // mt#3562 — change-scoped selection
@@ -499,7 +500,7 @@ describe("runGate (mt#6345)", () => {
         throw new Error("second run started");
       },
     });
-    expect(failure).toContain("additional tests");
+    expect(failure).toContain(ADDITIONAL_TESTS);
     expect(failure).toContain("budget");
   });
 
@@ -514,7 +515,7 @@ describe("runGate (mt#6345)", () => {
         return ran(files);
       },
     });
-    expect(failure).toContain("additional tests");
+    expect(failure).toContain(ADDITIONAL_TESTS);
     expect(failure).toContain("budget");
   });
 
@@ -674,6 +675,238 @@ describe("runGate (mt#6345)", () => {
     // Nothing was left out: the main step ran the folder test itself, or the run is a full one.
     expect((await gate(SCOPED, ran([A, FOLDER], 1))).said).toEqual([]);
     expect((await gate(FULL, ran([A, FOLDER], 1))).said).toEqual([]);
+  });
+
+  describe("additional files in two groups (mt#6961)", () => {
+    const FILES = ["g1.test.ts", "g2.test.ts", "g3.test.ts", "g4.test.ts"];
+    const FIRST = FILES.slice(0, 2);
+    const SECOND = FILES.slice(2);
+    const inTwo = () => [FIRST, SECOND];
+    const STEP_NAME = "the additional tests";
+    const ADDITIONAL_CUT = "additional tests exceeded the test budget";
+
+    /** Runs the gate with an explicit split. `run` gets each group and its position. */
+    async function gateGroups(
+      run: (files: string[], group: number) => StepRun | Promise<StepRun>,
+      over: Partial<Parameters<typeof runGate>[0]> = {}
+    ) {
+      const given: string[][] = [];
+      const limits: number[] = [];
+      const names: string[] = [];
+      const said: string[] = [];
+      const failure = await runGate({
+        plan: SCOPED,
+        allTests: [A, ...FILES],
+        folderTests: FILES,
+        splitFiles: inTwo,
+        runMain: async () => ran([A]),
+        runFiles: async (files, limit, name) => {
+          given.push(files);
+          limits.push(limit);
+          names.push(name);
+          return run(files, given.length);
+        },
+        say: (line) => said.push(line),
+        ...over,
+      });
+      return { failure, given, limits, names, said };
+    }
+
+    test("both groups are active at once and every file is run exactly once", async () => {
+      let active = 0;
+      let mostActive = 0;
+      const bothStarted = Promise.withResolvers<void>();
+      const { failure, given } = await gateGroups(async (files) => {
+        active += 1;
+        mostActive = Math.max(mostActive, active);
+        // One call with the whole list has no partner to wait for.
+        if (active === 2 || files.length === FILES.length) bothStarted.resolve();
+        await bothStarted.promise;
+        active -= 1;
+        return ran(files);
+      });
+      expect(failure).toBeUndefined();
+      expect(mostActive).toBe(2);
+      expect(given.flat().sort()).toEqual(FILES);
+    });
+
+    const cutShort: StepRun = { output: "", exitCode: 0, report: undefined };
+    test.each<[string, string, (files: string[]) => StepRun]>([
+      ["has a failing test", ONE_FAILING_REASON, (files) => ran(files, 1)],
+      ["leaves no report", NO_SUMMARY_REASON, () => cutShort],
+      ["loads no test", NO_SUMMARY_REASON, () => NOTHING_SELECTED],
+      ["reports no file", "no result for 2 file(s)", () => ran([])],
+      ["leaves out a file", "no result for 1 file(s)", (files) => ran(files.slice(1))],
+      ["exits non-zero after a clean report", "exited 143", (f) => ({ ...ran(f), exitCode: 143 })],
+      ["times out", "budget", (files) => ({ ...ran(files), timedOut: true })],
+    ])("a group that %s fails the gate beside a clean one", async (_what, reason, fault) => {
+      for (const faulty of [1, 2]) {
+        const { failure } = await gateGroups((files, group) =>
+          group === faulty ? fault(files) : ran(files)
+        );
+        expect(failure).toContain(ADDITIONAL_TESTS);
+        expect(failure).toContain(reason);
+      }
+    });
+
+    // Each fault is the only one in its run, and the file named in the failure tells them apart.
+    test.each<[string, (own: string[], other: string[]) => string | undefined]>([
+      ["one file of the other group", (_own, other) => other[0]],
+      ["one of its own files twice", (own) => own[0]],
+    ])("a group that also ran %s fails the gate and names it", async (_what, pick) => {
+      for (const [faulty, own, other] of [
+        [1, FIRST, SECOND],
+        [2, SECOND, FIRST],
+      ] as const) {
+        const extra = pick([...own], [...other]) ?? "";
+        const { failure } = await gateGroups((files, group) =>
+          ran(group === faulty ? [...files, extra] : files)
+        );
+        expect(failure).toBe(
+          `additional tests FAILED (fail-closed): group ${faulty} of 2: ` +
+            `bun ran other files than it was given: not assigned exactly once: ${extra}`
+        );
+      }
+    });
+
+    test("names every fault when both groups fail in different ways", async () => {
+      const { failure } = await gateGroups((files, group) =>
+        group === 1 ? ran(files, 1) : { ...ran(files), timedOut: true }
+      );
+      expect(failure).toContain(`group 1 of 2: bun test reported ${ONE_FAILING_REASON}`);
+      expect(failure).toEndWith(`; ${ADDITIONAL_CUT}: group 2 of 2`);
+    });
+
+    test.each([
+      [[1], "group 1 of 2"],
+      [[2], "group 2 of 2"],
+      [[1, 2], "group 1 of 2, group 2 of 2"],
+    ])("names the groups that timed out: %j", async (slow, named) => {
+      const { failure } = await gateGroups((files, group) => ({
+        ...ran(files),
+        timedOut: slow.includes(group),
+      }));
+      expect(failure).toBe(`${ADDITIONAL_CUT}: ${named}`);
+    });
+
+    test("gives each run the name that its watchdog message uses", async () => {
+      const split = await gateGroups((files) => ran(files));
+      expect(split.names).toEqual([`${STEP_NAME}, group 1 of 2`, `${STEP_NAME}, group 2 of 2`]);
+
+      const serial = await gateGroups((files) => ({ ...ran(files), timedOut: true }), {
+        splitFiles: undefined,
+      });
+      expect(serial.names).toEqual([STEP_NAME]);
+      expect(serial.failure).toBe(ADDITIONAL_CUT);
+    });
+
+    test("waits for the other group when one cannot start", async () => {
+      const release = Promise.withResolvers<void>();
+      let finished = false;
+      const { failure } = await gateGroups(async (files, group) => {
+        if (group === 1) {
+          // Released only after this rejection has been delivered.
+          setTimeout(release.resolve, 0);
+          throw new Error("spawn refused");
+        }
+        await release.promise;
+        finished = true;
+        return ran(files);
+      });
+      expect(finished).toBe(true);
+      expect(failure).toContain("group 1 of 2: could not run: Error: spawn refused");
+    });
+
+    test("gives both groups the time that is left, not a new budget each", async () => {
+      let now = 0;
+      const { failure, limits } = await gateGroups(
+        (files, group) => {
+          if (group === 2) now = totalMs;
+          return ran(files);
+        },
+        {
+          budget: startGateBudget({}, () => now),
+          runMain: async () => {
+            now = 800_000;
+            return ran([A]);
+          },
+        }
+      );
+      expect(limits).toEqual([75_000, 75_000]);
+      expect(failure).toBe(ADDITIONAL_CUT);
+    });
+
+    test("deducts synchronous launch work from the second group deadline", async () => {
+      let now = 0;
+      const { failure, limits } = await gateGroups(
+        (files) => {
+          now += 5;
+          return ran(files);
+        },
+        { budget: { main: 100, additional: 70, remaining: () => 100 - now } }
+      );
+      expect(limits).toEqual([70, 65]);
+      expect(failure).toBeUndefined();
+    });
+
+    test("joins the first group without starting another past the shared deadline", async () => {
+      let now = 0;
+      const { failure, given } = await gateGroups(
+        (files) => {
+          now = 70;
+          return ran(files);
+        },
+        { budget: { main: 100, additional: 70, remaining: () => 100 - now } }
+      );
+      expect(given).toEqual([FIRST]);
+      expect(failure).toBe(`${ADDITIONAL_CUT}: group 2 of 2 not started`);
+    });
+
+    test.each([
+      ["drops a file", [FIRST, ["g3.test.ts"]]],
+      ["repeats a file", [FIRST, [...SECOND, "g1.test.ts"]]],
+      ["adds a file", [FIRST, [...SECOND, "extra.test.ts"]]],
+      ["has an empty group", [FILES, []]],
+      ["has no group", []],
+    ])("starts nothing when the split %s", async (_what, groups) => {
+      const { failure, given } = await gateGroups((files) => ran(files), {
+        splitFiles: () => groups,
+      });
+      expect(failure).toContain("additional tests FAILED");
+      expect(given).toEqual([]);
+    });
+
+    test("splits only what the main run left, and nothing when it failed or ran all", async () => {
+      const asked: string[][] = [];
+      const splitFiles = (files: readonly string[]) => {
+        asked.push([...files]);
+        return [[...files]];
+      };
+      const over = (main: StepRun) =>
+        gateGroups((files) => ran(files), { splitFiles, runMain: async () => main });
+      expect((await over(ran([A, ...FIRST]))).failure).toBeUndefined();
+      expect((await over(ran([A, ...FILES]))).failure).toBeUndefined();
+      expect((await over(ran([A], 1))).failure).toContain("main suite FAILED");
+      expect(asked).toEqual([SECOND]);
+    });
+
+    test("says how to repeat a failed group in the same order", async () => {
+      const { said } = await gateGroups((files, group) => {
+        const run = ran(files, group === 2 ? 1 : 0);
+        return { ...run, output: ` --seed=5\nnested\n\n --seed=77\n${run.output}` };
+      });
+      const repeats = said.filter((line) => line.includes("--seed="));
+      expect(repeats).toHaveLength(1);
+      expect(repeats[0]).toContain("./g3.test.ts ./g4.test.ts --seed=77");
+    });
+
+    test("offers no seed of a nested run when the group left no report", async () => {
+      const { failure, said } = await gateGroups((files, group) =>
+        group === 2 ? { ...cutShort, output: " --seed=5\n 1 pass\n 0 fail\n" } : ran(files)
+      );
+      expect(failure).toContain(`group 2 of 2: ${NO_SUMMARY_REASON}`);
+      expect(said.filter((line) => line.includes("--seed="))).toEqual([]);
+    });
   });
 
   test("a full run has no second step and must have run every file", async () => {

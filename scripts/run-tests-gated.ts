@@ -39,6 +39,8 @@ import {
   type FsLike,
 } from "./find-related-tests";
 import { discoverTestFiles, toBunTestArgs } from "./run-tests-main";
+import { findSplitFault, splitAdditionalFiles } from "./run-additional-test-groups";
+import { repeatCommand } from "./test-order-seed";
 import {
   spawnWithWatchdog,
   resolveWatchdogBudgetMs,
@@ -253,11 +255,12 @@ export interface StepRun {
  * (for gating) while re-emitting it so the invoking hook still shows the test
  * output. AGENT=1 keeps bun's reporter in clean non-interactive mode.
  */
-async function runStep(
+export async function runStep(
   name: string,
   args: string[],
   budgetMs: number,
-  env: Record<string, string | undefined>
+  env: Record<string, string | undefined>,
+  cwd?: string
 ): Promise<StepRun> {
   // mt#3156: async spawn under a wall-clock watchdog. `Bun.spawnSync` blocks the
   // JS thread, so no timer could fire to escalate SIGTERM -> SIGKILL — and its
@@ -267,6 +270,7 @@ async function runStep(
   const { result, report } = await runWithBunReport((reportArgs) =>
     spawnWithWatchdog(["bun", ...args, ...reportArgs], {
       budgetMs,
+      cwd,
       // This object is MERGED OVER `process.env`, not a replacement — spawnWithWatchdog
       // spreads it (`{ ...process.env, ...options.env }`), as its own `env?` option
       // docstring states. So a caller's env reaches the child: `test:debug`'s
@@ -585,8 +589,44 @@ export interface GateRun {
   folderTests: readonly string[];
   budget?: ReturnType<typeof startGateBudget>;
   runMain: (limit: number, innerLimit?: number) => Promise<StepRun>;
-  runFiles: (files: string[], limit: number) => Promise<StepRun>;
+  /** `name` says which run a watchdog message is about. */
+  runFiles: (files: string[], limit: number, name: string) => Promise<StepRun>;
+  /** Groups of the additional files to run at the same time. One group without it. */
+  splitFiles?: (files: readonly string[]) => string[][];
   say: (line: string) => void;
+}
+
+/** The `bun` arguments that run `files` as an additional step. */
+export function additionalTestArgs(files: string[]): string[] {
+  return [
+    "test",
+    "--preload",
+    "./tests/setup.ts",
+    `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+    ...toBunTestArgs(files),
+  ];
+}
+
+/** The command that runs one group again in the same order, if bun printed the seed of its run. */
+function repeatGroup(files: string[], { output, report }: StepRun): string | undefined {
+  // Bun prints its own seed at the end. Without a report, the last one can be a nested run's.
+  if (!report) return undefined;
+  // The last one is bun's own. A nested run inside a test prints its seed earlier.
+  const seed = [...stripAnsi(output).matchAll(/^ *--seed=(\d+)$/gm)].at(-1)?.[1];
+  if (seed === undefined) return undefined;
+  return repeatCommand(
+    { command: ["bun", ...additionalTestArgs(files)], exactSplit: true },
+    Number(seed)
+  );
+}
+
+/** Why a group fails, apart from a timeout, or undefined. */
+function judgeGroup(run: StepRun, files: string[], isPart: boolean): string | undefined {
+  const verdict = evaluateReportedRun({ ...run, files });
+  if (!verdict.ok) return verdict.reason;
+  // A file of the other group would have run twice, at the same time as itself.
+  const fault = isPart && run.report && findSplitFault(files, [run.report.files]);
+  return fault ? `bun ran other files than it was given: ${fault}` : undefined;
 }
 
 /** Runs the steps of the gate. Returns why it fails, or undefined when it passes. */
@@ -597,6 +637,7 @@ export async function runGate({
   budget,
   runMain,
   runFiles,
+  splitFiles = (files) => [[...files]],
   say,
 }: GateRun): Promise<string | undefined> {
   const mainCut = "main suite exceeded the test budget";
@@ -635,15 +676,57 @@ export async function runGate({
     }
   }
   if (files.length === 0) return budget && budget.remaining() <= 0 ? mainCut : undefined;
-  say(`→ ${files.length} additional workspace, folder and path test file(s)...`);
+  const additionalFailed = "additional tests FAILED (fail-closed)";
+  const groups = splitFiles(files);
+  const splitFault = findSplitFault(files, groups);
+  if (splitFault) return `${additionalFailed}: ${splitFault}`;
+  const isSplit = groups.length > 1;
+  say(
+    `→ ${files.length} additional workspace, folder and path test file(s)` +
+      `${isSplit ? `, ${groups.length} groups at the same time` : ""}...`
+  );
+  const before = budget?.remaining() ?? Infinity;
   const additionalMs = budget
-    ? Math.min(budget.additional, budget.remaining())
+    ? Math.min(budget.additional, before)
     : resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN);
   if (additionalMs <= 0) return additionalCut;
-  const additional = await runFiles(files, additionalMs);
-  if (additional.timedOut || (budget && budget.remaining() <= 0)) return additionalCut;
-  const verdict = evaluateReportedRun({ ...additional, files });
-  return verdict.ok ? undefined : `additional tests FAILED (fail-closed): ${verdict.reason}`;
+  // The second launch can follow synchronous work in the first. Charge it to the
+  // same deadline, even when the additional step has a shorter cap than the gate.
+  const reserved = before - additionalMs;
+  const groupTimeLeft = () => (budget ? budget.remaining() - reserved : additionalMs);
+  const groupName = (index: number) => `group ${index + 1} of ${groups.length}`;
+  const runs = await Promise.allSettled(
+    groups.map(async (group, index): Promise<StepRun | undefined> => {
+      const limit = groupTimeLeft();
+      if (limit <= 0) return undefined;
+      const step = "the additional tests";
+      return runFiles(group, limit, isSplit ? `${step}, ${groupName(index)}` : step);
+    })
+  );
+  const reasons: string[] = [];
+  const late: string[] = [];
+  let cut = groupTimeLeft() <= 0;
+  for (const [index, run] of runs.entries()) {
+    const group = groups[index] ?? [];
+    const name = isSplit ? `${groupName(index)}: ` : "";
+    if (run.status === "rejected") {
+      reasons.push(`${name}could not run: ${String(run.reason)}`);
+      continue;
+    }
+    if (!run.value || run.value.timedOut) {
+      cut = true;
+      if (isSplit) late.push(`${groupName(index)}${run.value ? "" : " not started"}`);
+      continue;
+    }
+    const reason = judgeGroup(run.value, group, isSplit);
+    if (!reason) continue;
+    reasons.push(`${name}${reason}`);
+    const repeat = isSplit && repeatGroup(group, run.value);
+    if (repeat) say(`→ To repeat ${name}${repeat}`);
+  }
+  const cutReason = late.length > 0 ? `${additionalCut}: ${late.join(", ")}` : additionalCut;
+  if (reasons.length === 0) return cut ? cutReason : undefined;
+  return `${additionalFailed}: ${reasons.join("; ")}${cut ? `; ${cutReason}` : ""}`;
 }
 
 if (import.meta.main) {
@@ -680,19 +763,14 @@ if (import.meta.main) {
         limit,
         budget ? gateChildEnv(leftovers.env, innerLimit) : leftovers.env
       ),
-    runFiles: (files, limit) =>
+    runFiles: (files, limit, name) =>
       runStep(
-        "the additional tests",
-        [
-          "test",
-          "--preload",
-          "./tests/setup.ts",
-          `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-          ...toBunTestArgs(files),
-        ],
+        name,
+        additionalTestArgs(files),
         limit,
         budget ? gateChildEnv(leftovers.env) : leftovers.env
       ),
+    splitFiles: splitAdditionalFiles,
     say: (line) => console.log(line),
   });
   if (failure !== undefined) process.stderr.write(`\nrun-tests-gated.ts: ${failure}\n`);
