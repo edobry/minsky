@@ -11,6 +11,7 @@
  * @see mt#2133 — types moved to domain package to fix Docker path resolution
  */
 import type { Server } from "@modelcontextprotocol/server";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 
 // Re-export all domain-side types and the no-op implementation
 export type {
@@ -101,7 +102,18 @@ export class MCPConnectionTracker {
  * `initialize`, and this object may be built before that completes.
  */
 export class SingleConnectionCapabilityRegistry implements ClientCapabilityRegistry {
-  constructor(private readonly server: Server) {}
+  constructor(
+    private readonly server: Server,
+    private readonly localDirectory: () => string = () => process.cwd()
+  ) {}
+
+  localWorkspacePath(): string | undefined {
+    // A stdio server belongs to one caller. For HTTP, including a local shim,
+    // the server directory belongs to its launcher and proves nothing here.
+    return this.server.transport instanceof StdioServerTransport
+      ? this.localDirectory()
+      : undefined;
+  }
 
   hasElicitation(): boolean {
     return Boolean(this.server.getClientCapabilities()?.elicitation);

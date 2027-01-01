@@ -20,9 +20,19 @@ import {
   resolvePendingMigrations,
   formatPendingMigrationsListing,
   resolvePgMigrationsFolder,
+  runWithOpsMigrationFinalize,
   type JournalEntry,
   type Journal,
 } from "./postgres-migration-operations";
+import {
+  APPROVAL_REQUIRED_CODE,
+  MIGRATION_JOB_DATABASE_ENV_VAR,
+  MIGRATION_JOB_TLS_DIR,
+  MigrationApprovalRequiredError,
+  MigrationRefusedError,
+  reportOpsMigrationApprovalRequired,
+  type TerminationMessageSink,
+} from "./migration-approval-message";
 import {
   checkUnmergedMigrations,
   formatUnmergedMigrationBlockMessage,
@@ -765,5 +775,232 @@ describe("computeMigrationHash matches drizzle-orm (hash-scheme-drift guard)", (
       }
       expect(ourHash).toBe(drizzleHash);
     });
+  });
+});
+
+describe("runWithOpsMigrationFinalize and Ops approval-required reporting", () => {
+  const OPS_ARGV = [
+    "/usr/local/bin/bun",
+    "/app/dist/minsky.js",
+    "persistence",
+    "migrate",
+    "--execute",
+  ];
+  const FAKE_DB_URL = "postgres://migrate@db.local:5432/minsky";
+  const DROP_COLUMN_TAG = "0042_drop_column";
+
+  function makeOpsJobEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {
+      KUBERNETES_SERVICE_HOST: "10.96.0.1",
+      KUBERNETES_SERVICE_PORT: "443",
+      HOME: "/tmp",
+      NODE_ENV: "production",
+      PORT: "3000",
+      MINSKY_PERSISTENCE_BACKEND: "postgres",
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: MIGRATION_JOB_TLS_DIR,
+      [MIGRATION_JOB_DATABASE_ENV_VAR]: FAKE_DB_URL,
+    };
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === undefined) {
+        delete env[key];
+      } else {
+        env[key] = value;
+      }
+    }
+    return env;
+  }
+
+  test("emits compact v1 evidence only after clean close and preserves the surviving refusal", async () => {
+    const events: string[] = [];
+    const written: string[] = [];
+    const sink: TerminationMessageSink = {
+      write(payload) {
+        events.push("write");
+        written.push(payload);
+        return { written: true, bytesWritten: Buffer.byteLength(payload, "utf8") };
+      },
+    };
+    const approvalErr = new MigrationApprovalRequiredError("needs approval", [
+      DROP_COLUMN_TAG,
+      "0043_rewrite-rows",
+    ]);
+
+    let caught: unknown;
+    try {
+      await runWithOpsMigrationFinalize(
+        async () => {
+          events.push("run");
+          throw approvalErr;
+        },
+        {
+          close: async () => {
+            events.push("close");
+          },
+          reportApprovalRequired: (err) => {
+            reportOpsMigrationApprovalRequired(err, {
+              dryRun: false,
+              tlsDir: undefined,
+              env: makeOpsJobEnv(),
+              argv: OPS_ARGV,
+              sink,
+            });
+          },
+        }
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBe(approvalErr);
+    expect(caught).toBeInstanceOf(MigrationRefusedError);
+    expect(events).toEqual(["run", "close", "write"]);
+    expect(written).toEqual([
+      `{"code":"${APPROVAL_REQUIRED_CODE}","tags":["0042_drop_column","0043_rewrite-rows"]}`,
+    ]);
+  });
+
+  test("stays silent when synchronous or asynchronous cleanup supplants the approval error", async () => {
+    for (const closeFn of [
+      () => {
+        throw new Error("sync close failure");
+      },
+      async () => {
+        throw new Error("async close failure");
+      },
+    ]) {
+      const written: string[] = [];
+      let reportedCalls = 0;
+      const sink: TerminationMessageSink = {
+        write(payload) {
+          written.push(payload);
+          return { written: true, bytesWritten: Buffer.byteLength(payload, "utf8") };
+        },
+      };
+
+      await expect(
+        runWithOpsMigrationFinalize(
+          async () => {
+            throw new MigrationApprovalRequiredError("needs approval", [DROP_COLUMN_TAG]);
+          },
+          {
+            close: closeFn,
+            reportApprovalRequired: (err) => {
+              reportedCalls += 1;
+              reportOpsMigrationApprovalRequired(err, {
+                dryRun: false,
+                tlsDir: undefined,
+                env: makeOpsJobEnv(),
+                argv: OPS_ARGV,
+                sink,
+              });
+            },
+          }
+        )
+      ).rejects.toThrow("close failure");
+
+      expect(reportedCalls).toBe(0);
+      expect(written).toEqual([]);
+    }
+  });
+
+  test("stays silent on non-approval refusals, non-Job contexts, dry run, and success", async () => {
+    const written: string[] = [];
+    const sink: TerminationMessageSink = {
+      write(payload) {
+        written.push(payload);
+        return { written: true, bytesWritten: Buffer.byteLength(payload, "utf8") };
+      },
+    };
+
+    const timeoutErr = new MigrationRefusedError("timed out");
+    await expect(
+      runWithOpsMigrationFinalize(
+        async () => {
+          throw timeoutErr;
+        },
+        {
+          close: async () => {},
+          reportApprovalRequired: (err) => {
+            reportOpsMigrationApprovalRequired(err, {
+              dryRun: false,
+              tlsDir: undefined,
+              env: makeOpsJobEnv(),
+              argv: OPS_ARGV,
+              sink,
+            });
+          },
+        }
+      )
+    ).rejects.toBe(timeoutErr);
+
+    const approvalErr = new MigrationApprovalRequiredError("needs approval", [DROP_COLUMN_TAG]);
+    for (const context of [
+      { dryRun: true, tlsDir: undefined, env: makeOpsJobEnv(), argv: OPS_ARGV, sink },
+      { dryRun: false, tlsDir: "/tmp/local-tls", env: makeOpsJobEnv(), argv: OPS_ARGV, sink },
+      {
+        dryRun: false,
+        tlsDir: undefined,
+        env: makeOpsJobEnv({
+          MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "/run/db-tls",
+          MINSKY_LOG_MODE: "STRUCTURED",
+          OPS_EXCLUSIVE_STATE: "true",
+        }),
+        argv: OPS_ARGV,
+        sink,
+      },
+      {
+        dryRun: false,
+        tlsDir: undefined,
+        env: makeOpsJobEnv(),
+        argv: ["/usr/local/bin/bun", "/app/dist/minsky.js", "setup", "db"],
+        sink,
+      },
+    ]) {
+      await expect(
+        runWithOpsMigrationFinalize(
+          async () => {
+            throw approvalErr;
+          },
+          {
+            close: async () => {},
+            reportApprovalRequired: (err) => {
+              reportOpsMigrationApprovalRequired(err, context);
+            },
+          }
+        )
+      ).rejects.toBe(approvalErr);
+    }
+
+    const ok = await runWithOpsMigrationFinalize(async () => "applied", {
+      close: async () => {},
+      reportApprovalRequired: (err) => {
+        reportOpsMigrationApprovalRequired(err, {
+          dryRun: false,
+          tlsDir: undefined,
+          env: makeOpsJobEnv(),
+          argv: OPS_ARGV,
+          sink,
+        });
+      },
+    });
+    expect(ok).toBe("applied");
+    expect(written).toEqual([]);
+  });
+
+  test("preserves the original approval refusal when the sink fails or throws", async () => {
+    const approvalErr = new MigrationApprovalRequiredError("needs approval", [DROP_COLUMN_TAG]);
+    await expect(
+      runWithOpsMigrationFinalize(
+        async () => {
+          throw approvalErr;
+        },
+        {
+          close: async () => {},
+          reportApprovalRequired: () => {
+            throw new Error("EACCES: sink denied");
+          },
+        }
+      )
+    ).rejects.toBe(approvalErr);
   });
 });

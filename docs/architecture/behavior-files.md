@@ -14,26 +14,27 @@ The file is written in the open Agent Behavior format, so other tools can find a
 
 A source file fails exactly one of the format's structural checks, the one about its folder. It is valid once exported; the export is the same text under the other folder.
 
-There are 23 behavior files today. Eight were written for a check. Three of those are the units that `packages/domain/src/rules/rule-bundles.ts` defines, and a test fails when a file and its unit disagree; `rule-bundles.ts` does not read the files. The other five have no unit there and are tied to the rule-to-check list only. The other fifteen are named after behaviors of the guide benchmark (see below).
+There are 23 behavior files today. Eight were originally written for blocking checks: three of those are the units that `packages/domain/src/rules/rule-bundles.ts` defines (and a test fails when a file and its unit disagree; `rule-bundles.ts` does not read the files), and five have no unit there and are tied to the rule-to-check list only. The other fifteen are named after behaviors of the guide benchmark (see below); four of those now also point to checks — including `limits-on-a-temporary-mechanism`, which is backed by a warn-only pre-commit step (`temporary-mechanism-check`) that warns and records without refusing commits.
 
-| Behavior                      | Kind of check                   |
-| ----------------------------- | ------------------------------- |
-| `preserve-active-tests`       | lint rule                       |
-| `edit-canonical-source`       | Claude Code hook                |
-| `batch-owner-lookups`         | two lint rules                  |
-| `edit-only-in-workspace`      | Claude Code hook                |
-| `never-print-secrets`         | guard of the guard dispatcher   |
-| `never-guess-workspace-paths` | guard of the guard dispatcher   |
-| `log-errors-with-cause`       | lint rule                       |
-| `no-task-ids-in-docs`         | step of the pre-commit pipeline |
+| Behavior                          | Kind of check                             |
+| --------------------------------- | ----------------------------------------- |
+| `preserve-active-tests`           | lint rule                                 |
+| `edit-canonical-source`           | Claude Code hook                          |
+| `batch-owner-lookups`             | two lint rules                            |
+| `edit-only-in-workspace`          | Claude Code hook                          |
+| `never-print-secrets`             | guard of the guard dispatcher             |
+| `never-guess-workspace-paths`     | guard of the guard dispatcher             |
+| `log-errors-with-cause`           | lint rule                                 |
+| `no-task-ids-in-docs`             | step of the pre-commit pipeline           |
+| `limits-on-a-temporary-mechanism` | warn-only step of the pre-commit pipeline |
 
-Each of the eight covers less than its sentence asks, and says so in its `coverage` line. Of the five later ones, `edit-only-in-workspace` has results from the benchmark; for the other four nobody has measured how often agents follow the guidance. Each file says what was measured under "How we know".
+Each checked behavior covers less than its sentence asks, and says so in its `coverage` line. Of the five later original-cohort files, `edit-only-in-workspace` has results from the benchmark; for the other four nobody has measured how often agents follow the guidance. Each file says what was measured under "How we know".
 
 ## Behaviors from the guide benchmark
 
 The benchmark lists its behaviors in `evals/agent/comparison/behaviours.json`, each with its situation, its scorer and the rule sentences it quotes. A behavior file named after one points to it under `scenarios` and writes down results under `measured`. The list is read as data, by that path under the project root. A project without the file gets "not found" for a scenario.
 
-A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and by convention its `coverage` line starts with `none:`; the loader does not require that. It is advice, and a scenario is its only test. Where a check covers part of a sentence, the file names it and `coverage` says which part.
+A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and by convention its `coverage` line starts with `none:`; the loader does not require that. It is advice, and a scenario is its only test. Where a check covers part of a sentence — whether blocking or warn-only — the file names it and `coverage` says which part (and notes when the check only warns).
 
 ## Shape of a file
 
@@ -153,7 +154,7 @@ Both take `--json` and `--repo <path>`. The command exists on the command line o
 | registered         | `.claude/settings.json` holds the hook's script as a command on the event the rule-to-check list records for the hook, and hooks are not switched off in that file. | That the hook has refused anything.                                                                                          |
 | listed, not listed | The generated `.codex/hooks.json` holds the hook's script on that event, or does not.                                                                               | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
 
-For a guard of a guard dispatcher, "registered" and "listed" each need two things: the file holds the dispatcher's script on the guard's event, and the dispatcher's table in that client's hook folder names the guard. The Codex hook list of this repository does not hold the dispatcher, so both such guards read "not listed" there.
+For a guard of a guard dispatcher, "registered" and "listed" each need two things: the file holds the dispatcher's script on the guard's event, and the dispatcher's table in that client's hook folder names the guard. The Codex pre-tool entrypoint selects [seven checks](hooks/codex-hook-list.md#what-the-pre-tool-entries-can-refuse) from the shared table. The table lookup alone does not verify the selection or the person's trust.
 
 For a step of the pre-commit pipeline the line reads `pre-commit: registered` or `pre-commit: not registered`, and no client is named: a commit starts the pipeline whichever client made it.
 
@@ -170,7 +171,7 @@ Behavior files exist in Minsky's own repository. In a project that only uses Min
 
 ## Not built
 
-- Switching the dispatcher's guards on for Codex. The status reports them as not listed there.
+- Checking the runtime selection of individual dispatcher guards or the trust of each entry in Codex.
 - A measurement of four of the five later behaviors.
 - A committed export, or a compile target that writes one.
 - Reading the behavior files from `rule-bundles.ts`.

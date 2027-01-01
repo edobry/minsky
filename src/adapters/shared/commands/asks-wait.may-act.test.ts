@@ -74,6 +74,7 @@ async function wait(
 
 // The longest sentence the pull request states for this answer.
 const LONGEST = 119;
+const TIMEOUT_NO_YES = "timeout is no yes";
 
 function expectSentence(sentence: string | undefined, part: string) {
   expect(sentence).toContain(part);
@@ -193,7 +194,7 @@ describe("may this chat act (mt#6160)", () => {
   test("an early claim on an open question: a timeout is no yes", async () => {
     const ask = await fileAsk(true);
 
-    expectSentence(await wait(ask, { waiterId: RECEIPT, claim: true }), "timeout is no yes");
+    expectSentence(await wait(ask, { waiterId: RECEIPT, claim: true }), TIMEOUT_NO_YES);
   });
 
   test("an answer that waits for its claim: not yet", async () => {
@@ -205,7 +206,7 @@ describe("may this chat act (mt#6160)", () => {
   });
 
   test.each([{ waiterId: RECEIPT }, {}])("no answer yet: a timeout is no yes %p", async (p) => {
-    expectSentence(await wait(await fileAsk(true), p), "timeout is no yes");
+    expectSentence(await wait(await fileAsk(true), p), TIMEOUT_NO_YES);
   });
 
   test("an answer filed without a receipt has no claim to speak of", async () => {
@@ -221,5 +222,91 @@ describe("may this chat act (mt#6160)", () => {
     await wait(ask, { waiterId: RECEIPT, claim: true });
 
     expect(await wait(ask, { waiterId: RECEIPT, claim: true })).toBeUndefined();
+  });
+
+  test("an unavailable final read returns unarmed without mayAct alongside a real open control", async () => {
+    const openAsk = await fileAsk(true);
+    const brokenAsk = await fileAsk(true);
+    let brokenSleeps = 0;
+    const baseGetById = brokenAsk.repo.getById.bind(brokenAsk.repo);
+    brokenAsk.repo.getById = async (id: string) => {
+      if (brokenSleeps >= 3) throw new Error("synthetic final read failure");
+      return baseGetById(id);
+    };
+
+    let brokenTime = 0;
+    const brokenResult = await runAsksWait(
+      { id: brokenAsk.id, callerActorId: OWNER, waiterId: RECEIPT },
+      { interface: "mcp" } as CommandExecutionContext,
+      {
+        repo: brokenAsk.repo,
+        now: () => brokenTime,
+        sleep: async (ms) => {
+          brokenSleeps += 1;
+          brokenTime += ms;
+        },
+      }
+    );
+
+    let openTime = 0;
+    const openResult = await runAsksWait(
+      { id: openAsk.id, callerActorId: OWNER, waiterId: RECEIPT },
+      { interface: "mcp" } as CommandExecutionContext,
+      {
+        repo: openAsk.repo,
+        now: () => openTime,
+        sleep: async (ms) => {
+          openTime += ms;
+        },
+      }
+    );
+
+    expect(brokenResult).toMatchObject({ id: brokenAsk.id, status: "unarmed", approved: false });
+    expect(brokenResult).not.toHaveProperty("mayAct");
+    expect(brokenResult).not.toHaveProperty("next");
+
+    expect(openResult).toMatchObject({
+      id: openAsk.id,
+      status: "pending",
+      approved: false,
+      waiterId: RECEIPT,
+    });
+    expectSentence((openResult as { mayAct?: string }).mayAct, TIMEOUT_NO_YES);
+  });
+
+  test("an answer landing in the final wait interval yields ready with a claim instruction, then one claim", async () => {
+    const ask = await fileAsk(true, APPROVAL);
+    let sleeps = 0;
+    let time = 0;
+    const result = await runAsksWait(
+      { id: ask.id, callerActorId: OWNER, waiterId: RECEIPT },
+      { interface: "mcp" } as CommandExecutionContext,
+      {
+        repo: ask.repo,
+        now: () => time,
+        sleep: async (ms) => {
+          sleeps += 1;
+          time += ms;
+          if (sleeps === 3) await ask.answer({ chosen: "approve" });
+        },
+      }
+    );
+
+    expect(result).toMatchObject({
+      id: ask.id,
+      status: "ready",
+      approved: false,
+      waiterId: RECEIPT,
+    });
+    expect(result).not.toHaveProperty("response");
+    expectSentence((result as { mayAct?: string }).mayAct, "claim: true");
+
+    const claimed = await runAsksWait(
+      { id: ask.id, callerActorId: OWNER, waiterId: RECEIPT, claim: true },
+      { interface: "mcp" } as CommandExecutionContext,
+      { repo: ask.repo, now: () => time, sleep: async () => {} }
+    );
+    expect(claimed).toMatchObject({ id: ask.id, status: "answered", approved: true });
+    expectSentence((claimed as { mayAct?: string }).mayAct, "may act on it once");
   });
 });

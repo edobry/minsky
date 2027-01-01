@@ -30,7 +30,7 @@ export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescr
     "handed-back-work-check",
     {
       description:
-        "Holds the turn once when the closing message gives the person a step to carry out, or answers their question with something nobody checked, and asks whether the step is needed. At most one hold between two typed messages.",
+        "Holds a closing message that hands back work or leaves a question unchecked. It can ask once more when the agent explains its own limit without checking whether you need to act.",
       failureClasses: ["lost-signal"],
       provenance: [hook("handed-back-work-check"), HOOK_OBSERVERS_RULE],
       stratum: "registry",

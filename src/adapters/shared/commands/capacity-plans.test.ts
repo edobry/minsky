@@ -144,7 +144,11 @@ describe("capacity.plans execution", () => {
 });
 
 describe("Grok Build quota on capacity.plans", () => {
-  function probe(http = false, fails = false) {
+  function probe(
+    http = false,
+    fails = false,
+    payAsYouGo: Record<string, unknown> = { mode: "disabled" }
+  ) {
     const registry = createSharedCommandRegistry();
     let calls = 0;
     registerCapacityPlansCommand(registry, () => ({
@@ -166,7 +170,7 @@ describe("Grok Build quota on capacity.plans", () => {
           period: "weekly",
           usedPercent: 24,
           resetsAt: new Date(NOW + 3_600_000).toISOString(),
-          payAsYouGo: { mode: "disabled" },
+          payAsYouGo,
           partialFailure: null,
           email: "private-marker",
         });
@@ -190,6 +194,22 @@ describe("Grok Build quota on capacity.plans", () => {
     expect(result.programs[0]).toMatchObject({ program: "grok", availability: "headroom" });
     expect(result.message).toContain("76%");
     expect(JSON.stringify(result)).not.toContain("private-marker");
+  });
+
+  test.each([
+    { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+    { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+    { usedCents: null, detail: "$1.00 limit, usage unknown" },
+  ])("preserves the CLI amount and caveat for $detail", async ({ usedCents, detail }) => {
+    const meter = { mode: "limited", usedCents, limitCents: 100 };
+    const result = await probe(false, false, meter).run();
+    expect(result.programs[0]).toMatchObject({
+      payAsYouGo: meter,
+      paidUsage: "unverified",
+      includedOnly: false,
+    });
+    expect(result.message).toContain(`Grok CLI reports ${detail}.`);
+    expect(result.message).toContain("Usage & Billing may show a different total.");
   });
 
   test("authorizes before querying and suppresses client diagnostics", async () => {
