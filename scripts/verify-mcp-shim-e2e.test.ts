@@ -1,12 +1,24 @@
 import { describe, expect, test } from "bun:test";
+import { parseArgs } from "../src/mcp/shim/main";
 import { assertHooklessProcessOnlyMeta, shimChildArgs } from "./verify-mcp-shim-e2e";
 
 test("the shim child disables dotenv before Bun loads the CLI entry point", () => {
   // Bun can reload a conversation ID from the checkout after the parent removed it.
-  const args = shimChildArgs("http://127.0.0.1:12345/mcp");
+  const args = shimChildArgs("http://127.0.0.1:12345/mcp", "/fixture/private");
   const entry = args.findIndex((arg) => arg.endsWith("cli-entry.ts"));
   expect(entry).toBeGreaterThan(0);
   expect(args.slice(0, entry)).toContain("--no-env-file");
+});
+
+test("the mock shim ignores an inherited token path even with an isolated home", () => {
+  // Exercise the same parser as the child without reading any file.
+  const url = "http://127.0.0.1:12345/mcp";
+  const args = shimChildArgs(url, "/fixture/private");
+  const options = parseArgs(args.slice(args.indexOf("shim") + 1), {
+    MINSKY_LOCAL_MCP_TOKEN_PATH: "/fixture/ambient",
+  });
+  expect(options.url).toBe(url);
+  expect(options.tokenPath).toBe("/fixture/private/absent-token");
 });
 
 const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";

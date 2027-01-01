@@ -110,13 +110,21 @@ interface CaseResult {
   detail: string;
 }
 
+interface MockFixture {
+  isolatedHome: string;
+  receivedAuthorization: boolean;
+}
+
 /**
  * Minimal mock MCP HTTP daemon matching src/mcp/server.ts's Streamable-HTTP
  * session contract closely enough to exercise the shim's real wire
  * behavior: initialize mints a session id; any other request with an
  * unknown/missing session id gets 404 -32001; tools/call echoes _meta back.
  */
-function startMockDaemon(port: number): {
+function startMockDaemon(
+  port: number,
+  fixture: MockFixture
+): {
   server: ReturnType<typeof Bun.serve>;
   sessionIds: Set<string>;
 } {
@@ -125,6 +133,11 @@ function startMockDaemon(port: number): {
     port,
     hostname: "127.0.0.1",
     async fetch(req) {
+      // Record only presence, never the header value, across the entire exchange.
+      if (req.headers.has("authorization")) {
+        fixture.receivedAuthorization = true;
+        return new Response("Unexpected authorization on mock request", { status: 403 });
+      }
       const url = new URL(req.url);
       if (url.pathname !== "/mcp") return new Response("not found", { status: 404 });
 
@@ -183,12 +196,27 @@ interface ShimHandle {
   waitForId(id: number, timeoutMs: number): Promise<JsonRpcLine | null>;
 }
 
-export function shimChildArgs(daemonUrl: string): string[] {
+export function shimChildArgs(daemonUrl: string, isolatedHome: string): string[] {
   // Each Bun process reads dotenv independently, even with a private HOME.
-  return ["--no-env-file", CLI_ENTRY, "mcp", "shim", "--url", daemonUrl];
+  // An explicit path takes precedence over both the inherited override and
+  // the default token in the real home, which the live mapping case uses.
+  return [
+    "--no-env-file",
+    CLI_ENTRY,
+    "mcp",
+    "shim",
+    "--url",
+    daemonUrl,
+    "--token-file",
+    join(isolatedHome, "absent-token"),
+  ];
 }
 
-function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): ShimHandle {
+function spawnShim(
+  fixture: MockFixture,
+  daemonUrl: string,
+  env: Record<string, string | undefined>
+): ShimHandle {
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries({ ...process.env, ...env })) {
     if (value !== undefined) childEnv[key] = value;
@@ -196,7 +224,8 @@ function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): 
   if (env["CLAUDE_CODE_SESSION_ID"] === undefined && "CLAUDE_CODE_SESSION_ID" in env) {
     delete childEnv["CLAUDE_CODE_SESSION_ID"];
   }
-  const child = spawn("bun", shimChildArgs(daemonUrl), {
+  delete childEnv["MINSKY_LOCAL_MCP_TOKEN_PATH"];
+  const child = spawn("bun", shimChildArgs(daemonUrl, fixture.isolatedHome), {
     env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -249,14 +278,17 @@ async function findFreePort(): Promise<number> {
   return port;
 }
 
-async function runIdentityCase(opts: {
-  name: string;
-  env: Record<string, string | undefined>;
-  assert: (toolsCallResponse: JsonRpcLine) => string | null;
-}): Promise<CaseResult> {
+async function runIdentityCase(
+  fixture: MockFixture,
+  opts: {
+    name: string;
+    env: Record<string, string | undefined>;
+    assert: (toolsCallResponse: JsonRpcLine) => string | null;
+  }
+): Promise<CaseResult> {
   const port = await findFreePort();
-  const { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, opts.env);
+  const { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, opts.env);
 
   try {
     shim.write({
@@ -305,10 +337,15 @@ async function runIdentityCase(opts: {
  * this assertion is unaffected — a caller-declared id is preserved regardless of
  * where the conversation grain came from.
  */
-async function runAlreadySetCase(expectedBaggage: string): Promise<CaseResult> {
+async function runAlreadySetCase(
+  fixture: MockFixture,
+  expectedBaggage: string
+): Promise<CaseResult> {
   const port = await findFreePort();
-  const { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, { CLAUDE_CODE_SESSION_ID: TEST_UUID });
+  const { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, {
+    CLAUDE_CODE_SESSION_ID: TEST_UUID,
+  });
   const preDeclaredAgentId = "minsky.native-subagent:task:mt#1@parent";
 
   try {
@@ -360,10 +397,12 @@ async function runAlreadySetCase(expectedBaggage: string): Promise<CaseResult> {
   }
 }
 
-async function runColdStartCase(): Promise<CaseResult> {
+async function runColdStartCase(fixture: MockFixture): Promise<CaseResult> {
   const port = await findFreePort();
-  let { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, { CLAUDE_CODE_SESSION_ID: TEST_UUID });
+  let { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, {
+    CLAUDE_CODE_SESSION_ID: TEST_UUID,
+  });
 
   try {
     shim.write({
@@ -399,7 +438,7 @@ async function runColdStartCase(): Promise<CaseResult> {
     // retrying, then bring the daemon back on the SAME port — a fresh
     // process (fresh session table), matching a real daemon restart.
     await sleep(800);
-    ({ server } = startMockDaemon(port));
+    ({ server } = startMockDaemon(port, fixture));
 
     const toolResp = await shim.waitForId(2, 15000);
     if (!toolResp) {
@@ -455,7 +494,7 @@ async function runColdStartCase(): Promise<CaseResult> {
  * CI, a bare shell, a container. The condition is reported rather than swallowed,
  * so a skip can never be mistaken for a pass.
  */
-async function runLiveMappingCase(): Promise<CaseResult> {
+async function runLiveMappingCase(fixture: MockFixture): Promise<CaseResult> {
   const name = "live mapping BEATS a stale spawn-time env value (mt#4440 AT1)";
 
   const harnessPid = resolveHarnessPid();
@@ -487,7 +526,7 @@ async function runLiveMappingCase(): Promise<CaseResult> {
   const expectedLiveAgentId = `com.anthropic.claude-code:conv:${liveConversationId}`;
   const staleAgentId = `com.anthropic.claude-code:conv:${staleUuid}`;
 
-  const result = await runIdentityCase({
+  const result = await runIdentityCase(fixture, {
     name,
     env: { CLAUDE_CODE_SESSION_ID: staleUuid },
     assert: (toolResp) => {
@@ -521,7 +560,8 @@ async function runLiveMappingCase(): Promise<CaseResult> {
   };
 }
 
-async function main(): Promise<void> {
+async function runCases(fixture: MockFixture): Promise<CaseResult[]> {
+  const { isolatedHome } = fixture;
   const results: CaseResult[] = [];
 
   // mt#4440: the env var is no longer the only source. The shim now prefers the
@@ -547,7 +587,7 @@ async function main(): Promise<void> {
     : "no live mapping — env is the only source";
 
   results.push(
-    await runIdentityCase({
+    await runIdentityCase(fixture, {
       name: `active: the live conv-scoped agent_id crosses the HTTP wire (AT1) [${ambientNote}]`,
       env: { CLAUDE_CODE_SESSION_ID: TEST_UUID },
       assert: (toolResp) => {
@@ -570,35 +610,49 @@ async function main(): Promise<void> {
 
   // Isolated HOME keeps a live mapping on this machine from becoming an
   // identity source. The case always runs; a skip here would hide the wire.
+  const hookless = await runIdentityCase(fixture, {
+    name: "hookless: isolated home forwards tools/call with process identity only (AT3)",
+    env: {
+      HOME: isolatedHome,
+      XDG_STATE_HOME: join(isolatedHome, ".local", "state"),
+      CLAUDE_CODE_SESSION_ID: undefined,
+    },
+    assert: (toolResp) => {
+      const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
+        ?.receivedMeta;
+      return assertHooklessProcessOnlyMeta(receivedMeta);
+    },
+  });
+  results.push({
+    ...hookless,
+    detail:
+      hookless.detail === "ok"
+        ? `ok: isolated HOME ${isolatedHome}; process identity only`
+        : hookless.detail,
+  });
+
+  results.push(await runAlreadySetCase(fixture, expectedActiveBaggage));
+  results.push(await runColdStartCase(fixture));
+  results.push(await runLiveMappingCase(fixture));
+  return results;
+}
+
+async function main(): Promise<void> {
   const isolatedHome = mkdtempSync(join(tmpdir(), "minsky-shim-hookless-"));
+  const fixture: MockFixture = { isolatedHome, receivedAuthorization: false };
+  let results: CaseResult[];
   try {
-    const hookless = await runIdentityCase({
-      name: "hookless: isolated home forwards tools/call with process identity only (AT3)",
-      env: {
-        HOME: isolatedHome,
-        XDG_STATE_HOME: join(isolatedHome, ".local", "state"),
-        CLAUDE_CODE_SESSION_ID: undefined,
-      },
-      assert: (toolResp) => {
-        const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
-          ?.receivedMeta;
-        return assertHooklessProcessOnlyMeta(receivedMeta);
-      },
-    });
-    results.push({
-      ...hookless,
-      detail:
-        hookless.detail === "ok"
-          ? `ok: isolated HOME ${isolatedHome}; process identity only`
-          : hookless.detail,
-    });
+    results = await runCases(fixture);
+    if (fixture.receivedAuthorization) {
+      results.push({
+        name: "mock daemon isolation",
+        pass: false,
+        detail: "A shim request carried an unexpected authorization header",
+      });
+    }
   } finally {
     rmSync(isolatedHome, { recursive: true, force: true });
   }
-
-  results.push(await runAlreadySetCase(expectedActiveBaggage));
-  results.push(await runColdStartCase());
-  results.push(await runLiveMappingCase());
 
   const pass = results.every((r) => r.pass);
   process.stdout.write(
