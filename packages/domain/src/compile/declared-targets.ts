@@ -27,6 +27,7 @@ const TARGET_SOURCES = {
   "claude-rules": "rules",
   "claude-agents": "agents",
   "claude-hooks": "hooks",
+  "cursor-hooks": "hooks",
   "codex-hooks": "hooks",
   "codex-agents": "agents",
   "antigravity-rules": "rules",

@@ -77,7 +77,17 @@ export function fleetExample(asOf = observation) {
     asOf,
     unit: "reference-jobs-per-hour",
     mixId: "fictional-two-routes-2026-12-01",
-    history: [slice(before, asOf, 5, 3)],
+    history: [
+      {
+        ...slice(before, asOf, 5, 3),
+        observedCoverage: {
+          mixId: "fictional-two-routes-2026-12-01",
+          included: ["claude", "codex"],
+          excluded: ["gemini", "other", "grok"],
+          reportedAt: asOf,
+        },
+      },
+    ],
     outlook: [
       slice(asOf, change, 5, 3),
       slice(change, shortfall, 4, 3),

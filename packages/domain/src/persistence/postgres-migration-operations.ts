@@ -24,11 +24,15 @@ import {
   applyMigrationsGuarded,
   formatHowToApprove,
   formatJudgedMigrations,
+  hasCatalogPrecedence,
+  inspectMigrationHistory,
   judgeMigrationFiles,
   MigrationRefusedError,
   planMigrations,
   readMigrationTree,
+  type JudgedMigration,
   type LedgerRow,
+  type MigrationFile,
 } from "./guarded-migrate";
 import type { StatementFact, StatementKind } from "./migration-rule";
 import {
@@ -366,7 +370,9 @@ export interface PostgresMigrationResult {
 export async function getPostgresMigrationsStatus(
   connectionString: string,
   migrationsFolder: string = resolvePgMigrationsFolder(),
-  tlsDir?: string
+  tlsDir?: string,
+  previewTree?: MigrationFile[],
+  approvalFreeKinds?: readonly StatementKind[]
 ): Promise<{
   schemaExists: boolean;
   metaExists: boolean;
@@ -378,6 +384,10 @@ export async function getPostgresMigrationsStatus(
   pendingTags: string[];
   /** Every ledger row, for choosing pending files by date as `--execute` does. */
   ledger: LedgerRow[];
+  /** Only the preview checks for existing tree tables beside an empty ledger. */
+  requiresReplayApproval?: boolean;
+  /** Computed only for a target preview, before the catalog connection closes. */
+  judgments?: JudgedMigration[];
   migrationsFolder: string;
   maskedConn: string;
 }> {
@@ -407,6 +417,8 @@ export async function getPostgresMigrationsStatus(
   let latestAt: string | undefined;
   let appliedHashes = new Set<string>();
   let ledger: LedgerRow[] = [];
+  let requiresReplayApproval: boolean | undefined;
+  let judgments: JudgedMigration[] | undefined;
   try {
     const sch = await sql<{ exists: boolean }[]>`
       SELECT EXISTS (
@@ -442,6 +454,19 @@ export async function getPostgresMigrationsStatus(
       );
       appliedHashes = new Set(hashRows.map((r) => r.hash).filter((h): h is string => Boolean(h)));
     }
+    if (previewTree) {
+      requiresReplayApproval = (await inspectMigrationHistory(sql, previewTree, ledger))
+        .requiresReplayApproval;
+      const { pending } = planMigrations(previewTree, ledger);
+      const catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(sql));
+      judgments = await judgeMigrationFiles(
+        previewTree,
+        pending,
+        requiresReplayApproval ? [] : approvalFreeKinds,
+        catalogFirst,
+        sql
+      );
+    }
   } finally {
     // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
     await sql.end({ timeout: CLOSE_TIMEOUT_SECONDS });
@@ -476,6 +501,7 @@ export async function getPostgresMigrationsStatus(
     pendingCount,
     pendingTags,
     ledger,
+    ...(previewTree && { requiresReplayApproval, judgments }),
     migrationsFolder,
     maskedConn,
   };
@@ -501,7 +527,14 @@ export async function runPostgresSchemaMigrations(
 
   if (dryRun) {
     // Build preview plan
-    const status = await getPostgresMigrationsStatus(connectionString, migrationsFolder, tlsDir);
+    const tree = readMigrationTree(migrationsFolder);
+    const status = await getPostgresMigrationsStatus(
+      connectionString,
+      migrationsFolder,
+      tlsDir,
+      tree,
+      options.approvalFreeKinds
+    );
     const maskedConn = status.maskedConn;
     let fileNames: string[] = [];
     try {
@@ -535,10 +568,10 @@ export async function runPostgresSchemaMigrations(
     };
 
     // The same judgment that --execute makes (mt#6081).
-    const tree = readMigrationTree(migrationsFolder);
     // Chosen as --execute chooses: by date against the newest ledger row.
     const ledgerPlan = planMigrations(tree, status.ledger);
-    const judged = await judgeMigrationFiles(tree, ledgerPlan.pending, options.approvalFreeKinds);
+    const judged = status.judgments;
+    if (!judged) throw new Error("Missing target migration judgments");
     const refused = [
       ...ledgerPlan.skipped.map((file) => ({
         file: `${file.tag}.sql`,
@@ -585,7 +618,11 @@ export async function runPostgresSchemaMigrations(
           `${status.pendingCount} pending`
       );
       log.cli("");
-      if (!status.metaExists || status.appliedCount === 0) {
+      if (status.requiresReplayApproval) {
+        log.cli(
+          "The ledger is empty and a new installation could not be confirmed. Check the history before replaying any file."
+        );
+      } else if (!status.metaExists || status.appliedCount === 0) {
         // Fresh-DB preview (mt#2439): the execute path bootstraps from the
         // snapshot instead of replaying the tree (empty 0000 baseline). The
         // gate mirrors the execute path exactly — absent meta table OR an

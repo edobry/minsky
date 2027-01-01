@@ -145,6 +145,7 @@ describe("minskyCompileTargetsFromPresence (mt#2803)", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 
@@ -280,7 +281,7 @@ describe("minskyCompileTargetsFromPresence (mt#2803)", () => {
           harness: "claude-code",
           existingOutputs: NO_OUTPUTS,
         })
-      ).toEqual(["claude-skills", "claude-agents", "claude-hooks"]);
+      ).toEqual(["claude-skills", "claude-agents", "claude-hooks", "cursor-hooks"]);
     });
 
     // PR #3623 R1. A gated-out target simply vanishes from the list, which reads
@@ -476,7 +477,7 @@ describe("probeMinskyCompileTargets (mt#2803)", () => {
       [`${WS}/.minsky/hooks/bar.ts`]: "export {}",
     });
     const targets = await probeMinskyCompileTargets(WS, fs);
-    expect(targets).toEqual(["claude-skills", "claude-hooks"]);
+    expect(targets).toEqual(["claude-skills", "claude-hooks", "cursor-hooks"]);
   });
 
   it("detects all four source dirs together", async () => {
@@ -496,6 +497,7 @@ describe("probeMinskyCompileTargets (mt#2803)", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 
@@ -515,6 +517,7 @@ describe("probeMinskyCompileTargets (mt#2803)", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 
@@ -672,7 +675,11 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
     const result = await runMinskyCompile({ workspacePath: WS, fsDeps: fs });
 
     expect(result.targets).toBeDefined();
-    expect(result.targets?.map((t) => t.target)).toEqual(["claude-skills", "claude-hooks"]);
+    expect(result.targets?.map((t) => t.target)).toEqual([
+      "claude-skills",
+      "claude-hooks",
+      "cursor-hooks",
+    ]);
     expect(result.targets?.every((t) => t.filesWritten.length === 0)).toBe(true);
     // Top-level aggregate mirrors the (empty) per-target concatenation.
     expect(result.filesWritten).toEqual([]);
@@ -687,7 +694,11 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
 
     const result = await runMinskyCompile({ workspacePath: WS, fsDeps: fs });
 
-    expect(result.targets?.map((t) => t.target)).toEqual(["claude-skills", "claude-hooks"]);
+    expect(result.targets?.map((t) => t.target)).toEqual([
+      "claude-skills",
+      "claude-hooks",
+      "cursor-hooks",
+    ]);
     expect(result.skippedForeignOutputs).toBeUndefined();
   });
 
@@ -705,7 +716,8 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
 
     expect(single.targets).toBeUndefined();
     expect(single.skippedSources).toEqual([]);
-    expect(several.targets?.length).toBe(2);
+    // Updating expectation: skills+hooks now also compile cursor-hooks.
+    expect(several.targets?.length).toBe(3);
     expect(several.skippedSources).toEqual([]);
   });
 
@@ -722,7 +734,11 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
     const result = await runMinskyCompile({ workspacePath: WS, check: true, fsDeps: fs });
 
     expect(result.check).toBe(true);
-    expect(result.targets?.map((t) => t.target)).toEqual(["claude-skills", "claude-hooks"]);
+    expect(result.targets?.map((t) => t.target)).toEqual([
+      "claude-skills",
+      "claude-hooks",
+      "cursor-hooks",
+    ]);
     expect(result).not.toHaveProperty("content");
     expect(result).not.toHaveProperty("contentsByPath");
     for (const perTarget of result.targets ?? []) {
