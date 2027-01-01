@@ -525,6 +525,59 @@ function ordinaryPace(
   };
 }
 
+/** A continuing direction still needs one current fact for this exact allowance.
+ * The caller has already checked the policy, project and assessment clock. */
+export function exemptionValidUntil(
+  policy: PriorityPolicy,
+  facts: PriorityEvidence,
+  work: WorkOffer,
+  expected: Period
+): number | null {
+  const { pool, plan, period, revision } = expected;
+  if ([pool, plan, period, revision].some(isBlank)) return null;
+  const periods = facts.periods.filter((p) => p.pool === pool);
+  const [current] = periods;
+  if (
+    periods.length !== 1 ||
+    !current ||
+    current.usable !== true ||
+    current.plan !== plan ||
+    current.period !== period ||
+    current.revision !== revision ||
+    !Number.isSafeInteger(current.observedAt) ||
+    !Number.isSafeInteger(current.validUntil) ||
+    current.observedAt < 0 ||
+    current.observedAt > facts.now ||
+    current.validUntil <= facts.now
+  )
+    return null;
+  const verified = assessWork(policy, { ...facts, periods }, work);
+  if (verified.pacing !== "exempt" || verified.eligibility !== "eligible") return null;
+  const rule = policy.chats.find((c) => c.conversation === work.conversation)?.exemption;
+  if (!rule) return null;
+  const until =
+    rule.review.kind === "period"
+      ? Math.min(rule.review.expiresAt, current.validUntil)
+      : current.validUntil;
+  if (work.binding.kind !== "direct") return until;
+  const assignments = facts.direct.filter(
+    (d) =>
+      d.projectId === work.projectId &&
+      d.conversation === work.conversation &&
+      d.verifiedAt <= facts.now &&
+      facts.now < d.validUntil
+  );
+  const [assignment] = assignments;
+  if (
+    assignments.length !== 1 ||
+    !assignment ||
+    !Number.isSafeInteger(assignment.validUntil) ||
+    !Number.isSafeInteger(assignment.verifiedAt)
+  )
+    return null;
+  return Math.min(until, assignment.validUntil);
+}
+
 function pacingFor(
   input: AdmissionInput,
   job: AdmissionJob,
@@ -548,22 +601,13 @@ function pacingFor(
     return { pacing: "paced" as const, validUntil };
   }
   const period = window.period;
-  const periods = facts.periods.filter((p) => p.pool === period?.pool);
-  const [current] = periods;
-  const matched =
-    periods.length === 1 &&
-    current &&
-    period &&
-    period.plan === resource.planId &&
-    period.plan === current.plan &&
-    period.period === current.period &&
-    period.revision === current.revision;
-  const { pacing } = assessWork(policy, { ...facts, periods: matched ? periods : [] }, work);
-  const review = policy.chats.find((c) => c.conversation === work.conversation)?.exemption?.review;
-  if (pacing === "exempt" && review?.kind === "period" && current) {
-    return { pacing, validUntil: Math.min(validUntil, current.validUntil, review.expiresAt) };
-  }
-  return { pacing, validUntil };
+  const until =
+    period && period.plan === resource.planId
+      ? exemptionValidUntil(policy, facts, work, period)
+      : null;
+  return until === null
+    ? { pacing: "paced" as const, validUntil }
+    : { pacing: "exempt" as const, validUntil: Math.min(until, validUntil) };
 }
 
 function findPaceHold(pace: AdmissionPace, exempt: boolean): ResourceHoldReason | null {

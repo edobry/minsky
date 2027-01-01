@@ -439,6 +439,47 @@ test("a Codex exemption does not lift the measured Claude target on a new offer"
   expect(selectWorkAdmission({ ...input, priorities, jobs, resources }).kind).toBe("hold");
 });
 
+test("until-superseded still needs a current exemption period on the same provider", () => {
+  const confirmed = scoped("exempt").queue;
+  const priorities = confirmed?.input.priorities;
+  if (!confirmed || !priorities) throw new Error("Expected a Claude queue with priorities");
+  const { facts } = priorities;
+  const { jobs } = confirmed.input;
+  const rule = { ...exemption, review: { kind: "until-superseded" as const } };
+  const policy = { ...priorities.policy, chats: [{ ...chat, exemption: rule }] };
+  const input = sample().work.queue.input;
+  const resource = input.resources[0];
+  const pace = { targetPointsPerHour: 1, observedPointsPerHour: 1 };
+  const windows = [{ ...resource.windows[0], pace }];
+  const current = { ...period, observedAt: now, validUntil: now + 1000, usable: true };
+  function choose(periods: PriorityEvidence["periods"], checkedAt = now) {
+    return selectWorkAdmission({
+      ...input,
+      checkedAt,
+      jobs,
+      priorities: { policy, facts: { ...facts, periods } },
+      resources: [{ ...resource, windows }],
+    });
+  }
+  const outcomes = [
+    [],
+    [current, current],
+    [{ ...current, period: "next" }],
+    [{ ...current, revision: "next" }],
+    [{ ...current, plan: "other" }],
+    [{ ...current, pool: "other" }],
+    [{ ...current, validUntil: now }],
+    [{ ...current, observedAt: now + 1 }],
+    [{ ...current, usable: false }],
+  ].map((periods) => choose(periods).kind);
+  expect(outcomes).toEqual(Array(outcomes.length).fill("hold"));
+  expect(choose([current])).toMatchObject({
+    kind: "propose",
+    proposal: { validUntil: current.validUntil, windows: [{ pacing: "exempt" }] },
+  });
+  expect(choose([current], current.validUntil).kind).toBe("hold");
+});
+
 test("one current scoped exemption charges the same balance for admission and ordinary work", () => {
   const result = scoped("exempt");
   expect(result.native[0]?.funding).toMatchObject({
@@ -560,7 +601,11 @@ function matched() {
       offers: [{ id: "new", machine: "local", rate: 1, eligible: ["claude"] }],
     },
   } as const;
-  return { ...input, work: { ...work, routes, forecast } } satisfies FleetSnapshotInput;
+  const authority = {
+    ...input.authority,
+    roster: { mix, included: ["claude"] as const, excluded: [] },
+  };
+  return { ...input, authority, work: { ...work, routes, forecast } } satisfies FleetSnapshotInput;
 }
 
 test("the chart prices the same signed window and three unpaid points as admission", () => {
@@ -626,9 +671,10 @@ test("a provider stop reserves the cost through a late start report until declin
   const { work } = data;
   const prior = selectWorkAdmission(work.queue.input);
   if (prior.kind !== "propose") throw new Error("Expected a funded proposal");
-  const { proposal } = prior;
+  // Measure the cost left for a different waiting job. A finished job cannot be assigned again.
+  const proposal = { ...prior.proposal, jobId: "previous" };
   const useId = "pending-stop";
-  const requirement = work.queue.requirements[0];
+  const requirement = { ...work.queue.requirements[0], jobId: proposal.jobId };
   const issued = { useId, issuer: identity, evidenceId, requirement, proposal };
   const stop = {
     kind: "withdrawn",

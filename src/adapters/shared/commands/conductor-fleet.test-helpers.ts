@@ -352,6 +352,7 @@ export async function matchedHost() {
         revision: 3,
         verifiedAt: at,
         validUntil: expiresAt,
+        roster: { mix, included: ["claude", "codex"], excluded: [] },
       },
       work: {
         projectId,

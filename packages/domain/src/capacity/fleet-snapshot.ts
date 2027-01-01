@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { assessWork, policySchema, type WorkOffer } from "./chat-priorities";
+import { policySchema, type WorkOffer } from "./chat-priorities";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
 import { fundWindow, priceRoute, type FundingInput, type PricedRouteInput } from "./fleet-evidence";
 import {
@@ -15,6 +15,7 @@ import { UNCONVERTED, type FleetEvidence, type FleetIntervalInput } from "./flee
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import type { PaceGuide } from "./service-pace-guide";
 import {
+  exemptionValidUntil,
   placementEligibility,
   type AdmissionResource,
   type AdmissionWindow,
@@ -24,7 +25,7 @@ import {
   type JournalIdentity,
   type JournalSnapshot,
 } from "./work-admission-journal";
-import type { Schedule, WorkQueue } from "./work-reservations";
+import { reservationEligibility, type Schedule, type WorkQueue } from "./work-reservations";
 
 export interface NativePosition extends UseCensus {
   readonly windowId: string;
@@ -64,6 +65,14 @@ export interface FleetAuthority {
   readonly revision: number;
   readonly verifiedAt: number;
   readonly validUntil: number;
+  /** Independently verified for this project, revision and mix, even if a meter is unavailable. */
+  readonly roster?:
+    | {
+        readonly mix: FleetEvidence["mix"];
+        readonly included: readonly FleetRoute["route"][];
+        readonly excluded: readonly FleetRoute["route"][];
+      }
+    | undefined;
 }
 
 export interface FleetSnapshotInput {
@@ -263,46 +272,7 @@ function exemptionEnd(input: FleetSnapshotInput, position: NativePosition, work:
     !policySchema.safeParse(policy).success
   )
     return null;
-  const { pool, plan, period, revision } = position.period;
-  const periods = facts.periods.filter((p) => p.pool === pool);
-  const [current] = periods;
-  if (
-    periods.length !== 1 ||
-    !current ||
-    !current.usable ||
-    current.plan !== plan ||
-    current.period !== period ||
-    current.revision !== revision ||
-    !Number.isSafeInteger(current.observedAt) ||
-    !Number.isSafeInteger(current.validUntil) ||
-    current.observedAt > facts.now ||
-    current.validUntil <= facts.now
-  )
-    return null;
-  const verified = assessWork(policy, { ...facts, periods }, work);
-  if (verified.pacing !== "exempt" || verified.eligibility !== "eligible") return null;
-  const rule = policy.chats.find((c) => c.conversation === work.conversation)?.exemption;
-  if (!rule) return null;
-  const until =
-    rule.review.kind === "period"
-      ? Math.min(rule.review.expiresAt, current.validUntil)
-      : current.validUntil;
-  if (work.binding.kind !== "direct") return until;
-  const assignment = unique(
-    facts.direct,
-    (d) =>
-      d.projectId === input.projectId &&
-      d.conversation === work.conversation &&
-      d.verifiedAt <= facts.now &&
-      facts.now < d.validUntil
-  );
-  if (
-    !assignment ||
-    !Number.isSafeInteger(assignment.validUntil) ||
-    !Number.isSafeInteger(assignment.verifiedAt)
-  )
-    return null;
-  return Math.min(until, assignment.validUntil);
+  return exemptionValidUntil(policy, facts, work, position.period);
 }
 
 function joinWindow(
@@ -453,6 +423,47 @@ function checkRoute(
   return { source, estimate };
 }
 
+function nativeRoute({ window }: PaceGuide): FleetRoute["route"] | null {
+  if (window.program !== "antigravity") return window.program;
+  const { scope } = window.allowance;
+  return scope === "gemini" ? "gemini" : scope === "3p" ? "other" : null;
+}
+
+/** Preserve the native periods for omitted contributors. Only a separate
+ * host observation can establish that a provider is outside this workload. */
+function missingContributors(
+  input: FleetSnapshotInput,
+  work: FleetWork,
+  mix: FleetEvidence["mix"]
+) {
+  const roster = input.authority?.roster;
+  if (!roster || !equal(roster.mix, mix) || !roster.included.length) return null;
+  const expected = new Set(roster.included);
+  const excluded = new Set(roster.excluded);
+  if (
+    expected.size !== roster.included.length ||
+    excluded.size !== roster.excluded.length ||
+    roster.excluded.some((route) => expected.has(route)) ||
+    work.routes.some(({ route }) => !expected.has(route))
+  )
+    return null;
+  for (const guide of input.guides) {
+    const route = nativeRoute(guide);
+    if (!route) return null;
+    if (!excluded.has(route)) expected.add(route);
+  }
+  for (const { route } of work.routes) expected.delete(route);
+  return Array.from(expected, (route) => ({
+    route,
+    windows: input.guides
+      .filter((guide) => nativeRoute(guide) === route)
+      .map((guide) => ({ asOf: input.asOf, guide, commitments: null, exempt: null })),
+    query: null,
+    receipts: [],
+    method: "isolated" as const,
+  }));
+}
+
 function projection(
   input: FleetSnapshotInput,
   work: FleetWork,
@@ -484,7 +495,9 @@ function projection(
   const checked = work.routes.map(
     (route) => prices.get(route.resourceId) ?? checkRoute(input, route, [])
   );
-  const sources = checked.map(({ source }) => source);
+  const missing = missingContributors(input, work, mix);
+  if (!missing) return null;
+  const sources = [...checked.map(({ source }) => source), ...missing];
   // A pause prevents new placements. Preserve the native reading and work
   // already running on the route.
   const paused = new Set(
@@ -534,7 +547,7 @@ function projection(
     asOf,
     project: projectId,
     mix,
-    history: observedIntervals({ asOf, mix }, checked),
+    history: missing.length ? [] : observedIntervals({ asOf, mix }, checked),
     outlook: [{ ...interval, demand, setting, startAt: asOf, endAt, sources }],
   };
 }
@@ -546,7 +559,7 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     guide,
     funding: fundWindow({ asOf: input.asOf, guide, commitments: null, exempt: null }),
   }));
-  if (!work) return { native, queue: null, fleet: null };
+  if (!work) return { native, queue: null, advisoryJobs: [], fleet: null };
   const prices = new Map<string, ReturnType<typeof checkRoute>>();
   let expires = Infinity;
   const resources = work.queue.input.resources.map((resource): AdmissionResource => {
@@ -598,5 +611,9 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     offerExpiresAt: Math.min(work.queue.offerExpiresAt, input.authority?.validUntil ?? input.asOf),
     input: { ...work.queue.input, resources },
   };
-  return { native, queue, fleet: projection(input, { ...work, queue }, prices, expires) };
+  // The scheduler still needs the original jobs when rechecking its own reservation.
+  const { jobs: advisoryJobs } = reservationEligibility(queue, work.journal.state.uses);
+  const preview = { ...queue, input: { ...queue.input, jobs: advisoryJobs } };
+  const fleet = projection(input, { ...work, queue: preview }, prices, expires);
+  return { native, queue, advisoryJobs, fleet };
 }

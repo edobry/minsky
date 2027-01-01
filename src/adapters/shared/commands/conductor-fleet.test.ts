@@ -187,8 +187,9 @@ test("a fully metered ordinary reservation must belong to the charged route", as
         useId,
         issuer: identity,
         evidenceId,
-        requirement,
-        proposal: { ...proposal, ...change },
+        // Keep the earlier charge distinct from the waiting job used to test price coverage.
+        requirement: { ...requirement, jobId: "earlier" },
+        proposal: { ...proposal, jobId: "earlier", ...change },
         status: "started" as const,
         history: [],
         offeredAt: at - 1,
@@ -217,6 +218,144 @@ test("a fully metered ordinary reservation must belong to the charged route", as
     { funding: "openai-credits" as const },
   ]) {
     expect(await coverage(change)).toEqual(["partial", null]);
+  }
+});
+
+test("one comparison respects assignments and occupied slots even after funding is reconciled", async () => {
+  await using host = await matchedHost();
+  const original = await (await prepareConductorFleet(host))(at);
+  if (!original.queue) throw new Error("Missing queue");
+  const { input, identity, evidenceId } = original.queue;
+  const waiting = original.queue.requirements[0];
+  const resources = input.resources.filter((r) => r.provider === "anthropic");
+  const decision = selectWorkAdmission({ ...input, resources });
+  if (!waiting || decision.kind !== "propose") throw new Error("Expected funded work");
+  const useId = "assigned";
+  const stop = {
+    kind: "withdrawn",
+    reason: "provider-stopped",
+    at: at - 1,
+    issuer: identity,
+    evidenceId,
+  } as const;
+  async function compare(
+    status: "started" | "accepted" | "withdrawn" | "returned",
+    sameJob: boolean,
+    sameSlot: boolean
+  ) {
+    const readWork: ReadFleetWork = async (id, now) => {
+      const { authority, work } = await host.project.readWork(id, now);
+      if (!work || !waiting || decision.kind !== "propose") throw new Error("Missing work");
+      const jobId = sameJob ? waiting.jobId : "other";
+      const requirement = { ...waiting, jobId, slots: ["busy"] };
+      const proposal = { ...decision.proposal, jobId };
+      const use = {
+        useId,
+        issuer: identity,
+        evidenceId,
+        requirement,
+        proposal,
+        status,
+        history: status === "withdrawn" ? [stop] : [],
+        offeredAt: at - 5,
+        expiresAt,
+      };
+      const journal = { revision: 3, state: { uses: [use], last: null } };
+      const requirements = [{ ...waiting, slots: [sameSlot ? "busy" : "free"] }];
+      const queue = { ...work.queue, requirements };
+      const routes = work.routes.map((route) => {
+        if (route.route !== "claude") return route;
+        const charges =
+          status === "returned"
+            ? []
+            : [{ useId, reserved: 2, metered: status === "started" ? 2 : 0 }];
+        return { ...route, windows: route.windows.map((w) => ({ ...w, charges })) };
+      });
+      return { authority, work: { ...work, journal, queue, routes } };
+    };
+    const read = await prepareConductorFleet({ ...host, project: { projectId, readWork } });
+    const result = await read(at);
+    if (!result.fleet || !result.queue) throw new Error("Expected trusted work");
+    const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+    expect(result.queue.input.jobs).toEqual(input.jobs);
+    expect(result.queue.input.resources.map((r) => r.windowCoverage)).toEqual([
+      "complete",
+      "complete",
+    ]);
+    expect(point?.availableRate?.value).toBe(1.5);
+    return [result.admission?.kind, point?.feasibleCeiling?.value];
+  }
+  const outcomes: Awaited<ReturnType<typeof compare>>[] = [];
+  for (const status of ["started", "accepted", "withdrawn"] as const) {
+    outcomes.push(await compare(status, true, false), await compare(status, false, true));
+  }
+  expect(outcomes).toEqual(Array(6).fill(["hold", 0]));
+  expect(await compare("started", false, false)).toEqual(["propose", 1.375]);
+  expect(await compare("returned", false, true)).toEqual(["propose", 1.375]);
+  expect(await compare("returned", true, false)).toEqual(["hold", 0]);
+});
+
+test("an omitted route stays missing unless independently excluded for the same mix", async () => {
+  await using host = await matchedHost();
+  async function slice(
+    mode:
+      | "missing"
+      | "excluded"
+      | "unenumerated"
+      | "unobserved"
+      | "wrong-mix"
+      | "unverified"
+      | "conflict"
+  ) {
+    const readWork: ReadFleetWork = async (id, now) => {
+      const { work, authority } = await host.project.readWork(id, now);
+      if (!work?.forecast?.demand || !authority) throw new Error("Missing host inputs");
+      const { mix, demand } = work.forecast;
+      const roster = {
+        mix: mode === "wrong-mix" ? { ...mix, fixedAt: mix.fixedAt - 1 } : mix,
+        included:
+          mode === "missing" || mode === "conflict"
+            ? (["claude", "codex"] as const)
+            : mode === "unobserved"
+              ? (["claude", "grok"] as const)
+              : (["claude"] as const),
+        excluded: mode === "missing" || mode === "unenumerated" ? [] : (["codex"] as const),
+      };
+      const routes = work.routes.filter((r) => r.route === "claude");
+      const resources = work.queue.input.resources.filter((r) => r.provider === "anthropic");
+      const queue = { ...work.queue, input: { ...work.queue.input, resources } };
+      const offers = demand.offers.map((row) => ({ ...row, eligible: ["claude"] as const }));
+      const forecast = { ...work.forecast, demand: { ...demand, offers } };
+      const verified =
+        mode === "unverified" ? { ...authority, roster: undefined } : { ...authority, roster };
+      return { authority: verified, work: { ...work, routes, queue, forecast } };
+    };
+    const read = await prepareConductorFleet({ ...host, project: { projectId, readWork } });
+    const result = await read(at);
+    // matchedHost includes a short Claude limit as well as both weekly limits.
+    expect(result.native.map((r) => r.funding.remainingPoints).sort()).toEqual([12, 24, 48]);
+    if (!result.fleet) return null;
+    return projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+  }
+  for (const mode of ["missing", "unenumerated", "unobserved"] as const) {
+    const point = await slice(mode);
+    const route = mode === "unobserved" ? "grok" : "codex";
+    expect(point?.coverage).toMatchObject({
+      included: ["claude"],
+      missing: [{ route }],
+      knownSubtotal: { value: 1 },
+    });
+    expect(point?.availableRate).toBeNull();
+    expect(point?.feasibleCeiling).toBeNull();
+    expect(point?.sources.find((s) => s.route === route)?.periods).toHaveLength(
+      route === "grok" ? 0 : 1
+    );
+  }
+  const excluded = await slice("excluded");
+  expect(excluded?.coverage).toMatchObject({ included: ["claude"], missing: [] });
+  expect(excluded?.availableRate?.value).toBe(1);
+  for (const mode of ["wrong-mix", "unverified", "conflict"] as const) {
+    expect(await slice(mode)).toBeNull();
   }
 });
 
