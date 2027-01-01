@@ -16,7 +16,8 @@ afterEach(cleanup);
 afterAll(() => Bun.sleep(1));
 
 const end = at + 48 * hour;
-function reading(used = 0.3, matches = true, expires = end) {
+function reading(used = 0.3, matches = true, expires = end, hasRates = true) {
+  const missing = { known: false, reason: "no-readings" };
   const absent = { known: false, reason: "not-in-plan" };
   const known = (value: number) => ({ known: true, value });
   const data = fixtures.behind.read;
@@ -56,7 +57,9 @@ function reading(used = 0.3, matches = true, expires = end) {
             ageMs: 0,
             readAt: at,
             renewsAt: matches ? end : end + hour,
-            pace: { lastHour: pace(1.2, 1), today: pace(2.4, 2) },
+            pace: hasRates
+              ? { lastHour: pace(1.2, 1), today: pace(2.4, 2) }
+              : { lastHour: missing, today: missing },
           }
         : { level: l.level, state: "unknown", reason: "no-reading" }
     ),
@@ -293,23 +296,38 @@ test.each([0.0049, 0])("reports only the binding short limit at %p", async (frac
 });
 
 test("a dated five-minute-old balance retains the reading and a conditional recent-rate range", async () => {
-  await show({
-    now: () => at + 300_000,
-    loadPlan: async () => reading(10.3),
-    loadClaude: async () => ({
-      status: "ok",
-      text: assessmentOf("anthropic", [{ left: 89.7, resetAt: end }]),
-    }),
-  });
+  await show({ ...claudeAt(89.7), now: () => at + 300_000, loadPlan: async () => reading(10.3) });
   const text = row("Claude").textContent;
   expect(text).toContain("5 min");
   expect(text).toContain("90%");
+  const estimate = within(row("Claude")).getByText("≈89.5–89.6% now");
+  expect(estimate.closest("td")).toBe(meter("Claude").closest("td"));
   const said = meter("Claude").getAttribute("aria-valuetext");
   expect(said).toContain("89.7% left at last reading");
   expect(said).toContain("about 89.5–89.6% now if recent rates held");
   expect(text).not.toContain("Available");
   fireEvent.click(within(row("Claude")).getByRole("link", { name: "Claude" }));
   expect(await screen.findByText("About 89.5–89.6% now if recent rates held.")).toBeDefined();
+});
+
+test("a single consistent rate gives one estimate beside the measurement", async () => {
+  // Only the hourly rate fits the two points used since renewal.
+  await show({ ...claudeAt(98), now: () => at + 300_000, loadPlan: async () => reading(2) });
+  expect(within(row("Claude")).getByText("≈97.9% now")).toBeDefined();
+  expect(meter("Claude").getAttribute("aria-valuenow")).toBe("98");
+});
+
+test("one full reading with no rate keeps the balance and age alone", async () => {
+  await show({
+    ...claudeAt(100),
+    now: () => at + 300_000,
+    loadPlan: async () => reading(0, true, end, false),
+  });
+  const text = row("Claude").textContent;
+  expect(text).toContain("100%");
+  expect(text).toContain("5 min");
+  expect(text).not.toMatch(/≈|used up|reached/i);
+  expect(meter("Claude").getAttribute("aria-valuetext")).not.toContain("recent rates");
 });
 
 test.each(["other week", "expired plan"])(
@@ -319,25 +337,17 @@ test.each(["other week", "expired plan"])(
       now: () => at + 300_000,
       loadPlan: async () =>
         reading(10.3, mode !== "other week", mode === "expired plan" ? at + 100_000 : end),
-      loadClaude: async () => ({
-        status: "ok",
-        text: assessmentOf("anthropic", [{ left: 89.7, resetAt: end }]),
-      }),
+      ...claudeAt(89.7),
     });
     const text = meter("Claude").getAttribute("aria-valuetext");
     expect(text).toContain("89.7%");
+    expect(row("Claude").textContent).not.toContain("≈");
     expect(text).not.toMatch(/if recent rates held|5 points reserved/);
   }
 );
 
 test("a five-point reserve protects the whole remaining week at the stop line", async () => {
-  await show({
-    loadPlan: async () => reading(95),
-    loadClaude: async () => ({
-      status: "ok",
-      text: assessmentOf("anthropic", [{ left: 5, resetAt: end }]),
-    }),
-  });
+  await show({ ...claudeAt(5), loadPlan: async () => reading(95) });
   expect(row("Claude").textContent).toContain("Worker limit");
   expect(meter("Claude").getAttribute("aria-valuetext")).toContain("5 points reserved");
   expect(row("Claude").querySelector("[data-through]")).toBeNull();
