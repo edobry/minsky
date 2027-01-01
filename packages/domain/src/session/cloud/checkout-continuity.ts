@@ -14,24 +14,24 @@ import {
   type CheckedWorkerCheckout,
 } from "../worker-checkout";
 
-export const REQUIRED_IMPLEMENTATION_CAPABILITIES = [
+export const REQUIRED_IMPLEMENTATION_CAPABILITIES = Object.freeze([
   "bun",
   "hooks",
   "workspace",
   "session_exec",
-] as const;
+] as const);
 
-export const REQUIRED_IMPLEMENTATION_ROUTES = [
+export const REQUIRED_IMPLEMENTATION_ROUTES = Object.freeze([
   "session_read_file",
   "session_write_file",
   "session_search_replace",
   "session_exec",
-] as const;
+] as const);
 
-export const REQUIRED_IMPLEMENTATION_PUBLICATION_ROUTES = [
+export const REQUIRED_IMPLEMENTATION_PUBLICATION_ROUTES = Object.freeze([
   "session_commit",
   "session_pr_create",
-] as const;
+] as const);
 
 const FORBIDDEN_OBSERVATION_KEYS = ["expected", "expectation", "controller", "priorState"] as const;
 const REVISION_PATTERN = /^[a-f0-9]{40}$/;
@@ -335,8 +335,10 @@ const uniqueValues = <T>(baseline: readonly T[], extra: readonly T[] | undefined
 const rootsOverlap = (local: string, worker: string): boolean =>
   worker === local || worker.startsWith(`${local}/`) || local.startsWith(`${worker}/`);
 
-function hasForbiddenObservationKey(raw: object): "forbidden" | "ok" | "malformed" {
+function inspectObservation(raw: unknown): "forbidden" | "ok" | "malformed" {
   try {
+    // Array.isArray can itself throw when the observation is a revoked proxy.
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "malformed";
     const record = raw as Record<string, unknown>;
     for (const key of FORBIDDEN_OBSERVATION_KEYS) {
       if (key in raw && record[key] !== undefined) return "forbidden";
@@ -503,13 +505,9 @@ export function checkCloudCheckoutContinuity(
   }
 
   if (observation === null || observation === undefined) return unavailable("missing_observation");
-  if (typeof observation !== "object" || Array.isArray(observation)) {
-    return unavailable("malformed_observation");
-  }
-
-  const forbiddenKeyCheck = hasForbiddenObservationKey(observation);
-  if (forbiddenKeyCheck === "forbidden") return conflict("worker_supplied_expectation");
-  if (forbiddenKeyCheck === "malformed") return unavailable("malformed_observation");
+  const shape = inspectObservation(observation);
+  if (shape === "forbidden") return conflict("worker_supplied_expectation");
+  if (shape === "malformed") return unavailable("malformed_observation");
 
   const observed = safeParseInput(observationSchema, observation);
   if (!observed) return unavailable("malformed_observation");

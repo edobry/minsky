@@ -201,6 +201,26 @@ function makeResumeExpectation(
 }
 
 describe("checkCloudCheckoutContinuity", () => {
+  test.each([
+    { name: "capabilities", required: REQUIRED_IMPLEMENTATION_CAPABILITIES },
+    { name: "routes", required: REQUIRED_IMPLEMENTATION_ROUTES },
+    { name: "publication", required: REQUIRED_IMPLEMENTATION_PUBLICATION_ROUTES },
+  ])("protects the mandatory $name from runtime changes", ({ required }) => {
+    expect(Object.isFrozen(required)).toBe(true);
+    expect(Reflect.deleteProperty(required, "0")).toBe(false);
+  });
+
+  test("a revoked observation yields a bounded refusal", () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    const result = checkCloudCheckoutContinuity(makeFirstExpectation(), proxy);
+    expect(result).toMatchObject({
+      status: "unavailable",
+      reason: REASON_MALFORMED_OBSERVATION,
+      grantsLaunch: false,
+    });
+  });
+
   describe("lost work on a clean replacement checkout", () => {
     test("rejects a clean replacement checkout at base after a newer unpushed commit and edits", () => {
       const prior = makePriorState({
