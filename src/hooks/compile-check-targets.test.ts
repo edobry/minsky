@@ -87,6 +87,7 @@ describe("compileCheckTargets (mt#2497, extended mt#2304, mt#3058)", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 
@@ -99,6 +100,7 @@ describe("compileCheckTargets (mt#2497, extended mt#2304, mt#3058)", () => {
       codex: false,
     });
     expect(targets).not.toContain("claude-hooks");
+    expect(targets).not.toContain("cursor-hooks");
   });
 
   test("mt#3058: .minsky/rules/ presence opts in all four rules-sourced targets", () => {
@@ -138,7 +140,7 @@ describe("compileCheckTargets (mt#2497, extended mt#2304, mt#3058)", () => {
     ).toEqual(["claude-skills"]);
     expect(
       compileCheckTargets({ skills: false, rules: false, agents: false, hooks: true, codex: false })
-    ).toEqual(["claude-hooks"]);
+    ).toEqual(["claude-hooks", "cursor-hooks"]);
   });
 
   test("no source dirs → empty target list (check skipped)", () => {
@@ -386,7 +388,7 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
     const result = await regenerateStagedClaudeHooks(deps);
     expect(result.success).toBe(true);
     expect(result.message).toContain("regenerated and staged");
-    expect(calls.exec).toBe(1);
+    expect(calls.exec).toBe(2);
     expect(calls.add).toBe(1);
   });
 
@@ -406,7 +408,7 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
     const result = await regenerateStagedClaudeHooks(deps);
     expect(result.success).toBe(true);
     expect(result.message).toContain("up-to-date");
-    expect(calls.exec).toBe(1);
+    expect(calls.exec).toBe(2);
     expect(calls.add).toBe(0);
   });
 
@@ -524,7 +526,7 @@ describe("regenerateStagedClaudeHooks — the Codex hook list (mt#4431)", () => 
   test("a staged Claude list regenerates and restages both files, and only for Codex", async () => {
     const { deps, calls } = makeDeps(SETTINGS, { head: listWith(5) });
     expect((await regenerateStagedClaudeHooks(deps)).success).toBe(true);
-    expect(calls.targets).toEqual(["codex-hooks"]);
+    expect(calls.targets).toEqual(["cursor-hooks", "codex-hooks"]);
     expect(calls.added).toEqual([LIST, WITHHELD]);
   });
 
@@ -532,14 +534,14 @@ describe("regenerateStagedClaudeHooks — the Codex hook list (mt#4431)", () => 
     for (const name of ["contract", "policy", "manifest"]) {
       const { deps, calls } = makeDeps(`packages/domain/src/compile/targets/codex-hook-${name}.ts`);
       await regenerateStagedClaudeHooks(deps);
-      expect([name, calls.targets]).toEqual([name, ["codex-hooks"]]);
+      expect([name, calls.targets]).toEqual([name, ["cursor-hooks", "codex-hooks"]]);
     }
   });
 
   test("without a .codex folder a staged Claude list costs nothing", async () => {
     const { deps, calls } = makeDeps(SETTINGS, { codex: false });
-    expect((await regenerateStagedClaudeHooks(deps)).message).toContain("skipping regen");
-    expect(calls.targets).toEqual([]);
+    expect((await regenerateStagedClaudeHooks(deps)).message).toContain("up-to-date");
+    expect(calls.targets).toEqual(["cursor-hooks"]);
   });
 
   test("a changed entry prints the trust notice; an unchanged list prints none", async () => {

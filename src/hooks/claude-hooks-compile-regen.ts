@@ -181,6 +181,9 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   // a clone that never adopted Codex neither pays the compile cost nor gets a
   // harness config it did not ask for.
   const hookTargets = scriptsAffected ? ["claude-hooks"] : [];
+  if (scriptsAffected || listAffected) {
+    hookTargets.push("cursor-hooks");
+  }
   if (
     (scriptsAffected || listAffected) &&
     (deps.exists ?? existsSync)(join(projectRoot, ".codex"))
@@ -238,7 +241,11 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
       // worse than not regenerating it, because the commit would then carry a
       // dirty worktree the operator did not make.
       ...hookTargets.flatMap((t) =>
-        t === "codex-hooks" ? [".codex/hooks/", ...CODEX_HOOK_LIST_OUTPUTS] : [".claude/hooks/"]
+        t === "codex-hooks"
+          ? [".codex/hooks/", ...CODEX_HOOK_LIST_OUTPUTS]
+          : t === "cursor-hooks"
+            ? [".cursor/hooks.json", ".cursor/hooks/", ".cursor/hooks.withheld.md"]
+            : [".claude/hooks/"]
       ),
     ]);
     const dirty = porcelain

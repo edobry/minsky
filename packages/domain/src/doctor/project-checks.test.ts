@@ -204,7 +204,8 @@ describe("runProjectDoctorChecks — the 2026-09-14T20:44Z flowtato state", () =
 
   test("hooks: the baseline is checked only for claude-code; cursor passes with a note", async () => {
     const diags = await runProjectDoctorChecks({ workspacePath: WS, config: BROKEN }, brokenDeps());
-    expect(byCheck(diags)[PROJECT_CHECKS.hooks]).toMatchObject({ status: "pass" });
+    // Updating expectation: a Cursor/Grok project without `.cursor/hooks.json` is a warning.
+    expect(byCheck(diags)[PROJECT_CHECKS.hooks]).toMatchObject({ status: "warning" });
     expect(byCheck(diags)[PROJECT_CHECKS.hooks]?.message).toContain('harness "cursor"');
   });
 });

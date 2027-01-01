@@ -38,6 +38,7 @@ const REPO_TARGETS = [
   "claude-rules",
   "claude-agents",
   "claude-hooks",
+  "cursor-hooks",
   "codex-hooks",
   "codex-agents",
   "antigravity-rules",
@@ -235,7 +236,18 @@ test("the configuration schema knows the key", () => {
 });
 
 describe("this repository, with its generated outputs removed", () => {
-  const TRACKED_OUTPUT_ROOTS = [".claude/skills", ".claude/hooks", ".codex"];
+  const CURSOR_HOOK_LIST = ".cursor/hooks.json";
+  const CURSOR_HOOK_DIR = ".cursor/hooks";
+  const CURSOR_HOOK_ADAPTER = ".cursor/hooks/grok-hook-adapter.ts";
+  const CURSOR_HOOK_WITHHELD = ".cursor/hooks.withheld.md";
+  const TRACKED_OUTPUT_ROOTS = [
+    ".claude/skills",
+    ".claude/hooks",
+    ".codex",
+    CURSOR_HOOK_LIST,
+    CURSOR_HOOK_DIR,
+    CURSOR_HOOK_WITHHELD,
+  ];
   const UNTRACKED_OUTPUT_ROOTS = [
     "CLAUDE.md",
     "AGENTS.md",
@@ -313,6 +325,9 @@ describe("this repository, with its generated outputs removed", () => {
           ".minsky/hooks",
           ".claude/hooks",
           ".codex/hooks",
+          CURSOR_HOOK_LIST,
+          CURSOR_HOOK_DIR,
+          CURSOR_HOOK_WITHHELD,
         ],
         { cwd: REPO, encoding: "utf-8" }
       ).split("\0")
@@ -326,7 +341,10 @@ describe("this repository, with its generated outputs removed", () => {
       const output = `.claude/skills/${name}/SKILL.md`;
       if (files.has(output)) pairs.push(output);
     }
-    return [...pairs, ...unstagedHookOutputs(files)];
+    const cursorOutputs = [CURSOR_HOOK_LIST, CURSOR_HOOK_ADAPTER, CURSOR_HOOK_WITHHELD].filter(
+      (file) => files.has(file)
+    );
+    return [...pairs, ...unstagedHookOutputs(files), ...cursorOutputs];
   }
 
   // Updating expectation per mt#4514: all 62 skills (including the 14 vendored
@@ -357,7 +375,9 @@ describe("this repository, with its generated outputs removed", () => {
   const written = (roots = OUTPUT_ROOTS) =>
     roots
       .flatMap((entry) => {
-        if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
+        if (entry.endsWith(".md") || entry.endsWith(".json")) {
+          return existsSync(join(root, entry)) ? [entry] : [];
+        }
         if (!existsSync(join(root, entry))) return [];
         return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
           .filter((item) => item.isFile())
@@ -447,6 +467,7 @@ describe("this repository, with its generated outputs removed", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 });

@@ -25,6 +25,10 @@ import {
   CODEX_HOOK_LIST_DESCRIPTION,
   CODEX_HOOK_WITHHELD_BANNER,
 } from "../compile/targets/codex-hook-manifest";
+import {
+  CURSOR_HOOK_LIST_DESCRIPTION,
+  CURSOR_HOOK_WITHHELD_BANNER,
+} from "../compile/targets/cursor-hook-manifest";
 import { hasBannerAtEmittedPosition } from "../compile/targets/cursor-rules-ts";
 import { HOOK_COMPILE_BANNER, HOOK_SHEBANG } from "../compile/targets/hook-copy-target";
 
@@ -85,6 +89,9 @@ const jsonObject =
     }
   };
 
+const grokAdapter: MinskyOutputMark = (content) =>
+  content.includes("Translate Grok Build / Agents Window hook I/O");
+
 /**
  * The mark for each output place of `TARGET_OUTPUT_PATHS`. `generated-outputs.test.ts` checks
  * that every place has one. A place without a mark would count only the files a run wrote.
@@ -98,6 +105,9 @@ export const MINSKY_OUTPUT_MARKS: Readonly<Record<string, MinskyOutputMark>> = {
   ".claude/rules/": claudeRuleFile,
   ".claude/agents/": underFrontmatterOpener(COMPILE_GENERATED_BANNER),
   ".claude/hooks/": hookScript,
+  ".cursor/hooks.json": jsonObject((list) => list.description === CURSOR_HOOK_LIST_DESCRIPTION),
+  ".cursor/hooks/": grokAdapter,
+  ".cursor/hooks.withheld.md": onFirstLine(CURSOR_HOOK_WITHHELD_BANNER),
   ".codex/hooks/": hookScript,
   ".codex/hooks.json": jsonObject((list) => list.description === CODEX_HOOK_LIST_DESCRIPTION),
   ".codex/hooks.withheld.md": onFirstLine(CODEX_HOOK_WITHHELD_BANNER),
