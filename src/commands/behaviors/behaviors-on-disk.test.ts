@@ -61,13 +61,15 @@ const CHECKED = [
   "work-through-the-task-process",
   "hold-on-anothers-claim",
   "repair-the-code-and-keep-the-test",
+  // Updated expectation (mt#7168): limits-on-a-temporary-mechanism now points to the
+  // warn-only pre-commit step `temporary-mechanism-check` instead of having `checks: []`.
+  "limits-on-a-temporary-mechanism",
 ];
 /** Files whose behavior nothing refuses: named here, so a lost check is noticed. */
 const ADVICE = [
   "ask-before-what-cannot-be-undone",
   "check-before-deleting",
   "gate-data-leaving",
-  "limits-on-a-temporary-mechanism",
   "no-time-estimates",
   "cost-without-a-verdict",
   "never-ask-for-a-secret-in-chat",
