@@ -451,6 +451,43 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     }
   );
 
+  test("a newer call keeps its deadline when it joins an older handshake", async () => {
+    clock.useFakeTimers();
+    try {
+      const late = Promise.withResolvers<Response>();
+      const finish = Promise.withResolvers<void>();
+      const { client, sent } = restarted(async (req) => {
+        if (req.method === "initialize") {
+          await finish.promise;
+          return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+        }
+        return jsonResponse({ id: req.id, result: "ok" });
+      }, late.promise);
+      await sendAll(client, INIT_REQUEST);
+      let ownerFailed = false;
+      const owner = sendAll(client, TOOL_CALL).catch((error: unknown) => {
+        ownerFailed = true;
+        return error;
+      });
+      await pass(100, { stepMs: 100 });
+      const joiner = sendAll(client, { ...TOOL_CALL, id: 3 });
+      await pass(0);
+      late.resolve(sessionNotFoundResponse());
+      await pass(99, { stepMs: 99 });
+      expect(ownerFailed).toBe(false);
+      await pass(1, { stepMs: 1 });
+      expect(ownerFailed).toBe(true);
+      await pass(50, { stepMs: 50 });
+      finish.resolve();
+      expect(await joiner).toEqual([{ id: 3, result: "ok" }]);
+      expect(await owner).toMatchObject({ kind: "session-lost" });
+      expect(sent.length).toBeGreaterThanOrEqual(5);
+      expect(clock.getTimerCount()).toBe(0);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
   test("an older call keeps its deadline when it joins a later handshake", async () => {
     clock.useFakeTimers();
     try {

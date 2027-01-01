@@ -354,6 +354,8 @@ export class DaemonClient {
   // previously established connection failed and needs a new handshake.
   private connection: Connection | null = { id: null };
   private recovery?: Promise<boolean>;
+  /** Latest caller deadline participating in the in-flight recovery attempt. */
+  private recoveryDeadline = 0;
   private nextHandshakeAt = 0;
   private closed = false;
   private protocolVersion: string | null = null;
@@ -505,9 +507,11 @@ export class DaemonClient {
   }
 
   private async waitForRecovery(deadline: number): Promise<boolean> {
+    this.recoveryDeadline = Math.max(this.recoveryDeadline, deadline);
     if (!this.recovery) {
-      this.recovery = this.reinitialize(deadline).finally(() => {
+      this.recovery = this.reinitialize().finally(() => {
         this.recovery = undefined;
+        this.recoveryDeadline = 0;
       });
       return this.recovery;
     }
@@ -528,7 +532,8 @@ export class DaemonClient {
   }
 
   /** Publish a replacement only after its own matching reply and notification. */
-  private async reinitialize(deadline: number): Promise<boolean> {
+  private async reinitialize(): Promise<boolean> {
+    const deadline = this.recoveryDeadline;
     if (!this.lastInitializeRequest || Date.now() >= deadline) return false;
     // A retiring daemon is still listening while it flushes the final replies.
     // All waiters share this delay, and it consumes the original retry budget.
@@ -543,7 +548,7 @@ export class DaemonClient {
     const replay = { ...this.lastInitializeRequest, id: `__shim_reinit_${Date.now()}` };
     try {
       let accepted = false;
-      for await (const reply of this.sendWithRetry(replay, deadline, candidate)) {
+      for await (const reply of this.sendWithRetry(replay, this.recoveryDeadline, candidate)) {
         if (!isReply(reply)) continue;
         if (accepted || reply.id !== replay.id || reply.error) return false;
         if (!reply.result || typeof reply.result !== "object" || Array.isArray(reply.result)) {
