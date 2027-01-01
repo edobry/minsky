@@ -14,6 +14,7 @@ import {
 } from "@minsky/domain/ask/edit";
 import { ValidationError } from "@minsky/domain/errors/index";
 import type { Ask } from "@minsky/domain/ask/types";
+import { assertOperatorPresentationMetadata } from "@minsky/shared/operator-presentation";
 
 export const asksEditWaiterIdParam = {
   schema: z.string().uuid().optional(),
@@ -80,6 +81,20 @@ export function editedReceiptFields(
  * @throws {ValidationError} when no editable field is provided, or when
  *         metadata contains a forbidden key
  */
+
+export function validateOperatorPresentationMetadataField(
+  metadata: Record<string, unknown> | undefined
+): void {
+  if (metadata === undefined) return;
+  try {
+    assertOperatorPresentationMetadata(metadata);
+  } catch (err: unknown) {
+    throw new ValidationError(
+      err instanceof Error ? err.message : "operatorPresentation metadata is invalid"
+    );
+  }
+}
+
 export function validateAsksEditParams(
   params: Pick<EditAskContentParams, "title" | "question" | "options" | "contextRefs" | "metadata">
 ): void {
@@ -98,5 +113,6 @@ export function validateAsksEditParams(
           `The keys __proto__, prototype, and constructor are rejected (prototype-pollution hardening).`
       );
     }
+    validateOperatorPresentationMetadataField(params.metadata);
   }
 }
