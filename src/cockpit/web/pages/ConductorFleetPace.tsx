@@ -1,5 +1,11 @@
 import type { FleetInterval, FleetPace, FleetRate } from "../lib/conductor-fleet";
-import { clockOptions, localDateTime, timeLeft } from "../lib/conductor-allowance";
+import {
+  clockOptions,
+  formatJobRate,
+  localDateTime,
+  perHour,
+  timeLeft,
+} from "../lib/conductor-allowance";
 import { serviceNames } from "./WorkTimeline";
 
 type Interval = FleetInterval;
@@ -41,15 +47,12 @@ const changes: Record<Constraint["limit"], string> = {
   eligibility: "can no longer take this work",
 };
 const list = new Intl.ListFormat("en", { type: "conjunction" });
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const format = (n: number) => (n > 0 && n < 0.01 ? "<0.01" : number.format(n));
-const perHour = (n: number) => format(n) + (n === 1 ? " job/h" : " jobs/h");
 const when = localDateTime.format;
 const clock = new Intl.DateTimeFormat(undefined, clockOptions);
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const range = (rate: FleetRate) =>
-  rate.lower === rate.upper ? null : format(rate.lower) + "–" + format(rate.upper);
-const value = (rate: FleetRate | null) => (rate ? format(rate.value) : "Unknown");
+  rate.lower === rate.upper ? null : formatJobRate(rate.lower) + "–" + formatJobRate(rate.upper);
+const value = (rate: FleetRate | null) => (rate ? formatJobRate(rate.value) : "Unknown");
 
 function Clock({ at }: { at: number }) {
   return <time dateTime={new Date(at).toISOString()}>{when(at)}</time>;
@@ -97,8 +100,8 @@ function outlook(data: FleetPace, active: Interval, now: number) {
             : timeLeft(s.startAt - now) + " at the set pace",
         note: (
           <>
-            From <Clock at={s.startAt} />, {format(ceiling.value)} of {perHour(target.value)} can
-            continue. {perHour(short)} short.
+            From <Clock at={s.startAt} />, {formatJobRate(ceiling.value)} of {perHour(target.value)}{" "}
+            can continue. {perHour(short)} short.
           </>
         ),
       };
@@ -190,7 +193,7 @@ function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
             className="absolute right-full mr-2 -translate-y-1/2 text-xs text-muted-foreground tabular-nums"
             style={{ top: (1 - fraction) * 100 + "%" }}
           >
-            {format(maximum * fraction)}
+            {formatJobRate(maximum * fraction)}
           </span>
         ))}
         <svg

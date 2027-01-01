@@ -215,6 +215,17 @@ and rejected in favor of this table, and the documented residual blind spot (a
 dispatch making literally zero Minsky-MCP-routed tool calls for an entire stale
 window remains invisible to this signal, same as it was to commits alone).
 
+## Consumer: session ps workspace liveness
+
+`session ps` (alias `session attached`) joins stored attachments with a local
+cwd scan. A cwd under the sessions root is a live workspace only when both the
+session record exists and the workspace path is a directory. Otherwise the
+entry is `orphaned: true`, `liveProcesses` and `liveNotStored` are empty, and
+leftover PIDs are listed in `orphanLiveProcesses`. An empty live list does not
+mean no process is running; check `orphanLiveProcesses`. If the session-record
+lookup fails, the command returns a warning and does not treat unverified cwd
+matches as live workspaces.
+
 ## Cross-references
 
 - The session-workspace presence (`session ps`) and subagent→task identity grains adopt this schema.
