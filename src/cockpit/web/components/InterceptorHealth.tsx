@@ -14,6 +14,7 @@
  * @see @minsky/domain/guard-events/interceptor-state — the derivation
  * @see mt#4057 §State derivation
  */
+import type { CalibrationGap, CalibrationLogJoin } from "@minsky/domain/guard-events/aggregates";
 import type {
   AttentionCounts,
   InterceptorCost,
@@ -158,6 +159,47 @@ function AttentionCount({
   );
 }
 
+const gapLabel: Record<CalibrationGap["reason"], string> = {
+  missing: "log unavailable (missing)",
+  unreadable: "log unavailable (read failed)",
+  invalid: "log unavailable (no valid records)",
+  review: "review history unavailable",
+};
+
+export function CalibrationSummary({ log }: { log: CalibrationLogJoin }) {
+  return (
+    <li className="font-mono text-[11px]">
+      {log.logName} ·{" "}
+      {log.totalFires !== null && (
+        <>
+          {log.totalFires} {log.totalFires === 1 ? "record" : "records"} ·{" "}
+        </>
+      )}
+      {log.unavailable ? (
+        <span className="text-warn-amber">{gapLabel[log.unavailable]}</span>
+      ) : (
+        <>
+          {log.firesSinceLastReview} new,{" "}
+          <span title="The review calculation includes records with no recorded suppression outcome.">
+            {log.injectedFiresSinceLastReview} counted as injected
+          </span>{" "}
+          since last review
+        </>
+      )}
+      {log.reviewDue && (
+        <span className="ml-1 text-warn-amber">
+          · review due ({log.reviewDueReason ?? "reason not recorded"})
+        </span>
+      )}
+      {log.lastReviewedAt && (
+        <span className="ml-1 text-muted-foreground/70">
+          · reviewed {log.lastReviewedAt.slice(0, 10)}
+        </span>
+      )}
+    </li>
+  );
+}
+
 /**
  * The above-the-fold attention row (mt#3754 SC1): what needs attention, before
  * any inventory.
@@ -166,11 +208,13 @@ export function InterceptorAttentionBar({
   counts,
   computedAt,
   sourceFailures,
+  calibrationUnavailable = [],
   windowDays,
 }: {
   counts: AttentionCounts;
   computedAt: string;
   sourceFailures: string[];
+  calibrationUnavailable?: CalibrationGap[];
   windowDays: number;
 }) {
   return (
@@ -205,9 +249,29 @@ export function InterceptorAttentionBar({
         />
       </div>
       <p className="mt-1 text-[9px] font-mono text-muted-foreground/70">
-        Counts and costs over the last {windowDays} days, computed{" "}
+        Activity and costs cover the last {windowDays} days. Reviews cover all declared calibration
+        logs, including those outside the catalog. Computed{" "}
         {new Date(computedAt).toISOString().replace("T", " ").slice(0, 16)}Z.
       </p>
+      {calibrationUnavailable.length > 0 && (
+        <details
+          className="mt-1 text-[11px] text-warn-amber"
+          data-testid="interceptors-calibration-unavailable"
+        >
+          <summary className="cursor-pointer">
+            Review counts {counts.reviewDue === null ? "unavailable" : "partial"} ·{" "}
+            {calibrationUnavailable.length} {calibrationUnavailable.length === 1 ? "log" : "logs"}{" "}
+            excluded
+          </summary>
+          <ul className="pl-4 break-words">
+            {calibrationUnavailable.map(({ logName, reason }) => (
+              <li key={logName}>
+                {logName} · {gapLabel[reason]}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {sourceFailures.length > 0 && (
         <p
           className="mt-1 text-[10px] font-mono text-warn-amber"

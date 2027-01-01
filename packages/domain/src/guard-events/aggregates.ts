@@ -377,17 +377,36 @@ export interface HealthEntryJoin {
   [key: string]: unknown;
 }
 
-/** One declared calibration log's state, mapped to this guard by the sweep's own name mapping. */
-export interface CalibrationLogJoin {
+/** A failed stream must not masquerade as an empty one or reset review progress. */
+export interface CalibrationGap {
   logName: string;
-  totalFires: number;
-  firesSinceLastReview: number;
-  injectedFiresSinceLastReview: number;
-  reviewDue: boolean;
-  /** Set only when reviewDue — the sweep's own reason vocabulary. */
-  reviewDueReason?: string;
-  lastReviewedAt: string | null;
+  reason: "missing" | "unreadable" | "invalid" | "review";
 }
+
+/** One declared calibration log's state, mapped by the sweep. A readable total
+ * survives a bad review store, but counts relative to the last review do not. */
+export type CalibrationLogJoin = {
+  logName: string;
+  lastReviewedAt: string | null;
+} & (
+  | {
+      unavailable?: never;
+      totalFires: number;
+      firesSinceLastReview: number;
+      injectedFiresSinceLastReview: number;
+      reviewDue: boolean;
+      reviewDueReason?: string;
+    }
+  | ({
+      firesSinceLastReview: null;
+      injectedFiresSinceLastReview: null;
+      reviewDue: null;
+      reviewDueReason?: never;
+    } & (
+      | { unavailable: "review"; totalFires: number }
+      | { unavailable: Exclude<CalibrationGap["reason"], "review">; totalFires: null }
+    ))
+);
 
 /** Registry metadata joined from the generated catalog artifact (mt#4010). */
 export interface RegistryJoin {
@@ -466,12 +485,14 @@ export interface InterceptorAggregatesSnapshot {
     reason: string;
     injectedFiresSinceLastReview: number;
   }>;
+  /** Named gaps also cover logs whose guard has no catalog entry. */
+  calibrationUnavailable?: CalibrationGap[];
   /** SC2: figure section -> source, spelled out in the payload itself. */
   sources: Record<string, string>;
   /**
    * Sources that failed to fetch THIS refresh (mt#2758 convention:
    * query-layer failure must be distinguishable from genuine no-data). A
-   * failed source's sections are null on every row.
+   * failed review can still leave readable lifetime calibration totals.
    */
   sourceFailures: string[];
   refreshDurationMs: number;
@@ -481,7 +502,7 @@ export const SNAPSHOT_SOURCES: Record<string, string> = {
   fireLog: "guard_events (stream = 'fire-log')",
   canary: "guard_canary_runs (mt#4007 canary history)",
   health: "guard-health tracker summary (guard-health-log + fire-log tail, mt#3892)",
-  calibration: ".minsky calibration logs + review watermarks (calibration-sweep, mt#2483)",
+  calibration: "Project calibration logs and review watermarks (calibration-sweep)",
   registry: "src/generated/interceptor-catalog.json (mt#4010)",
 };
 
@@ -500,6 +521,7 @@ export interface AssembleInput {
   calibrationByGuard: ReadonlyMap<string, CalibrationLogJoin[]> | null;
   registryByGuard: ReadonlyMap<string, RegistryJoin> | null;
   calibrationReviewDue: InterceptorAggregatesSnapshot["calibrationReviewDue"] | null;
+  calibrationUnavailable?: CalibrationGap[];
   /**
    * Every name the registry catalog declares (mt#4057). Those absent from
    * `lifetime` become `declaredOnlyRows`. Omit (or pass empty) to keep the
@@ -588,7 +610,9 @@ export function assembleInterceptorAggregates(input: AssembleInput): Interceptor
   const sourceFailures: string[] = [];
   if (input.canaryByGuard === null) sourceFailures.push("canary");
   if (input.healthByGuard === null) sourceFailures.push("health");
-  if (input.calibrationByGuard === null) sourceFailures.push("calibration");
+  if (input.calibrationByGuard === null || input.calibrationReviewDue === null) {
+    sourceFailures.push("calibration");
+  }
   if (input.registryByGuard === null) sourceFailures.push("registry");
 
   const joinsFor = (guardName: string) => ({
@@ -635,6 +659,7 @@ export function assembleInterceptorAggregates(input: AssembleInput): Interceptor
     rows,
     declaredOnlyRows,
     calibrationReviewDue: input.calibrationReviewDue ?? [],
+    calibrationUnavailable: input.calibrationUnavailable ?? [],
     sources: SNAPSHOT_SOURCES,
     sourceFailures,
     refreshDurationMs: input.refreshDurationMs,

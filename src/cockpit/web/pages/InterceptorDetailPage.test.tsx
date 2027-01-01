@@ -212,6 +212,91 @@ describe("InterceptorDetailPage — the three questions slice 1 declined", () =>
     expect(screen.queryByTestId("interceptor-detail-scope-note")).toBeNull();
   });
 
+  // The sweep's total counts records, including suppressed and evaluation-only rows.
+  test("separates log size, new records and delivered messages", async () => {
+    renderDetail(
+      detailPayload({
+        row: aggregateRow({
+          calibration: [
+            {
+              logName: "active-log",
+              totalFires: 12,
+              firesSinceLastReview: 3,
+              injectedFiresSinceLastReview: 1,
+              reviewDue: false,
+              lastReviewedAt: "2026-08-01T00:00:00.000Z",
+            },
+          ],
+        }),
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/active-log/)).toBeTruthy());
+    const summary = screen.getByText(/active-log/).textContent;
+    expect(summary).toContain("12 records");
+    expect(summary).toContain("3 new");
+    expect(summary).toContain("1 counted as injected");
+    expect(summary).toContain("reviewed 2026-08-01");
+  });
+
+  test("shows unavailable calibration beside an accessible empty log", async () => {
+    renderDetail(
+      detailPayload({
+        row: aggregateRow({
+          calibration: [
+            {
+              logName: "unreadable-log",
+              totalFires: null,
+              firesSinceLastReview: null,
+              injectedFiresSinceLastReview: null,
+              reviewDue: null,
+              lastReviewedAt: null,
+              unavailable: "unreadable",
+            },
+            {
+              logName: "empty-log",
+              totalFires: 0,
+              firesSinceLastReview: 0,
+              injectedFiresSinceLastReview: 0,
+              reviewDue: false,
+              lastReviewedAt: null,
+            },
+          ],
+        }),
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/unreadable-log/)).toBeTruthy());
+    const missing = screen.getByText(/unreadable-log/).textContent;
+    expect(missing).toContain("unavailable");
+    expect(missing).not.toContain("0 fires");
+    expect(missing).not.toContain("0 records");
+    expect(screen.getByText(/empty-log/).textContent).toContain("0 records");
+  });
+
+  test("keeps the total when the review history is unreadable", async () => {
+    renderDetail(
+      detailPayload({
+        row: aggregateRow({
+          calibration: [
+            {
+              logName: "known-total",
+              totalFires: 13,
+              firesSinceLastReview: null,
+              injectedFiresSinceLastReview: null,
+              reviewDue: null,
+              lastReviewedAt: null,
+              unavailable: "review",
+            },
+          ],
+        }),
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/known-total/)).toBeTruthy());
+    const summary = screen.getByText(/known-total/).textContent;
+    expect(summary).toContain("13 records");
+    expect(summary).toContain("review history unavailable");
+    expect(summary).not.toContain("since last review");
+  });
+
   test("renders the canary-backed state, the window activity, and the cost", async () => {
     renderDetail(detailPayload());
 
