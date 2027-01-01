@@ -164,7 +164,7 @@ const noticeList = z.object({
       kind: z.literal(MONITOR_ALERT_ASK_KIND),
       state: z.enum(ALL_ASK_STATES),
       projectId: projectIdSchema,
-      metadata: z.record(z.string(), z.unknown()).default({}),
+      metadata: z.record(z.string(), z.unknown()).optional(),
     })
   ),
 });
@@ -210,6 +210,11 @@ function incidentNotices(input: ScopedListing) {
     if (projectId !== input.projectId || ids.has(normalizedId)) return;
     ids.add(normalizedId);
     if (isTerminal(state)) continue;
+    if (!metadata) {
+      // A partial row can block retirement but cannot identify the current incident.
+      notices.push({ id, target: undefined });
+      continue;
+    }
     const sameIncident =
       metadata.service === input.service && metadata.failureClass === input.failureClass;
     const sameKey = metadata[COALESCE_KEY_FIELD] === key;

@@ -434,7 +434,28 @@ describe("monitor notices for a particular deployed target", () => {
         existingAskId: ASK_UUID,
       });
       expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
-      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(NO_CHANGE);
+      // A full row has at least empty metadata. Omission needs review even with a known match.
+      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    }
+  });
+
+  test("retirement distinguishes missing metadata from a full unrelated notice", () => {
+    const partial = { ...replacement, metadata: undefined };
+    const unrelated = { ...replacement, metadata: {} };
+    for (const rows of [
+      [former, partial],
+      [partial, former],
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+    }
+    for (const rows of [
+      [former, unrelated],
+      [unrelated, former],
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toMatchObject({
+        action: "propose",
+        askId: RETIRED_ID,
+      });
     }
   });
 
