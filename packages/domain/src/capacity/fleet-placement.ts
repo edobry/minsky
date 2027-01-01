@@ -136,19 +136,18 @@ function offerEntries(routes: Map<WorkRoute, Vertex>, { rows, key }: Limits) {
 // Every listed pool is required. Send work from the broadest pool
 // through nested pools to its offer. As with joint provider limits,
 // crossing requirements cannot be represented by a single path.
-function machineEntries(input: PlacementInput, start: Vertex) {
+function machineEntries(input: PlacementInput, start: Vertex, live: ReadonlySet<string>) {
   const pools = new Map<string, { rate: number; members: Set<string>; node: Vertex }>();
   for (const { id, rate } of input.machines) {
     if (!id || pools.has(id) || !usable(rate)) return null;
     pools.set(id, { rate, members: new Set(), node: vertex() });
   }
   for (const { id, machine, slots = [machine] } of input.offers) {
-    if (!slots.includes(machine)) return null;
-    for (const slot of slots) {
-      const pool = pools.get(slot);
-      if (!pool || pool.members.has(id)) return null;
-      pool.members.add(id);
-    }
+    // An inactive offer still needs valid evidence, but cannot couple two pools.
+    if (!slots.includes(machine) || new Set(slots).size !== slots.length) return null;
+    if (slots.some((slot) => !pools.has(slot))) return null;
+    if (!live.has(id) || slots.some((slot) => pools.get(slot)?.rate === 0)) continue;
+    for (const slot of slots) pools.get(slot)?.members.add(id);
   }
   const groups = [...pools.values()].filter((g) => g.members.size > 0);
   groups.sort((a, b) => a.members.size - b.members.size);
@@ -170,8 +169,6 @@ function machineEntries(input: PlacementInput, start: Vertex) {
 function solve(input: PlacementInput, unpriced: readonly WorkRoute[], limits?: Limits) {
   const start = vertex();
   const end = vertex();
-  const machines = machineEntries(input, start);
-  if (!machines) return null;
   const routes = new Map<WorkRoute, Vertex>();
   for (const { route, rate } of input.routes) {
     if (routes.has(route) || !usable(rate)) return null;
@@ -187,20 +184,36 @@ function solve(input: PlacementInput, unpriced: readonly WorkRoute[], limits?: L
 
   const entries = limits && offerEntries(routes, limits);
   if (entries === null) return null;
-  const offers = new Set<string>();
+  const offers = new Map<string, Vertex>();
   const choices: { offer: string; route: WorkRoute; from: Vertex; to: Vertex }[] = [];
   for (const { id, rate, eligible } of input.offers) {
-    const pool = machines.get(id);
-    if (!id || !pool || offers.has(id) || !usable(rate)) return null;
-    offers.add(id);
+    if (!id || offers.has(id) || !usable(rate)) return null;
     const from = vertex();
-    link(pool, from, rate);
+    offers.set(id, from);
     for (const route of new Set(eligible)) {
       const to = entries ? entries.get(route)?.get(id) : routes.get(route);
       if (!to) return null;
       link(from, to, rate);
       choices.push({ offer: id, route, from, to });
     }
+  }
+
+  // Walk positive edges backwards before adding any machine edges.
+  // This includes the offer rate, its allocation, and every provider budget.
+  const reachable = new Set([end]);
+  for (const node of reachable) {
+    for (const prior of node.edges.keys()) {
+      if ((prior.edges.get(node) ?? 0) > 0) reachable.add(prior);
+    }
+  }
+  const live = new Set<string>();
+  for (const [id, node] of offers) if (reachable.has(node)) live.add(id);
+  const machines = machineEntries(input, start, live);
+  if (!machines) return null;
+  for (const { id, rate } of input.offers) {
+    const pool = machines.get(id);
+    const node = offers.get(id);
+    if (pool && node) link(pool, node, rate);
   }
 
   while (augment(start, end)) {
