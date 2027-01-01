@@ -68,6 +68,22 @@ function expectLimits(result: Awaited<ReturnType<typeof runAsksWait>>) {
   expect(result).toHaveProperty("mayAct", expect.stringMatching(/stop .*conflict|conflict.*stop/i));
 }
 
+function expectChatGuidance(result: Awaited<ReturnType<typeof runAsksWait>>) {
+  const fields = Object.keys(result);
+  expect(result).toHaveProperty("answerGuidance", expect.stringContaining("response.inChat.part"));
+  expect(result).toHaveProperty(
+    "answerGuidance",
+    expect.stringContaining("response.inChat.message")
+  );
+  expect(result).toHaveProperty(
+    "answerGuidance",
+    expect.stringMatching(/recorder's inChat.note is separate/)
+  );
+  expect(fields.indexOf("answerGuidance")).toBeLessThan(fields.indexOf("response"));
+  expect(fields.indexOf("response")).toBeLessThan(fields.indexOf("approved"));
+  expectLimits(result);
+}
+
 function expectNoAnswer(result: Awaited<ReturnType<typeof runAsksWait>>, status: string) {
   expect(result).toMatchObject({ status, approved: false });
   expect(result).not.toHaveProperty("response");
@@ -298,6 +314,37 @@ describe("keeping the decision and all the operator's words together", () => {
     const result = await ask.claim();
     expect(result).toHaveProperty("response", response);
     expect(result).toHaveProperty("mayAct", expect.stringMatching(READ_BOTH));
+    expectChatGuidance(result);
+  });
+
+  test("a claimed chat approval without a sibling note still points to the typed limits", async () => {
+    const ask = await example();
+    const message = "Approve for the test project only.";
+    const question = "How should the example proceed?";
+    const response = {
+      responder: "operator",
+      answeredVia: "chat" as const,
+      payload: YES,
+      inChat: {
+        chat: "example",
+        at: "2026-12-29T12:00:00Z",
+        lineId: "one",
+        quote: message,
+        message,
+        recordedBy: OWNER,
+        note: "Recorded by the agent.",
+        title: "Example check",
+        question,
+        questionShownBefore: true,
+        saidBefore: question,
+      },
+    };
+    await ask.answer(response);
+    const result = await ask.claim();
+    expect(result).toMatchObject({ status: "answered", approved: true, response });
+    expect(result).not.toHaveProperty("response.note");
+    expectChatGuidance(result);
+    expectNoAnswer(await ask.claim(), "unarmed");
   });
 
   test("a missing follow-up read must not turn a refusal into an instruction to act", async () => {

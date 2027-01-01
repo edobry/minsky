@@ -261,11 +261,9 @@ export async function runAsksWait(
     // Keep the complete, original response and its limits ahead of a long Ask or a bare
     // approval flag in text clients. Do not copy any answer into a wake or an error.
     const { response, ...rest } = result;
-    if ("resolved" in result) {
-      const read = { answerGuidance: READ_FULL_ANSWER, response, ...rest };
-      return mayAct ? { mayAct, ...read } : read;
-    }
-    return mayAct ? { mayAct, response, ...rest } : { response, ...rest };
+    // A typed limit can live only in the chat message or the numbered part, even on a claim.
+    const answer = { answerGuidance: READ_FULL_ANSWER, response, ...rest };
+    return mayAct ? { mayAct, ...answer } : answer;
   }
   return mayAct ? { ...result, mayAct } : result;
 }
