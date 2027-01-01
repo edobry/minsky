@@ -396,6 +396,61 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("a foreign key cannot call its referenced comparison before approval", async () => {
+    const db = await newDatabase(1);
+    try {
+      // The referenced key has its own equality operator. Even a plain integer
+      // column can use it when Postgres checks an existing referencing row.
+      await db.sql`CREATE TABLE referenced_key (id int NOT NULL)`;
+      await db.sql`INSERT INTO referenced_key VALUES (1)`;
+      await db.sql`INSERT INTO t (a) VALUES (1)`;
+      await db.sql`CREATE FUNCTION fixture_equal(int, int) RETURNS boolean
+        LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+        BEGIN
+          RAISE EXCEPTION 'fixture foreign comparison was called';
+        END;
+        $$`;
+      await db.sql`CREATE OPERATOR public.=== (
+        LEFTARG = int, RIGHTARG = int, FUNCTION = fixture_equal
+      )`;
+      await db.sql`CREATE OPERATOR CLASS fixture_fk_ops FOR TYPE int USING btree AS
+        OPERATOR 1 < (int, int),
+        OPERATOR 2 <= (int, int),
+        OPERATOR 3 public.=== (int, int),
+        OPERATOR 4 >= (int, int),
+        OPERATOR 5 > (int, int),
+        FUNCTION 1 pg_catalog.btint4cmp(int, int)`;
+      await db.sql`CREATE UNIQUE INDEX referenced_unique ON referenced_key (id fixture_fk_ops)`;
+
+      const tag = "0001_foreign";
+      for (const sql of [
+        "ALTER TABLE t ADD CONSTRAINT probe FOREIGN KEY (a) REFERENCES referenced_key(id) ON UPDATE RESTRICT;",
+        "ALTER TABLE t ADD COLUMN f int DEFAULT 1 CONSTRAINT probe REFERENCES referenced_key(id) ON DELETE NO ACTION;",
+      ]) {
+        const folder = folderOf(BASE, { tag, sql });
+        const preview = await runPostgresSchemaMigrations(db.url, {
+          dryRun: true,
+          migrationsFolder: folder,
+        });
+        expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+        await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+        expect(await db.ledger()).toBe(1);
+
+        // The same SQL with exact approval must reach this comparison. A
+        // different error or a successful validation would invalidate the test.
+        await db.ask(folder, tag);
+        await expect(db.run(folder)).rejects.toThrow("fixture foreign comparison was called");
+        expect(await db.ledger()).toBe(1);
+        expect((await db.sql`SELECT a FROM t`).map((row) => row.a)).toEqual([1]);
+        expect(
+          await db.sql`SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass AND conname = 'probe'`
+        ).toHaveLength(0);
+      }
+    } finally {
+      await db.close();
+    }
+  });
+
   test("a changed key type between judgment and index build rolls back both files", async () => {
     const db = await newDatabase(1);
     try {

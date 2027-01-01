@@ -235,6 +235,19 @@ describe("facts per statement", () => {
     expect(await kindsOf(`${create} CREATE INDEX i ON t (a);`)).toEqual(["adds", "unknown"]);
   });
 
+  test("foreign key validation needs proof of its equality operators", async () => {
+    for (const sql of [
+      "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES p(id);",
+      "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES p(id) ON UPDATE RESTRICT;",
+      "ALTER TABLE t ADD COLUMN x int DEFAULT 1 REFERENCES p(id) ON DELETE NO ACTION;",
+    ]) {
+      // A proof for a new B-tree on t says nothing about the referenced index on p.
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true, async () => true);
+      expect(facts.map((fact) => fact.kind)).toEqual(["unknown"]);
+      expect(judgeMigration(facts).reasons[0]?.reason).toContain("foreign key");
+    }
+  });
+
   test("CHECK validation cannot call an unproved function without approval", async () => {
     for (const sql of [
       "ALTER TABLE t ADD CONSTRAINT audit CHECK (record_check(a));",
@@ -297,7 +310,8 @@ describe("facts per statement", () => {
     ["CREATE TABLE c (x int REFERENCES p(id) ON UPDATE CASCADE);", [WEAKENS]],
     ["ALTER TABLE t ADD COLUMN f int REFERENCES p(id) ON DELETE SET NULL;", [WEAKENS]],
     ["ALTER TABLE t ADD FOREIGN KEY (f) REFERENCES p(id) ON UPDATE SET DEFAULT;", [WEAKENS]],
-    ["ALTER TABLE t ADD FOREIGN KEY (f) REFERENCES p(id) ON DELETE RESTRICT;", ["changes-limit"]],
+    // RESTRICT preserves rows, but checking the new key can call custom comparisons.
+    ["ALTER TABLE t ADD FOREIGN KEY (f) REFERENCES p(id) ON DELETE RESTRICT;", ["unknown"]],
     ["CREATE TABLE t (a int); ALTER TABLE t DISABLE TRIGGER ALL;", ["adds", "unknown"]],
     ["CREATE TABLE t (a int); ALTER TABLE t DISABLE ROW LEVEL SECURITY;", ["adds", "unknown"]],
     [
@@ -603,7 +617,8 @@ describe("facts per statement", () => {
     const file =
       "ALTER TABLE t DROP CONSTRAINT f, ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES q(id);";
     const facts = await describeMigrationFile(file, await readTreeFacts([before, file]));
-    expect(judgeMigration(facts).reasons.map((fact) => fact.kind)).toEqual([WEAKENS]);
+    // Report both the lost protection and the unproved validation of its replacement.
+    expect(judgeMigration(facts).reasons.map((fact) => fact.kind)).toEqual([WEAKENS, "unknown"]);
   });
 
   test("the reason names the statement", async () => {

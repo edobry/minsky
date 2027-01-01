@@ -93,6 +93,13 @@ Boolean combinations. Other `CHECK` expressions require approval. So does
 `VALIDATE CONSTRAINT`, since the statement names the constraint without showing
 its expression.
 
+Adding a foreign key with `ALTER TABLE` requires approval, including a
+`REFERENCES` clause on a new column. Postgres can call a custom equality
+operator from the referenced index while validating existing rows. `NO ACTION`
+and `RESTRICT` govern later updates and deletes. Neither guarantees a safe
+validation. Foreign keys that cascade changes or reset related values also
+need approval because they can change or remove stored data.
+
 A column of a custom type may rewrite existing rows even with a literal default or no
 explicit default. A source comparison alone cannot prove what an unqualified name
 like `text`, `jsonb` or `now()` means. The target preview checks whether `pg_catalog`

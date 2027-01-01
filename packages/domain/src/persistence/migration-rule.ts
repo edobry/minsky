@@ -94,6 +94,9 @@ const tableKey = (relation: unknown): string => JSON.stringify(tableIdentity(rel
 const changesRelatedRows = (node: Node): boolean =>
   /"fk_(?:del|upd)_action":"[cnd]"/.test(JSON.stringify(node));
 const CHANGES_RELATED_ROWS = "adds a foreign key that can change or delete related rows";
+// Referential actions govern later writes. Validation can already invoke a custom
+// equality operator from the referenced index, independently of those actions.
+const UNPROVED_FOREIGN_KEY = "validates a foreign key with unproved comparisons";
 
 const BREAKPOINT = "--> statement-breakpoint";
 const PARSER_FILE = "libpg-query.wasm";
@@ -308,6 +311,11 @@ function addColumn(def: Node, catalogFirst: boolean): Finding {
   if (changesRelatedRows(column)) {
     return ["weakens-protection", CHANGES_RELATED_ROWS];
   }
+  if (
+    arr(column.constraints).some((item) => obj(obj(item).Constraint).contype === "CONSTR_FOREIGN")
+  ) {
+    return ["unknown", UNPROVED_FOREIGN_KEY];
+  }
   if (!isBuiltinColumnType(column.typeName, catalogFirst)) {
     return ["unknown", "adds a column of a type that may require rewriting stored rows"];
   }
@@ -406,6 +414,7 @@ function alterTable(node: Node, context: FileContext): Finding[] {
       case "AT_AddConstraint": {
         const constraint = obj(obj(command.def).Constraint);
         if (changesRelatedRows(command)) return ["weakens-protection", CHANGES_RELATED_ROWS];
+        if (constraint.contype === "CONSTR_FOREIGN") return ["unknown", UNPROVED_FOREIGN_KEY];
         if (needsCheckReview(constraint)) return ["unknown", UNPROVED_CHECK];
         // An exclusion constraint builds an index and invokes its comparison operators.
         if (constraint.contype === "CONSTR_EXCLUSION") {
