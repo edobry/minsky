@@ -262,6 +262,7 @@ const signedIn = z.object({
   authMethod: z.literal("claude.ai"),
   apiProvider: z.literal("firstParty"),
 });
+const signedOut = z.object({ loggedIn: z.literal(false) });
 // The only other field kept from the sign-in answer. It never decides a halt.
 const reportedPlan = z.object({ planTier: z.string().optional().catch(undefined) });
 const usage = [
@@ -427,10 +428,13 @@ async function launch(
   return runGatedCommand(child, timeout, exitGrace, reserve, beforePermit);
 }
 // The attestation input. Null for a client that did not end normally and for output that is
-// oversized or not JSON: the sign-in check reads that as signed out, the usage command as an
-// unexpected answer.
+// oversized or not JSON: the sign-in check reads that as signed out, except for a client that ran
+// out of time (see `tick`), and the usage command as an unexpected answer.
 function parsed(result: CommandResult): unknown {
-  if (result.termination !== "exit-0" || result.bytes === null) return null;
+  return result.termination === "exit-0" ? jsonOf(result) : null;
+}
+function jsonOf(result: CommandResult): unknown {
+  if (result.bytes === null) return null;
   try {
     return JSON.parse(Buffer.from(result.bytes).toString());
   } catch {
@@ -479,8 +483,25 @@ interface Outcome {
   reason?: string;
   earliestAt?: number;
   observedAt?: number;
-  /** True only when this request ran the usage command. */
+  /** True only when a check ran: a client was started and used up an attempt. */
   launched?: boolean;
+}
+// A client that gave no answer in time: a failed check with the normal backoff, no halt.
+function timedOut(state: State, endedAt: number): Outcome {
+  const failed: State = {
+    ...state,
+    checkedAt: endedAt,
+    outcome: "unchanged",
+    failures: Math.min(10, state.failures + 1),
+  };
+  persist(failed);
+  return {
+    result: "unchanged",
+    reason: "timeout",
+    earliestAt: nextEligibleAt(failed, failed.observedAt, "demand", endedAt),
+    observedAt: failed.observedAt,
+    launched: true,
+  };
 }
 // "current" is evidence inside the same horizon assessment uses; anything else is a wait.
 function waitOutcome(fetched: number, now: number, earliestAt: number): Outcome {
@@ -685,10 +706,23 @@ async function tick(
   });
   const checking = attemptAt(now);
   const authStarted = Date.now();
-  const auth = parsed(
-    await command(checking, client, login, ["auth", "status", "--json"], REFRESH_DEADLINES.authMs)
+  const signIn = await command(
+    checking,
+    client,
+    login,
+    ["auth", "status", "--json"],
+    REFRESH_DEADLINES.authMs
   );
   const authEnded = Date.now();
+  // No answer in time says nothing about the login, only that the Mac was busy. No usage command
+  // has started, so nothing was spent, and any number of these may follow each other. A client
+  // that did say "signed out" and then hung has answered.
+  if (signIn.termination === "timeout" && !signedOut.safeParse(jsonOf(signIn)).success) {
+    const failed = timedOut(checking, authEnded);
+    await noteFailure(now, signIn, before);
+    return failed;
+  }
+  const auth = parsed(signIn);
   if (!signedIn.safeParse(auth).success) return halt(checking, "auth");
   const planTier = reportedPlan.safeParse(auth).data?.planTier;
   const planCheck = { planTier, account: state.account, startedAt: authStarted };
@@ -750,22 +784,9 @@ async function tick(
     const silent = result.termination === "timeout" && result.bytes?.byteLength === 0;
     const timeouts = (state.timeouts ?? 0) + 1;
     if (silent && timeouts < SILENT_TIMEOUT_HALT) {
-      const failed: State = {
-        ...reserved,
-        checkedAt: usageEnded,
-        outcome: "unchanged",
-        failures: Math.min(10, state.failures + 1),
-        timeouts,
-      };
-      persist(failed);
+      const failed = timedOut({ ...reserved, timeouts }, usageEnded);
       await noteFailure(started, result, before);
-      return {
-        result: "unchanged",
-        reason: "timeout",
-        earliestAt: nextEligibleAt(failed, failed.observedAt, "demand", usageEnded),
-        observedAt: failed.observedAt,
-        launched: true,
-      };
+      return failed;
     }
     const stopped = halt(reserved, "unexpected-command");
     // The halt itself gates rearm; `pending` keeps that gate if a later diagnosis

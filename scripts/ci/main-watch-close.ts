@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Close each open `main-red` issue whose workflow passes again on main (mt#7152).
+ * Close each open `main-red` issue whose workflow passes again on main, including the
+ * jobs that failed (mt#7152).
  * `.github/workflows/main-watch.yml` runs it once an hour with `--execute`. Without
  * that flag it only prints what it would do:
  *
@@ -24,6 +25,8 @@ import {
 const RUNS_PER_LOOK = 50;
 /** How many passing runs are searched for one that ran the failed jobs. */
 const PASSES_PER_LOOK = 10;
+/** How many of the failed runs an alert names are read, newest first. */
+const FAILED_RUNS_PER_LOOK = 30;
 
 export interface ListedRun {
   id: number;
@@ -65,8 +68,11 @@ export function judge(runs: ListedRun[], repository: string): Verdict {
     }
     if (run.conclusion === "success") {
       const older = onMain.slice(onMain.indexOf(run) + 1);
-      const failure = older.findIndex(({ conclusion }) =>
-        FAILING_CONCLUSIONS.includes(conclusion ?? "")
+      // A re-run hides its first result, which may be a failure, so it ends the passes as well.
+      const failure = older.findIndex(
+        ({ attempt, conclusion }) =>
+          FAILING_CONCLUSIONS.includes(conclusion ?? "") ||
+          (attempt > 1 && conclusion !== "success")
       );
       const since = failure === -1 ? older : older.slice(0, failure);
       return { state: "passes", run, earlier: since.filter((r) => r.conclusion === "success") };
@@ -85,7 +91,12 @@ function readLines<T>(output: string): T[] {
     .map((line) => JSON.parse(line) as T);
 }
 
-function listWorkflows(repository: string, gh: GhRunner): Array<{ id: number; name: string }> {
+interface Workflow {
+  id: number;
+  name: string;
+}
+
+function listWorkflows(repository: string, gh: GhRunner): Workflow[] {
   return readLines(
     gh([
       "api",
@@ -133,33 +144,42 @@ const named = (jobs: Job[], matches: (conclusion: string | null) => boolean) =>
   new Set(jobs.filter(({ conclusion }) => matches(conclusion)).map(baseName));
 
 /**
- * The jobs that failed in a run this issue names and have not passed on main since.
+ * Why this alert stays open although the newest run passed, or null when nothing holds it:
+ * every job that failed in a run the alert names has to have passed on main since.
  *
  * A green run is not enough: a manual run of Integration Tests skips the nightly suite.
+ * The passes are read first. When they cover every job, no failed run has to be read,
+ * however many the alert names.
  */
-function notPassedSince(
+function whyNotYet(
   issue: OpenIssue,
   passes: ListedRun[],
   repository: string,
   gh: GhRunner
-): string[] {
-  const failed = new Set(
-    failingRunIds(issue, repository, gh).flatMap((id) => [
-      ...named(listJobs(repository, id, gh), (c) => c !== "success" && c !== "skipped"),
-    ])
-  );
-  for (const [index, pass] of passes.slice(0, PASSES_PER_LOOK).entries()) {
-    if (failed.size === 0) break;
+): Pick<CloseOutcome, "action" | "reason"> | null {
+  const notPassed = new Set<string>();
+  for (const [index, pass] of passes.entries()) {
     const jobs = listJobs(repository, pass.id, gh);
-    if (index === 0) {
-      // A job that the workflow no longer has cannot pass again.
-      const present = named(jobs, () => true);
-      for (const job of failed) if (!present.has(job)) failed.delete(job);
-    }
+    // A job that the newest run no longer has cannot pass again, so it holds nothing open.
+    if (index === 0) for (const job of named(jobs, () => true)) notPassed.add(job);
     const others = named(jobs, (c) => c !== "success");
-    for (const job of named(jobs, (c) => c === "success")) if (!others.has(job)) failed.delete(job);
+    for (const job of named(jobs, (c) => c === "success")) {
+      if (!others.has(job)) notPassed.delete(job);
+    }
+    if (notPassed.size === 0) return null;
   }
-  return [...failed];
+
+  const failedRuns = failingRunIds(issue, repository, gh).reverse();
+  for (const id of failedRuns.slice(0, FAILED_RUNS_PER_LOOK)) {
+    const failed = named(listJobs(repository, id, gh), (c) => c !== "success" && c !== "skipped");
+    const missing = [...failed].filter((job) => notPassed.has(job));
+    if (missing.length > 0) return { action: "not-run-since", reason: missing.join(", ") };
+  }
+  if (failedRuns.length <= FAILED_RUNS_PER_LOOK) return null;
+  return {
+    action: "unknown",
+    reason: `names ${failedRuns.length} failed runs, and only the newest ${FAILED_RUNS_PER_LOOK} are read`,
+  };
 }
 
 export interface CloseOutcome {
@@ -176,42 +196,72 @@ export interface CloseOutcome {
   reason?: string;
 }
 
+function checkAlert(
+  issue: OpenIssue,
+  workflows: Workflow[],
+  repository: string,
+  gh: GhRunner,
+  execute: boolean
+): CloseOutcome {
+  const matches = workflows.filter(({ name }) => isIssueFor(issue, name));
+  const [workflow] = matches;
+  if (!workflow || matches.length > 1) {
+    const reason = `${matches.length} workflows match "${issue.title}"`;
+    return { issue: issue.number, workflow: null, action: "no-workflow", reason };
+  }
+  const outcome = { issue: issue.number, workflow: workflow.name };
+  try {
+    const first = judge(listRuns(repository, workflow.id, gh), repository);
+    if (first.state !== "passes") return { ...outcome, action: first.state };
+    const passes = [first.run, ...first.earlier].slice(0, PASSES_PER_LOOK);
+    const hold = whyNotYet(issue, passes, repository, gh);
+    if (hold) return { ...outcome, ...hold };
+
+    // Reading the jobs took a while, and a failure reported meanwhile found the alert still open.
+    const now = judge(listRuns(repository, workflow.id, gh), repository);
+    if (now.state !== "passes") return { ...outcome, action: now.state };
+    const stillCount = new Set([now.run, ...now.earlier].map(({ id }) => id));
+    if (!passes.every(({ id }) => stillCount.has(id))) {
+      return { ...outcome, action: "unknown", reason: "the runs changed during the check" };
+    }
+    if (!execute) return { ...outcome, action: "would-close" };
+
+    const { url, sha, finishedAt } = now.run;
+    const comment =
+      `Passes again on \`main\`: ${url} (commit \`${sha}\`, finished ${finishedAt}).` +
+      "\n\nClosed by `.github/workflows/main-watch.yml`. The next failure files a new issue.";
+    gh(["issue", "close", `${issue.number}`, "--repo", repository, "--comment", comment]);
+    return { ...outcome, action: "closed" };
+  } catch (error) {
+    // Reported below with a failing exit code, after the other alerts had their turn.
+    const reason = error instanceof Error ? error.message : String(error);
+    return { ...outcome, action: "error", reason };
+  }
+}
+
 /**
- * A failure that is reported while its alert is being closed is not lost: the job that
- * reports it looks at the issue afterwards and opens it again (`main-watch-alert.ts`).
+ * Looks at each open alert and closes those whose workflow passes again. `report` gets each
+ * outcome at once, so a run that is cut off still shows what it did.
+ *
+ * A failure that is reported after the second look at the runs is not lost either: the job
+ * that reports it reads the issue after its comment and opens it again (`main-watch-alert.ts`).
+ * Only one whose whole job ran between that look and the close would be missed. The two are
+ * consecutive calls, and the job has to start a runner first.
  */
-export function closeRecovered(repository: string, gh: GhRunner, execute: boolean): CloseOutcome[] {
+export function closeRecovered(
+  repository: string,
+  gh: GhRunner,
+  execute: boolean,
+  report: (outcome: CloseOutcome) => void = () => {}
+): CloseOutcome[] {
   const issues = listOpenIssues(repository, gh);
   if (issues.length === 0) return [];
   const workflows = listWorkflows(repository, gh);
 
-  return issues.map((issue): CloseOutcome => {
-    const [workflow, ...others] = workflows.filter(({ name }) => isIssueFor(issue, name));
-    if (!workflow || others.length > 0) {
-      return { issue: issue.number, workflow: null, action: "no-workflow" };
-    }
-    const outcome = { issue: issue.number, workflow: workflow.name };
-    try {
-      const verdict = judge(listRuns(repository, workflow.id, gh), repository);
-      if (verdict.state !== "passes") return { ...outcome, action: verdict.state };
-      const { run, earlier } = verdict;
-      const missing = notPassedSince(issue, [run, ...earlier], repository, gh);
-      if (missing.length > 0) {
-        return { ...outcome, action: "not-run-since", reason: missing.join(", ") };
-      }
-      if (!execute) return { ...outcome, action: "would-close" };
-
-      const comment =
-        `Passes again on \`main\`: ${run.url} (commit \`${run.sha}\`, finished ${run.finishedAt}).` +
-        "\n\nClosed by `.github/workflows/main-watch.yml`. The next failure files a new issue.";
-      const target = [`${issue.number}`, "--repo", repository];
-      gh(["issue", "close", ...target, "--comment", comment]);
-      return { ...outcome, action: "closed" };
-    } catch (error) {
-      // Reported below with a failing exit code, after the other alerts had their turn.
-      const reason = error instanceof Error ? error.message : String(error);
-      return { ...outcome, action: "error", reason };
-    }
+  return issues.map((issue) => {
+    const outcome = checkAlert(issue, workflows, repository, gh, execute);
+    report(outcome);
+    return outcome;
   });
 }
 
@@ -219,8 +269,9 @@ if (import.meta.main) {
   const repository = process.env.REPO;
   if (!repository) throw new Error("main-watch: REPO is not set");
   const execute = process.argv.includes("--execute");
-  const outcomes = closeRecovered(repository, runGh, execute);
-  for (const outcome of outcomes) console.log(JSON.stringify(outcome));
+  const outcomes = closeRecovered(repository, runGh, execute, (outcome) =>
+    console.log(JSON.stringify(outcome))
+  );
   if (outcomes.some(({ action }) => action === "error")) process.exitCode = 1;
   if (!execute) console.log("Nothing was changed. Add --execute to close these issues.");
 }

@@ -7,7 +7,7 @@
  * - An open issue for the workflow: add a comment with this run's SHA and URL.
  * - The issue was closed and the workflow fails again: file a new one.
  *
- * `main-watch-close.ts` closes the issue when the workflow passes again.
+ * `main-watch-close.ts` closes the issue when the jobs that failed pass again.
  *
  * The workflow runs this without `bun install`, so it imports only built-ins.
  */
@@ -146,14 +146,14 @@ export function issueBody(run: WorkflowRun): string {
     occurrence(run),
     "",
     "Later failures of this workflow are added as comments while this issue is open.",
-    "It is closed within about an hour after the workflow passes on `main` again.",
+    "It is closed within about an hour after the jobs that failed have passed on `main` again.",
     "",
     "## What to do",
     "",
     "1. Open the failing run and find the job and step that failed. A run on `main` can cover",
     "   several merges, so the cause can be any commit since the last run that finished.",
     "2. Fix it on a task branch and merge the fix.",
-    "3. Check that the workflow passes on `main`.",
+    "3. Check that the jobs that failed pass on `main`.",
     "",
     "Filed by `.github/workflows/main-watch.yml`.",
   ].join("\n");

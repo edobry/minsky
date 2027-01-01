@@ -59,10 +59,12 @@ import {
   listPathsAtRef,
   readFileAtRef,
   submitReview,
+  type PullRequestContext,
   type ReviewThread,
   type BlockingSummary,
   type SubmittedReview,
 } from "./github-client";
+import { UnavailableDiffError } from "./diff-reconstruction";
 import type { ReviewerDb } from "./db/client";
 import type { ConvergenceMetricInput } from "./metrics";
 import {
@@ -115,7 +117,7 @@ import { resolveDiffScope } from "./incremental-diff-scope";
 import { pinReviewToHead, submitReviewWithGuards } from "./guarded-submit";
 import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import type { OpenAIStreamError } from "./subscription-limit-error";
-import { recordFailedReview } from "./submission-failure-tracker";
+import { recordDiffTooLargeFailure, recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
 import { runStructuralClaimVerification, matchPathsForFileRef } from "./structural-claim-verifier";
 import {
@@ -125,7 +127,7 @@ import {
   releaseMarker,
   startMarkerHeartbeat,
 } from "./inflight-marker";
-import { log } from "./logger";
+import { deliveryIdForLog, log, withReviewLogger, type ReviewerLogger } from "./logger";
 import { providerDeadline, providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
@@ -303,6 +305,8 @@ export interface ReviewResult {
  * defaults to real production implementations when absent.
  */
 export interface RunReviewDeps {
+  /** Root sink. Each run binds a fresh attempt before the first possible event. */
+  logger?: ReviewerLogger;
   /**
    * Test seam for prior-review fetch. When provided, replaces the real
    * fetchPriorReviews call. Receives the same (octokit, owner, repo, prNumber)
@@ -499,6 +503,30 @@ export async function runReview(
   headSha?: string,
   deps: RunReviewDeps = {}
 ): Promise<ReviewResult> {
+  return withReviewLogger(
+    deliveryId,
+    prNumber,
+    (logger) =>
+      runBoundReview(baseConfig, owner, repo, prNumber, prAuthorLogin, deliveryId, headSha, {
+        ...deps,
+        logger,
+      }),
+    deps.logger
+  );
+}
+
+async function runBoundReview(
+  ...[
+    baseConfig,
+    owner,
+    repo,
+    prNumber,
+    prAuthorLogin,
+    deliveryId = "unknown",
+    headSha,
+    deps = {},
+  ]: Parameters<typeof runReview>
+): Promise<ReviewResult> {
   // mt#4569: resolve this PR's configuration arm BEFORE anything reads the
   // config. Every downstream consumer — the model call, `review_timing.model`,
   // and `fingerprintForReview` — reads it through `config`, so substituting
@@ -546,13 +574,27 @@ export async function runReview(
 
   const octokit = await (deps.octokitFactory ?? createOctokit)(config);
 
-  const pr = await (deps.prContextFetcher ?? fetchPullRequestContext)(
-    octokit,
-    owner,
-    repo,
-    prNumber,
-    config.githubTimeoutMs
-  );
+  let pr: PullRequestContext;
+  try {
+    pr = await (deps.prContextFetcher ?? fetchPullRequestContext)(
+      octokit,
+      owner,
+      repo,
+      prNumber,
+      config.githubTimeoutMs
+    );
+  } catch (err: unknown) {
+    if (err instanceof UnavailableDiffError && deps.db !== undefined && err.headSha) {
+      await recordDiffTooLargeFailure(deps.db, {
+        owner,
+        repo,
+        prNumber,
+        headSha: err.headSha,
+        message: err.message,
+      });
+    }
+    throw err;
+  }
   const tier = await resolveTier({ owner, repo, prNumber }, pr.body, deps.persistenceProvider);
 
   // Classify the PR scope (mt#1188): drives prompt-variant selection to
@@ -897,10 +939,14 @@ async function runReviewBody(
   const reviewStartTime = Date.now();
   // The model call and the guarded submit each have one boundary, used by every branch
   // below (single-pass and chunked; structured and prose).
-  const reviewerCaller = deps.reviewerCaller ?? callReviewer;
+  const reviewerCaller: typeof callReviewer =
+    deps.reviewerCaller ??
+    ((config, system, user, tools, options) =>
+      callReviewer(config, system, user, tools, { ...options, logger: deps.logger }));
   const callModel: typeof callReviewer = (...args) =>
-    providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
-      reviewerCaller(...args)
+    providerReview.run(
+      `${owner}/${repo}#${prNumber} delivery=${deliveryIdForLog(deliveryId)}`,
+      () => reviewerCaller(...args)
     );
   const submitGuarded: typeof submitReviewWithGuards = (input) => {
     if (secondReview !== null) secondReview.postingStarted = true;
@@ -1727,6 +1773,7 @@ async function runReviewBody(
         refutationRecoveryEnabled,
         priorReviewBodiesForRefutation: priorReviewSanitizedBodies,
         commitMessagesForRefutation: commitMessagesSinceLastReview,
+        chunkedReview: useChunkedReview,
       }
     );
     const composed = recoveryResult.composed;
@@ -1830,7 +1877,8 @@ async function runReviewBody(
       recoveryResult.downgrades,
       recoveryResult.convergenceDowngrades,
       recoveryResult.diffScopeBoundedDowngrades,
-      recoveryResult.refutationDowngrades
+      recoveryResult.refutationDowngrades,
+      recoveryResult.findingCorrectionBindings
     );
 
     // mt#2731: shared success finalize — publishCheckRun (with the recovered

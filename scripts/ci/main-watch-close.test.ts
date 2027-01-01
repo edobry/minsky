@@ -83,6 +83,8 @@ function fakeGh(
     failedRuns?: number[];
     /** Job conclusions per run id; any other run has one job that did what the run did. */
     jobs?: Record<number, Record<string, string>>;
+    /** Called before each answer about a run's jobs; the run lists may be changed in it. */
+    duringJobs?: () => void;
   } = {}
 ) {
   const failing = (id: number) => `**Failing run:** https://example.test/actions/runs/${id}`;
@@ -114,6 +116,7 @@ function fakeGh(
     }
     const runId = /\/actions\/runs\/(\d+)\/jobs\?/.exec(path)?.[1];
     if (runId !== undefined) {
+      options.duringJobs?.();
       const jobs = options.jobs?.[Number(runId)] ?? { build: "success" };
       return Object.entries(jobs)
         .map(([name, conclusion]) => `${JSON.stringify({ name, conclusion })}\n`)
@@ -195,7 +198,12 @@ describe("closeRecovered", () => {
     });
 
     expect(closeRecovered(REPO, gh, true)).toEqual([
-      { issue: 1, workflow: null, action: "no-workflow" },
+      {
+        issue: 1,
+        workflow: null,
+        action: "no-workflow",
+        reason: `0 workflows match "${issueTitle("Renamed Since")}"`,
+      },
       { issue: 2, workflow: WORKFLOW, action: "closed" },
     ]);
     expect(issues[0]?.state).toBe("open");
@@ -245,6 +253,49 @@ describe("closeRecovered", () => {
       expect(alert(runs, [3, 5], jobs)).toMatchObject({ action: "not-run-since", reason: NIGHTLY });
     });
 
+    it.each<[string, ListedRun]>([
+      ["is being re-run", running(5, 2)],
+      ["had its re-run cancelled", run(5, "cancelled", { attempt: 2 })],
+    ])("a pass from before a failed run that %s does not count", (_label, rerun) => {
+      const runs = [run(6, "success"), rerun, run(4, "success")];
+      const jobs = { 4: nightly, 5: { ...failedNightly, [NIGHTLY]: "cancelled" }, 6: manual };
+
+      expect(alert(runs, [5], jobs)).toMatchObject({ action: "not-run-since", reason: NIGHTLY });
+    });
+
+    it("a pass from before a cancelled first attempt counts, because that hides no failure", () => {
+      const runs = [run(6, "success"), run(5, "cancelled"), run(4, "success"), run(3, "failure")];
+
+      expect(alert(runs, [3], { 3: failedNightly, 4: nightly, 6: manual })?.action).toBe("closed");
+    });
+
+    it("reads no failed run when every job of the newest run passed", () => {
+      const failedRuns = Array.from({ length: 40 }, (_, index) => index + 1);
+      const { gh, calls } = fakeGh(
+        [issueTitle(WORKFLOW)],
+        { [WORKFLOW]: [run(50, "success"), run(40, "failure")] },
+        { failedRuns }
+      );
+
+      expect(closeRecovered(REPO, gh, true)[0]?.action).toBe("closed");
+      expect(calls.filter((args) => args.join(" ").includes("/jobs?"))).toHaveLength(1);
+    });
+
+    it("leaves an alert that names more failed runs than are read open, and says so", () => {
+      const failedRuns = Array.from({ length: 40 }, (_, index) => index + 1);
+      const { gh, calls } = fakeGh(
+        [issueTitle(WORKFLOW)],
+        { [WORKFLOW]: [run(50, "success"), run(40, "failure")] },
+        { failedRuns, jobs: { 50: manual } }
+      );
+
+      const [outcome] = closeRecovered(REPO, gh, true);
+      expect(outcome?.action).toBe("unknown");
+      expect(outcome?.reason).toContain("40 failed runs");
+      // The newest run, and the 30 newest of the failed ones.
+      expect(calls.filter((args) => args.join(" ").includes("/jobs?"))).toHaveLength(31);
+    });
+
     it("every failure that was added as a comment counts", () => {
       const runs = [run(6, "success"), run(5, "failure"), run(4, "failure")];
       const jobs = {
@@ -287,9 +338,64 @@ describe("closeRecovered", () => {
     );
 
     expect(closeRecovered(REPO, gh, true)).toEqual([
-      { issue: 1, workflow: null, action: "no-workflow" },
+      {
+        issue: 1,
+        workflow: null,
+        action: "no-workflow",
+        reason: `2 workflows match "${issueTitle(WORKFLOW)}"`,
+      },
     ]);
     expect(issues[0]?.state).toBe("open");
+  });
+
+  describe("looks at the runs again after it has read the jobs", () => {
+    const during = (added: ListedRun[], jobs: Record<number, Record<string, string>> = {}) => {
+      const runs = [run(5, "success"), run(4, "failure")];
+      const { gh, issues } = fakeGh(
+        [issueTitle(WORKFLOW)],
+        { [WORKFLOW]: runs },
+        { failedRuns: [4], jobs, duringJobs: () => runs.unshift(...added.splice(0)) }
+      );
+      const [outcome] = closeRecovered(REPO, gh, true);
+      return { outcome, issue: issues[0] };
+    };
+
+    it("a failure in the meantime keeps the alert open", () => {
+      const { outcome, issue } = during([run(6, "failure")]);
+
+      expect(outcome?.action).toBe("fails");
+      expect(issue).toMatchObject({ state: "open", comments: [] });
+    });
+
+    it("a failure and a pass in the meantime leave it for the next hour", () => {
+      const { outcome, issue } = during([run(7, "success"), run(6, "failure")]);
+
+      expect(outcome?.action).toBe("unknown");
+      expect(issue).toMatchObject({ state: "open", comments: [] });
+    });
+
+    it("one more pass in the meantime closes it, and the comment names that run", () => {
+      const { outcome, issue } = during([run(6, "success")]);
+
+      expect(outcome?.action).toBe("closed");
+      expect(issue?.comments[0]).toContain("https://example.test/runs/6");
+    });
+  });
+
+  it("reports each alert before it looks at the next one", () => {
+    const { gh, issues } = fakeGh([issueTitle("CI"), issueTitle(WORKFLOW)], {
+      CI: [run(5, "success")],
+      [WORKFLOW]: [run(5, "success")],
+    });
+    const seen: Array<[number, string[]]> = [];
+
+    closeRecovered(REPO, gh, true, ({ issue }) =>
+      seen.push([issue, issues.map(({ state }) => state)])
+    );
+    expect(seen).toEqual([
+      [1, ["closed", "open"]],
+      [2, ["closed", "closed"]],
+    ]);
   });
 
   it("says which alert it could not check, and still closes the others", () => {

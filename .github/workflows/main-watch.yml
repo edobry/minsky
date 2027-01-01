@@ -5,10 +5,10 @@
 # comment with their SHA and run URL, and a failure after it was closed files a
 # new one. The logic is in scripts/ci/main-watch-alert.ts.
 #
-# Once an hour a second job closes each issue whose workflow passes again (mt#7152,
-# scripts/ci/main-watch-close.ts). It costs 24 short runs a day. Reacting to every
-# passing run instead would start a runner about 350 times a day, because a
-# condition on a job cannot see whether an issue is open.
+# Once an hour a second job closes each issue whose workflow passes again, once the
+# jobs that failed have passed too (mt#7152, scripts/ci/main-watch-close.ts). It costs
+# 24 short runs a day. Reacting to every passing run instead would start a runner about
+# 350 times a day, because a condition on a job cannot see whether an issue is open.
 #
 # This is layer 3 of the mt#1938 three-layer enforcement stack (see
 # .minsky/hooks/SPEC.md §Layered enforcement model):

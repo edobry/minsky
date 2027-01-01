@@ -260,6 +260,7 @@ export function InterceptorsPage() {
           counts={computeAttentionCounts(snapshot)}
           computedAt={snapshot.computedAt}
           sourceFailures={snapshot.sourceFailures}
+          calibrationUnavailable={snapshot.calibrationUnavailable}
           windowDays={snapshot.windowDays}
         />
       ) : (

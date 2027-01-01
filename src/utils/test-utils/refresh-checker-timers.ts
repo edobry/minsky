@@ -159,3 +159,20 @@ const args = JSON.parse(process.argv[1]);
 await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});
 ${opts.leftover ? "setInterval(() => {}, 1_000);\nrequestLimit?.fn();" : ""}`;
 }
+
+/** What a child returned. `json` is its last line, when that is JSON. */
+export interface Run {
+  code: number;
+  out: string;
+  json: Record<string, unknown>;
+}
+export function finished(exitCode: number | null, out: string, err: string): Run {
+  const last = out.trim().split("\n").at(-1) ?? "";
+  let json: Record<string, unknown> = {};
+  try {
+    json = JSON.parse(last);
+  } catch {
+    // intentional-swallow: some modes print nothing; callers assert on `code`.
+  }
+  return { code: exitCode ?? -1, out: out + err, json };
+}

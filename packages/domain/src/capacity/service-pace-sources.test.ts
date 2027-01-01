@@ -204,15 +204,15 @@ function google() {
   return antigravityPlan(JSON.stringify(payload), true, before);
 }
 
-function grok(mode = "disabled") {
+function grok(payAsYouGo: { mode: string; usedCents?: number } = { mode: "disabled" }) {
   const payload = {
     status: "ok",
     period: "weekly",
-    plan: "Pro",
+    plan: "Premium",
     usedPercent: 0,
     resetsAt: new Date(before + 7 * 24 * HOUR_MS).toISOString(),
     partialFailure: null,
-    payAsYouGo: { mode },
+    payAsYouGo,
   };
   return grokPlan(JSON.stringify(payload), before);
 }
@@ -265,9 +265,15 @@ test("a successful client read alone cannot bind an owner, a trial, or permitted
   expect(
     checksForSubscription({ ...captured, plan, entitlement: { kind: "trial", end: now } })[0]?.holds
   ).toContain("trial-ended");
-  expect(checksForSubscription({ ...captured, plan: grok("enabled") })[0]?.holds).toContain(
-    "billing-unverified"
-  );
+  const held = (payAsYouGo: { mode: string; usedCents?: number }) =>
+    checksForSubscription({ ...captured, plan: grok(payAsYouGo) })[0]?.holds.includes(
+      "billing-unverified"
+    );
+  const capped = { mode: "limited", usedCents: 0, limitCents: 100 };
+  expect(held(capped)).toBe(true);
+  expect(held({ mode: "enabled" })).toBe(true);
+  expect(held({ mode: "unlimited", usedCents: 1 })).toBe(true);
+  expect(held({ mode: "unlimited", usedCents: 0 })).toBe(false);
   expect(checksForSubscription({ ...captured, plan: grokPlan(null, now) })[0]?.reading).toBeNull();
 });
 

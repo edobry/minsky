@@ -240,6 +240,17 @@ describe("joinTailnet", () => {
     expect(check).toContain(`${URL_VALUE}/api/health`);
   });
 
+  test("a joined machine is told the command for Minsky's tools", async () => {
+    const set = await joinTailnet(machine({}).deps);
+    expect(set.message).toContain("bun scripts/cloud-workspace/minsky.ts <tool> '<json>'");
+    expect(set.message).not.toContain("--cockpit");
+
+    const unset = await joinTailnet(machine({ env: { TS_AUTHKEY: KEY } }).deps, {
+      cockpitUrl: URL_VALUE,
+    });
+    expect(unset.message).toContain(`--cockpit ${URL_VALUE}`);
+  });
+
   test("a running connection is reused without a key, a download or a second daemon", async () => {
     const m = machine({ daemon: "running", env: { MINSKY_CLOUD_COCKPIT_URL: URL_VALUE } });
     const result = await joinTailnet(m.deps);

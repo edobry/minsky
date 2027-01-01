@@ -200,6 +200,16 @@ describe("before the call", () => {
     permissionDecisionReason: reason,
   });
 
+  test("the Codex copy cannot inherit a Claude cloud machine's permission", async () => {
+    const local = machine();
+    const input = call(PRE, { tool_name: "mcp__minsky__session_tailnet_key" });
+    const codex = await cloudKeyTool(input, local.deps, "/work/.codex/hooks");
+    expect(codex?.hookSpecificOutput).toEqual(refusal(LOCAL_CHAT_REASON) as never);
+    expect(local.commands).toEqual([]);
+    const claude = await cloudKeyTool(input, machine().deps, "/work/.codex/repo/.claude/hooks");
+    expect(claude?.hookSpecificOutput?.permissionDecision).toBe("allow");
+  });
+
   test.each([{ name: "Minsky", source: "dynamic" }, ...UNTRUSTED])(
     "outside a cloud session the call is refused, from the server %p too",
     async (mcp_server) => {
