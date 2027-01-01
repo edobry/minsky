@@ -543,6 +543,22 @@ unavailable on the public deployment.
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
 
+### Leave a reply unfinished
+
+In the same browser tab, you can start a reply in the drive view and
+finish it in quick reply for the same conversation. **Unsent** means
+the text is still a draft. Reloading or closing the tab discards it.
+If the drive moves to another conversation, the draft stays with the
+original recipient.
+
+Press Enter to send or Shift+Enter for a new line. You can keep typing
+while a reply is **Sending…**. When Cockpit confirms that the driver
+accepted the reply, your newer edits stay in the composer.
+
+**Not sent** means Cockpit could not deliver the reply. **Delivery uncertain**
+means Cockpit lost confirmation. Check the conversation before sending
+again to avoid a duplicate. Reconnecting never sends a draft.
+
 ### Reopening a drive
 
 If a drive never connects and retries run out, its tab shows an error and stays

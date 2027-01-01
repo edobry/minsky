@@ -88,13 +88,38 @@ describe("AgentDrivenPeek (mt#2912)", () => {
 
     firstStubWs().simulateOpen();
     firstStubWs().simulateMessage({ type: "system", subtype: "init", session_id: "harness-2" });
+    // A transcript init can be replayed. Only a live target permits a draft send.
+    firstStubWs().simulateMessage({
+      type: "minsky_draft_target",
+      projectId: null,
+      harnessKind: "claude-code",
+      harnessSessionId: "harness-2",
+      driverGeneration: 0,
+    });
 
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    // The reply follows its conversation even when another driver takes over.
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "go ahead" } });
     fireEvent.click(screen.getByText("Send"));
 
     await waitFor(() => expect(firstStubWs().sent).toHaveLength(1));
-    expect(JSON.parse(firstStubWs().sent[0] ?? "{}")).toEqual({ text: "go ahead" });
+    const submitted = JSON.parse(firstStubWs().sent[0] ?? "{}");
+    expect(submitted).toEqual({
+      type: "minsky_draft_input",
+      projectId: null,
+      harnessKind: "claude-code",
+      harnessSessionId: "harness-2",
+      driverGeneration: 0,
+      text: "go ahead",
+      submissionId: expect.any(String),
+    });
+    expect(textarea.value).toBe("go ahead");
+    firstStubWs().simulateMessage({
+      type: "minsky_draft_receipt",
+      submissionId: submitted.submissionId,
+      accepted: true,
+    });
+    await waitFor(() => expect(textarea.value).toBe(""));
     // Still exactly one connection — sending a message doesn't open a second one.
     expect(StubWebSocket.instances).toHaveLength(1);
   });

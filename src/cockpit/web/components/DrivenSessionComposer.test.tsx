@@ -14,7 +14,8 @@ describe("DrivenSessionComposer", () => {
       <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
     );
 
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    // The reply follows its conversation even when another driver takes over.
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "hello there" } });
     fireEvent.click(screen.getByText("Send"));
 
@@ -28,7 +29,7 @@ describe("DrivenSessionComposer", () => {
     render(
       <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
     );
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
 
     fireEvent.change(textarea, { target: { value: "line one" } });
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
@@ -44,7 +45,7 @@ describe("DrivenSessionComposer", () => {
     render(
       <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
     );
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
 
     fireEvent.change(textarea, { target: { value: "   " } });
     fireEvent.click(screen.getByText("Send"));
@@ -59,7 +60,7 @@ describe("DrivenSessionComposer", () => {
     render(
       <DrivenSessionComposer interactionState="streaming" onSend={onSend} onStop={() => {}} />
     );
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
 
     expect(textarea.disabled).toBe(false);
     expect(textarea.placeholder).toBe("Assistant is responding — your message will queue");
@@ -74,9 +75,10 @@ describe("DrivenSessionComposer", () => {
 
   test("composer state reflects session state: input and Stop both disabled once exited", () => {
     render(<DrivenSessionComposer interactionState="exited" onSend={() => {}} onStop={() => {}} />);
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
-    expect(textarea.placeholder).toBe("Session has ended.");
+    // Exiting the drive leaves the conversation available to reopen.
+    expect(textarea.placeholder).toBe("This drive has ended.");
     expect((screen.getByText("Stop") as HTMLButtonElement).disabled).toBe(true);
   });
 

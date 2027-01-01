@@ -19,6 +19,7 @@ import { createTestQueryClient } from "../test-utils/query-client";
 import { TabBar } from "../components/TabBar";
 import { TabsProvider } from "../lib/tabs";
 import { DrivenSessionPage } from "./DrivenSessionPage";
+import { AgentDrivenPeek } from "../widgets/AgentDrivenPeek";
 
 // ---------------------------------------------------------------------------
 // Stub WebSocket (mirrors ../hooks/useDrivenSession.test.ts's StubWebSocket)
@@ -182,6 +183,305 @@ describe("Codex drives", () => {
   });
 });
 
+describe("Conversation drafts", () => {
+  const draftInput = () => screen.getByTestId("driven-composer-input") as HTMLTextAreaElement;
+  const typeDraft = (value: string) => fireEvent.change(draftInput(), { target: { value } });
+  const sendDraft = () => fireEvent.keyDown(draftInput(), { key: "Enter" });
+
+  function identify(harnessSessionId: string, driverGeneration = 0, projectId = "invoice") {
+    const socket = currentWs();
+    act(() => {
+      socket.simulateOpen();
+      socket.simulateMessage({ type: "system", subtype: "init", session_id: harnessSessionId });
+      socket.simulateMessage({
+        type: "minsky_draft_target",
+        projectId,
+        harnessKind: "codex",
+        harnessSessionId,
+        driverGeneration,
+      });
+    });
+    return socket;
+  }
+
+  test("a quick reply follows the conversation to the full page, never another project", () => {
+    const quick = render(<AgentDrivenPeek sessionId="quick-invoice" />);
+    const initial = identify("invoice-export");
+    typeDraft("Prefer tax per line");
+    expect(initial.sent).toHaveLength(0);
+    quick.unmount();
+    const other = renderPage("other-project");
+    identify("invoice-export", 0, "payroll");
+    expect(draftInput().value).toBe("");
+    other.unmount();
+    renderPage("new-drive");
+    const channel = identify("invoice-export", 1);
+    expect(draftInput().value).toBe("Prefer tax per line");
+    expect(screen.getByText("Unsent")).toBeDefined();
+    expect(channel.sent).toHaveLength(0);
+  });
+
+  test("typing and pressing Enter offline does not schedule a send when the channel opens", () => {
+    renderPage("offline");
+    typeDraft("No automatic delivery");
+    sendDraft();
+    const socket = identify("invoice-review");
+    expect(socket.sent).toHaveLength(0);
+    expect(draftInput().value).toBe("No automatic delivery");
+    expect(screen.getByText("Unsent")).toBeDefined();
+  });
+
+  function waitingForIdentity(driverGeneration: number) {
+    const socket = currentWs();
+    act(() => {
+      socket.simulateOpen();
+      socket.simulateMessage({
+        type: "minsky_draft_target",
+        projectId: "invoice",
+        harnessKind: "codex",
+        harnessSessionId: null,
+        driverGeneration,
+      });
+    });
+    return socket;
+  }
+
+  test("a new drive accepts a deliberate initial prompt with no speculative recipient", () => {
+    renderPage("waiting-for-input");
+    const socket = waitingForIdentity(0);
+    typeDraft("Write an invoice test");
+    expect(socket.sent).toEqual([]);
+    sendDraft();
+    const request = JSON.parse(socket.sent[0] ?? "{}");
+    expect(request).toMatchObject({
+      type: "minsky_draft_launch",
+      localId: "waiting-for-input",
+      harnessSessionId: null,
+      driverGeneration: 0,
+      projectId: "invoice",
+      text: "Write an invoice test",
+    });
+    expect(draftInput().value).toBe("Write an invoice test");
+    act(() =>
+      socket.simulateMessage({
+        type: "minsky_draft_target",
+        projectId: "invoice",
+        harnessKind: "codex",
+        harnessSessionId: "new-invoice",
+        driverGeneration: 0,
+      })
+    );
+    act(() =>
+      socket.simulateMessage({
+        type: "minsky_draft_receipt",
+        submissionId: request.submissionId,
+        accepted: true,
+      })
+    );
+    expect(draftInput().value).toBe("");
+    expect(socket.sent).toHaveLength(1);
+  });
+
+  test("a private draft follows only the original launch across navigation", () => {
+    const first = renderPage("start-before-name");
+    waitingForIdentity(4);
+    typeDraft("Private before adoption");
+    first.unmount();
+    const second = renderPage("start-before-name");
+    const replacement = identify("new-recipient", 5);
+    expect(draftInput().value).toBe("");
+    expect(screen.getByText("Private before adoption")).toBeTruthy();
+    expect(replacement.sent).toHaveLength(0);
+    second.unmount();
+    renderPage("start-before-name");
+    const original = identify("initial-recipient", 4);
+    expect(draftInput().value).toBe("Private before adoption");
+    expect(original.sent).toHaveLength(0);
+  });
+
+  test("a confirmed first send removes just its own separate draft", () => {
+    const original = renderPage("already-writing");
+    identify("two-editors");
+    typeDraft("Keep typing this");
+    original.unmount();
+    renderPage("incoming");
+    const socket = waitingForIdentity(6);
+    typeDraft("The first prompt");
+    sendDraft();
+    const { submissionId } = JSON.parse(socket.sent[0] ?? "{}");
+    identify("two-editors", 6);
+    expect(screen.getByText("The first prompt")).toBeDefined();
+    act(() =>
+      socket.simulateMessage({ type: "minsky_draft_receipt", submissionId, accepted: true })
+    );
+    expect(screen.queryByText("The first prompt")).toBeNull();
+    expect(draftInput().value).toBe("Keep typing this");
+    expect(socket.sent).toHaveLength(1);
+  });
+
+  test("a private draft stays out of another project even if the drive address is reused", () => {
+    const source = renderPage("project-change");
+    waitingForIdentity(1);
+    typeDraft("Invoice only");
+    source.unmount();
+    renderPage("project-change");
+    const next = identify("different-project", 1, "separate-project");
+    expect(draftInput().value).toBe("");
+    expect(screen.queryByText("Invoice only")).toBeNull();
+    expect(next.sent).toHaveLength(0);
+  });
+
+  test("a private draft that meets an occupied conversation cannot move to the next recipient", () => {
+    const original = renderPage("occupied-original");
+    identify("occupied-recipient");
+    typeDraft("The original text");
+    original.unmount();
+
+    renderPage("occupied-adoption");
+    waitingForIdentity(7);
+    typeDraft("Private note for the original");
+    identify("occupied-recipient", 7);
+    expect(draftInput().value).toBe("The original text");
+    expect(screen.getByText("Private note for the original")).toBeDefined();
+
+    const next = identify("different-recipient", 7);
+    expect(draftInput().value).toBe("");
+    expect(screen.getByText("Private note for the original")).toBeDefined();
+    expect(next.sent).toHaveLength(0);
+  });
+
+  test("two unbound drivers keep both private drafts when the page reopens", () => {
+    const first = renderPage("two-launches");
+    waitingForIdentity(1);
+    typeDraft("First launch draft");
+    first.unmount();
+    const second = renderPage("two-launches");
+    waitingForIdentity(2);
+    expect(draftInput().value).toBe("");
+    typeDraft("Second launch draft");
+    second.unmount();
+    const third = renderPage("two-launches");
+    const next = identify("unrelated-to-both", 3);
+    expect(draftInput().value).toBe("");
+    expect(screen.getByText("First launch draft")).toBeDefined();
+    expect(screen.getByText("Second launch draft")).toBeDefined();
+    expect(next.sent).toHaveLength(0);
+    third.unmount();
+    renderPage("two-launches");
+    const back = waitingForIdentity(1);
+    expect(draftInput().value).toBe("First launch draft");
+    expect(back.sent).toHaveLength(0);
+  });
+
+  test("an interruption before the first target never assigns the text on reconnect", () => {
+    renderPage("blind-launch");
+    typeDraft("I typed before the handoff");
+    act(() => currentWs().simulateClose(4001));
+    act(() => clock.advanceTimersByTime(300));
+    const socket = identify("adopted-before-init", 2);
+    expect(draftInput().value).toBe("");
+    expect(screen.getByText("I typed before the handoff")).toBeTruthy();
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  test("a rejected submission stays editable, until the same writer deliberately sends again", () => {
+    renderPage("retry-draft");
+    const socket = identify("retry-invoice");
+    typeDraft("Round separately");
+    sendDraft();
+    const { submissionId } = JSON.parse(socket.sent[0] ?? "{}");
+    act(() =>
+      socket.simulateMessage({ type: "minsky_draft_receipt", submissionId, accepted: false })
+    );
+    expect(draftInput().value).toBe("Round separately");
+    expect(screen.getByText("Not sent")).toBeTruthy();
+    expect(socket.sent).toHaveLength(1);
+    sendDraft();
+    expect(socket.sent).toHaveLength(2);
+  });
+
+  test("a receipt can clear only the exact revision that was submitted", () => {
+    renderPage("receipt-case");
+    const socket = identify("invoice-adjust");
+    draftInput().focus();
+    typeDraft("Confirm");
+    sendDraft();
+    const request = JSON.parse(socket.sent[0] ?? "{}");
+    expect(request.type).toBe("minsky_draft_input");
+    expect(request.harnessSessionId).toBe("invoice-adjust");
+    expect(draftInput().value).toBe("Confirm");
+    typeDraft("Different");
+    typeDraft("Confirm");
+    act(() =>
+      socket.simulateMessage({
+        type: "minsky_draft_receipt",
+        submissionId: request.submissionId,
+        accepted: true,
+      })
+    );
+    expect(draftInput().value).toBe("Confirm");
+    expect(document.activeElement).toBe(draftInput());
+    sendDraft();
+    const second = JSON.parse(socket.sent[1] ?? "{}");
+    expect(second.submissionId).not.toBe(request.submissionId);
+    act(() => socket.simulateMessage({ type: "minsky_operator_input", text: "Confirm" }));
+    expect(draftInput().value).toBe("Confirm");
+    act(() =>
+      socket.simulateMessage({
+        type: "minsky_draft_receipt",
+        submissionId: second.submissionId,
+        accepted: true,
+      })
+    );
+    expect(draftInput().value).toBe("");
+  });
+
+  test("a live disconnect and automatic reconnect cannot send an offline edit", () => {
+    renderPage("interrupted-invoice");
+    const previous = identify("live-invoice");
+    typeDraft("Before the restart");
+    act(() => previous.simulateClose(1006));
+    expect(screen.getByText("Reconnecting…")).toBeDefined();
+    expect(draftInput().disabled).toBe(false);
+    typeDraft("Updated while offline");
+    sendDraft();
+    expect(previous.sent).toHaveLength(0);
+
+    act(() => clock.advanceTimersByTime(500));
+    const next = identify("live-invoice", 1);
+    expect(next).not.toBe(previous);
+    expect(next.sent).toHaveLength(0);
+    expect(draftInput().value).toBe("Updated while offline");
+    expect(screen.getByText("Unsent")).toBeDefined();
+
+    sendDraft();
+    expect(next.sent).toHaveLength(1);
+    expect(JSON.parse(next.sent[0] ?? "{}")).toMatchObject({
+      text: "Updated while offline",
+      harnessSessionId: "live-invoice",
+      driverGeneration: 1,
+    });
+  });
+
+  test("a driver swap keeps the uncertain submission with its original recipient", () => {
+    renderPage("adopt");
+    const socket = identify("original");
+    typeDraft("For the first conversation");
+    sendDraft();
+    act(() => socket.simulateClose(4001));
+    act(() => clock.advanceTimersByTime(300));
+    const next = identify("replacement", 1);
+    expect(draftInput().value).toBe("");
+    expect(next.sent).toHaveLength(0);
+    act(() => next.simulateClose(4001));
+    act(() => clock.advanceTimersByTime(300));
+    const original = identify("original", 2);
+    expect(original.sent).toHaveLength(0);
+    expect(draftInput().value).toBe("For the first conversation");
+    expect(screen.getByText(/Delivery uncertain/)).toBeDefined();
+  });
+});
+
 describe("Drive tabs", () => {
   test("a pre-init error followed by a driver swap leaves the tab available for the retry", () => {
     renderPage(HEALTHY_ID);
@@ -295,12 +595,20 @@ describe("DrivenSessionPage (mt#2751)", () => {
     expect(screen.getByText("Connecting…")).toBeDefined();
   });
 
-  test('acceptance test 1 shape: init + streamed assistant text renders live, then sending input forwards {"text":...} over the channel', async () => {
+  test("acceptance test 1 shape: init + streamed assistant text renders live, then sending forwards targeted input over the channel", async () => {
     renderPage("driven-page-3");
     await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
 
     firstWs().simulateOpen();
     firstWs().simulateMessage({ type: "system", subtype: "init", session_id: "harness-1" });
+    // A transcript init can be replayed. Only a live target permits a draft send.
+    firstWs().simulateMessage({
+      type: "minsky_draft_target",
+      projectId: null,
+      harnessKind: "claude-code",
+      harnessSessionId: "harness-1",
+      driverGeneration: 0,
+    });
     firstWs().simulateMessage({
       type: "assistant",
       message: { role: "assistant", content: [{ type: "text", text: "hello operator" }] },
@@ -312,12 +620,29 @@ describe("DrivenSessionPage (mt#2751)", () => {
     await waitFor(() => expect(screen.getByText("hello operator")).toBeDefined());
     expect(screen.getByText("Live")).toBeDefined();
 
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    // The reply follows its conversation even when another driver takes over.
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "continue please" } });
     fireEvent.click(screen.getByText("Send"));
 
     await waitFor(() => expect(firstWs().sent).toHaveLength(1));
-    expect(JSON.parse(firstWs().sent[0] ?? "{}")).toEqual({ text: "continue please" });
+    const submitted = JSON.parse(firstWs().sent[0] ?? "{}");
+    expect(submitted).toEqual({
+      type: "minsky_draft_input",
+      projectId: null,
+      harnessKind: "claude-code",
+      harnessSessionId: "harness-1",
+      driverGeneration: 0,
+      text: "continue please",
+      submissionId: expect.any(String),
+    });
+    expect(textarea.value).toBe("continue please");
+    firstWs().simulateMessage({
+      type: "minsky_draft_receipt",
+      submissionId: submitted.submissionId,
+      accepted: true,
+    });
+    await waitFor(() => expect(textarea.value).toBe(""));
   });
 
   test("acceptance test 1 shape: a tool-use block renders DURING execution (mid-stream, before content_block_stop/result)", async () => {
@@ -374,7 +699,7 @@ describe("DrivenSessionPage (mt#2751)", () => {
     await waitFor(() => expect(screen.getByText("Completed")).toBeDefined());
     expect(screen.getByText("1.2s · $0.0100 · 1 turn")).toBeDefined();
 
-    const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText("Message to this conversation") as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
   });
 
@@ -449,7 +774,7 @@ describe("DrivenSessionPage — launch prefill auto-send (mt#3375)", () => {
     firstWs().simulateOpen();
 
     const textarea = (await screen.findByLabelText(
-      "Message to this session"
+      "Message to this conversation"
     )) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });

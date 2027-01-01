@@ -146,7 +146,7 @@ export function DrivenSessionPage() {
 
       <DrivenSessionComposer
         interactionState={driven.interactionState}
-        onSend={driven.sendText}
+        draft={driven.draft}
         onStop={driven.stop}
       />
     </div>

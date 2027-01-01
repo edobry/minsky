@@ -62,6 +62,24 @@ import { isResumableCrash, orchestrateDrivenSessionResume } from "./driven-sessi
 /** Matches `/api/driven-session/<id>/ws` (id is a path segment — no further slashes). */
 const WS_PATH_PATTERN = /^\/api\/driven-session\/([^/]+)\/ws$/;
 
+/** WebSocket subprotocol a client offers to opt in to targeted drafts. */
+const DRAFT_PROTOCOL = "minsky.drafts.v1";
+/** Reserved for draft control frames: a client frame typed with it is never operator text. */
+const DRAFT_FRAME_PREFIX = "minsky_draft_";
+const DRAFT_TARGET_TYPE = `${DRAFT_FRAME_PREFIX}target`;
+const DRAFT_INPUT_TYPE = `${DRAFT_FRAME_PREFIX}input`;
+const DRAFT_LAUNCH_TYPE = `${DRAFT_FRAME_PREFIX}launch`;
+const DRAFT_RECEIPT_TYPE = `${DRAFT_FRAME_PREFIX}receipt`;
+
+/**
+ * Choose the subprotocol to confirm. Without the drafts protocol this returns
+ * the first one offered, which is what `ws` does when no chooser is given.
+ */
+function selectSubprotocol(offered: Set<string>): string | false {
+  if (offered.has(DRAFT_PROTOCOL)) return DRAFT_PROTOCOL;
+  return offered.values().next().value ?? false;
+}
+
 export interface AttachDrivenSessionWebSocketOptions {
   /** The cockpit daemon's bearer token (mt#2538 — same value `getOrCreateCockpitToken()` returns). */
   token: string;
@@ -94,7 +112,7 @@ export function attachDrivenSessionWebSocket(
 ): WebSocketServer {
   const registry = opts.registry ?? drivenSessionRegistry;
   const orchestrateResume = opts.orchestrateResume ?? orchestrateDrivenSessionResume;
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: selectSubprotocol });
   // Opening Codex takes seconds. A second view that met the resume lock would run out of retries
   // before that, so views of one drive wait for the same attempt. The lock is for other processes.
   const attempts = new Map<string, Promise<UpgradeResolution>>();
@@ -162,7 +180,7 @@ export function attachDrivenSessionWebSocket(
         return;
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
-        wireDrivenSessionSocket(ws, resolution.record, opts.codexSessionsRoot);
+        wireDrivenSessionSocket(ws, resolution.record, registry, opts.codexSessionsRoot);
       });
     });
   });
@@ -361,6 +379,72 @@ async function sendReplayHistory(
   }
 }
 
+/** The conversation a draft must name exactly to be delivered through `record`. */
+function buildDraftTargetFrame(record: DrivenSessionRecord): string {
+  return JSON.stringify({
+    type: DRAFT_TARGET_TYPE,
+    projectId: record.projectId,
+    harnessKind: record.harnessKind,
+    harnessSessionId: record.harnessSessionId,
+    driverGeneration: record.driverGeneration,
+  });
+}
+
+/**
+ * Deliver a draft only if it names exactly the conversation `record` is driving
+ * now. Returns whether the driver took this input.
+ */
+function deliverDraft(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  registry: DrivenSessionRegistry,
+  frame: Record<string, unknown>
+): boolean {
+  if (ws.readyState !== ws.OPEN) return false;
+  if (registry.get(record.localId) !== record) return false;
+  // A provider may wait for its first prompt before it creates a conversation.
+  // Only a deliberate launch message may target that exact unbound driver.
+  if (frame["type"] === DRAFT_LAUNCH_TYPE) {
+    if (record.harnessSessionId !== null || frame["localId"] !== record.localId) return false;
+  } else if (record.harnessSessionId === null) return false;
+  // Strict comparison also refuses an omitted field: `undefined` never equals
+  // the `null` project of a scratch drive.
+  if (
+    frame["projectId"] !== record.projectId ||
+    frame["harnessKind"] !== record.harnessKind ||
+    frame["harnessSessionId"] !== record.harnessSessionId ||
+    frame["driverGeneration"] !== record.driverGeneration
+  ) {
+    return false;
+  }
+  const text = frame["text"];
+  if (typeof text !== "string") return false;
+  // Between a stop (or a broken pipe) and the exit event the record still looks
+  // live, and a write to the closed stdin reports its failure only later, so
+  // `sendDrivenSessionInput` would return true for text nobody receives.
+  if (record.stopRequested || !record.proc.stdin.writable) return false;
+  return sendDrivenSessionInput(record, text);
+}
+
+/**
+ * Answer a draft frame on the socket that sent it. The receipt bypasses the
+ * record's event log, so other viewers and later replays never see it. A frame
+ * that carries no submission id cannot be answered and is dropped.
+ */
+function handleDraftFrame(
+  ws: WebSocket,
+  record: DrivenSessionRecord,
+  registry: DrivenSessionRegistry,
+  frame: Record<string, unknown>
+): void {
+  const submissionId = frame["submissionId"];
+  if (frame["type"] !== DRAFT_INPUT_TYPE && frame["type"] !== DRAFT_LAUNCH_TYPE) return;
+  if (typeof submissionId !== "string" || submissionId === "") return;
+  const accepted = deliverDraft(ws, record, registry, frame);
+  if (ws.readyState !== ws.OPEN) return;
+  ws.send(JSON.stringify({ type: DRAFT_RECEIPT_TYPE, submissionId, accepted }));
+}
+
 /**
  * Wire a newly-upgraded WS connection to `record`: replay the buffered event
  * log (which may already include the `init` event and any turns that raced
@@ -373,12 +457,27 @@ async function sendReplayHistory(
  *     raw text input (defensive; mirrors the "tolerate unknown event types"
  *     posture on the outbound side).
  *   - `{"type": "stop"}` — graceful stop (closes stdin / SIGTERM fallback).
+ *   - `minsky_draft_launch` and `minsky_draft_input` — only on a socket that negotiated
+ *     {@link DRAFT_PROTOCOL}; see {@link handleDraftFrame}. On any other socket
+ *     the frame is dropped rather than forwarded, because its text is addressed
+ *     to one specific conversation.
  */
 function wireDrivenSessionSocket(
   ws: WebSocket,
   record: DrivenSessionRecord,
+  registry: DrivenSessionRegistry,
   codexSessionsRoot?: string
 ): void {
+  const draftsEnabled = ws.protocol === DRAFT_PROTOCOL;
+  let announcedTarget: string | null = null;
+  const announceDraftTarget = (): void => {
+    if (!draftsEnabled) return;
+    const target = buildDraftTargetFrame(record);
+    if (target === announcedTarget) return;
+    announcedTarget = target;
+    ws.send(target);
+  };
+
   // mt#3453 — on-disk history, for the two cases where the in-process event log
   // cannot supply it: an ATTACHED conversation Minsky never spawned (mt#3095),
   // and a record rehydrated after a daemon restart (mt#3038). Both open with an
@@ -435,10 +534,14 @@ function wireDrivenSessionSocket(
     );
   }
 
+  announceDraftTarget();
+
   const subscriber: DrivenSessionSubscriber = {
     onEvent: (event) => {
       if (ws.readyState === ws.OPEN) {
         ws.send(JSON.stringify(event.payload));
+        // The host links the native id before it appends the event that carried it.
+        announceDraftTarget();
       }
     },
     // mt#3038 R1 delta #3 — a session driver swap replaced this record; force the
@@ -488,7 +591,12 @@ function wireDrivenSessionSocket(
 
     if (parsed !== null && typeof parsed === "object") {
       const obj = parsed as Record<string, unknown>;
-      if (obj["type"] === "stop") {
+      const type = obj["type"];
+      if (typeof type === "string" && type.startsWith(DRAFT_FRAME_PREFIX)) {
+        if (draftsEnabled) handleDraftFrame(ws, record, registry, obj);
+        return;
+      }
+      if (type === "stop") {
         stopDrivenSession(record);
         return;
       }

@@ -29,7 +29,9 @@ import {
 import { createCockpitServer } from "./server";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
 import {
+  ClaudeStreamJsonTransport,
   DrivenSessionRegistry,
+  resumeDrivenSession,
   startDrivenSession,
   buildReconnectingDrivenSessionRecord,
   type ProcessLike,
@@ -49,6 +51,17 @@ const OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
 const AUTH_STATUS = "authentication/status";
 const PROMPT_RESULT = "minsky_acp_prompt_result";
 const UNRECOVERABLE_EVENT_TYPE = "minsky_unrecoverable";
+
+// The wire contract the web client is built against, spelled out rather than
+// imported so a renamed constant in the server fails here.
+const DRAFT_PROTOCOL = "minsky.drafts.v1";
+const DRAFT_TARGET_TYPE = "minsky_draft_target";
+const DRAFT_INPUT_TYPE = "minsky_draft_input";
+const DRAFT_RECEIPT_TYPE = "minsky_draft_receipt";
+const DRAFT_DRIVE_ID = "draft-drive";
+const DRAFT_PROJECT_ID = "project-a";
+const DRAFT_HARNESS_KIND = "claude-code";
+const DRAFT_NATIVE_ID = "native-1";
 
 // ---------------------------------------------------------------------------
 // Fake process double (mirrors driven-session-host.test.ts's FakeClaudeProcess)
@@ -162,6 +175,25 @@ function collectMessages(ws: WebSocket): Record<string, unknown>[] {
     messages.push(JSON.parse(data.toString()));
   });
   return messages;
+}
+
+function targetsIn(messages: Record<string, unknown>[]): Record<string, unknown>[] {
+  return messages.filter((m) => m.type === DRAFT_TARGET_TYPE);
+}
+
+function receiptsIn(messages: Record<string, unknown>[]): Record<string, unknown>[] {
+  return messages.filter((m) => m.type === DRAFT_RECEIPT_TYPE);
+}
+
+/** Collect the text of every user turn written to the fake child's stdin. */
+function collectDeliveredTexts(proc: FakeClaudeProcess): string[] {
+  const texts: string[] = [];
+  proc.stdin.on("data", (chunk) => {
+    for (const line of String(chunk).trim().split("\n")) {
+      texts.push(JSON.parse(line).message.content[0].text);
+    }
+  });
+  return texts;
 }
 
 /**
@@ -982,6 +1014,306 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     // so a 404 here specifically confirms the route itself was never mounted
     // — not merely that auth blocked it.
     expect(res.status).toBe(404);
+  });
+
+  describe("targeted drafts (minsky.drafts.v1)", () => {
+    function startDrive(projectId: string | null) {
+      const registry = new DrivenSessionRegistry();
+      const { spawnFn, procs } = makeFakeSpawnFn();
+      const { record } = startDrivenSession({
+        cwd: SCRATCH_CWD,
+        localId: DRAFT_DRIVE_ID,
+        projectId,
+        mcpConfig: null,
+        registry,
+        spawnFn,
+      });
+      const proc = first(procs);
+      return { registry, spawnFn, procs, record, proc, delivered: collectDeliveredTexts(proc) };
+    }
+
+    async function connect(s: TestServer, protocols: string[] = [DRAFT_PROTOCOL]) {
+      const ws = new WebSocket(s.wsUrl(`/api/driven-session/${DRAFT_DRIVE_ID}/ws`), protocols, {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      expect(await waitForWsOutcome(ws)).toBe("opened");
+      return { ws, messages };
+    }
+
+    async function serve(drive: ReturnType<typeof startDrive>): Promise<TestServer> {
+      const s = await startTestServer(drive.registry, drive.spawnFn);
+      closeList.push(s.close);
+      return s;
+    }
+
+    /** Link the native id and wait until the socket has been told about it. */
+    async function linkNativeId(proc: FakeClaudeProcess, messages: Record<string, unknown>[]) {
+      proc.emitLine({ type: "system", subtype: "init", session_id: DRAFT_NATIVE_ID });
+      await waitUntil(() => targetsIn(messages).at(-1)?.harnessSessionId === DRAFT_NATIVE_ID);
+    }
+
+    function draft(submissionId: string, overrides: Record<string, unknown> = {}) {
+      return {
+        type: DRAFT_INPUT_TYPE,
+        submissionId,
+        projectId: DRAFT_PROJECT_ID,
+        harnessKind: DRAFT_HARNESS_KIND,
+        harnessSessionId: DRAFT_NATIVE_ID,
+        driverGeneration: 0,
+        text: `text of ${submissionId}`,
+        ...overrides,
+      };
+    }
+
+    async function submit(
+      { ws, messages }: Awaited<ReturnType<typeof connect>>,
+      frame: ReturnType<typeof draft>
+    ): Promise<unknown> {
+      ws.send(JSON.stringify(frame));
+      const find = () => receiptsIn(messages).find((m) => m.submissionId === frame.submissionId);
+      await waitUntil(() => find() !== undefined);
+      return find()?.accepted;
+    }
+
+    test("announces the target after replay and again only when the native id changes", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const s = await serve(drive);
+      drive.proc.emitLine({ type: "early" });
+      await waitUntil(() => drive.record.eventLog.length === 1);
+
+      const { ws, messages } = await connect(s, ["other.protocol", DRAFT_PROTOCOL]);
+      expect(ws.protocol).toBe(DRAFT_PROTOCOL);
+      await waitUntil(() => messages.length >= 2);
+      const target = {
+        type: DRAFT_TARGET_TYPE,
+        projectId: DRAFT_PROJECT_ID,
+        harnessKind: DRAFT_HARNESS_KIND,
+        harnessSessionId: null as string | null,
+        driverGeneration: 0,
+      };
+      expect(messages).toEqual([{ type: "early" }, target]);
+
+      await linkNativeId(drive.proc, messages);
+      drive.proc.emitLine({ type: "ordinary" });
+      await waitUntil(() => messages.some((m) => m.type === "ordinary"));
+      expect(targetsIn(messages)).toEqual([
+        target,
+        { ...target, harnessSessionId: DRAFT_NATIVE_ID },
+      ]);
+
+      drive.registry.linkHarnessId(drive.record, "native-2");
+      drive.proc.emitLine({ type: "after-change" });
+      await waitUntil(() => targetsIn(messages).length === 3);
+      expect(targetsIn(messages).at(-1)).toEqual({ ...target, harnessSessionId: "native-2" });
+    });
+
+    test("delivers a scratch draft and sends the receipt to its submitter only", async () => {
+      const drive = startDrive(null);
+      const s = await serve(drive);
+      const sender = await connect(s);
+      const observer = await connect(s);
+      await linkNativeId(drive.proc, sender.messages);
+      expect(targetsIn(sender.messages).at(-1)?.projectId).toBeNull();
+
+      expect(await submit(sender, draft("scratch", { projectId: null }))).toBe(true);
+      await waitUntil(() => drive.delivered.length === 1);
+      expect(drive.delivered).toEqual(["text of scratch"]);
+
+      // The observer's own round trip proves every earlier frame has reached it.
+      expect(await submit(observer, draft("observer", { projectId: null }))).toBe(true);
+      expect(receiptsIn(observer.messages)).toEqual([
+        { type: DRAFT_RECEIPT_TYPE, submissionId: "observer", accepted: true },
+      ]);
+      expect(receiptsIn(sender.messages).map((m) => m.submissionId)).toEqual(["scratch"]);
+      expect(
+        drive.record.eventLog.filter((e) => String(e.payload["type"]).startsWith("minsky_draft"))
+      ).toEqual([]);
+    });
+
+    test("rejects every inexact target or malformed draft without delivering its text", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const s = await serve(drive);
+      const client = await connect(s);
+
+      const guessed = draft("before-native-id");
+      expect(await submit(client, guessed)).toBe(false);
+      expect(await submit(client, draft("null-native-id", { harnessSessionId: null }))).toBe(false);
+      await linkNativeId(drive.proc, client.messages);
+
+      const invalid: Record<string, Record<string, unknown>> = {
+        "wrong-project": { projectId: "project-b" },
+        "null-project": { projectId: null },
+        "missing-project": { projectId: undefined },
+        "wrong-harness": { harnessKind: "codex" },
+        "missing-harness": { harnessKind: undefined },
+        "wrong-native-id": { harnessSessionId: "native-other" },
+        "missing-native-id": { harnessSessionId: undefined },
+        "stale-generation": { driverGeneration: -1 },
+        "future-generation": { driverGeneration: 1 },
+        "string-generation": { driverGeneration: "0" },
+        "missing-text": { text: undefined },
+        "non-string-text": { text: { nested: true } },
+        "blank-text": { text: "" },
+      };
+      for (const [submissionId, overrides] of Object.entries(invalid)) {
+        const accepted = await submit(client, draft(submissionId, overrides));
+        expect({ submissionId, accepted }).toEqual({ submissionId, accepted: false });
+      }
+
+      // No submission id to answer, or not an input frame at all: dropped.
+      client.ws.send(JSON.stringify({ ...draft("x"), submissionId: undefined }));
+      client.ws.send(JSON.stringify({ ...draft("x"), submissionId: 7 }));
+      client.ws.send(JSON.stringify({ ...draft("x"), type: "minsky_draft_unknown" }));
+
+      expect(await submit(client, draft("exact"))).toBe(true);
+      await waitUntil(() => drive.delivered.length > 0);
+      expect(drive.delivered).toEqual(["text of exact"]);
+      expect(receiptsIn(client.messages)).toHaveLength(Object.keys(invalid).length + 3);
+    });
+
+    test("an omitted project never matches a scratch drive", async () => {
+      const drive = startDrive(null);
+      const client = await connect(await serve(drive));
+      await linkNativeId(drive.proc, client.messages);
+
+      expect(await submit(client, draft("omitted", { projectId: undefined }))).toBe(false);
+      expect(drive.record.eventLog.some((e) => e.payload["text"] !== undefined)).toBe(false);
+    });
+
+    test("an opted-in socket can stop the drive, and a draft sent before the exit is rejected", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      // No grace period, so the SIGTERM fallback timer does not outlive the test.
+      class ImmediateStopTransport extends ClaudeStreamJsonTransport {
+        override stop(proc: ProcessLike): void {
+          super.stop(proc, { graceMs: 0 });
+        }
+      }
+      const record = {
+        ...drive.record,
+        harnessSessionId: DRAFT_NATIVE_ID,
+        transport: new ImmediateStopTransport({ spawnFn: drive.spawnFn }),
+      };
+      drive.registry.register(record);
+      const client = await connect(await serve(drive));
+
+      client.ws.send(JSON.stringify({ type: "stop" }));
+      expect(await submit(client, draft("stopping"))).toBe(false);
+      expect(record.stopRequested).toBe(true);
+      expect(record.status).toBe("spawned");
+      expect(drive.delivered).toEqual([]);
+    });
+
+    test("rejects a draft after the process exits", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const client = await connect(await serve(drive));
+      await linkNativeId(drive.proc, client.messages);
+
+      drive.proc.exit(0);
+      expect(await submit(client, draft("exited"))).toBe(false);
+      expect(drive.delivered).toEqual([]);
+    });
+
+    test("rejects a draft when the drive's input pipe closed without a stop", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const client = await connect(await serve(drive));
+      await linkNativeId(drive.proc, client.messages);
+
+      drive.proc.stdin.destroy();
+      expect(await submit(client, draft("pipe-closed"))).toBe(false);
+    });
+
+    test("rejects a draft on a socket whose record is no longer the registered one", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const client = await connect(await serve(drive));
+      await linkNativeId(drive.proc, client.messages);
+
+      // `register` skips the swap signal, which keeps the old socket open.
+      drive.registry.register({ ...drive.record, subscribers: new Set() });
+      expect(await submit(client, draft("replaced"))).toBe(false);
+      expect(drive.delivered).toEqual([]);
+    });
+
+    test("after a driver swap only the new generation is accepted", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const s = await serve(drive);
+      const before = await connect(s);
+      await linkNativeId(drive.proc, before.messages);
+      const closeCode = new Promise<number>((resolve) => before.ws.on("close", resolve));
+
+      resumeDrivenSession({
+        previous: { ...drive.record, harnessSessionId: DRAFT_NATIVE_ID },
+        mcpConfig: null,
+        registry: drive.registry,
+        spawnFn: drive.spawnFn,
+        skipInterruptionNotice: true,
+      });
+      expect(await closeCode).toBe(4001);
+      const resumed = drive.registry.get(DRAFT_DRIVE_ID);
+      if (!resumed) throw new Error("expected the resumed record");
+      // History replay reads the real transcript directory; not under test here.
+      drive.registry.register({ ...resumed, needsHistoryReplay: false });
+      const resumedProc = drive.procs[1];
+      if (!resumedProc) throw new Error("expected a second child process");
+      const deliveredAfterSwap = collectDeliveredTexts(resumedProc);
+
+      const after = await connect(s);
+      await waitUntil(() => targetsIn(after.messages).length === 1);
+      expect(first(targetsIn(after.messages)).driverGeneration).toBe(1);
+      expect(await submit(after, draft("stale", { driverGeneration: 0 }))).toBe(false);
+      expect(await submit(after, draft("current", { driverGeneration: 1 }))).toBe(true);
+      await waitUntil(() => deliveredAfterSwap.length > 0);
+      expect(deliveredAfterSwap).toEqual(["text of current"]);
+      expect(drive.delivered).toEqual([]);
+    });
+
+    test("only an explicit first message for this unbound launch can start a conversation", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const client = await connect(await serve(drive));
+      const first = {
+        type: "minsky_draft_launch",
+        localId: DRAFT_DRIVE_ID,
+        harnessSessionId: null,
+      };
+      expect(await submit(client, draft("foreign", { ...first, localId: "another-drive" }))).toBe(
+        false
+      );
+      expect(await submit(client, draft("old", { ...first, driverGeneration: 1 }))).toBe(false);
+      expect(await submit(client, draft("unbound-project", { ...first, projectId: null }))).toBe(
+        false
+      );
+      expect(drive.delivered).toEqual([]);
+      expect(await submit(client, draft("launch", first))).toBe(true);
+      expect(drive.delivered).toEqual(["text of launch"]);
+      await linkNativeId(drive.proc, client.messages);
+      expect(await submit(client, draft("late-launch", first))).toBe(false);
+      expect(drive.delivered).toEqual(["text of launch"]);
+    });
+
+    test("an opted-in socket still accepts an ordinary first command before the native id", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const { ws } = await connect(await serve(drive));
+
+      ws.send(JSON.stringify({ text: "first command" }));
+      await waitUntil(() => drive.delivered.length === 1);
+      expect(drive.delivered).toEqual(["first command"]);
+    });
+
+    test("a socket that did not opt in gets no draft frames and cannot submit one", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const { ws, messages } = await connect(await serve(drive), []);
+      expect(ws.protocol).toBe("");
+      drive.proc.emitLine({ type: "system", subtype: "init", session_id: DRAFT_NATIVE_ID });
+      await waitUntil(() => messages.length === 1);
+
+      ws.send(JSON.stringify(draft("not-opted-in")));
+      ws.send(JSON.stringify({ text: "legacy" }));
+      await waitUntil(() => messages.some((m) => m.text === "legacy"));
+      await waitUntil(() => drive.delivered.length > 0);
+      expect(drive.delivered).toEqual(["legacy"]);
+      expect([...targetsIn(messages), ...receiptsIn(messages)]).toEqual([]);
+    });
   });
 });
 

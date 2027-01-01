@@ -67,7 +67,7 @@ export function AgentDrivenPeek({ sessionId }: AgentDrivenPeekProps) {
       )}
       <DrivenSessionComposer
         interactionState={driven.interactionState}
-        onSend={driven.sendText}
+        draft={driven.draft}
         onStop={driven.stop}
       />
     </div>

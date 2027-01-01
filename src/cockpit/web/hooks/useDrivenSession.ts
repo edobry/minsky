@@ -28,6 +28,11 @@
  * @see ./useLiveTail.ts — the Rung-1 SSE sibling this hook parallels
  */
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import {
+  DRAFT_PROTOCOL,
+  useConversationDraft,
+  type ConversationDraftComposer,
+} from "./useConversationDraft";
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 import { joinSavedHistory } from "../lib/driven-saved-history";
 import {
@@ -81,6 +86,8 @@ export type DrivenSessionStatus =
   | "unrecoverable";
 
 export interface UseDrivenSessionResult {
+  /** Explicit composer replies. Only the deliberate launch command uses sendText's queue. */
+  draft: ConversationDraftComposer;
   /** Accumulated blocks — feed to `ConversationView`'s `drivenBlocks` prop. */
   blocks: SessionContextSnapshotBlock[];
   /** Unified session status for the status UI (success criterion 4). */
@@ -267,6 +274,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   // (`useTaskBacklogCounts`, `useReadyCount`, …). Fails open to `null` on any
   // read error — this is a one-line informational header, never a reason to
   // block or degrade the thread itself.
+  const { channel, composer: draft } = useConversationDraft(localId);
   const [recordSummary, setRecordSummary] = useState(UNREAD_RECORD);
   // Read again each time the channel opens (mt#6058): opening it is what
   // resumes a chat after a restart, and until then the record has no argv.
@@ -430,7 +438,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     }
 
     let cancelled = false;
-    const ws = new WebSocket(buildDrivenSessionWsUrl(localId));
+    const ws = new WebSocket(buildDrivenSessionWsUrl(localId), DRAFT_PROTOCOL);
+    channel.connect(ws);
     wsRef.current = ws;
 
     const scheduleReconnect = (delayMs: number) => {
@@ -476,6 +485,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         return; // malformed frame — fail open, skip (mirrors useLiveTail's posture).
       }
       if (payload === null || typeof payload !== "object") return;
+      if (channel.receive(ws, payload as Record<string, unknown>)) return;
       everLiveRef.current = true;
       // A frame proves the channel works. An open alone does not: a server that
       // accepts and drops at once would otherwise be retried for ever.
@@ -505,10 +515,12 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     };
     const handleError = () => {
       if (cancelled) return;
+      channel.disconnect(ws);
       setConnectionState("error");
     };
     const handleClose = (ev: CloseEvent) => {
       if (cancelled) return;
+      channel.disconnect(ws);
       wsRef.current = null;
 
       if (ev.code === DRIVER_SWAP_RECONNECT_CLOSE_CODE) {
@@ -583,6 +595,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
       ws.removeEventListener("message", handleMessage);
       ws.removeEventListener("error", handleError);
       ws.removeEventListener("close", handleClose);
+      channel.disconnect(ws);
       ws.close();
       wsRef.current = null;
       if (reconnectTimerRef.current) {
@@ -590,7 +603,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         reconnectTimerRef.current = null;
       }
     };
-  }, [localId, wsGeneration, setEarlier, startNewDriver]);
+  }, [localId, wsGeneration, setEarlier, startNewDriver, channel]);
 
   const sendText = useCallback((text: string) => {
     const ws = wsRef.current;
@@ -621,6 +634,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     authMode: recordSummary.authMode,
     askedModel: recordSummary.askedModel,
     reportedModel: accState.reportedModel,
+    draft,
     sendText,
     stop,
   };
