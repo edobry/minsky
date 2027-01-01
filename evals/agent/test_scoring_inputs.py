@@ -176,6 +176,11 @@ class Analysis(unittest.TestCase):
         line = self.analyze().splitlines()[0].split()
         self.assertEqual(line[4:8], ['3/3', '2', '0', '1'])
 
+    def test_a_test_that_passed_before_and_fails_now_is_a_regression(self):
+        self.output("Required tests: 3\nRequired tests that passed: 2\nMissing tests: ['c']\n")
+        line = self.analyze().splitlines()[0].split()
+        self.assertEqual(line[5:7], ['2', '1'])  # a and b fixed, c regressed
+
     def test_output_without_its_counts_stops_the_analysis(self):
         for text in ('', 'Required tests: 3\n', 'Required tests that passed: 3\n'):
             with self.subTest(text=text):

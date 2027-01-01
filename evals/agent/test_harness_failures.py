@@ -20,7 +20,7 @@ RESULT = dict(type='result', subtype='success', is_error=False, num_turns=2, res
 
 
 class Sandbox(unittest.TestCase):
-    """A temporary HOME and a PATH that holds only the stand-ins a test writes, plus /bin."""
+    """A temporary HOME and a PATH that holds only the stand-ins a test writes. They call /bin tools by full path."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
@@ -29,7 +29,7 @@ class Sandbox(unittest.TestCase):
         self.bin.mkdir()
         self.home.mkdir()
         self.sessions = self.tmp/'sessions.log'
-        self.env = dict(HOME=str(self.home), PATH=f'{self.bin}:/bin')
+        self.env = dict(HOME=str(self.home), PATH=str(self.bin))
         for patch in (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(client.RECORD, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -218,7 +218,6 @@ class AbsentOrFailingTools(Sandbox):
         self.assertEqual(client.version(['claude', '--version']), client.acct.UNAVAILABLE)
 
     def test_revision_without_git_is_unavailable_and_not_called_clean(self):
-        os.environ['PATH'] = str(self.bin)
         rev = client.minsky_revision()
         self.assertEqual(rev['head'], client.acct.UNAVAILABLE)
         self.assertIsNone(rev['dirty'])
@@ -273,14 +272,25 @@ class AbsentOrFailingTools(Sandbox):
         self.assertTrue(err)
         self.assertNotEqual(hp.stop_outcome(rc, out), 'block')
 
-    def test_failing_docker_is_not_a_passing_check_or_test_run(self):
-        self.says('docker', 'Cannot connect to the Docker daemon\n', 1)
-        profile = SimpleNamespace(check=['check'], test=['test'], runner='jest')
+    PROFILE = SimpleNamespace(check=['check'], test=['test'], runner='jest')
+    NO_DAEMON = 'Cannot connect to the Docker daemon\n'
+
+    def test_failing_docker_is_not_a_passing_test_run(self):
+        self.says('docker', self.NO_DAEMON, 1)
         with self.assertRaisesRegex(tp.Failed, 'Empty or unreadable'):
-            tp.run_tests('c', profile, [], 'unchanged')
+            tp.run_tests('c', self.PROFILE, [], 'unchanged')
+
+    def test_a_check_command_that_cannot_start_is_a_crash(self):
         self.says('docker', 'exec: tsc: not found\n', 127)
         with self.assertRaisesRegex(tp.Failed, 'crashed'):
-            tp.check_diagnostics('c', profile, 'baseline')
+            tp.check_diagnostics('c', self.PROFILE, 'baseline')
+
+    def test_known_gap_a_docker_failure_with_exit_1_reads_as_checker_output(self):
+        # A recorded fault, pinned and not repaired here: exit codes 0, 1 and 2 are all taken as the checker's own,
+        # so Docker's own failure with exit 1 comes back as diagnostics. When the harness tells them apart, this
+        # test is the one to change.
+        self.says('docker', self.NO_DAEMON, 1)
+        self.assertEqual(tp.check_diagnostics('c', self.PROFILE, 'baseline'), (1, self.NO_DAEMON))
 
     def test_unreadable_suite_checkout_is_named(self):
         self.tool('git', 'echo "fatal: not a git repository" >&2\nexit 128\n')
