@@ -24,7 +24,7 @@ The entry stays `type: "stdio"`. Only what gets spawned changes, which is why th
 
 ## Cursor and Grok Build
 
-`minsky setup --client cursor` and `minsky mcp register --client cursor` write `.cursor/mcp.json`:
+`minsky setup --client cursor` and `minsky mcp register --client cursor` write `.cursor/mcp.json`. Grok Build uses the same file through `--client grok`:
 
 ```json
 {
@@ -39,10 +39,11 @@ The entry stays `type: "stdio"`. Only what gets spawned changes, which is why th
 
 Cursor and Grok Build both read that file. The shim needs the same daemon Claude Code uses.
 
-- `minsky setup --client cursor` tries to start the daemon if nothing is serving, and warns if it
-  cannot. The config is still written.
-- `minsky mcp register --client cursor` writes the shim and does not start the daemon. Start one
-  first with `minsky mcp start --http --local-daemon`, or check with `minsky mcp status`.
+- `minsky setup --client cursor` and `minsky setup --client grok` try to start the daemon if
+  nothing is serving, and warn if they cannot. The config is still written.
+- `minsky mcp register --client cursor` and `minsky mcp register --client grok` write the shim
+  and do not start the daemon. Start one first with `minsky mcp start --http --local-daemon`,
+  or check with `minsky mcp status`.
 
 Without a daemon, Cursor tool calls retry for about 15 seconds and then fail. The previous
 `mcp start` entry spawned its own server and did not need this daemon.
@@ -51,9 +52,11 @@ Without a daemon, Cursor tool calls retry for about 15 seconds and then fail. Th
 
 Grok Build Agents Window reads project MCP servers from `.cursor/mcp.json`
 ([Agents Window MCP](https://docs.grok.com/build/agents-window/mcp)). The Terminal UI also reads
-that file ([MCP servers](https://docs.grok.com/build/features/mcp-servers)). Until
-`minsky mcp register --client grok` exists, write the same shim with
-`minsky mcp register --client cursor` or `minsky setup --client cursor`.
+that file ([MCP servers](https://docs.grok.com/build/features/mcp-servers)). Write the shim
+with `minsky setup --client grok` or `minsky mcp register --client grok`. Setup records
+`workspace.harness` as `grok` and tries to start the daemon. Register writes the same shim
+and does not start the daemon. Do not use `--client cursor` for Grok Build: that records
+Cursor as the harness.
 
 A nested workspace may be untrusted. Project rules and MCP load only from a trusted folder.
 Grant trust for the repository root, then confirm with `grok inspect`: `projectTrusted` should
