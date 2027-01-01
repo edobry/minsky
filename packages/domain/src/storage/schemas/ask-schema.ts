@@ -95,6 +95,20 @@ const serviceStrategyCheckSql = sql.raw(
  */
 const windowKeyStrategyCheckSql = sql.raw(`window_key IS NULL OR service_strategy = 'scheduled'`);
 
+/** Only a conditional delivery claim may add this key. Edits must preserve it. */
+export const OPERATOR_NOTIFICATION_KEY = "operatorNotificationClaimedAt";
+
+// Share the exact predicate with the scan and claim. Fixed literals let Postgres
+// prove that even a generic prepared plan can use the index. The activation time
+// stays a separate bound on the first index key.
+export const unclaimedOperatorAsk = sql`
+  routing_target = 'operator' AND state IN ('routed', 'suspended')
+  AND kind <> 'coordination.notify'
+  AND severity IS NULL AND principal_paged_at IS NULL
+  AND response IS NULL AND responded_at IS NULL AND closed_at IS NULL
+  AND NOT (metadata ? ${OPERATOR_NOTIFICATION_KEY})
+`.inlineParams();
+
 export const asksTable = pgTable(
   "asks",
   {
@@ -291,11 +305,13 @@ export const asksTable = pgTable(
     // Index for fetching all asks belonging to a session
     byParentSession: index("idx_asks_parent_session_id").on(table.parentSessionId),
 
-    // NOTE: The partial index `asks_window_idx` (WHERE window_key IS NOT NULL) is
-    // declared in raw SQL migration `packages/domain/src/storage/migrations/pg/0029_ask_service_window_columns.sql`
-    // because Drizzle ORM cannot express partial index predicates. Do NOT re-declare it here
-    // — a non-partial Drizzle index with the same name would conflict with the
-    // migration's partial definition, causing schema drift.
+    // A successful claim removes the row, even while the Ask remains pending.
+    unclaimedOperator: index("idx_asks_unclaimed_operator")
+      .on(table.createdAt, table.id)
+      .where(unclaimedOperatorAsk),
+
+    // Migration 0029 owns the partial asks_window_idx. Declaring it again here
+    // would make Drizzle propose a second index with the same name.
 
     // Enum guard: reject unknown kind values at DB level
     kindCheck: check("chk_asks_kind", kindCheckSql),
