@@ -8,6 +8,7 @@ import { applyRecoveryAndCompose } from "./recovery-compose";
 import { composeReviewBody } from "./compose-review";
 import { extractProvenance } from "./review-provenance";
 import { buildCheckRunPayload } from "./check-run-publisher";
+import { buildBypassedLocatorSet, buildFindingRecordsFromToolCalls } from "./findings";
 import type { ReviewToolCall } from "./output-tools";
 
 const SITE_FILE = "services/reviewer/src/structural-claim-verifier.ts";
@@ -118,6 +119,27 @@ describe("isCorrectionOfPriorBlockerText", () => {
       isCorrectionOfPriorBlockerText(
         "Quoted",
         'The comment says "the earlier finding was incorrect".'
+      )
+    ).toBe(false);
+    expect(
+      isCorrectionOfPriorBlockerText(
+        "Refuse",
+        "It's still unsafe, so I can't retract the earlier finding."
+      )
+    ).toBe(false);
+    expect(
+      isCorrectionOfPriorBlockerText(
+        "Refuse",
+        "It is not true that the earlier finding was incorrect."
+      )
+    ).toBe(false);
+    expect(
+      isCorrectionOfPriorBlockerText("Refuse", "You should not disregard the earlier finding.")
+    ).toBe(false);
+    expect(
+      isCorrectionOfPriorBlockerText(
+        "Refuse",
+        "It isn't true that the earlier finding was incorrect."
       )
     ).toBe(false);
   });
@@ -293,5 +315,52 @@ describe("bindSameReviewFindingCorrections (mt#7234)", () => {
     expect(recovered.composed.event).toBe("APPROVE");
     expect(recovered.composed.inlineComments).toHaveLength(1);
     expect(recovered.composed.inlineComments[0]?.file).toBe(SITE_FILE);
+  });
+
+  test("keeps the blocker when the note refuses to retract it", () => {
+    const toolCalls: ReviewToolCall[] = [
+      blocker("src/a.ts", 10),
+      correction("It's still unsafe, so I can't retract the earlier finding.", "src/a.ts", 10),
+      { name: "conclude_review", args: { event: "APPROVE", summary: "ok" } },
+    ];
+    const recovered = applyRecoveryAndCompose(toolCalls, [], "", false);
+    expect(recovered.postRecoveryBlockingCount).toBe(1);
+    expect(recovered.composed.event).toBe("REQUEST_CHANGES");
+  });
+
+  test("marks a ranged retracted blocker as bypassed", () => {
+    const toolCalls: ReviewToolCall[] = [
+      {
+        name: "submit_finding",
+        args: {
+          severity: "BLOCKING",
+          file: "src/a.ts",
+          line: 10,
+          lineEnd: 20,
+          summary: "range blocker",
+          details: "d1",
+        },
+      },
+      {
+        name: "submit_finding",
+        args: {
+          severity: "NON-BLOCKING",
+          file: "src/a.ts",
+          line: 10,
+          lineEnd: 20,
+          summary: "Correction",
+          details: EARLIER_FINDING_INCORRECT,
+        },
+      },
+      { name: "conclude_review", args: { event: "APPROVE", summary: EARLIER_FINDING_INCORRECT } },
+    ];
+    const recovered = applyRecoveryAndCompose(toolCalls, [], "", false);
+    const locators = buildBypassedLocatorSet(recovered.findingCorrectionBindings);
+    const records = buildFindingRecordsFromToolCalls(
+      recovered.toolCalls,
+      { prOwner: "o", prRepo: "r", prNumber: 1, headSha: "abc", round: 1 },
+      locators
+    );
+    expect(records[0]?.disposition).toBe("bypassed");
   });
 });

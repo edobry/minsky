@@ -44,30 +44,20 @@ export const CORRECTION_OF_PRIOR_BLOCKER_PATTERN = new RegExp(
   "i"
 );
 
-const NEGATED_CORRECTION_PATTERN =
-  /\bnot (?:a )?(?:false positive|incorrect|wrong|mistaken|invalid)\b|\bdo not (?:disregard|retract|withdraw)\b/i;
-
-/** Fail closed on refusal, modality or doubt in the same note as a retraction match. */
+/** Fail closed on refusal, modality or doubt. Run on the raw note, before quote stripping. */
 const UNCERTAIN_OR_REFUSED_CORRECTION_PATTERN =
-  /\b(?:cannot|can't|can not|never|whether|unclear|might|if)\b|\b(?:will not|won't|do not|don't|does not|doesn't|did not|didn't)\b|\bn't\b/i;
+  /\b(?:not|cannot|never|whether|unclear|might)\b|\b\w+n['’]t\b|\bcan not\b/i;
 
 function stripQuotedAndCode(text: string): string {
-  return text
-    .replace(/`[^`]*`/g, " ")
-    .replace(/"[^"]*"/g, " ")
-    .replace(/'[^']*'/g, " ");
+  return text.replace(/`[^`]*`/g, " ").replace(/"[^"]*"/g, " ");
 }
 
 export function isCorrectionOfPriorBlockerText(summary: string, details: string): boolean {
   const raw = `${summary}\n${details}`;
-  const visible = stripQuotedAndCode(raw);
-  if (
-    NEGATED_CORRECTION_PATTERN.test(visible) ||
-    UNCERTAIN_OR_REFUSED_CORRECTION_PATTERN.test(visible)
-  ) {
+  if (UNCERTAIN_OR_REFUSED_CORRECTION_PATTERN.test(raw)) {
     return false;
   }
-  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(visible);
+  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(stripQuotedAndCode(raw));
 }
 
 export interface FindingCorrectionBinding {
@@ -75,6 +65,7 @@ export interface FindingCorrectionBinding {
   correctionToolCallIndex: number;
   file: string;
   line: number;
+  lineEnd?: number;
 }
 
 export interface UnboundFindingCorrection {
@@ -221,8 +212,9 @@ export function bindSameReviewFindingCorrections(
     bindings.push({
       blockerToolCallIndex: blocker.toolCallIndex,
       correctionToolCallIndex: correction.toolCallIndex,
-      file: correction.args.file,
-      line: correction.args.line,
+      file: blocker.args.file,
+      line: blocker.args.line,
+      ...(blocker.args.lineEnd !== undefined ? { lineEnd: blocker.args.lineEnd } : {}),
     });
   }
 
