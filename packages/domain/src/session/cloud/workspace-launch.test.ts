@@ -10,6 +10,8 @@ import type {
   CodexWorkspaceProvider,
   CodexWorkspaceTurnResult,
 } from "./workspace-provider";
+import { verifiedAssignmentFromCheckoutContinuity } from "./workspace-launch-verify";
+import { firstAssignmentContinuityFixture } from "./workspace-launch-verify.fixtures";
 
 const conversationId = "11111111-2222-4333-8444-555555555555";
 const otherId = "11111111-2222-4333-8444-555555555556";
@@ -350,6 +352,24 @@ test.each([
   expect(calls).not.toContain("start");
   expect(result.status).not.toBe("turn_completed");
   expect(JSON.stringify(result)).not.toContain(marker);
+});
+
+test("checkout continuity verification releases the brief only after a verified observation", async () => {
+  const { deps, calls } = fixture(confirmed);
+  const { expectation, observation } = firstAssignmentContinuityFixture();
+  deps.verify = async (workspace, launchId, connection) => {
+    calls.push("verify");
+    expect(connection.address).toBe(marker);
+    return verifiedAssignmentFromCheckoutContinuity(
+      workspace,
+      launchId,
+      expectation,
+      observation,
+      marker
+    );
+  };
+  expect((await sendCloudWorkspaceAssignment(send, deps)).status).toBe("turn_completed");
+  expect(calls).toEqual(["load", "admit", "connect", "verify", "load", "send"]);
 });
 
 test("Claude connects on each assignment and acceptance never establishes completion", async () => {
