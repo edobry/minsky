@@ -159,11 +159,12 @@ function AttentionCount({
   );
 }
 
-const gapLabel: Record<CalibrationGap["reason"], string> = {
+const gapLabel: Record<NonNullable<CalibrationLogJoin["unavailable"]>, string> = {
   missing: "log unavailable (missing)",
   unreadable: "log unavailable (read failed)",
   invalid: "log unavailable (no valid records)",
   review: "review history unavailable",
+  stranded: "new count unavailable because the log is shorter than at the last review",
 };
 
 export function CalibrationSummary({ log }: { log: CalibrationLogJoin }) {

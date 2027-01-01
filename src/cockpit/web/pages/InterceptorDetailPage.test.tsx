@@ -272,6 +272,35 @@ describe("InterceptorDetailPage — the three questions slice 1 declined", () =>
     expect(screen.getByText(/empty-log/).textContent).toContain("0 records");
   });
 
+  test("explains when the last review is beyond the current log", async () => {
+    renderDetail(
+      detailPayload({
+        row: aggregateRow({
+          calibration: [
+            {
+              logName: "rotated-log",
+              totalFires: 1,
+              firesSinceLastReview: null,
+              injectedFiresSinceLastReview: null,
+              reviewDue: true,
+              reviewDueReason: "watermark-stranded",
+              lastReviewedAt: "2026-12-26T00:00:00.000Z",
+              unavailable: "stranded",
+            },
+          ],
+        }),
+      })
+    );
+    await waitFor(() => expect(screen.getByText(/rotated-log/)).toBeTruthy());
+    const summary = screen.getByText(/rotated-log/).textContent;
+    expect(summary).toContain("1 record");
+    expect(summary).toContain("review due");
+    expect(summary).toContain("log is shorter than at the last review");
+    expect(summary).toContain("new count unavailable");
+    expect(summary).not.toContain("0 new");
+    expect(summary).not.toContain("counted as injected");
+  });
+
   test("keeps the total when the review history is unreadable", async () => {
     renderDetail(
       detailPayload({

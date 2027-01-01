@@ -78,6 +78,29 @@ describe("Cockpit calibration reads the review command's project", () => {
     expect(actual.reviewAvailable).toBe(true);
   });
 
+  test("a shorter log keeps its total and review due reason without claiming zero new records", async () => {
+    // A rotation can strand the previous review beyond the end of the log.
+    const input = reader({
+      [join(dir, "example.jsonl")]: content.split("\n", 1)[0] ?? "",
+      [markPath]: JSON.stringify(marks),
+    });
+    const actual = await readCalibrationSections(root, [entry], input, now);
+    expect(actual.byGuard.get(entry.name)?.[0]).toMatchObject({
+      totalFires: 1,
+      firesSinceLastReview: null,
+      injectedFiresSinceLastReview: null,
+      reviewDue: true,
+      reviewDueReason: "watermark-stranded",
+      lastReviewedAt: reviewed,
+      unavailable: "stranded",
+    });
+    expect(actual.reviewDue).toMatchObject([
+      { logName: entry.name, reason: "watermark-stranded", injectedFiresSinceLastReview: null },
+    ]);
+    expect(actual.reviewAvailable).toBe(true);
+    expect(actual.unavailable).toEqual([]);
+  });
+
   test("a due log keeps its distinct guard name, reason and injected count", async () => {
     const name = "causal-premise";
     const due = log(name);

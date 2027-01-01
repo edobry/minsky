@@ -384,7 +384,7 @@ export interface CalibrationGap {
 }
 
 /** One declared calibration log's state, mapped by the sweep. A readable total
- * survives a bad review store, but counts relative to the last review do not. */
+ * survives a bad review store or a log that shrank below its review position. */
 export type CalibrationLogJoin = {
   logName: string;
   lastReviewedAt: string | null;
@@ -396,6 +396,14 @@ export type CalibrationLogJoin = {
       injectedFiresSinceLastReview: number;
       reviewDue: boolean;
       reviewDueReason?: string;
+    }
+  | {
+      unavailable: "stranded";
+      totalFires: number;
+      firesSinceLastReview: null;
+      injectedFiresSinceLastReview: null;
+      reviewDue: true;
+      reviewDueReason: "watermark-stranded";
     }
   | ({
       firesSinceLastReview: null;
@@ -483,7 +491,8 @@ export interface InterceptorAggregatesSnapshot {
     logName: string;
     mappedGuardName: string;
     reason: string;
-    injectedFiresSinceLastReview: number;
+    /** Null when the previous review position is beyond this log. */
+    injectedFiresSinceLastReview: number | null;
   }>;
   /** Named gaps also cover logs whose guard has no catalog entry. */
   calibrationUnavailable?: CalibrationGap[];

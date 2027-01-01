@@ -91,6 +91,20 @@ function logJoin(
       ? { ...unknownReview, unavailable: failure, totalFires: result.totalFires }
       : { ...unknownReview, unavailable: failure, totalFires: null };
   }
+  // The sweep clamps these differences to zero when the log shrinks. The
+  // previous review is no longer a valid starting point for either count.
+  if (dueReason === "watermark-stranded") {
+    return {
+      logName,
+      lastReviewedAt,
+      totalFires: result.totalFires,
+      firesSinceLastReview: null,
+      injectedFiresSinceLastReview: null,
+      reviewDue: true,
+      reviewDueReason: dueReason,
+      unavailable: "stranded",
+    };
+  }
   return {
     logName,
     lastReviewedAt,
@@ -159,7 +173,8 @@ export async function readCalibrationSections(
       logName: row.name,
       mappedGuardName: guardNameForCalibrationLog(row.name),
       reason: row.reason,
-      injectedFiresSinceLastReview: row.injectedFiresSinceLastReview,
+      injectedFiresSinceLastReview:
+        row.reason === "watermark-stranded" ? null : row.injectedFiresSinceLastReview,
     })),
   };
 }
