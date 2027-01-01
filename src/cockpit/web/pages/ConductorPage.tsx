@@ -17,6 +17,7 @@ import {
   fetchClaudeReading,
   fetchCodexReading,
   codexReasonCopy,
+  readingAlert,
   type BoostNotice,
   type ReadingResult,
 } from "../lib/conductor-claude";
@@ -31,6 +32,7 @@ import {
   maxRuns,
   project,
   timesDiffer,
+  type Alert,
   type PlanRow,
   type Snapshot,
 } from "../lib/conductor";
@@ -642,6 +644,17 @@ export function ConductorPage({
   const reason = claude.reason;
   const codexReason = codex.reason;
   const visibleStamp = claude.checksStopped || claude.notice ? claude.snapshot : null;
+  const boost = visibleStamp && claude.notice ? boostText(claude.notice, time) : null;
+  const claudeAlerts: Alert[] = [];
+  if (claude.checksStopped)
+    claudeAlerts.push({ label: "Checks stopped", detail: `${stopped} ${stoppedNote}` });
+  else if (reason)
+    claudeAlerts.push({ label: readingAlert[reason], detail: claudeReasonCopy[reason] });
+  if (boost)
+    claudeAlerts.push({
+      label: claude.notice?.kind === "wording" ? "Claude notice" : "Boost offered",
+      detail: boost,
+    });
   return (
     <div className="mx-auto max-w-6xl px-4 pt-4 pb-12 sm:p-6 lg:px-10">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -670,6 +683,8 @@ export function ConductorPage({
           snapshots={snapshots}
           last={[claude.last, codex.last]}
           resetOutlook={codex.resetOutlook}
+          resetDay={codex.resetDay}
+          refilledAt={codex.refilledAt}
           paceHistory={codex.paceHistory}
           timings={{ claude: claude.outlook, codex: codex.outlook }}
           plan={plan.reading}
@@ -678,6 +693,12 @@ export function ConductorPage({
           load={loadAntigravity}
           loadGrok={loadGrok}
           refreshMs={refreshMs ?? REREAD_MS}
+          claudeAlerts={claudeAlerts}
+          codexAlerts={
+            codexReason
+              ? [{ label: readingAlert[codexReason], detail: codexReasonCopy[codexReason] }]
+              : []
+          }
           claudeNotice={
             (visibleStamp && (
               <ReadingStamp
@@ -797,13 +818,8 @@ export function ConductorPage({
 // A usage boost that Claude Code announces and this account hasn't decided. Nothing is
 // wrong, so it carries no warning colour. The quoted wording is outside text: plain
 // text only, and free to wrap anywhere so it can't widen the page.
-function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
-  if (notice.kind === "wording")
-    return (
-      <span className="block [overflow-wrap:anywhere]">
-        Claude Code is showing: “{notice.text}”
-      </span>
-    );
+function boostText(notice: BoostNotice, nowMs: number) {
+  if (notice.kind === "wording") return `Claude Code is showing: “${notice.text}”`;
   if (notice.endsAt <= nowMs) return null;
   const end = new Date(notice.endsAt).toLocaleString(undefined, {
     month: "short",
@@ -811,22 +827,23 @@ function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
     ...clockOptions,
     timeZoneName: "short",
   });
-  return (
-    <span className="block">
-      Claude is offering up to {notice.maxFactor}x usage until {end}. Conductor hasn’t recorded it.
-      Tell a chat whether your account has it.
-    </span>
-  );
+  return `Claude is offering up to ${notice.maxFactor}x usage until ${end}. Conductor hasn’t recorded it. Tell a chat whether your account has it.`;
+}
+
+function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
+  const text = boostText(notice, nowMs);
+  return text && <span className="block [overflow-wrap:anywhere]">{text}</span>;
 }
 
 // When each reading was taken and how long ago. Once any row has aged
 // the balances stay usable as last known values, without alarm. The status of
 // automatic collection is independent of age.
+const stopped = "Automatic Claude checks have stopped.";
+const stoppedNote = "Reloading this page only reads saved limits.";
 function StoppedChecks() {
   return (
     <span className="block" role="status">
-      <strong className="font-medium text-warn-amber">Automatic Claude checks have stopped.</strong>{" "}
-      Reloading this page only reads saved limits.
+      <strong className="font-medium text-warn-amber">{stopped}</strong> {stoppedNote}
     </span>
   );
 }

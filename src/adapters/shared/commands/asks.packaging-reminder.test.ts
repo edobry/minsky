@@ -64,6 +64,7 @@ describe("asks packaging reminder", () => {
       question: "Pick the name for the new page.",
       whyOperator: "The product owner chooses the customer-facing name.",
       whyNow: "The navigation label is the last detail needed for release.",
+      whyNotCovered: 'The request was "add a page for saved reports" and gives no name.',
     });
     expect(created.packagingReminder).toBe(PACKAGING_REMINDER);
 

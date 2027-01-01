@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { claudeSessionUrl } from "@minsky/domain/session/cloud/claude-session";
-import { readCloudMessage } from "@minsky/domain/session/cloud/join-message";
+import { readCloudMessage, writeSettingsMessage } from "@minsky/domain/session/cloud/join-message";
 import { WORKER_KEY_SECONDS, WorkerKeyError } from "@minsky/domain/tailscale/worker-keys";
 import type { ClaudeCommand } from "./claude-cloud";
 import {
+  CARD_AFTER_MS,
   connectClaudeWorkspace,
   type ConnectDeps,
   type ConnectRequest,
@@ -67,6 +68,12 @@ interface Options {
   noTailscale?: boolean;
   /** Every status and ping takes all the time it is given. */
   slow?: boolean;
+  /** The machine comes online this long after the key message, as after a card. */
+  onlineAfterMs?: number;
+  /** What becomes of the message without a key. */
+  second?: Reply | "throws";
+  relays?: string[];
+  cockpitUrl?: string;
 }
 
 /** A Mac, Tailscale and a cloud machine with its hook, all in memory. */
@@ -82,6 +89,9 @@ function world(options: Options = {}) {
   const progress: string[] = [];
   const received: { key: string; suffix: string }[] = [];
   let created = 0;
+  let joinsAt = Number.POSITIVE_INFINITY;
+  const secondMessagesAt: number[] = [];
+  const carried: { relays?: string[]; cockpitUrl?: string }[] = [];
 
   const join = (address: string) => {
     devices.push(device(address));
@@ -91,9 +101,12 @@ function world(options: Options = {}) {
   /** What the hook of the machine does with the message. */
   const machine = (brief: string) => {
     const message = readCloudMessage(brief);
+    if (message.kind === "settings") return void secondMessagesAt.push(clock);
     if (message.kind !== "join") throw new Error("the machine does not know this message");
     received.push({ key: message.key, suffix: message.suffix });
-    if (!options.silent && !options.joinsLate) join("100.64.0.9");
+    carried.push({ relays: message.relays, cockpitUrl: message.cockpitUrl });
+    if (options.onlineAfterMs !== undefined) joinsAt = clock + options.onlineAfterMs;
+    else if (!options.silent && !options.joinsLate) join("100.64.0.9");
   };
 
   const deps: ConnectDeps = {
@@ -101,7 +114,10 @@ function world(options: Options = {}) {
       now: () => clock,
       spawn: (command) => {
         claudeCommands.push(command);
-        const reply = REPLIES[options.send ?? "accepted"];
+        const isSecond = command.stdin === writeSettingsMessage();
+        if (isSecond && options.second === "throws") throw new Error(`no claude; ${SECRET}`);
+        const second = options.second === "throws" ? undefined : options.second;
+        const reply = REPLIES[(isSecond ? second : options.send) ?? "accepted"];
         // A message whose reply was lost arrives too.
         if (reply !== REPLIES.refused) machine(command.stdin ?? "");
         return {
@@ -142,7 +158,13 @@ function world(options: Options = {}) {
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
+      if (clock >= joinsAt) {
+        joinsAt = Number.POSITIVE_INFINITY;
+        join("100.64.0.9");
+      }
     },
+    relayHosts: async () => options.relays ?? ["derp1f.tailscale.com"],
+    cockpitUrl: options.cockpitUrl,
     onProgress: (text) => void progress.push(text),
   };
   return {
@@ -153,6 +175,8 @@ function world(options: Options = {}) {
     progress,
     received,
     latestEnds,
+    secondMessagesAt,
+    carried,
     created: () => created,
     elapsed: () => clock,
     connect: () => connectClaudeWorkspace(REQUEST, deps),
@@ -171,6 +195,7 @@ describe("connectClaudeWorkspace", () => {
       notes: [],
     });
     expect(w.received).toEqual([{ key: SECRET, suffix: SUFFIX }]);
+    expect(w.claudeCommands[0]?.stdin).toContain(`"expires":"${KEY.expiresAt}"`);
     expect(w.created()).toBe(1);
     expect(w.claudeCommands).toHaveLength(1);
     // Another join of the machine may have brought it online, so the key may be unused.
@@ -200,7 +225,9 @@ describe("connectClaudeWorkspace", () => {
     for (const options of outcomes) {
       const w = world(options);
       const result = await w.connect();
-      expect(w.claudeCommands).toHaveLength(1);
+      // A silent machine gets one more message, which holds no key (mt#7062).
+      expect(w.claudeCommands).toHaveLength(options.silent && !options.send ? 2 : 1);
+      expect(w.claudeCommands.slice(1).map((c) => c.stdin)).not.toContain(SECRET);
       const [command] = w.claudeCommands;
       expect(command?.args).toEqual(["-p", "--cloud", SESSION, "--output-format", "json"]);
       expect(command?.stdin).toContain(SECRET);
@@ -303,13 +330,15 @@ describe("connectClaudeWorkspace", () => {
       expect(w.deletedKeys).toEqual([KEY.id]);
     });
 
-    test("no device in time names the likely causes and the session, after 10 minutes", async () => {
+    // Updated expectation (mt#7062): 10 minutes and one message before; now the wait ends
+    // with the key's 15 minutes, after a second message without the key.
+    test("no device in time names the likely causes, after the key's time", async () => {
       const w = world({ silent: true });
       const result = await w.connect();
       expect(result).toMatchObject({ status: "failed", failedStep: "join" });
       const message = result.status === "failed" ? result.message : "";
       for (const words of [
-        "10 minutes",
+        "15 minutes",
         "older than the hook",
         "blocks Tailscale",
         "did not start",
@@ -317,8 +346,8 @@ describe("connectClaudeWorkspace", () => {
       ]) {
         expect(message).toContain(words);
       }
-      expect(w.elapsed()).toBe(JOIN_WAIT_MS);
-      expect(w.claudeCommands).toHaveLength(1);
+      expect(w.elapsed()).toBe(WORKER_KEY_SECONDS * 1000);
+      expect(w.claudeCommands).toHaveLength(2);
       expect(w.deletedKeys).toEqual([KEY.id]);
     });
 
@@ -366,11 +395,90 @@ describe("connectClaudeWorkspace", () => {
     expect(await w.connect()).toMatchObject({ status: "failed", failedStep: "join" });
     // The look before the key was made comes before the wait, and takes its own time.
     const beforeTheWait = 10_000 + stale.length * 20_000;
-    expect(Math.max(...w.latestEnds)).toBeLessThanOrEqual(beforeTheWait + JOIN_WAIT_MS);
+    // Updated expectation (mt#7062): the wait ends with the key's time, not after 10 minutes.
+    expect(Math.max(...w.latestEnds)).toBeLessThanOrEqual(
+      beforeTheWait + WORKER_KEY_SECONDS * 1000
+    );
   });
 
   test("the key lives longer than the wait for the join", () => {
     expect(JOIN_WAIT_MS).toBe(10 * 60_000);
     expect(JOIN_WAIT_MS).toBeLessThan(WORKER_KEY_SECONDS * 1000);
+  });
+});
+
+describe("a machine whose environment may block a host", () => {
+  const RELAY = "derp1f.tailscale.com";
+  const ADDRESS = "https://cockpit.example.invalid";
+  const cardLines = (lines: string[]) => lines.filter((line) => line.includes("a card now"));
+
+  test("the key message carries the relays and the Cockpit's address", async () => {
+    const w = world({ cockpitUrl: ADDRESS });
+    await w.connect();
+    expect(w.carried).toEqual([{ relays: [RELAY], cockpitUrl: ADDRESS }]);
+  });
+
+  test("without relays the key goes anyway, and the command says so", async () => {
+    const w = world({ relays: [] });
+    expect((await w.connect()).status).toBe("connected");
+    expect(w.carried).toEqual([{ relays: undefined, cockpitUrl: undefined }]);
+    expect(w.progress.join("\n")).toContain("relays of this Mac's region could not be read");
+  });
+
+  test("a device that is online at once: no second message and no line", async () => {
+    const w = world();
+    await w.connect();
+    expect(w.claudeCommands).toHaveLength(1);
+    expect(cardLines(w.progress)).toEqual([]);
+  });
+
+  test("a device that comes late: after 2 minutes one message more and one line", async () => {
+    const w = world({ onlineAfterMs: 5 * 60_000 });
+    expect(await w.connect()).toMatchObject({ status: "connected", alreadyConnected: false });
+
+    expect(w.claudeCommands.map((command) => command.stdin)[1]).toBe(writeSettingsMessage());
+    expect(w.secondMessagesAt).toEqual([CARD_AFTER_MS]);
+    expect(cardLines(w.progress)).toEqual([
+      "The machine is not online yet. If its environment does not allow Tailscale's hosts, " +
+        `the session shows a card now; accept it here: ${claudeSessionUrl(SESSION)}`,
+    ]);
+    expect(w.created()).toBe(1);
+  });
+
+  test("a device that comes after 10 minutes and within the key's time counts", async () => {
+    const w = world({ onlineAfterMs: 12 * 60_000 });
+    expect((await w.connect()).status).toBe("connected");
+  });
+
+  test("when it does not come, the key is deleted and one resume is enough later", async () => {
+    const w = world({ silent: true });
+    const result = await w.connect();
+    expect(w.deletedKeys).toEqual([KEY.id]);
+    expect(w.received).toHaveLength(1);
+    const message = result.status === "failed" ? result.message : "";
+    expect(message).toEndWith(
+      'After a later "Accept" one `resume` is enough; run it only after the card was answered.'
+    );
+  });
+
+  test.each(["refused", "throws"] as const)(
+    "a second message that %s ends nothing: the wait stays 10 minutes",
+    async (second) => {
+      const w = world({ silent: true, second });
+      const result = await w.connect();
+
+      expect(result).toMatchObject({ status: "failed", failedStep: "join" });
+      expect(w.elapsed()).toBe(JOIN_WAIT_MS);
+      expect(cardLines(w.progress)).toEqual([]);
+      expect(w.progress.join("\n")).toContain("did not take the second message");
+      expect(JSON.stringify([w.progress, result])).not.toContain(SECRET_PART);
+    }
+  );
+
+  test("after a key message that may not have arrived, no second message goes", async () => {
+    const w = world({ send: "lost", silent: true });
+    await w.connect();
+    expect(w.claudeCommands).toHaveLength(1);
+    expect(w.elapsed()).toBe(JOIN_WAIT_MS);
   });
 });
