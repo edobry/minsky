@@ -37,6 +37,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -113,6 +114,7 @@ export interface PostgresClientFs {
   /** Link the complete staged file at an absent path. False means another writer won. */
   linkNew(from: string, to: string): boolean;
   rename(from: string, to: string): void;
+  unlink(path: string): void;
   rm(path: string): void;
 }
 
@@ -281,6 +283,7 @@ export function realPostgresClientFs(): PostgresClientFs {
       }
     },
     rename: (from, to) => renameSync(from, to),
+    unlink: (path) => unlinkSync(path),
     rm: (path) => rmSync(path, { recursive: true, force: true }),
   };
 }
@@ -468,7 +471,12 @@ function verifyPrivateFileStat(
   return stat;
 }
 
+function pendingSelection(dir: string) {
+  return `${dir}/previous-selection`;
+}
+
 interface ManagedSelection {
+  selectionBytes: string;
   selection: z.infer<typeof selectionFileSchema>;
   installDir: string;
   exchangeId: string;
@@ -480,7 +488,8 @@ function readExistingManagedSelection(
   uid: number | null,
   selectionPath: string,
   clientRoot: string,
-  assignment: Pick<PostgresClientBinding, "provider" | "workspaceId" | "conversationId">
+  assignment: Pick<PostgresClientBinding, "provider" | "workspaceId" | "conversationId">,
+  recoverLocked = false
 ):
   | { state: "absent" }
   | { state: "managed"; managed: ManagedSelection }
@@ -510,8 +519,10 @@ function readExistingManagedSelection(
   }
 
   let parsedRaw: unknown;
+  let selectionBytes: string;
   try {
-    parsedRaw = JSON.parse(fs.readFile(selectionPath));
+    selectionBytes = fs.readFile(selectionPath);
+    parsedRaw = JSON.parse(selectionBytes);
   } catch {
     // intentional-swallow: JSON parser errors can quote existing config content.
     return { state: "incompatible", reason: "existing selection file is not valid JSON" };
@@ -549,17 +560,6 @@ function readExistingManagedSelection(
     if (!verifyOwnerDirIfExists(fs, uid, installDir, true, "managed generation")) {
       return { state: "incompatible", reason: "existing managed directory is missing" };
     }
-    // Do not read redirected contents, even when a later digest check would reject them.
-    verifyOwnerDirIfExists(fs, uid, selection.tlsDir, true, "managed TLS directory");
-    for (const file of [
-      selection.passwordFile,
-      `${selection.tlsDir}/ca.crt`,
-      `${selection.tlsDir}/tls.crt`,
-      `${selection.tlsDir}/tls.key`,
-    ]) {
-      if (fs.lstat(file))
-        verifyPrivateFileStat(fs, uid, file, "existing-selection", "managed client file");
-    }
     verifyPrivateFileStat(fs, uid, metadataPath, "existing-selection", "installation metadata");
     const metaParsed = managedMetadataSchema.safeParse(JSON.parse(fs.readFile(metadataPath)));
     if (
@@ -580,9 +580,43 @@ function readExistingManagedSelection(
         reason: "existing selection belongs to a different assignment",
       };
     }
+    // Until validation commits, the old selection is a hard link in the new generation.
+    // A dry run can flag it but only a writer holding the directory lock can recover it.
+    const backup = pendingSelection(installDir);
+    if (fs.lstat(backup)) {
+      const pending = { state: "incompatible" as const, reason: "replacement is not committed" };
+      if (!recoverLocked) return pending;
+      const candidate = fs.matchingFile(selectionPath, selectionBytes);
+      const previous = readExistingManagedSelection(fs, uid, backup, clientRoot, assignment);
+      if (
+        !candidate ||
+        previous.state !== "managed" ||
+        previous.managed.installDir === installDir ||
+        !fs.matchingFile(backup, previous.managed.selectionBytes) ||
+        fs.matchingFile(selectionPath, selectionBytes) !== candidate
+      ) {
+        return pending;
+      }
+      fs.rename(backup, selectionPath);
+      // The selection is already restored if cleanup itself is interrupted.
+      fs.rm(installDir);
+      return previous;
+    }
+    // Do not read redirected contents, even when a later digest check would reject them.
+    verifyOwnerDirIfExists(fs, uid, selection.tlsDir, true, "managed TLS directory");
+    for (const file of [
+      selection.passwordFile,
+      `${selection.tlsDir}/ca.crt`,
+      `${selection.tlsDir}/tls.crt`,
+      `${selection.tlsDir}/tls.key`,
+    ]) {
+      if (fs.lstat(file))
+        verifyPrivateFileStat(fs, uid, file, "existing-selection", "managed client file");
+    }
     return {
       state: "managed",
       managed: {
+        selectionBytes,
         selection,
         installDir,
         exchangeId: match[1] ?? "",
@@ -677,7 +711,8 @@ function inspectForReuse(
   assignment: PostgresClientAssignment,
   options: { homeDir: string; checkoutDir: string },
   deps: PostgresClientFilesDeps,
-  material: Map<string, string>
+  material: Map<string, string>,
+  recover = false
 ): PostgresClientInspectionResult {
   const resolved = resolveDeps(deps);
   let paths;
@@ -688,13 +723,30 @@ function inspectForReuse(
     return { status: "incompatible", selectionPath: "", reason };
   }
 
-  const existing = readExistingManagedSelection(
-    resolved.fs,
-    resolved.uid,
-    paths.selectionPath,
-    paths.clientRoot,
-    assignment
-  );
+  let release: (() => void) | undefined;
+  let existing;
+  try {
+    if (recover && resolved.fs.lstat(paths.stateDir)) {
+      release = resolved.fs.lockDirectory(paths.stateDir);
+    }
+    existing = readExistingManagedSelection(
+      resolved.fs,
+      resolved.uid,
+      paths.selectionPath,
+      paths.clientRoot,
+      assignment,
+      !!release
+    );
+  } catch {
+    // intentional-swallow: lock errors may contain private paths.
+    return {
+      status: "incompatible",
+      selectionPath: paths.selectionPath,
+      reason: "cannot take exclusive ownership of the installation",
+    };
+  } finally {
+    release?.();
+  }
   if (existing.state === "absent") {
     return {
       status: "absent",
@@ -842,7 +894,8 @@ async function installAndSelect(
       resolved.uid,
       paths.selectionPath,
       paths.clientRoot,
-      request.expectedBinding
+      request.expectedBinding,
+      true
     );
     if (existing.state === "incompatible") {
       preservedPrevious = true;
@@ -976,7 +1029,7 @@ async function installAndSelect(
       preservedPrevious = current.state !== "absent";
       throw new InstallFailure("publish", "selection changed during installation");
     }
-    const backup = `${targetInstallDir}/previous-selection`;
+    const backup = pendingSelection(targetInstallDir);
     if (existing.state === "absent") {
       // Publish the complete file only if this name is still free at the instant of the link.
       if (!resolved.fs.linkNew(tempSelectionPath, paths.selectionPath)) {
@@ -1016,6 +1069,8 @@ async function installAndSelect(
       );
       verifyFiles();
       if (!ownsSelection()) throw new InstallFailure("validate", "published selection changed");
+      // Unlink is the commit point. Until it succeeds the old generation is still needed.
+      if (existing.state === "managed") resolved.fs.unlink(backup);
     } catch {
       // All normal publishers use the same directory lock. If a different file appeared,
       // preserve it and the generations it may reference. Never quote a reader error.
@@ -1033,7 +1088,6 @@ async function installAndSelect(
     // The child environment now selects the published files under the same lock.
     if (existing.state === "managed") {
       try {
-        resolved.fs.rm(backup);
         resolved.fs.rm(existing.managed.installDir);
       } catch {
         // intentional-swallow: the new selection is valid even if the old directory remains.
@@ -1098,7 +1152,8 @@ async function ensureAndSelect(
     options.assignment,
     { homeDir: options.homeDir, checkoutDir: options.checkoutDir },
     deps,
-    material
+    material,
+    true
   );
   if (inspected.status === "reusable") {
     const resolved = resolveDeps(deps);

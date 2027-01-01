@@ -323,47 +323,72 @@ test("an inherited controller route cannot start a worker after failed or succes
   if (clean.status === "reused") expect(launched).toEqual([clean.tlsDir]);
 });
 
-test("terminating an installer inside the critical section permits a fresh delivery", async () => {
-  const { homeDir, checkoutDir } = createDisposableHome();
-  // The child exits during the first locked selection read, without running finally.
-  // It receives only the disposable paths. No package or key crosses this boundary.
-  const child = Bun.spawnSync(
-    [
-      process.execPath,
-      "-e",
-      `
+test("child exit releases the lock and rolls back an unvalidated replacement", async () => {
+  const first = await freshRequest("codex-cloud");
+  const { homeDir, checkoutDir } = first;
+  const deps = { nowMs: FIXED_NOW_MS };
+  const { binding, sealed } = await sealForMachine("codex-cloud", machineB, replacementPayload);
+  const assignment = { ...binding, database: "minsky", port: 51283 };
+  // Only this synthetic request crosses stdin. An abrupt exit skips catch and finally.
+  const interrupt = (before: boolean) => {
+    const request = {
+      homeDir,
+      checkoutDir,
+      expectedBinding: binding,
+      expectedEndpoint: assignment,
+      privateKey: machineB.privateKey,
+      sealedPackage: sealed,
+    };
+    return Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
         import { installPostgresClientFiles, realPostgresClientFs } from "./postgres-client-files";
         const fs = realPostgresClientFs();
-        const [homeDir, checkoutDir] = process.argv.slice(-2);
-        await installPostgresClientFiles({ homeDir, checkoutDir }, {
+        const { request, before, nowMs } = await Bun.stdin.json();
+        await installPostgresClientFiles(request, {
+          nowMs,
           fs: {
             ...fs,
             lstat(path) {
-              if (path.endsWith("/local-cli.json")) process.exit(37);
+              if (before && path.endsWith("/local-cli.json")) process.exit(37);
               return fs.lstat(path);
+            },
+            rename(from, to) {
+              fs.rename(from, to);
+              if (to.endsWith("/local-cli.json")) process.exit(38);
             },
           },
         });
       `,
-      homeDir,
-      checkoutDir,
-    ],
-    { cwd: import.meta.dir, env: { HOME: homeDir }, timeout: 8000 }
-  );
-  expect(child.exitCode).toBe(37);
-  const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
-  const retry = await installPostgresClientFiles(
-    {
-      homeDir,
-      checkoutDir,
-      expectedEndpoint: basePayload,
-      expectedBinding: binding,
-      sealedPackage: sealed,
-      privateKey: machineA.privateKey,
-    },
-    { nowMs: FIXED_NOW_MS }
-  );
-  expect(retry.status).toBe("installed");
+      ],
+      {
+        cwd: import.meta.dir,
+        env: { HOME: homeDir },
+        timeout: 8000,
+        stdin: Buffer.from(JSON.stringify({ request, before, ...deps })),
+        stderr: "pipe",
+      }
+    ).exited;
+  };
+  expect(await interrupt(true)).toBe(37);
+  const initial = await ensurePostgresClientFiles(first, deps);
+  expect(initial.status).toBe("installed");
+  if (initial.status !== "installed") return;
+  const before = readFileSync(initial.selectionPath);
+  expect(await interrupt(false)).toBe(38);
+  const pending = readFileSync(initial.selectionPath);
+  expect(pending.equals(before)).toBe(false);
+  const preview = inspectInstalledPostgresClient(assignment, first, deps);
+  expect(readFileSync(initial.selectionPath).equals(pending)).toBe(true);
+  const recovered = await ensurePostgresClientFiles(first, deps);
+  expect(recovered.status).toBe("reused");
+  expect(preview.status).not.toBe("reusable");
+  expect(readFileSync(initial.selectionPath).equals(before)).toBe(true);
+  const root = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
+  expect(readdirSync(root)).toEqual([`install-${initial.binding.exchangeId}`]);
+  expectWorkerCli(homeDir, initial, basePayload);
 });
 
 test.each([
@@ -754,22 +779,7 @@ function expectWorkerCli(
 ) {
   // Model a fresh CLI process for every delivery, without opening a database connection.
   resetLocalCliSelectionStateForTests();
-  const stat = (path: string) => {
-    try {
-      const s = lstatSync(path);
-      return {
-        uid: s.uid,
-        mode: s.mode & 0o777,
-        isFile: s.isFile(),
-        isDirectory: s.isDirectory(),
-        isSymlink: s.isSymbolicLink(),
-        sticky: (s.mode & 0o1000) !== 0,
-      };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
-      throw err;
-    }
-  };
+  const stat = realPostgresClientFs().lstat;
   const myUid = typeof process.getuid === "function" ? process.getuid() : null;
   // The service URL must name this machine's endpoint. An old machine's port is a
   // different database to the CLI and takes precedence over the local selection.
