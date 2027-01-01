@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm";
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { eq, is, sql } from "drizzle-orm";
+import { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { postgresSessions } from "../../storage/schemas/session-schema";
 import { validateQualifiedTaskId } from "../../tasks/task-id-utils";
 import { DrizzleSessionRepository } from "../drizzle-session-repository";
@@ -49,6 +49,11 @@ export async function reserveTaskWorkspace(
 
 /** All competing workspace starts must use this path for their final insert. */
 export function postgresTaskReservationStore(db: PostgresJsDatabase): TaskReservationStore {
+  // Drizzle also accepts a transaction here structurally. That handle releases
+  // a savepoint, so its caller could roll back after we authorized a launch.
+  if (!is(db, PostgresJsDatabase)) {
+    throw new Error("Workspace reservation requires a top-level Postgres database");
+  }
   return {
     transaction(decide) {
       return db.transaction(

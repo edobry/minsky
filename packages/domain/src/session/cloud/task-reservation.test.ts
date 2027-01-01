@@ -1,6 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { drizzle } from "drizzle-orm/postgres-js";
+import type { Sql } from "postgres";
 import type { SessionRecord } from "../types";
-import { reserveTaskWorkspace, type TaskReservationStore } from "./task-reservation";
+import {
+  postgresTaskReservationStore,
+  reserveTaskWorkspace,
+  type TaskReservationStore,
+} from "./task-reservation";
+
+test("only the outer commit can authorize a provider launch", async () => {
+  // Keep Drizzle's actual transaction boundary. The client only supplies begin,
+  // so trying to open a savepoint or issue a query would fail this test.
+  const client = {
+    options: { parsers: {}, serializers: {} },
+    begin: (run: (tx: object) => Promise<void>) => run({}),
+  };
+  const db = drizzle(client as unknown as Sql);
+  expect(() => postgresTaskReservationStore(db)).not.toThrow();
+  await db.transaction(async (tx) => {
+    expect(() => postgresTaskReservationStore(tx)).toThrow("top-level");
+  });
+});
 
 const primary = "10000000-0000-4000-8000-000000000001";
 const secondary = "20000000-0000-4000-8000-000000000002";
