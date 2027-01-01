@@ -186,53 +186,70 @@ async function sealForMachine(
   return { binding, sealed: serializePostgresClientPackage(pkg) };
 }
 
+async function freshRequest(provider: CloudProvider) {
+  const { binding, sealed } = await sealForMachine(provider, machineA, basePayload);
+  const assignment = { ...binding, database: basePayload.database, port: basePayload.port };
+  const privateKey = machineA.privateKey;
+  const delivery = { expectedBinding: binding, sealedPackage: sealed, privateKey };
+  return { ...createDisposableHome(), assignment, requestFreshDelivery: async () => delivery };
+}
+
 describe("assignment and delivery", () => {
+  const deps = { nowMs: FIXED_NOW_MS };
   test.each([{ port: 54001 }, { database: "another" }, { workspaceId: "another" }])(
     "rejects a fresh package outside the assignment (%o) before selecting it",
     async (change) => {
-      const { homeDir, checkoutDir } = createDisposableHome();
-      const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
-      const result = await ensurePostgresClientFiles(
-        {
-          homeDir,
-          checkoutDir,
-          assignment: {
-            ...binding,
-            database: basePayload.database,
-            port: basePayload.port,
-            ...change,
-          },
-          requestFreshDelivery: async () => ({
-            expectedBinding: binding,
-            sealedPackage: sealed,
-            privateKey: machineA.privateKey,
-          }),
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const request = await freshRequest("codex-cloud");
+      const assignment = { ...request.assignment, ...change };
+      const result = await ensurePostgresClientFiles({ ...request, assignment }, deps);
       expect(result.status).toBe("failed");
-      expect(existsSync(join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+      expect(existsSync(join(request.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+    }
+  );
+
+  test.each([{ port: 54001 }, { database: "another" }, { passwordFile: "alternate" }])(
+    "refuses a changed selection at launch even with the assigned TLS directory (%o)",
+    async (change) => {
+      const request = await freshRequest("claude-cloud");
+      const selection = join(request.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
+      const fs = realPostgresClientFs();
+      const redirect = { passwordFile: join(request.homeDir, "alternate") };
+      fs.writePrivate(redirect.passwordFile, INVENTED_PASSWORD_2);
+      const edit = "passwordFile" in change ? redirect : change;
+      // Staging reads its own private file. Change only the published selection at launch.
+      const readFile = (path: string) => {
+        const raw = fs.readFile(path);
+        return path === selection ? JSON.stringify({ ...JSON.parse(raw), ...edit }) : raw;
+      };
+      let started = false;
+      const start = async () => {
+        started = true;
+      };
+      const depsWithReader = { ...deps, fs: { ...fs, readFile } };
+      const result = await withPostgresClientFiles(request, {}, start, depsWithReader);
+      expect(started).toBe(false);
+      expect(result).toMatchObject({ status: "failed", failedStep: "validate" });
     }
   );
 });
 
 test("an inherited controller route cannot start a worker after failed or successful delivery", async () => {
-  const paths = createDisposableHome();
-  const { binding, sealed } = await sealForMachine("claude-cloud", machineA, basePayload);
+  const delivery = await freshRequest("claude-cloud");
   const deps = { nowMs: FIXED_NOW_MS };
-  const assignment = { ...binding, database: basePayload.database, port: basePayload.port };
   const controller = {
-    HOME: paths.homeDir,
+    HOME: delivery.homeDir,
     MINSKY_POSTGRES_URL: "postgresql://controller.example.invalid:5432/other",
   };
   const launched: string[] = [];
   const start = async (env: Record<string, string | undefined>) => {
     launched.push(env[POSTGRES_TLS_DIR_ENV] ?? "missing");
   };
-  const unavailable = async (): Promise<never> => {
-    throw new Error("no delivery");
+  const options = {
+    ...delivery,
+    requestFreshDelivery: async (): Promise<never> => {
+      throw new Error("no delivery");
+    },
   };
-  const options = { ...paths, assignment, requestFreshDelivery: unavailable };
   const failed = await withPostgresClientFiles(options, controller, start, deps);
   expect(failed.status).toBe("failed");
   expect(launched).toEqual([]);
@@ -242,19 +259,11 @@ test("an inherited controller route cannot start a worker after failed or succes
   expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "absent" });
   expect(env.MINSKY_POSTGRES_URL).toBe(controller.MINSKY_POSTGRES_URL);
 
-  const delivery = {
-    ...options,
-    requestFreshDelivery: async () => ({
-      expectedBinding: binding,
-      sealedPackage: sealed,
-      privateKey: machineA.privateKey,
-    }),
-  };
   const conflict = await withPostgresClientFiles(delivery, controller, start, deps);
   expect(conflict.status).toBe("failed");
   expect(launched).toEqual([]);
   // A refused launch must no longer install files. Install explicitly for the reuse checks.
-  expect(existsSync(join(paths.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+  expect(existsSync(join(delivery.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
   const selected = await withPostgresClientFiles(delivery, FIRST_WORKER_ROUTE, start, deps);
   expect(selected.status).toBe("installed");
   if (selected.status === "installed") expect(launched).toEqual([selected.tlsDir]);
@@ -262,7 +271,7 @@ test("an inherited controller route cannot start a worker after failed or succes
   const against = await withPostgresClientFiles(options, controller, start, deps);
   expect(against.status).toBe("failed");
   expect(launched).toEqual([]);
-  const clean = await withPostgresClientFiles(options, { HOME: paths.homeDir }, start, deps);
+  const clean = await withPostgresClientFiles(options, { HOME: delivery.homeDir }, start, deps);
   expect(clean.status).toBe("reused");
   if (clean.status === "reused") expect(launched).toEqual([clean.tlsDir]);
 });

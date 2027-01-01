@@ -46,6 +46,7 @@ import { z } from "zod";
 
 import {
   applyLocalCliSelection,
+  selectedCliUrl,
   LOCAL_CLI_ROLE,
   LOCAL_CLI_SELECTION_RELATIVE_PATH,
   type LocalFileStat,
@@ -584,28 +585,50 @@ function readExistingManagedSelection(
   }
 }
 
-function validateSelectionWithRealReader(
+type WorkerLogin = Pick<
+  z.infer<typeof selectionFileSchema>,
+  "port" | "database" | "tlsDir" | "passwordFile"
+>;
+
+/** Validate the very bytes used for routing, before the reader can register another password. */
+function selectAssignedLogin(
   fs: PostgresClientFs,
   uid: number | null,
-  homeDir: string,
+  env: Record<string, string | undefined>,
   selectionPath: string,
-  stagedSelectionPath: string,
-  expectedTlsDir: string,
-  inherited?: Readonly<Record<string, string | undefined>>
+  sourcePath: string,
+  expected: WorkerLogin
 ): void {
-  const scratchEnv: Record<string, string | undefined> = { ...inherited, HOME: homeDir };
   const result = applyLocalCliSelection({
-    env: scratchEnv,
+    env,
     argv: ["tasks", "list"],
     uid,
     configurationInitialized: false,
-    stat: (path) => fs.lstat(path === selectionPath ? stagedSelectionPath : path),
-    readFile: (path) => fs.readFile(path === selectionPath ? stagedSelectionPath : path),
+    stat: (path) => fs.lstat(path === selectionPath ? sourcePath : path),
+    readFile: (path) => {
+      if (path !== selectionPath) return fs.readFile(path);
+      const raw = fs.readFile(sourcePath);
+      const selected = selectionFileSchema.parse(JSON.parse(raw));
+      if (
+        selected.port !== expected.port ||
+        selected.database !== expected.database ||
+        selected.tlsDir !== expected.tlsDir ||
+        selected.passwordFile !== expected.passwordFile
+      ) {
+        throw new InstallFailure("validate", "worker selection changed");
+      }
+      return raw;
+    },
   });
-  if (result.status !== "applied" || scratchEnv[POSTGRES_TLS_DIR_ENV] !== expectedTlsDir) {
+  const endpoint = `postgresql://${LOCAL_CLI_ROLE}@127.0.0.1:${expected.port}/${expected.database}?sslmode=verify-full`;
+  if (
+    result.status !== "applied" ||
+    env[POSTGRES_TLS_DIR_ENV] !== expected.tlsDir ||
+    selectedCliUrl(env) !== endpoint
+  ) {
     throw new InstallFailure(
       "validate",
-      "staged selection did not resolve to the staged TLS directory"
+      "the worker environment does not select the assigned login"
     );
   }
 }
@@ -691,13 +714,13 @@ export function inspectInstalledPostgresClient(
         reason: "existing installed files no longer match their recorded digest",
       };
     }
-    validateSelectionWithRealReader(
+    selectAssignedLogin(
       resolved.fs,
       resolved.uid,
-      paths.cleanHome,
+      { HOME: paths.cleanHome },
       paths.selectionPath,
       paths.selectionPath,
-      selection.tlsDir
+      selection
     );
   } catch {
     // intentional-swallow: invalid/expired/corrupted files require fresh delivery without echoing content.
@@ -852,30 +875,26 @@ export async function installPostgresClientFiles(
     step = "validate";
     const finalTlsDir = `${targetInstallDir}/tls`;
     const finalPasswordFile = `${targetInstallDir}/password`;
-    const selectionContent = `${JSON.stringify(
-      {
-        version: 1,
-        mode: "cli",
-        port: payload.port,
-        database: payload.database,
-        tlsDir: finalTlsDir,
-        passwordFile: finalPasswordFile,
-      },
-      null,
-      2
-    )}\n`;
+    const staged = {
+      version: 1,
+      mode: "cli",
+      port: payload.port,
+      database: payload.database,
+      tlsDir: finalTlsDir,
+      passwordFile: finalPasswordFile,
+    };
+    const selectionContent = `${JSON.stringify(staged, null, 2)}\n`;
     const selectionTemp = `${paths.stateDir}/${SELECTION_TMP_PREFIX}${binding.exchangeId}-${nonce}`;
     resolved.fs.writePrivate(selectionTemp, selectionContent);
     tempSelectionPath = selectionTemp;
 
-    validateSelectionWithRealReader(
+    selectAssignedLogin(
       resolved.fs,
       resolved.uid,
-      paths.cleanHome,
+      { ...deps.launchEnv, HOME: paths.cleanHome },
       paths.selectionPath,
       tempSelectionPath,
-      finalTlsDir,
-      deps.launchEnv
+      staged
     );
 
     step = "publish";
@@ -1043,17 +1062,14 @@ export async function withPostgresClientFiles(
   if (ready.status === "failed") return ready;
   const resolved = resolveDeps(deps);
   try {
-    const selected = applyLocalCliSelection({
+    selectAssignedLogin(
+      resolved.fs,
+      resolved.uid,
       env,
-      argv: ["tasks", "list"],
-      uid: resolved.uid,
-      configurationInitialized: false,
-      stat: (path) => resolved.fs.lstat(path),
-      readFile: (path) => resolved.fs.readFile(path),
-    });
-    if (selected.status !== "applied" || env[POSTGRES_TLS_DIR_ENV] !== ready.tlsDir) {
-      throw new Error("worker login was not selected");
-    }
+      ready.selectionPath,
+      ready.selectionPath,
+      ready
+    );
   } catch {
     // intentional-swallow: reader errors may identify an inherited controller address.
     return {
