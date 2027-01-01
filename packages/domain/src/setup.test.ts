@@ -794,6 +794,27 @@ describe("mt#4707 — ensuring the shared local daemon at setup time", () => {
     expect(mockFs.readFileSync(`${REPO_PATH}/.cursor/mcp.json`, "utf-8")).toBe(foreign);
   });
 
+  test("grok setup writes the Grok-readable mcp.json shim and records harness grok", async () => {
+    const mockFs = makeMockFs();
+    const { calls, dep } = recordingDaemonDep({ kind: "started", url: DAEMON_URL });
+
+    const result = await performSetup(
+      { repoPath: REPO_PATH, client: "grok" },
+      mockFs,
+      NO_DB_DEPS,
+      NO_PROVISION_DEPS,
+      dep
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.client).toBe("grok");
+    expect(result.harnessConfigPath).toBe(`${REPO_PATH}/.cursor/mcp.json`);
+    expect(mockFs.readFileSync(result.localConfigPath, "utf-8")).toContain("harness: grok");
+    const written = JSON.parse(mockFs.readFileSync(result.harnessConfigPath, "utf-8"));
+    expect(written.mcpServers.minsky.args).toEqual(["mcp", "shim", "--url", DAEMON_URL]);
+    expect(calls).toEqual([REPO_PATH]);
+  });
+
   test("an unavailable daemon does not fail cursor setup — the shim is still written", async () => {
     const mockFs = makeMockFs();
     const result = await performSetup(

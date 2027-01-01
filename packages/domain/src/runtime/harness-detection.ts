@@ -12,7 +12,7 @@ import * as path from "path";
 import { parseAgentId } from "../agent-identity/format";
 import { KNOWN_KINDS } from "../agent-identity/kinds";
 
-export type AgentHarness = "claude-code" | "cursor" | "standalone";
+export type AgentHarness = "claude-code" | "cursor" | "grok" | "standalone";
 
 /**
  * The set of MCP client applications that Minsky can register itself with.
@@ -36,7 +36,8 @@ export type ManagedClient =
   | "windsurf"
   | "junie"
   | "codex"
-  | "openhands";
+  | "openhands"
+  | "grok";
 
 /**
  * The `ManagedClient` union as a runtime list — the accepted values of
@@ -54,10 +55,21 @@ export const MANAGED_CLIENTS: readonly ManagedClient[] = [
   "junie",
   "codex",
   "openhands",
+  "grok",
 ];
 
 export function isManagedClient(value: unknown): value is ManagedClient {
   return typeof value === "string" && (MANAGED_CLIENTS as readonly string[]).includes(value);
+}
+
+/**
+ * Grok Build sets MOLTEN_GLASS_* on agent processes. Cursor-compat vars
+ * (CURSOR_*, VSCODE_PID) are also present, so this check must run before the
+ * Cursor branch in detectAgentHarness (mt#6883).
+ */
+export function hasGrokBuildProcessEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.MOLTEN_GLASS_SESSION_ID) return true;
+  return Object.keys(env).some((key) => key.startsWith("MOLTEN_GLASS_"));
 }
 
 /**
@@ -82,8 +94,9 @@ export function isManagedClient(value: unknown): value is ManagedClient {
  *
  * Detection priority:
  * 1. Any Claude Code env signal → Claude Code
- * 2. CURSOR_* env vars or VS Code fork context → Cursor
- * 3. Neither → standalone / unknown
+ * 2. MOLTEN_GLASS_* (Grok Build) → Grok
+ * 3. CURSOR_* env vars or VS Code fork context → Cursor
+ * 4. Neither → standalone / unknown
  */
 export function detectAgentHarness(): AgentHarness {
   if (
@@ -99,6 +112,10 @@ export function detectAgentHarness(): AgentHarness {
     process.env.CLAUDE_CODE
   ) {
     return "claude-code";
+  }
+
+  if (hasGrokBuildProcessEnv()) {
+    return "grok";
   }
 
   // Cursor sets CURSOR_SESSION_ID / CURSOR_TRACE_ID; both Cursor and stock VS
@@ -160,6 +177,8 @@ export function clientFromAgentId(agentId: string | null | undefined): ManagedCl
         return "claude-code";
       case KNOWN_KINDS.CURSOR:
         return "cursor";
+      case KNOWN_KINDS.GROK:
+        return "grok";
       case KNOWN_KINDS.CODEX:
         return "codex";
       case KNOWN_KINDS.MINSKY_NATIVE_SUBAGENT:
@@ -191,6 +210,7 @@ export function resolveAgentHarness(input: { callerAgentId?: string | null } = {
     const client = clientFromAgentId(input.callerAgentId);
     if (client === "claude-code") return "claude-code";
     if (client === "cursor") return "cursor";
+    if (client === "grok") return "grok";
     return "standalone";
   }
   return detectAgentHarness();
@@ -285,6 +305,7 @@ export function resolveInitClient(input: ResolveInitClientInput = {}): InitClien
     if (harness === "claude-code")
       return { kind: "resolved", client: "claude-code", source: "env" };
     if (harness === "cursor") return { kind: "resolved", client: "cursor", source: "env" };
+    if (harness === "grok") return { kind: "resolved", client: "grok", source: "env" };
   }
 
   const installed = input.installedClients ?? detectInstalledClients();
@@ -404,6 +425,11 @@ export function detectInstalledClients(deps: DetectInstalledClientsDeps = {}): M
   // Codex: check for ~/.codex/ directory
   if (pathExists(path.join(homedir(), ".codex"))) {
     clients.push("codex");
+  }
+
+  // Grok Build: check for ~/.grok/ directory
+  if (pathExists(path.join(homedir(), ".grok"))) {
+    clients.push("grok");
   }
 
   // OpenHands: skip auto-detection — use --client openhands explicitly
