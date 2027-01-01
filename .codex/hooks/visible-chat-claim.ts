@@ -11,7 +11,8 @@ import { readInput, writeOutput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import {
   parseTranscript,
-  resolveParentTranscriptLinesForPath,
+  resolveTranscriptCandidates,
+  resolveWriterTranscriptLines,
   type TranscriptLine,
 } from "./transcript";
 import { visibleAssistantTexts } from "../../packages/domain/src/principal/visible-chat";
@@ -34,12 +35,19 @@ export const TARGET_TOOLS: ReadonlySet<string> = new Set([
   "mcp__minsky__memory_patch",
 ]);
 
+/** Payload fields that carry only newly written prose for this call (not a full reread). */
 const TEXT_FIELD_BY_TOOL: Readonly<Record<string, string>> = {
   tasks_spec_patch: "content",
   tasks_spec_search_replace: "replace",
   tasks_edit: "specContent",
   memory_create: "content",
   memory_patch: "text",
+};
+
+export type RunCheckDeps = {
+  parseTranscriptFn?: (path: string) => TranscriptLine[];
+  candidatesFn?: typeof resolveTranscriptCandidates;
+  nowMs?: () => number;
 };
 
 function stripMcpPrefix(toolName: string): string {
@@ -57,6 +65,7 @@ export function readAuthoredText(input: ToolHookInput): string | null {
 export function toolSucceeded(input: ToolHookInput): boolean {
   const result = input.tool_result;
   if (!result || typeof result !== "object") return false;
+  if (result["dryRun"] === true) return false;
   if ("success" in result) return result.success === true;
   return true;
 }
@@ -78,7 +87,7 @@ export function visibleTextsInWindow(lines: readonly TranscriptLine[], endMs: nu
   return visibleAssistantTexts(scoped);
 }
 
-export function runCheck(input: ToolHookInput): string[] {
+export function runCheck(input: ToolHookInput, deps: RunCheckDeps = {}): string[] {
   if (!TARGET_TOOLS.has(input.tool_name ?? "")) return [];
   if (!toolSucceeded(input)) return [];
   const authored = readAuthoredText(input);
@@ -87,20 +96,21 @@ export function runCheck(input: ToolHookInput): string[] {
   const transcriptPath = input.transcript_path;
   if (!transcriptPath) return [];
 
-  const lines = resolveParentTranscriptLinesForPath(
+  const parse = deps.parseTranscriptFn ?? parseTranscript;
+  const candidates = (deps.candidatesFn ?? resolveTranscriptCandidates)(
     transcriptPath,
-    input.session_id,
-    parseTranscript
+    input.agent_id
   );
-  if (!lines || lines.length === 0) return [];
+  const writer = resolveWriterTranscriptLines(
+    input.agent_id,
+    candidates,
+    parse(transcriptPath),
+    parse
+  );
+  if (writer.source === "writer-missing" || writer.lines.length === 0) return [];
 
-  const endMs =
-    [...lines]
-      .map(lineTimestampMs)
-      .filter((t): t is number => t !== null)
-      .sort((a, b) => b - a)[0] ?? Date.now();
-
-  const evidence = visibleTextsInWindow(lines, endMs);
+  const endMs = deps.nowMs?.() ?? Date.now();
+  const evidence = visibleTextsInWindow(writer.lines, endMs);
   return detectVisibleChatClaimWarnings(authored, { visibleAssistantTexts: evidence }).map((w) =>
     formatVisibleChatClaimWarning(w.sentence)
   );
@@ -109,6 +119,13 @@ export function runCheck(input: ToolHookInput): string[] {
 async function main(): Promise<void> {
   const startMs = Date.now();
   if (isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR])) {
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PostToolUse",
+      decision: "allow",
+      guardOutcome: "decided",
+      durationMs: 0,
+    });
     writeOutput({});
     process.exit(0);
   }

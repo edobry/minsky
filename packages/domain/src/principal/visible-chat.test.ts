@@ -77,6 +77,14 @@ describe("verifyLastMessages", () => {
     expect(verified.forWriter).not.toContain(VISIBLE);
   });
 
+  test("non-standard assistant labels are verified, not skipped as user", () => {
+    const verified = verifyLastMessages(`Agent: ${INVENTED}`, {
+      status: "checked",
+      texts: [],
+    });
+    expect(verified.check.withheldAssistantPositions).toEqual([1]);
+  });
+
   test("a short unrelated progress line does not certify a longer claim", () => {
     const verified = verifyLastMessages(`Assistant: ${VISIBLE}`, {
       status: "checked",

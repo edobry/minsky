@@ -121,7 +121,7 @@ export interface ComposeDeps {
 export interface ComposeRequest {
   sheet: ComposeSheet;
   lastMessages: string;
-  /** The chat the message is for. Only logged. */
+  /** The chat the message is for. Drives visible-chat verification and is logged. */
   conversationId?: string;
   signal?: AbortSignal;
 }
@@ -323,6 +323,7 @@ async function evidenceFor(
   request: ComposeRequest,
   deps: ComposeDeps
 ): Promise<VisibleChatEvidence> {
+  if (request.signal?.aborted) return { status: "unavailable", reason: "cancelled" };
   const conversationId = request.conversationId?.trim();
   if (!conversationId) return { status: "unavailable", reason: "no conversation id" };
   if (!deps.readVisibleChat) return { status: "unavailable", reason: "no evidence reader" };

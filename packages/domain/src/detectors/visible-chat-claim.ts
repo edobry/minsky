@@ -14,9 +14,45 @@ const NEGATED =
 const FUTURE = /\b(?:will|going\s+to|plan\s+to|about\s+to)\s+(?:tell|write|say|put|paste)\b/i;
 
 const STOP_WORDS = new Set(
-  "about after also and any are been before being chat from have into just only said that the their them this told were what when which while with would wrote your".split(
-    " "
-  )
+  [
+    "about",
+    "after",
+    "also",
+    "and",
+    "any",
+    "are",
+    "been",
+    "before",
+    "being",
+    "chat",
+    "from",
+    "have",
+    "into",
+    "just",
+    "only",
+    "said",
+    "that",
+    "the",
+    "their",
+    "them",
+    "this",
+    "told",
+    "were",
+    "what",
+    "when",
+    "which",
+    "while",
+    "with",
+    "would",
+    "wrote",
+    "your",
+    "written",
+    "write",
+    "message",
+    "messages",
+    "him",
+    "her",
+  ].map((w) => w)
 );
 
 export interface VisibleChatClaimOptions {
@@ -39,9 +75,13 @@ export function splitSentences(text: string): string[] {
     .filter((s) => s.length > 0);
 }
 
+const EXAMPLE_LEAD = /^(?:for example|e\.g\.|such as|e\.g\b|example:)\b/i;
+
 export function sentenceLooksLikeChatClaim(sentence: string): boolean {
   const trimmed = sentence.trim();
   if (!trimmed || !CHAT_CLAIM.test(trimmed)) return false;
+  if (EXAMPLE_LEAD.test(trimmed)) return false;
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) return false;
   if (NEGATED.test(trimmed)) return false;
   if (FUTURE.test(trimmed)) return false;
   return true;
@@ -70,10 +110,7 @@ export function visibleMessageCouldSubstantiateClaim(
   const visible = visibleText.trim();
   if (!visible) return false;
   const tokens = distinctiveTokens(claimSentence);
-  if (tokens.length === 0) {
-    const claim = claimSentence.trim();
-    return visible.length >= Math.min(claim.length, 80);
-  }
+  if (tokens.length === 0) return false;
   const lower = visible.toLowerCase();
   return tokens.some((t) => lower.includes(t));
 }

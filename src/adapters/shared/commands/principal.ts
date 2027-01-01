@@ -279,7 +279,17 @@ export function registerPrincipalCommands(
     category: CommandCategory.PRINCIPAL,
     parameters: principalComposeParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
-      const db = await trySqlDatabase(ctx?.container, "principal.compose");
+      const readVisibleChat = ctx?.container
+        ? async (conversationId: string) => {
+            if (ctx.callSignal?.aborted) {
+              return { status: "unavailable" as const, reason: "cancelled" };
+            }
+            const db = await trySqlDatabase(ctx.container, "principal.compose");
+            if (!db) return { status: "unavailable" as const, reason: "no database" };
+            return createStoredVisibleChatReader(db)(conversationId);
+          }
+        : undefined;
+
       const result = await composeMessage(
         {
           sheet: sheetOf(params),
@@ -289,13 +299,21 @@ export function registerPrincipalCommands(
         },
         {
           ...composeDeps,
-          ...(db ? { readVisibleChat: createStoredVisibleChatReader(db) } : {}),
+          ...(readVisibleChat ? { readVisibleChat } : {}),
         }
       );
       const human = !params.json && ctx?.format !== "json";
 
       if (result.composed) {
-        if (human) log.cli(result.message);
+        if (human) {
+          const withheld = result.lastMessagesCheck?.withheldAssistantPositions ?? [];
+          if (withheld.length > 0) {
+            log.cli(
+              `Some assistant lines in lastMessages were withheld from the writer (positions ${withheld.join(", ")}); only verified visible chat text was used.`
+            );
+          }
+          log.cli(result.message);
+        }
         return {
           ...(human ? { printed: true } : {}),
           success: true,

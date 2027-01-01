@@ -47,7 +47,8 @@ On success the result carries `composed: true`, `message`, `seconds`, `inputToke
 `outputTokens` and `model` (the model the CLI says it ran). When `lastMessages` contains
 assistant entries, the result also carries `lastMessagesCheck`: `evidence` is `checked` or
 `unavailable`, and `withheldAssistantPositions` lists the 1-based entries that were not given
-to the writer. The withheld text is not copied into the result, a warning or a log.
+to the writer. The withheld text is not copied into the result or into a warning. MCP debug
+logging omits the raw `lastMessages` body; the compose event log carries only metadata.
 
 On any failure the result carries `composed: false`, a `reason`, a `detail`, `seconds` and the
 error text `Not composed (<reason>: <detail>). Post your own message.` It also carries

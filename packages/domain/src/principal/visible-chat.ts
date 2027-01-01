@@ -17,10 +17,13 @@ export interface LastMessageEntry {
   header: string;
 }
 
-const HEADER = /^(?:\[([^\]]+)\]\s*)?(Person|User|Eugene|Assistant)\s*:\s*(.*)$/i;
+const HEADER = /^(?:\[([^\]]+)\]\s*)?([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$/;
 
 function roleOf(label: string): LastMessageRole {
-  return label.toLowerCase() === "assistant" ? "assistant" : "user";
+  const lower = label.toLowerCase();
+  if (lower === "assistant") return "assistant";
+  if (lower === "person" || lower === "user" || lower === "eugene") return "user";
+  return "assistant";
 }
 
 /** Split `lastMessages` into mixed user and assistant records. */

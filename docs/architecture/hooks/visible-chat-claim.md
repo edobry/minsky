@@ -4,4 +4,8 @@ PostToolUse advisory. After a successful `tasks_spec_patch`, `tasks_spec_search_
 
 When no visible message could substantiate a claim, the hook injects `additionalContext` quoting the sentence. The write is never denied.
 
+Matching requires at least one distinctive subject token from the claim (generic words such as
+`written` do not count). A visible line must contain that token. Subagent writes are judged
+against the subagent transcript only. Dry-run tool results are ignored.
+
 Override: `MINSKY_SKIP_VISIBLE_CHAT_CLAIM`.

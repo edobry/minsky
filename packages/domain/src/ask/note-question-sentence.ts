@@ -9,7 +9,11 @@ function sentencesOf(text: string): string[] {
 
 /** True when any sentence in the note ends with a question mark (visible operator text only). */
 export function noteContainsQuestionSentence(note: string): boolean {
-  return sentencesOf(note).some((sentence) => sentence.length > 0 && endsOnQuestion(sentence));
+  return sentencesOf(note).some((sentence) => {
+    const trimmed = sentence.trim();
+    if (!trimmed || !endsOnQuestion(trimmed)) return false;
+    return !trimmed.includes("://");
+  });
 }
 
 export const QUESTION_IN_NOTE_GUIDANCE =

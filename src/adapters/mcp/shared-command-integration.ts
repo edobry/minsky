@@ -40,6 +40,20 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
  * (mt#3629 / mt#3565 §Reframe), so the redaction CONTRACT no longer needs a
  * logger spy to verify.
  */
+/** principal.compose lastMessages can hold unverified assistant prose — never log it verbatim (mt#7031). */
+function parametersForExecutionLog(
+  commandId: string,
+  parameters: Record<string, unknown>
+): Record<string, unknown> {
+  if (commandId !== "principal.compose") return parameters;
+  const lastMessages = parameters["lastMessages"];
+  if (typeof lastMessages !== "string") return parameters;
+  return {
+    ...parameters,
+    lastMessages: `[omitted ${lastMessages.length} chars]`,
+  };
+}
+
 export function buildSafeDebugContext(context: CommandExecutionContext): Record<string, unknown> {
   // The capability registry holds the caller's server. Keep it and the catalog callback
   // on the live request only, outside the object passed to redaction and logging.
@@ -776,7 +790,7 @@ export function registerSharedCommandsWithMcp(
             }
             if (!review) {
               executionLog.debug(`[MCP] Converted parameters: ${command.id}`, {
-                parameters: redact(parameters),
+                parameters: redact(parametersForExecutionLog(command.id, parameters)),
               });
             }
 
@@ -793,7 +807,11 @@ export function registerSharedCommandsWithMcp(
 
             // Execute the shared command (no timeout - debug actual hang)
             executionLog.debug(`[MCP] About to execute command: ${command.id}`);
-            if (!review) executionLog.debug(`[MCP] Parameters being passed:`, redact(parameters));
+            if (!review)
+              executionLog.debug(
+                `[MCP] Parameters being passed:`,
+                redact(parametersForExecutionLog(command.id, parameters))
+              );
             // Re-use safeDebugContext (container already stripped, already
             // redacted) for the second log site.
             debugContextLog(`[MCP] Context being passed:`, { context: safeDebugContext });

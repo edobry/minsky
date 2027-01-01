@@ -7,6 +7,7 @@ import {
   TARGET_TOOLS,
 } from "./visible-chat-claim";
 import type { ToolHookInput } from "./types";
+import type { TranscriptLine } from "./transcript";
 
 function toolInput(partial: Partial<ToolHookInput>): ToolHookInput {
   return {
@@ -30,7 +31,8 @@ describe("visible-chat-claim hook", () => {
     ).toContain("told him");
   });
 
-  test("successful tool results gate the check", () => {
+  test("dry-run and failed results do not run the check", () => {
+    expect(toolSucceeded(toolInput({ tool_result: { success: true, dryRun: true } }))).toBe(false);
     expect(toolSucceeded(toolInput({ tool_result: { success: false } }))).toBe(false);
     expect(toolSucceeded(toolInput({ tool_result: { success: true } }))).toBe(true);
   });
@@ -49,6 +51,38 @@ describe("visible-chat-claim hook", () => {
       },
     ];
     expect(visibleTextsInWindow(lines, now)).toHaveLength(1);
+  });
+
+  test("warns when claim lacks visible evidence in the writer transcript", () => {
+    const now = 1_700_000_000_000;
+    const iso = new Date(now).toISOString();
+    const lines: TranscriptLine[] = [
+      {
+        type: "assistant",
+        timestamp: iso,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Short progress only." }],
+        },
+      },
+    ];
+
+    const warnings = runCheck(
+      toolInput({
+        tool_input: {
+          content: "The downsides were written to him in the chat at 03:14 UTC.",
+        },
+        tool_result: { success: true },
+        transcript_path: "/fake/parent.jsonl",
+      }),
+      {
+        nowMs: () => now,
+        candidatesFn: () => ["/fake/parent.jsonl"],
+        parseTranscriptFn: () => lines,
+      }
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("downsides");
   });
 
   test("no transcript path yields no warnings", () => {
