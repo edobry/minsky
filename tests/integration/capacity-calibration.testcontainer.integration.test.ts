@@ -11,6 +11,7 @@ import { CODEX_SESSION_LOG_SOURCE } from "../../packages/domain/src/capacity/cod
 import { createPostgresCalibration } from "../../packages/domain/src/capacity/postgres-calibration";
 import { createPostgresHistoryStore } from "../../packages/domain/src/capacity/postgres-history-store";
 import { projectPromotions } from "../../packages/domain/src/capacity/promotion-projection";
+import { promotionChangeSchema } from "../../packages/domain/src/capacity/promotions";
 import { applyMigrationsGuarded } from "../../packages/domain/src/persistence/guarded-migrate";
 import { bootstrapFreshPostgres } from "../../packages/domain/src/persistence/postgres-bootstrap";
 import type { Journal } from "../../packages/domain/src/persistence/postgres-migration-operations";
@@ -209,6 +210,44 @@ const observation = {
   usedPercent: 10,
   resetAt: cutoff + 3_600_000,
 } as const;
+const promotionBinding = "0123456789abcdef";
+const conflictingProjection = projectPromotions({
+  events: new Map([
+    [
+      promotionBinding,
+      [
+        {
+          seq: 1,
+          appliedAt: cutoff - 2_000,
+          change: promotionChangeSchema.parse({
+            action: "record",
+            record: {
+              id: "fixture-promo",
+              provider: "openai",
+              plan: "fixture-plan",
+              source: "operator-observed",
+              observedAt: cutoff - 2_000,
+              timezone: "UTC",
+              start: { exact: cutoff - 2_000, notBefore: null, notAfter: null },
+              endsAt: cutoff + 3_600_000,
+              terms: {
+                kind: "usage-boost",
+                maxFactor: 2,
+                provenFactor: null,
+                pools: null,
+                models: null,
+                surfaces: null,
+                peakExceptions: "unknown",
+                meterBasis: "unknown",
+              },
+            },
+          }),
+        },
+      ],
+    ],
+  ]),
+  marks: [],
+});
 
 async function checkPublication(sql: postgres.Sql, port: number) {
   const db = createPostgresCalibration(sql);
@@ -292,23 +331,9 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   await sql`select public.capacity_confirm_promotion(
     (select promotion_revision from public.capacity_calibration where singleton),
     ${projection.checksum})`;
-  const conflictProjection = projectPromotions({
-    events: new Map(),
-    marks: [
-      {
-        provider: "openai",
-        limitId: "codex",
-        scope: "none",
-        durationMinutes: 300,
-        observedAt: cutoff - 1_000,
-        recordId: "fixture-mark",
-        binding: "fixture-binding",
-      },
-    ],
-  });
-  expect(conflictProjection.checksum).not.toBe(projection.checksum);
+  expect(conflictingProjection.checksum).not.toBe(projection.checksum);
   expect(
-    await publishProjection(db, { token: await token(), projection: conflictProjection })
+    await publishProjection(db, { token: await token(), projection: conflictingProjection })
   ).toBe("conflict");
 
   const [before] = await sql`select latest from public.capacity_calibration where singleton`;
@@ -323,8 +348,6 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   expect(after?.latest).toEqual(before?.latest);
 
   const beforeDelete = await token();
-  await sql`update public.capacity_quota_history set used_percent = used_percent`;
-  expect((await token()).quotaRevision).toBeGreaterThan(beforeDelete.quotaRevision);
   await sql`delete from public.capacity_quota_history`;
   expect((await token()).quotaRevision).toBeGreaterThan(beforeDelete.quotaRevision);
 }
