@@ -2,6 +2,8 @@
 /** Public notice delivery only. A public report never confirms a private account refill. */
 import { z } from "zod";
 import { activeAnnouncement, readBulletin } from "@minsky/domain/capacity/reset-bulletins";
+import { readResetHour } from "@minsky/domain/capacity/reset-day";
+import { withResetDay } from "@minsky/domain/capacity/reset-day-changes";
 import {
   RESET_NOTICE_FRESH_MS,
   currentResetDay,
@@ -263,7 +265,10 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   const [response, beacon, concurrent] = await Promise.all([
     io.fetch(started),
     backoff && started < backoff.until ? null : io.beacon(started),
-    io.evidence && due && (live || !previous) ? io.evidence(started) : null,
+    // A day also reads the recent posts: the author can give its hour in one of them.
+    io.evidence && due && (live || !previous || currentResetDay(previous, started))
+      ? io.evidence(started)
+      : null,
   ]);
   let page = concurrent;
   let pollAt = started;
@@ -272,10 +277,8 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     // original child deadline, leaving one second to validate and persist the result.
     pollAt = io.now();
     const remaining = RESET_TICK_BUDGET_MS - (pollAt - started) - 1000;
-    if (
-      pollAt >= started &&
-      activeAnnouncement(updateResetNotice(previous, response, pollAt), pollAt)
-    ) {
+    const next = updateResetNotice(previous, response, pollAt);
+    if (pollAt >= started && (activeAnnouncement(next, pollAt) || currentResetDay(next, pollAt))) {
       page =
         remaining > 0 ? await io.evidence(pollAt, remaining) : { kind: "error", reason: "network" };
     }
@@ -287,11 +290,20 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     ...reading,
     ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
-  // A dated reply depends on primary freshness alone. Leave room for a
-  // complete Ops tick, including while an unrelated timed post is disputed.
-  if (state.cursor !== null && currentResetDay(state, received)?.status === "announced") {
-    state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
+  if (state.resetDay && response.kind === "ok" && state.failures === 0) {
+    state.resetDay = readResetHour(
+      state.resetDay,
+      response.payload,
+      page?.kind === "ok" ? page.payload : null,
+      received
+    );
+    state.resetDayChanges = withResetDay(state.resetDayChanges ?? [], state.resetDay, received);
   }
+  // An announced day rests on the primary feed alone. Read again before that reading
+  // expires, or the page would drop the day between two ordinary checks.
+  // A failed read keeps its own backoff.
+  if (state.failures === 0 && state.cursor !== null && currentResetDay(state, received))
+    state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;
     state.beaconBackoff = {
@@ -346,8 +358,8 @@ async function main() {
         reason: state.reason,
         status: state.notice?.status ?? null,
         deadline: state.notice?.deadline ?? null,
-        resetDay: currentResetDay(state, Date.now()),
         bound: state.notice?.bound ?? null,
+        resetDay: currentResetDay(state, Date.now()) ?? null,
         post: state.notice?.id ?? null,
         comparison: state.bulletin?.comparison,
         archive: state.bulletin?.archive,

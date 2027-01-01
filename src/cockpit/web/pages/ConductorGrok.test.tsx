@@ -15,7 +15,7 @@ const reading = {
   observedAt: now,
   plan: "Premium" as const,
   weekly: { remainingFraction: 0.575, resetsAt: "2027-01-01T12:00:00Z" },
-  includedOnly: true,
+  paidUsage: "off" as const,
 };
 
 function show(loadGrok: GrokLoader) {
@@ -35,12 +35,33 @@ test("shows the included week in the main Grok row and the limits disclosure", a
   expect(detail.querySelector("time")?.dateTime).toBe(new Date(now).toISOString());
 });
 
+test("counts Grok without a billing notice when no limit is set and nothing paid was used", async () => {
+  show(async () => ({ ...reading, paidUsage: "none" }));
+  await waitFor(() => expect(grok().textContent).toContain("57.5%"));
+  expect(grok().textContent).toContain("Available");
+  expect(grok().textContent).not.toContain("Check billing");
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Grok Build has room");
+});
+
 test("displays a known balance but withholds advice if billing is uncertain", async () => {
-  show(async () => ({ ...reading, includedOnly: false }));
+  show(async () => ({ ...reading, paidUsage: "unverified" }));
   await waitFor(() => expect(grok().textContent).toContain("57.5%"));
   expect(grok().textContent).toContain("Check billing");
   expect(grok().textContent).not.toContain("Available");
   expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("has room");
+});
+
+test.each([
+  { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+  { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+  { usedCents: null, detail: "$1.00 limit, usage unknown" },
+])("shows the CLI reading and dashboard caveat for $detail", async ({ detail }) => {
+  const billingNotice = `Grok CLI reports ${detail}. Usage & Billing may show a different total. Check billing before assigning work.`;
+  show(async () => ({ ...reading, plan: "Ultra", paidUsage: "unverified", billingNotice }));
+  await waitFor(() => expect(grok().textContent).toContain("57.5%"));
+  expect(grok().textContent).toContain(`Grok CLI reports ${detail}.`);
+  expect(grok().textContent).toContain("Usage & Billing may show a different total.");
+  expect(grok().textContent).not.toContain("Available");
 });
 
 test("an exhausted week reports zero without recommending Grok", async () => {

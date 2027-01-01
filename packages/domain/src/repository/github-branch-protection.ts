@@ -207,6 +207,7 @@ export async function getBranchProtection(
     if (error instanceof MinskyError) throw error;
     handleOctokitError(error, {
       operation: "get branch protection",
+      protectionReadBranch: branch,
       owner: gh.owner,
       repo: gh.repo,
     });

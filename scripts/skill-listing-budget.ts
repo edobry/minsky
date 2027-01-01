@@ -21,9 +21,9 @@ import { claudeSkillsTarget } from "../packages/domain/src/compile/targets/claud
 import {
   DESCRIPTION_CAP_CHARS,
   LISTING_TOTAL_TARGET_CHARS,
-  SKILL_SOURCE_FILENAMES,
   descriptionCharsFromSkillMd,
   evaluateSkillListingBudget,
+  isOwnedSkillSourceDir,
   type SkillListingEntry,
 } from "../packages/domain/src/compile/skill-listing-budget";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -65,21 +65,19 @@ async function collectSkills(workspacePath: string): Promise<SkillListingEntry[]
     } catch {
       continue; // not a skill dir — charges nothing to the listing
     }
-    // Ownership is decided by the presence of a source FILE, matching the compile
-    // target exactly — see SKILL_SOURCE_FILENAMES. Testing directory existence here
-    // would let the two disagree about which skills the cap applies to.
+    // Ownership is decided by isOwnedSkillSourceDir (source FILE present and no
+    // `_VENDORED.md` marker), matching the compile target exactly so the two
+    // cannot disagree about which skills the cap applies to.
     const sourceDir = join(workspacePath, ".minsky", "skills", name);
-    const ownedChecks = await Promise.all(
-      SKILL_SOURCE_FILENAMES.map(async (filename) => {
-        try {
-          await access(join(sourceDir, filename));
-          return true;
-        } catch {
-          return false;
-        }
-      })
-    );
-    const owned = ownedChecks.some(Boolean);
+    const owned = await isOwnedSkillSourceDir(sourceDir, async (p) => {
+      try {
+        await access(p);
+        return true;
+      } catch {
+        // intentional-swallow: missing source or vendored marker returns false
+        return false;
+      }
+    });
     const result = descriptionCharsFromSkillMd(raw, path);
     if ("error" in result) {
       console.error(`WARN: ${name}: ${result.error}`);

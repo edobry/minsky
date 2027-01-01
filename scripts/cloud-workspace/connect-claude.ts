@@ -22,18 +22,13 @@
 import "reflect-metadata";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createTokenProvider, type TokenProvider } from "@minsky/domain/auth";
 import {
   CustomConfigFactory,
   getConfiguration,
   initializeConfiguration,
 } from "@minsky/domain/configuration";
-import {
-  deleteBranch,
-  listBranches,
-  readBranchMessage,
-} from "@minsky/domain/repository/github-branch-message";
-import type { GitHubContext } from "@minsky/domain/repository/github-pr-operations";
+import { claudeSessionUrl } from "@minsky/domain/session/cloud/claude-session";
+import { writeStartMessage } from "@minsky/domain/session/cloud/join-message";
 import {
   createWorkerKey,
   deleteWorkerKey,
@@ -41,17 +36,16 @@ import {
   WORKER_KEY_SECONDS,
   WorkerKeyError,
 } from "@minsky/domain/tailscale/worker-keys";
-import { parseGitHubOwnerRepo } from "@minsky/domain/uri-utils";
+import { regionRelayHosts } from "@minsky/domain/tailscale/relays";
 import { runClaudeCloudRequest } from "../../src/adapters/shared/commands/session/claude-cloud";
 import {
   connectClaudeWorkspace,
   type ConnectDeps,
-  WAITING_BRIEF,
 } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
 import { spawnClaude } from "./claude-process";
 
 const CLAUDE_LIMIT_MS = 120_000;
-const GIT_LIMIT_MS = 10_000;
+const SESSION_NAME = "Minsky cloud workspace";
 const USAGE = `Usage: connect-claude.ts start --tag tag:<name> --environment env_<id> [--directory <path>] [--execute]
        connect-claude.ts resume --tag tag:<name> --session session_<id> [--directory <path>] [--execute]
        connect-claude.ts key-check --tag tag:<name> [--execute]`;
@@ -59,7 +53,7 @@ const USAGE = `Usage: connect-claude.ts start --tag tag:<name> --environment env
 export interface ConnectClaudeDeps {
   /** Reads the stored credential, so it is called with `--execute` only. */
   keys(): Promise<ConnectDeps["keys"]>;
-  connection(directory: string, keys: ConnectDeps["keys"]): Promise<ConnectDeps>;
+  connection(keys: ConnectDeps["keys"]): ConnectDeps;
   now(): number;
   print(line: string): void;
   printError(line: string): void;
@@ -113,15 +107,16 @@ function planOf(command: Command): string[] {
   if (command.name === "key-check") return [`Create ${key}`, "Check it, then delete it unused"];
   const first =
     command.name === "start"
-      ? `Start a Claude cloud session in ${command.environmentId} from ${command.directory}`
+      ? `Start a Claude cloud session "${SESSION_NAME}" in ${command.environmentId} from ${command.directory}`
       : `Use the session ${command.sessionId}, with claude run in ${command.directory}`;
   return [
     first,
     "Stop here if the machine is already connected",
-    "Ask the machine for a public key, through a throwaway branch on GitHub",
     `Create ${key}`,
-    "Send the key encrypted to that machine, and wait until the device answers a ping",
-    "Delete the throwaway branches of this session, and the key if it was not used",
+    "Send the key to the session in one message, which a hook on the machine takes before the model sees it",
+    "If the device is not online 2 minutes later, send one more message without the key, so " +
+      "that the session can propose hosts that its environment lacks, on a card",
+    "Wait until the device answers a ping, and delete the key if it was not used",
   ];
 }
 
@@ -150,10 +145,16 @@ async function startSession(
       launchId: crypto.randomUUID(),
       directory,
       environmentId,
-      brief: WAITING_BRIEF,
+      name: SESSION_NAME,
+      brief: writeStartMessage(),
     },
     connection.claude,
-    { onSession: ({ sessionId: id }) => deps.print(`Session: ${id}`) }
+    {
+      onSession: ({ sessionId: id }) => {
+        deps.print(`Session: ${id}`);
+        deps.print(`Link: ${claudeSessionUrl(id)}`);
+      },
+    }
   );
   if (outcome === "created" && sessionId !== undefined) return sessionId;
   const advice = sessionId
@@ -170,9 +171,11 @@ async function connect(
 ): Promise<void> {
   const { directory, workerTag } = command;
   // Before the start, so that a missing credential does not leave a session behind.
-  const connection = await deps.connection(directory, await deps.keys());
+  const connection = deps.connection(await deps.keys());
   const sessionId =
     command.name === "start" ? await startSession(command, connection, deps) : command.sessionId;
+  // A start has printed it already; a card can wait there.
+  if (command.name === "resume") deps.print(`Link: ${claudeSessionUrl(sessionId)}`);
   const result = await connectClaudeWorkspace({ sessionId, directory, workerTag }, connection);
   for (const note of result.notes) deps.print(note);
   if (result.status === "failed") {
@@ -209,42 +212,16 @@ export async function runConnectClaude(
 /** Never throws: a program that is not there is a failed result, as in a shell. */
 async function runProgram(
   command: string[],
-  timeoutMs: number,
-  cwd?: string
+  timeoutMs: number
 ): Promise<{ exitCode: number; stdout: string }> {
   try {
-    const child = Bun.spawn(command, { cwd, timeout: timeoutMs, stdout: "pipe", stderr: "ignore" });
+    const child = Bun.spawn(command, { timeout: timeoutMs, stdout: "pipe", stderr: "ignore" });
     const stdout = await new Response(child.stdout).text();
     return { exitCode: await child.exited, stdout };
   } catch {
     // intentional-swallow: see above.
     return { exitCode: 127, stdout: "" };
   }
-}
-
-/**
- * The token is not limited to one repository: the provider keeps only such a token until
- * shortly before it expires, and the waits read GitHub every few seconds.
- */
-export function gitHubContext(
-  repository: { owner: string; repo: string },
-  tokens: TokenProvider
-): GitHubContext {
-  return {
-    ...repository,
-    getToken: (role) => tokens.getToken(role),
-    getUserToken: () => tokens.getUserToken(),
-  };
-}
-
-async function gitHubOf(directory: string): Promise<GitHubContext> {
-  const remote = await runProgram(["git", "remote", "get-url", "origin"], GIT_LIMIT_MS, directory);
-  const repository = parseGitHubOwnerRepo(remote.stdout.trim());
-  if (repository === null) {
-    throw new CommandFailure("The directory is no checkout with a GitHub remote named origin.");
-  }
-  const { github } = getConfiguration();
-  return gitHubContext(repository, createTokenProvider(github ?? {}, github?.token ?? ""));
 }
 
 function realDeps(): ConnectClaudeDeps {
@@ -258,25 +235,20 @@ function realDeps(): ConnectClaudeDeps {
         remove: (key) => deleteWorkerKey({ clientSecret, key }, fetch),
       };
     },
-    connection: async (directory, keys) => {
-      const gitHub = await gitHubOf(directory);
-      return {
-        keys,
-        claude: {
-          now: Date.now,
-          spawn: (command) => spawnClaude(command, CLAUDE_LIMIT_MS),
-        },
-        branches: {
-          read: (branch) => readBranchMessage(gitHub, branch),
-          list: (prefix) => listBranches(gitHub, prefix),
-          remove: (branch) => deleteBranch(gitHub, branch),
-        },
-        tailscale: (args, timeoutMs) => runProgram(["tailscale", ...args], timeoutMs),
+    connection: (keys) => ({
+      keys,
+      claude: {
         now: Date.now,
-        sleep: (ms) => Bun.sleep(ms),
-        onProgress: print,
-      };
-    },
+        spawn: (command) => spawnClaude(command, CLAUDE_LIMIT_MS),
+      },
+      tailscale: (args, timeoutMs) => runProgram(["tailscale", ...args], timeoutMs),
+      now: Date.now,
+      sleep: (ms) => Bun.sleep(ms),
+      relayHosts: () => regionRelayHosts(),
+      // The configuration is there: `keys` has read it before a connection is made.
+      cockpitUrl: getConfiguration().mcp?.entityLinks?.cockpitUrl,
+      onProgress: print,
+    }),
     now: Date.now,
     print,
     printError: (line) => console.error(line),

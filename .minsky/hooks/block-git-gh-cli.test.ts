@@ -936,6 +936,12 @@ describe("checkDenial — gh", () => {
   it("denial reason for gh api branches/.../protection references forge_branch_protection", () => {
     const reason = denied("api", BRANCH_PROTECTION_PATH);
     expect(reason).toContain("forge_branch_protection_get");
+    expect(reason).toContain("gh api graphql");
+    expect(reason).toContain("ref(qualifiedName: $ref)");
+    expect(reason).toContain("rulesets");
+    expect(reason).toContain("scripts/set-branch-protection.ts");
+    expect(reason).toContain("read-only audit");
+    expect(reason).toContain("forge_branch_protection_set");
   });
 
   it("denies gh api commits/<sha>/check-runs (mt#1957)", () => {

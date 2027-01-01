@@ -86,6 +86,8 @@ def session_facts(text: str) -> dict:
     """Facts about the pytest SESSION in an already-authenticated report: its exit status and whether any
     collector failed. Raises EvidenceError when there is no integer exit status."""
     rows = [json.loads(l) for l in text.splitlines() if l.strip()]
+    if any('submissionMarker' in row for row in rows):
+        raise EvidenceError('unexpected submission record in captured test output')
     finish = [r for r in rows if r.get('$report_type') == 'SessionFinish']
     if len(finish) != 1 or not isinstance(finish[0].get('exitstatus'), int) or isinstance(finish[0]['exitstatus'], bool):
         raise EvidenceError('report has no single integer SessionFinish exitstatus')

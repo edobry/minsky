@@ -270,7 +270,7 @@ test("a fresh withdrawal reaches the producer once, and a stale replay cannot re
       },
       f.now()
     );
-    expect(next.resetDay?.status).toBe("withdrawn");
+    expect(next.resetDayChanges?.at(-1)?.status).toBe("withdrawn");
     await f.save(next);
     const result = await coordinatorProgress(
       event,
@@ -341,8 +341,10 @@ test("two independent notice connections can win only one reservation", () =>
 test("a new dispute before reservation prevents submission, even on an otherwise fresh day", () =>
   isolated(async (f) => {
     const day = readDay();
+    // Two answers for one tracker generation leave no day.
+    const { resetDay: _day, ...disputed } = day;
     let reads = 0;
-    f.source.read = async () => (++reads === 1 ? day : { ...day, resetDayDisputed: true });
+    f.source.read = async () => (++reads === 1 ? day : disputed);
     await f.deliver();
     expect(reads).toBe(2);
     expect(f.writes).toHaveLength(0);

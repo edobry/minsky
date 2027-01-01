@@ -203,7 +203,8 @@ describe("the supervisor's read-only Codex announcement", () => {
               id,
               reset_type: "regular",
               status: "scheduled",
-              scheduled_for: null,
+              // The tracker dates a post without an hour to the end of that Pacific day.
+              scheduled_for: "2026-12-23T08:00:00Z",
               announced_at: new Date(when).toISOString(),
               text: "@reader We will reset again tomorrow",
               source: {

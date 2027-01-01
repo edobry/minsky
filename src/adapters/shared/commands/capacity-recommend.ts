@@ -106,8 +106,7 @@ import {
 } from "../../../commands/ops/conductor-reset-delivery";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
 import {
-  currentResetDay,
-  resetDayEvents,
+  currentResetDayChange,
   resetNoticeStateSchema,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
@@ -991,11 +990,11 @@ async function adviseFromLocal(
     // Read last, after the optional running-work inspection. A decision can expire during it.
     const advice = await readCodexAdvice(deps, openai);
     const notice = await readCodexNotice(deps);
-    const event = resetDayEvents(notice, deps.now()).find((item) => item.eligible);
+    const event = currentResetDayChange(notice, deps.now());
     const coordinator =
       event && (await coordinatorProgress(event, deps.coordinatorEvidence, deps.now));
     const now = deps.now();
-    const resetDay = event && currentResetDay(notice, now);
+    const resetDay = event && currentResetDayChange(notice, now);
     const resetOutlook = advice?.(now);
     return {
       ...(resetDay && { resetDay: { ...resetDay, coordinator } }),

@@ -19,6 +19,7 @@ import type { Server } from "http";
 import express from "express";
 import {
   DrivenSessionRegistry,
+  sendDrivenSessionInput,
   type DrivenSessionRecord,
   type ProcessLike,
   type SpawnFn,
@@ -89,6 +90,7 @@ interface Harness {
 }
 
 async function makeHarness(opts?: {
+  spawnFn?: SpawnFn;
   resolveTaskWorkspace?: (taskId: string) => Promise<ResolvedTaskWorkspace>;
   scratchCwd?: string;
   attachDrivenSession?: (
@@ -99,6 +101,7 @@ async function makeHarness(opts?: {
     import("@minsky/domain/project/scope-resolver").ScopeResolverDb | null
   >;
   /** mt#4935 test seam — overrides the `auth_mode: "api-key"` credential check. */
+  getConfiguredOpenAiApiKey?: () => string | null;
   getConfiguredAnthropicApiKey?: () => string | null;
 }): Promise<Harness> {
   const registry = new DrivenSessionRegistry();
@@ -109,11 +112,12 @@ async function makeHarness(opts?: {
   app.use(express.json());
   mountDrivenSessionRoutes(app, {
     registry,
-    spawnFn,
+    spawnFn: opts?.spawnFn ?? spawnFn,
     resolveTaskWorkspace: opts?.resolveTaskWorkspace,
     scratchCwd: opts?.scratchCwd,
     attachDrivenSession: opts?.attachDrivenSession,
     getProjectScopeDb: opts?.getProjectScopeDb,
+    getConfiguredOpenAiApiKey: opts?.getConfiguredOpenAiApiKey,
     getConfiguredAnthropicApiKey: opts?.getConfiguredAnthropicApiKey,
     onHarnessSessionLinked: (record) => linked.push(record),
   });
@@ -141,6 +145,7 @@ async function post(url: string, body: unknown): Promise<{ status: number; body:
   return { status: res.status, body: await res.json() };
 }
 
+const CLAUDE_TRANSPORT = "claude-stream-json";
 const TASK_ID = "mt#9999";
 const WORKSPACE_ID = "bbbbbbbb-0000-0000-0000-000000000002";
 // mt#3397 — the host preflights the spawn cwd, so every directory a route
@@ -252,7 +257,7 @@ describe("POST /api/driven-session — harness-agnostic fields (mt#4935)", () =>
     });
     const res = await post(h.url, {
       harnessKind: "claude-code",
-      transportId: "claude-stream-json",
+      transportId: CLAUDE_TRANSPORT,
       harnessConversationId: "known-conversation-id",
       authMode: "api-key",
     });
@@ -302,24 +307,85 @@ describe("POST /api/driven-session — harness-agnostic fields (mt#4935)", () =>
   });
 
   // AT4
-  test('AT4: harness_kind "codex" with (default) auth_mode "subscription" is refused with the seam named', async () => {
-    const h = await makeHarness({ scratchCwd: SCRATCH_CWD });
+  // Codex now uses its own subscription. The former blanket 400 still applies to Claude ACP.
+  test("Codex subscription selects its local ACP adapter without asking for any API key", async () => {
+    const noKey = () => {
+      throw new Error("unexpected key lookup");
+    };
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      getConfiguredOpenAiApiKey: noKey,
+      getConfiguredAnthropicApiKey: noKey,
+    });
     const res = await post(h.url, { harnessKind: "codex" });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toContain("codex");
-    expect(res.body.error).toContain("mt#2237");
-    expect(res.body.error).toContain("mt#2750");
-    expect(h.calls.length).toBe(0);
+    expect(res.status).toBe(201);
+    expect(res.body.harnessKind).toBe("codex");
+    expect(res.body.authMode).toBe("subscription");
+    expect(first(h.calls).args.join(" ")).toContain("/codex-acp/dist/index.js");
+    expect(first(h.calls).options.env?.CODEX_API_KEY).toBeUndefined();
+    expect(first(h.calls).options.env?.OPENAI_API_KEY).toBeUndefined();
   });
 
-  test('a non-"claude-code" harnessKind with auth_mode "api-key" is NOT refused by the subscription check', async () => {
+  test.each([
+    { harnessKind: "claude-code-acp" },
+    { harnessKind: "codex", transportId: CLAUDE_TRANSPORT },
+    { harnessKind: "claude-code", transportId: "acp" },
+    { harnessKind: "codex", model: "sonnet" },
+    { harnessKind: "gemini-cli" },
+    { harnessKind: "constructor" },
+    { harnessKind: "codex", provider: "anthropic" },
+    { harnessKind: "codex", accountId: "another-account" },
+  ])("refuses an unsupported pairing before workspace or spawn %j", async (selection) => {
+    const h = await makeHarness({ scratchCwd: SCRATCH_CWD });
+    const res = await post(h.url, selection);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBeTruthy();
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("Codex POST exposes a safe runtime error before spawning and permits retry", async () => {
+    let tries = 0;
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      spawnFn: () => {
+        if (!tries++) throw Object.assign(new Error("private details"), { code: "ENOENT" });
+        return new FakeClaudeProcess();
+      },
+    });
+    const request = { harnessKind: "codex", authMode: "subscription" };
+    const failed = await post(h.url, request);
+    expect(failed.status).toBe(503);
+    expect(failed.body.error).toMatch(/Bun.*Cockpit.*PATH/);
+    expect(JSON.stringify(failed.body)).not.toContain("private details");
+    expect((await post(h.url, request)).status).toBe(201);
+    expect(tries).toBe(2);
+  });
+
+  test("Codex API requires a configured OpenAI key even with an Anthropic key", async () => {
     const h = await makeHarness({
       scratchCwd: SCRATCH_CWD,
       getConfiguredAnthropicApiKey: () => CONFIGURED_ANTHROPIC_API_KEY,
+      getConfiguredOpenAiApiKey: () => null,
+    });
+    const res = await post(h.url, { harnessKind: "codex", authMode: "api-key" });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("ai.providers.openai.apiKey");
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("explicit Codex API dispatch uses only the configured OpenAI key", async () => {
+    const h = await makeHarness({
+      scratchCwd: SCRATCH_CWD,
+      getConfiguredAnthropicApiKey: () => null,
+      getConfiguredOpenAiApiKey: () => "fixture-key",
     });
     const res = await post(h.url, { harnessKind: "codex", authMode: "api-key" });
     expect(res.status).toBe(201);
-    expect(h.calls.length).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    // The process-local provider reads one variable. Never populate a second login channel.
+    expect(first(h.calls).options.env?.OPENAI_API_KEY).toBe("fixture-key");
+    expect(first(h.calls).options.env?.CODEX_API_KEY).toBeUndefined();
+    expect(first(h.calls).options.env?.ANTHROPIC_API_KEY).toBeUndefined();
   });
 });
 
@@ -599,7 +665,119 @@ describe("GET /api/driven-session/turn-active", () => {
     expect(body.activeSessionIds).toEqual([active.body.sessionId]);
     expect(body.activeSessionIds).not.toContain(idle.body.sessionId);
   });
+
+  test("a Codex drive is active from a message until its reply settles, whatever else arrives", async () => {
+    const agents: ReturnType<typeof makeCodexAgent>[] = [];
+    const h = await makeHarness({
+      getConfiguredOpenAiApiKey: () => "fixture",
+      spawnFn: () => {
+        const agent = makeCodexAgent();
+        agents.push(agent);
+        return agent.proc;
+      },
+    });
+    const start = async (name: string) => {
+      const { body } = await post(h.url, {
+        cwd: realDir(name),
+        harnessKind: "codex",
+        authMode: "api-key",
+      });
+      const record = h.registry.get(body.sessionId);
+      const agent = agents.at(-1);
+      if (!record || !agent) throw new Error("missing Codex drive");
+      return { id: body.sessionId as string, record, agent };
+    };
+    const active = async () => {
+      const res = await fetch(`${h.url}/api/driven-session/turn-active`);
+      return ((await res.json()) as { activeSessionIds: string[] }).activeSessionIds;
+    };
+    const until = async (condition: () => boolean) => {
+      for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
+      expect(condition()).toBe(true);
+    };
+
+    const drive = await start("codex-active");
+    // Opening the conversation counts: a restart now would lose it.
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.open();
+    await until(() => drive.record.harnessSessionId !== null);
+    expect(await active()).toEqual([]);
+
+    const other = await start("codex-other");
+    other.agent.open();
+    await until(() => other.record.harnessSessionId !== null);
+
+    for (const outcome of [
+      { result: { stopReason: "end_turn" } },
+      { result: { stopReason: "cancelled" } },
+      { error: { code: -32603, message: "private provider text" } },
+    ]) {
+      const seen = drive.agent.prompts.length;
+      expect(sendDrivenSessionInput(drive.record, "go")).toBe(true);
+      await until(() => drive.agent.prompts.length > seen);
+      drive.agent.update({ sessionUpdate: "session_info_update" });
+      expect(await active()).toEqual([drive.id]);
+      const events = drive.record.eventLog.length;
+      drive.agent.settle(outcome);
+      await until(() => drive.record.eventLog.length > events);
+      // A late update after the end used to look like a new turn.
+      drive.agent.update({ sessionUpdate: "session_info_update", title: "late" });
+      await until(() => drive.record.eventLog.at(-1)?.payload["title"] === "late");
+      expect(await active()).toEqual([]);
+      expect(drive.record.status).toBe("running");
+    }
+
+    // Two messages at once stay active until the second reply settles.
+    const before = drive.agent.prompts.length;
+    sendDrivenSessionInput(drive.record, "one");
+    sendDrivenSessionInput(drive.record, "two");
+    await until(() => drive.agent.prompts.length === before + 2);
+    const costs = drive.record.costHistory.length;
+    drive.agent.settle({ result: { stopReason: "end_turn" } });
+    await until(() => drive.record.costHistory.length === costs + 1);
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.settle({ result: { stopReason: "end_turn" } });
+    await until(() => drive.record.costHistory.length === costs + 2);
+    expect(await active()).toEqual([]);
+
+    sendDrivenSessionInput(drive.record, "last");
+    expect(await active()).toEqual([drive.id]);
+    drive.agent.proc.emit("exit", 1, null);
+    expect(await active()).toEqual([]);
+    expect(JSON.stringify(drive.record.eventLog)).not.toContain("private provider text");
+  });
 });
+
+/** A Codex adapter that opens its conversation and settles prompts only when told to. */
+function makeCodexAgent() {
+  const proc = new FakeClaudeProcess();
+  const prompts: unknown[] = [];
+  let opening: unknown;
+  const write = (frame: Record<string, unknown>) =>
+    proc.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  proc.stdin.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString().split("\n").filter(Boolean)) {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") write({ id, result: { protocolVersion: 1 } });
+      else if (method === "authentication/status")
+        write({ id, result: { type: "gateway", name: "minsky-openai" } });
+      else if (method === "session/new") opening = id;
+      else if (method === "session/prompt") prompts.push(id);
+    }
+  });
+  let settled = 0;
+  return {
+    proc,
+    prompts,
+    open() {
+      if (opening === undefined) setTimeout(() => this.open(), 1);
+      else write({ id: opening, result: { sessionId: crypto.randomUUID() } });
+    },
+    update: (update: Record<string, unknown>) =>
+      write({ method: "session/update", params: { sessionId: "any", update } }),
+    settle: (outcome: Record<string, unknown>) => write({ id: prompts[settled++], ...outcome }),
+  };
+}
 
 /**
  * POST /api/driven-session/attach (mt#3095).
@@ -794,7 +972,7 @@ describe("GET /api/driven-session after boot reconciliation retires a row (mt#42
     localId: "placeholder",
     harnessSessionId: "harness-x",
     harnessKind: "claude-code",
-    transportId: "claude-stream-json",
+    transportId: CLAUDE_TRANSPORT,
     harnessConversationId: "harness-x",
     authMode: "subscription",
     cwd: TEST_DIR_ROOT,

@@ -17,6 +17,7 @@ const overlap = overlappingWork(2);
 const NONE = { key: 0, query: 0, status: 0, body: 0 };
 
 interface ProbeResult {
+  secondServerGotPort: boolean;
   failed: boolean;
   propagatedCarriesStatusText: boolean;
   lastFetchSuccessful: boolean | null;
@@ -157,7 +158,11 @@ describe("model-listing failure diagnostics", () => {
         const observed = await ended();
 
         expectClean(observed);
-        expect(observed.result).toMatchObject({ failed: true, lastFetchSuccessful: false });
+        expect(observed.result).toMatchObject({
+          failed: true,
+          lastFetchSuccessful: false,
+          secondServerGotPort: false,
+        });
         expect(observed.diagnosed).toBe(true);
       });
     }

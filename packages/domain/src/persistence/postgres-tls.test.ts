@@ -219,6 +219,42 @@ describe("resolvePostgresTlsConnection: fail closed on the directory option", ()
   });
 });
 
+describe("CLI overlay versus user-config URL (mt#6879)", () => {
+  const cliUrl = "postgresql://minsky_cli:s3cr3t-pw@127.0.0.1:5433/minsky?sslmode=verify-full";
+  const userUrl = "postgresql://minsky_mcp:s3cr3t-pw@127.0.0.1:5433/minsky";
+  const extraParamUrl =
+    "postgresql://minsky_mcp:s3cr3t-pw@127.0.0.1:5433/minsky?sslmode=verify-full&application_name=x";
+
+  test("the CLI sslmode form is accepted and a user URL with no query parameter is rejected", () => {
+    expect(resolvePostgresTlsConnection(cliUrl, makeDeps(OPTED_IN))?.ssl.servername).toBe(
+      "localhost"
+    );
+    const missing = failureOf(userUrl, makeDeps(OPTED_IN));
+    expect(missing.message).toContain(
+      "must carry exactly one query parameter, sslmode=verify-full"
+    );
+    expect(missing.message).not.toContain(userUrl);
+    expect(missing.message).not.toContain(PASSWORD);
+  });
+
+  test("an extra query parameter is rejected without echoing the connection string", () => {
+    const extra = failureOf(extraParamUrl, makeDeps(OPTED_IN));
+    expect(extra.message).toContain("must carry exactly one query parameter, sslmode=verify-full");
+    expect(extra.message).not.toContain(extraParamUrl);
+    expect(extra.message).not.toContain("application_name");
+  });
+
+  test("a TLS failure names the connection-string source without printing the string", () => {
+    const error = failureOf(userUrl, {
+      ...makeDeps(OPTED_IN),
+      connectionStringSource: "user",
+    });
+    expect(error.message).toContain("connection string source: user");
+    expect(error.message).not.toContain(userUrl);
+    expect(error.message).not.toContain(PASSWORD);
+  });
+});
+
 describe("resolvePostgresTlsConnection: fail closed on the connection string", () => {
   const base = "postgresql://app_user:s3cr3t-pw@localhost:51282/minsky";
   const rejected: Array<[string, string]> = [

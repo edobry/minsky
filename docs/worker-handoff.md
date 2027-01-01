@@ -25,7 +25,8 @@ capability. It does not change what the assignment or the project permits.
 | `codex`       | A visible worker model. If requested, set `reasoningEffort` to an effort it lists. | Use native `spawn_agent` with the returned role, model, effort and `fork_turns: "none"`. Put `prompt` in `message`.  |
 | `antigravity` | A listed Gemini worker id, including its effort suffix.                            | Check `handoff.launch.input` before using the authorized `agy` client. Follow the matching input instructions below. |
 
-Read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
+Check for [an existing checkout](#continue-an-existing-project-worker) first.
+For a new worker, read `handoff.delivery` before using `handoff.launch`. A value of `native` names a tool for
 the same client. With `handoff-required`, arrange a handoff to the named worker host before
 launch. With `local-cli`, check the local Antigravity executable and its account first.
 These are delivery instructions. The host must still confirm that the tool is available.
@@ -183,6 +184,15 @@ change in a watched object. It cannot tell you whether a hook ran. A category
 does not authorize a repeat. Leave older refusals with their original evidence.
 Never include settings, source paths or an exception in a supervisor report.
 
+A `settings-shape` rejection may also include `settingsFailure`. The reader reports
+`non-object` for a value that is not an object, `unsupported-field` for an unknown
+field, `invalid-value` for a malformed preference, and `incompatible-policy` for
+a conflicting restriction or a recognized access, plugin or hook selector.
+`mixed` means more than one group failed. These categories describe the local
+check. They establish neither the cause of an older rejection nor permission
+to change settings. To investigate compatibility, compare a documented example
+with the same check using invented inputs. Leave the original attempt closed.
+
 Only the executable itself treats attribute events separately. On this Mac, executing
 the binary sent an attribute event even for `--version`. Its pinned device, inode,
 owner, mode, link count, size and timestamps must stay the same. Every hook-source
@@ -193,7 +203,97 @@ on its own.
 ## Send a project assignment
 
 Use `workerContext: "project"` and keep the generated workspace instructions intact.
-For Antigravity, require `handoff.launch.input` to be `stream-json`. Keep the argument
+
+### Continue an existing project worker
+
+Choose the existing provider run and verify its owner, model, role, permissions and
+subscription. Use `session.generate_prompt` with `workerContext: "project"` and the exact
+comma-separated list of relative paths in `scope`. Supply `workerCheckout` as a JSON string
+(`--worker-checkout` in the CLI). Prepare new evidence on every resume. The comparison
+cannot detect a replay of both the assignment and its observations.
+
+1. Set `expected.checkout` from the assignment and obtain `observed.checkout` on the worker.
+   Each contains `repository`, the full 40-character `revision`, physical `host` and absolute
+   `root`, and provider `runId`. A conversation can outlive its checkout.
+2. Read the live task independently on each side. Put `taskId`, `sessionId`, `owner` and a
+   fresh `version` in both `expected.live` and `observed.live`. Stop when live access is lost.
+3. Set `expected.binding` to the nonsecret label of the selected worker MCP connection.
+   Use letters, digits, dots, underscores and hyphens. Set `expected.controllerHost` for
+   work attribution. List assignment capabilities in `expected.required`. In
+   `observed.tools` record each as `exercised`, `unavailable` or `unverified`.
+   Project preparation checks workspace instructions, hooks, `memory_search` and
+   `memory_get`. Check Bun and `session_exec` for scoped tests.
+4. Before probing, choose two new paths inside the worker checkout and outside the
+   assigned files. Confirm both are absent, including ignored files and symlinks.
+   Save the initial state described below. Choose fresh, distinct marker values
+   for each attempt. Have the shell put `expected.shellMarker` in one file. Read it with the
+   file probe. Have the file probe put `expected.fileMarker` in a second file. Read it with
+   the worker shell. Record `{host, root, read}` for each read in `observed.files` and
+   `observed.shell` respectively. The host can prepare the files for a read-only worker.
+5. Exercise each prescribed operation on the selected connection in the order below.
+   Record its own `{binding, host, root, read}` in `observed.routes[name]`. For each edit
+   also record `before`. Use independent worker shell reads immediately before and after
+   each edit. An unchanged file fails the check.
+
+| Operation                | What to observe                                                                                                        |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `session_read_file`      | Read `shellMarker` from the first file through this reader.                                                            |
+| `session_exec`           | When the brief prescribes commands, read `fileMarker` from the second file through this command tool.                  |
+| `session_write_file`     | For edits, check `before` is `fileMarker`. Use this writer on the second file. Check `read` is `expected.writeMarker`. |
+| `session_search_replace` | For edits, check `before` is `writeMarker`. Replace it through this tool. Check `read` is `expected.replaceMarker`.    |
+
+When the worker commits and opens a PR, inspect both destinations before sending the first
+batch. Resolve `session_commit` by workspace ID and `session_pr_create` by task through
+each command's own workspace resolver on the selected connection. Use a non-writing
+inspection to read the final `replaceMarker` from the second file at each destination.
+Never commit, push or open a PR as a probe. If the host cannot inspect either destination,
+stop before sending the brief.
+
+In `observed.publication[name]` record `operation` (the command name), `binding`,
+`host`, `root`, `repository`, `revision`, `runId`, `taskId`, `sessionId` and the value
+of `read` for that operation. A passing file or shell check cannot supply this information.
+The comparison uses observations the host provides. It adds no live inspector.
+
+For a read-only audit without commands, supply just the reader route. For a scoped
+author the host must also inspect the exact writable and test files and load effective
+guidance from that same checkout. A missing inspector stops authoring. Supplying
+JSON alone cannot perform that inspection. The parent retains publication.
+
+#### Remove both probe files before delivery
+
+The host owns cleanup, including for read-only assignments and failed probes. After the
+last read, including both publication inspections when applicable, remove only the two
+files this attempt created. Verify their identities and contents first. If either has
+been replaced or changed unexpectedly, preserve it, stop and report the path. Leave
+the index, existing edits, untracked files and enrollment untouched.
+
+Supply `observed.cleanup` with the physical `host` and `root` and two records, `before`
+and `after`. Capture them before creating the first file and after removing the last.
+Each record contains the following fields.
+
+- `probesAbsent` is true only after checking both paths directly, including ignored paths.
+- `index` is a lowercase SHA-256 digest of the ordered Git index entries, including paths,
+  modes, stages and object IDs.
+- `worktree` is a lowercase SHA-256 digest of a deterministic listing of tracked and
+  untracked paths, modes and contents, including deletions and symlink targets.
+
+Compare both records in the same checkout. Stop if evidence is missing, a probe remains
+or either digest changed. Matching status letters alone can hide edits to a dirty file.
+Verify the original work is still in scope before sending any batch. The first commit
+can stage all changes. Repeat the complete procedure on resume.
+
+#### Deliver the checked prompt
+
+Compare `handoff.checkout` to the current run and check `handoff.delivery` is
+`handoff-required` and `handoff.launch.input` is `prompt`. Deliver the unchanged prompt
+to the matching run, including for Antigravity. This continuation has no launch tool or
+argument array. If the option is unsupported, omitted or ignored, a local brief or
+a bare `handoff-required` does not verify a checkout. Stop before sending it to the worker.
+Recheck actual tools and permissions there and reconcile the normal receipt on return.
+
+### Start a new project worker
+
+For a new Antigravity launch, require `handoff.launch.input` to be `stream-json`. Keep the argument
 array unchanged. It sets both input and output formats to `stream-json` and omits
 `--print`. Send one JSON line on stdin, then close the stream. The newline frames the
 message and leaves the prompt unchanged. See [Google's headless CLI guide](https://antigravity.google/docs/cli/headless/).

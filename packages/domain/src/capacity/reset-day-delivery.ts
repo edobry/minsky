@@ -2,9 +2,8 @@
 import type { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { resetDayRevision, resetDaySchema } from "./reset-day";
+import { resetDayChangeSchema, resetDayRevision, type ResetDayChange } from "./reset-day-changes";
 
-type Day = z.infer<typeof resetDaySchema>;
 const latest = "coordinator:reset:latest";
 const eventKey = (eventId: string) => `coordinator:${eventId}`;
 const requestKey = (id: string) => `coordinator:reset:request:${id}`;
@@ -15,7 +14,7 @@ const reservation = z.strictObject({
   expiresAtMs: z.int().positive(),
 });
 const stored = z.strictObject({
-  day: resetDaySchema,
+  day: resetDayChangeSchema,
   requestId: z.uuidv4().lowercase(),
   reservation: reservation.nullable(),
 });
@@ -52,8 +51,8 @@ export function currentResetDayEntry(db: Database, eventId: string): Entry | nul
  * Keep superseded references for lookups, never for first dispatch. */
 export function resetDayOutbox(db: Database) {
   const lookup = (eventId: string) => readResetDayEntry(db, eventId);
-  function stage(day: Day, requestId: () => string) {
-    const observed = resetDaySchema.parse(day);
+  function stage(day: ResetDayChange, requestId: () => string) {
+    const observed = resetDayChangeSchema.parse(day);
     const { eventId } = resetDayRevision(observed);
     let result: Entry | null = null;
     db.transaction(() => {

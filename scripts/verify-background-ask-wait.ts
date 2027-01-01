@@ -8,7 +8,8 @@
  * Then it cuts that command's database connections, restarts the server and answers the ask. It
  * never reads the user's configuration or database, and reaches no other machine.
  *
- *   bun scripts/verify-background-ask-wait.ts
+ *   bun scripts/verify-background-ask-wait.ts [--expected-image-id=sha256:…]
+ * The optional full local image ID must match the cached tag before any container is created.
  *
  * Exit 0: the command ended within a minute of the answer without printing it, and only the chat
  * that asked could take the answer, once. Exit 1: something else happened. Without Docker it skips
@@ -34,6 +35,14 @@ import {
   removeThrowawayPostgres,
   startThrowawayPostgres,
 } from "./lib/throwaway-postgres";
+import {
+  fixtureImage,
+  tookAnswer,
+  withheldAnswer,
+  verifyContainer,
+  verifyRemoved,
+  type FixtureResult,
+} from "./lib/background-ask-fixture";
 
 /** The schema needs pgvector. */
 const IMAGE = "pgvector/pgvector:pg17";
@@ -44,6 +53,7 @@ const CLI = resolve(import.meta.dir, "..", "src", "cli.ts");
 const ASKING_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000a1";
 const OTHER_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000b2";
 const ANSWER = { chosen: "made-up-answer" };
+const ANSWER_NOTE = "Use the first example only.\nLeave the other one unchanged.";
 const START_TIMEOUT_MS = 90_000;
 /** Longer than one nap of the wait, so that it has looked at least twice before the answer. */
 const WAIT_BEFORE_ANSWER_MS = 40_000;
@@ -62,6 +72,18 @@ function freePort(): number {
   return port;
 }
 
+async function closeAll(stops: Array<Promise<unknown> | undefined>) {
+  const results = await Promise.allSettled(stops);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
+async function stopChild(child: ReturnType<typeof Bun.spawn> | undefined) {
+  if (!child) return;
+  if (child.exitCode === null) child.kill();
+  await child.exited;
+}
+
 async function startServer(env: Record<string, string>, project: string, port: number) {
   const logPath = join(env["HOME"] as string, `server-${performance.now()}.log`);
   const child = Bun.spawn(
@@ -77,19 +99,29 @@ async function startServer(env: Record<string, string>, project: string, port: n
       // intentional-swallow: a refused connection means "not up yet"; the deadline reports it
       () => false
     );
-  while (!(await isUp())) {
-    if (child.exitCode !== null || performance.now() > deadline) {
-      child.kill();
-      throw new Error(`the server did not start:\n${readFileSync(logPath, "utf8").slice(-2_000)}`);
-    }
-    await Bun.sleep(250);
-  }
   const client = new Client({ name: "claude-code", version: "0.0.0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${TOKEN}` } },
-    })
-  );
+  const stop = async () => {
+    try {
+      await client.close();
+    } finally {
+      await stopChild(child);
+    }
+  };
+  try {
+    while (!(await isUp())) {
+      if (child.exitCode !== null || performance.now() > deadline)
+        throw new Error("The isolated server did not start");
+      await Bun.sleep(250);
+    }
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${TOKEN}` } },
+      })
+    );
+  } catch (error) {
+    await stop();
+    throw error;
+  }
   return {
     call: async <T>(chat: string, name: string, args: Record<string, unknown>): Promise<T> => {
       const reply = await client.callTool({
@@ -101,10 +133,7 @@ async function startServer(env: Record<string, string>, project: string, port: n
       if (reply.isError) throw new Error(`${name}: ${first?.text}`);
       return JSON.parse(first?.text ?? "{}") as T;
     },
-    stop: async () => {
-      child.kill();
-      await child.exited;
-    },
+    stop,
   };
 }
 
@@ -116,20 +145,21 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  const image = fixtureImage(docker, IMAGE, process.argv.slice(2));
   const home = mkdtempSync(join(tmpdir(), "background-ask-wait-"));
   const handle = newHandle(PURPOSE);
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
   let wait: ReturnType<typeof Bun.spawn> | undefined;
   let sql: ReturnType<typeof postgres> | undefined;
+  let containerId: string | undefined;
   try {
-    const { port: databasePort } = await startThrowawayPostgres(
-      handle,
-      PURPOSE,
-      "postgres",
-      docker,
-      { image: IMAGE }
-    );
-    const url = `postgresql://postgres@127.0.0.1:${databasePort}/postgres`;
+    const database = await startThrowawayPostgres(handle, PURPOSE, "postgres", docker, {
+      image,
+    });
+    containerId = database.id;
+    console.log("fixture", containerId, handle.name, PURPOSE);
+    verifyContainer({ ...database, handle, image, purpose: PURPOSE }, docker);
+    const url = `postgresql://postgres@127.0.0.1:${database.port}/postgres`;
     await runPostgresSchemaMigrations(url, { dryRun: false });
     sql = postgres(url, { max: 1, onnotice: () => {} });
 
@@ -166,6 +196,7 @@ async function main(): Promise<number> {
         question: "Choose one of these two made-up options.",
         whyOperator: "This checks a preference reserved to the mock operator.",
         whyNow: "The background wait fixture needs a choice before it can finish.",
+        whyNotCovered: "A made-up question has no request behind it. Searched this script.",
         options: [
           { label: "First", value: "made-up-answer" },
           { label: "Second", value: "other" },
@@ -173,7 +204,7 @@ async function main(): Promise<number> {
       }
     );
     const { id } = filed;
-    console.log(`command for the chat: ${filed.waitCommand}`);
+    check(Boolean(filed.waitCommand), "the synthetic filer received a wait command");
 
     // The chat corrects its question. The receipt is bound to the wording, so the edit ends
     // it, and the chat goes on with the receipt and the command that the edit returns.
@@ -197,6 +228,7 @@ async function main(): Promise<number> {
     const stale = Bun.spawnSync([process.execPath, CLI, ...filed.waitCommand.split(" ").slice(1)], {
       cwd: project,
       env,
+      timeout: START_TIMEOUT_MS,
     });
     check(
       stale.exitCode === 0 && JSON.parse(stale.stdout.toString()).status === "edited",
@@ -251,54 +283,65 @@ async function main(): Promise<number> {
       wait.exitCode === null,
       "it still waits after its connection was cut and the server stopped"
     );
-    const memory = Bun.spawnSync(["ps", "-o", "rss=", "-p", String(wait.pid)]).stdout.toString();
+    const memory = Bun.spawnSync(["ps", "-o", "rss=", "-p", String(wait.pid)], {
+      timeout: 5000,
+    }).stdout.toString();
     console.log(`memory of the waiting command: ${Math.round(Number(memory) / 1024)} MB`);
 
     server = await startServer(env, project, port);
-    const response = { responder: "operator", payload: ANSWER };
+    const response = { responder: "operator", payload: ANSWER, note: ANSWER_NOTE };
+    const expected = { id, approved: false, payload: ANSWER, note: ANSWER_NOTE };
     await new DrizzleAskRepository(drizzle(sql)).respondAndClose(id, { response }, { response });
     const answered = performance.now();
     const code = await Promise.race([wait.exited, Bun.sleep(WAKE_LIMIT_MS)]);
     const text = readFileSync(output, "utf8");
-    console.log(`it said:\n${text}${readFileSync(`${output}.err`, "utf8")}`);
+    const errors = readFileSync(`${output}.err`, "utf8");
     check(code === 0, "it ended without an error within a minute of the answer");
     console.log(`${Math.round((performance.now() - answered) / 1000)} s after the answer`);
-    const ended = JSON.parse(text) as { id: string; status: string; approved: boolean };
+    const ended = JSON.parse(text) as FixtureResult;
     check(ended.id === id && ended.status === "ready", "it names the ask and says ready");
-    check(!ended.approved && !text.includes("made-up-answer"), "it does not contain the answer");
-
-    const claim = (chat: string) =>
-      server?.call<{ status: string; response?: { payload: unknown } }>(
-        chat,
-        "asks_wait-for-response",
-        { id, waiterId, claim: true }
-      );
-    check((await claim(OTHER_CHAT))?.status === "unarmed", "another chat cannot take the answer");
-    const withFirstReceipt = await server.call<{ status: string }>(
-      ASKING_CHAT,
-      "asks_wait-for-response",
-      { id, waiterId: filed.waiterId, claim: true }
-    );
     check(
-      withFirstReceipt.status === "unarmed",
+      withheldAnswer(ended, expected) &&
+        [text, errors].every(
+          (stream) =>
+            !stream.includes(ANSWER.chosen) &&
+            ANSWER_NOTE.split("\n").every((line) => !stream.includes(line))
+        ),
+      "the wake carries neither the answer nor its note"
+    );
+
+    const claim = (chat: string, receipt: string = waiterId) =>
+      server?.call<FixtureResult>(chat, "asks_wait-for-response", {
+        id,
+        waiterId: receipt,
+        claim: true,
+      });
+    const unarmed = (result: FixtureResult | undefined) =>
+      result?.status === "unarmed" && withheldAnswer(result, expected);
+    check(unarmed(await claim(OTHER_CHAT)), "another chat cannot take the answer");
+    check(
+      unarmed(await claim(ASKING_CHAT, filed.waiterId)),
       "the receipt from before the edit cannot take the answer"
     );
-    const taken = await claim(ASKING_CHAT);
     check(
-      taken?.status === "answered" && Bun.deepEquals(taken.response?.payload, ANSWER),
-      "the chat that asked takes the answer from the new server"
+      tookAnswer(await claim(ASKING_CHAT), expected),
+      "the owner receives the original choice and note together from the new server"
     );
-    check((await claim(ASKING_CHAT))?.status === "unarmed", "nobody takes it twice");
-    console.log("PASS");
-    return 0;
+    check(unarmed(await claim(ASKING_CHAT)), "nobody takes it twice");
   } finally {
-    wait?.kill();
-    await wait?.exited;
-    await server?.stop();
-    await sql?.end({ timeout: 5 });
-    removeThrowawayPostgres(handle);
-    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      await closeAll([stopChild(wait), server?.stop(), sql?.end({ timeout: 5 })]);
+    } finally {
+      try {
+        removeThrowawayPostgres(handle);
+        verifyRemoved(handle, containerId, docker);
+      } finally {
+        rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
   }
+  console.log("PASS");
+  return 0;
 }
 
 process.exit(

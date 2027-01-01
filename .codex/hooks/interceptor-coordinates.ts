@@ -389,6 +389,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["block-bulk-process-kill", structuralGate],
+  ["block-codex-app-open", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
   ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
@@ -589,6 +590,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "subject: system (ontology amendment (d)).",
     },
   ],
+  ["cloud-reconnect", conditionalFeeder],
   ["inject-current-time", constantFeeder],
   ["inject-ask-responses", conditionalFeeder],
   ["inject-dispatch-watchdog", conditionalFeeder],
@@ -897,6 +899,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "cloud-key-tool",
+    {
+      interventions: [allow, deny, mutate],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on whether the session is in Claude's cloud, whether the machine is connected and where the answering server comes from. It refuses or allows the call and replaces its answer.",
+    },
+  ],
+  [
     "compose-step",
     {
       interventions: [injectAgent, recordReview],
@@ -1085,6 +1096,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
   ["doc-task-id-check", structuralGate],
+  [
+    "temporary-mechanism-check",
+    {
+      interventions: [recordOperator, recordReview],
+      mechanism: "lexical",
+      role: "judge",
+      note: "Warn-only pre-commit step: prints advisory warnings naming file, line, and missing retiring task or escalation limit to commit output and records decision=warn to fire-log.jsonl without blocking.",
+    },
+  ],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],

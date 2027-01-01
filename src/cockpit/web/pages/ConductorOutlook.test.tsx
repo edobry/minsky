@@ -1,11 +1,15 @@
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test } from "bun:test";
-import { render, screen, within, cleanup, fireEvent } from "@testing-library/react";
+import { render as renderBare, screen, within, cleanup, fireEvent } from "@testing-library/react";
 import { ConductorOutlook, type Pool } from "./ConductorOutlook";
 import { resetSchema, type ResetView } from "../lib/conductor-reset";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import type { RouteTiming } from "@minsky/shared/work-outlook";
 
+// The provider name links to the detail view, so every render needs a router.
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: MemoryRouter });
 afterEach(cleanup);
 const hour = 3600000;
 const now = fixtures.behind.now;
@@ -262,6 +266,65 @@ test("a matched exhaustion still blocks Codex when its current counter rebounds"
     within(screen.getByRole("table")).getByRole("row", { name: /Codex/ }).textContent
   ).toContain("80%");
   expect(screen.getByText(/3 of 4 allowances/)).toBeDefined();
+});
+
+test("a limit that outlives its counter is marked once and keeps the service's own mark", () => {
+  const codex = timing("codex", 8);
+  const stopped = { label: "Checks stopped", detail: "Automatic checks have stopped." };
+  render(
+    <ConductorOutlook
+      executive
+      now={now}
+      pools={pools.map((p) => (p.name === "Codex" ? { ...p, alerts: [stopped] } : p))}
+      plan={plan}
+      timings={{
+        codex: {
+          ...codex,
+          windows: codex.windows.map((w) => ({ ...w, kind: "used-up", runsOutAt: null })),
+        },
+      }}
+    />
+  );
+  const row = within(overview().getByRole("row", { name: "Codex" }));
+  expect(
+    row.getAllByRole("link").map((l) => l.getAttribute("aria-label") ?? l.textContent)
+  ).toEqual([
+    "Codex",
+    "Limit reached. Weekly limit reached. Codex hit its limit. Conductor counts it as exhausted until renewal.",
+    "Checks stopped. Automatic checks have stopped.",
+  ]);
+});
+
+test.each([4, 0])("a confirmed weekly limit keeps its mark with five hours at %s", (left) => {
+  const five = { ...short, left };
+  const codex = timing("codex", 8);
+  const week = codex.windows[0]!;
+  render(
+    <ConductorOutlook
+      executive
+      now={now}
+      pools={[pools[0]!, { name: "Codex", rows: [row, five] }]}
+      plan={plan}
+      timings={{
+        codex: {
+          ...codex,
+          windows: [
+            { ...week, kind: "used-up", runsOutAt: null },
+            {
+              ...week,
+              durationMinutes: 300,
+              kind: left ? "on-pace" : "used-up",
+              runsOutAt: null,
+              resetAt: five.resetAt,
+            },
+          ],
+        },
+      }}
+    />
+  );
+  const text = overview().getByRole("row", { name: "Codex" }).textContent;
+  expect(text).toContain("Limit reached");
+  expect(text).toContain(left ? "5h low" : "5h used up");
 });
 
 test("another renewal's exhaustion cannot block the current Codex week", () => {
@@ -1351,12 +1414,12 @@ test("a low or exhausted five-hour window cannot stand in for the whole Gemini w
 // mt#6931. An unverified renewal cannot guarantee the later interval.
 test("the opening comparison asks for a recheck before promising post-renewal time", () => {
   const scheduled = timing("codex", 8);
-  render(
+  const comparison = (budget: typeof plan) => (
     <ConductorOutlook
       executive
       pools={[pools[0]!, { name: "Codex", rows: [row, short] }]}
       now={now}
-      plan={plan}
+      plan={budget}
       timings={{
         claude: timing("claude", 5),
         codex: {
@@ -1375,45 +1438,54 @@ test("the opening comparison asks for a recheck before promising post-renewal ti
       }}
     />
   );
-  expect(firstLine()).toBe("2h together at this pace");
-  const text = overview().getByText(/Codex 5-hour limit renews/).textContent;
-  expect(text).toContain("A new reading is needed then.");
-  expect(text).not.toContain("can continue for");
-  expect(text).toContain("Claude could continue for 3h more if the new reading supports it.");
+  // The original plan protects 15 points on a different week at 34% used.
+  // Only Codex is timed until the Claude plan matches the 20% meter.
+  const { rerender } = render(comparison(plan));
+  expect(firstLine()).toBe("2h on Codex");
+  expect(
+    overview().getByRole("row", { name: "Claude" }).querySelector("[data-through]")
+  ).toBeNull();
+  const matched = structuredClone(plan);
+  const week = matched.read.levels.find((l) => l.level === "shared-week");
+  if (week?.state !== "read" || matched.read.plan.state !== "active")
+    throw new Error("Expected a week");
+  week.usedPercent = 20;
+  week.renewsAt = renewal;
+  matched.read.levels = [week, { level: "five-hour", state: "unknown", reason: "no-reading" }];
+  matched.read.verdict = { value: "no-pace-target", usedPercent: 20 };
+  matched.read.plan.reservePoints = { known: true, value: 0 };
+  matched.read.plan.stopLinePercent = { known: true, value: 100 };
+  rerender(comparison(matched));
+  // The recheck is visible without promising more time after the renewal.
+  expect(firstLine()).toBe("2h together");
+  const codex = within(overview().getByRole("row", { name: "Codex" }));
+  expect(codex.getByRole("img", { name: /^Recheck in 2h/ })).toBeDefined();
+  expect(overview().queryByText(/continue for|new reading/)).toBeNull();
 });
 
 // mt#6931. Attribution must survive even without a current Codex balance.
-test("the opening comparison keeps one Codex source and distinguishes public and observed resets", () => {
+test("the opening view marks a timed reset once, with its source, only while it is due", () => {
   const notice = resetExample(now);
-  const page = (view: ResetView, rows: Pool[] = []) => (
+  const page = (view: ResetView, rows: Pool[]) => (
     <ConductorOutlook executive pools={rows} now={now} resetOutlook={view} />
   );
   const missing = [{ name: "Codex", rows: [] }];
+  const link = () => overview().queryByRole("link", { name: /^Reset .*Opens the post/ });
   const { rerender } = render(page(notice, missing));
-  const attributed = () => {
-    const links = overview().getAllByRole("link", { name: /@thsottiaux/ });
-    expect(links).toHaveLength(1);
-    expect(links[0]?.getAttribute("href")).toBe(notice.sourceUrl);
-    expect(links[0]?.closest("details, [hidden], .sr-only")).toBeNull();
-    expect(overview().queryByText("Reset details")).toBeNull();
-  };
-  attributed();
-  expect(overview().getByText(/Awaiting account confirmation/)).toBeDefined();
-  expect(overview().queryByRole("meter")).toBeNull();
-  for (const [status, expected] of [
-    ["cancelled", "Announcement cancelled"],
-    ["expired", "Reset unconfirmed · notice expired"],
-    ["confirmed", "Public reset confirmed · Account reset unconfirmed"],
-  ] as const) {
-    for (const rows of [[], missing, pools]) {
-      rerender(page(resetSchema.parse({ ...notice, status }), rows));
-      attributed();
-      expect(overview().getByText(expected)).toBeDefined();
-    }
+  for (const rows of [missing, pools]) {
+    rerender(page(notice, rows));
+    expect(link()?.getAttribute("href")).toBe(notice.sourceUrl);
+    expect(link()?.getAttribute("aria-label")).toContain("Announced");
   }
-  rerender(page(resetSchema.parse({ ...notice, confirmation: "observed" }), pools));
-  attributed();
-  expect(overview().getByText("Reset confirmed on this account")).toBeDefined();
-  rerender(page(resetSchema.parse({ ...notice, sourceUrl: "https://example.com" }), missing));
-  expect(overview().queryByRole("link", { name: /@thsottiaux/ })).toBeNull();
+  // The detail view still states each of these in full.
+  for (const change of [
+    { status: "cancelled" },
+    { status: "expired" },
+    { status: "confirmed" },
+    { confirmation: "observed" },
+    { sourceUrl: "https://example.com" },
+  ]) {
+    rerender(page(resetSchema.parse({ ...notice, ...change }), pools));
+    expect(link()).toBeNull();
+  }
 });

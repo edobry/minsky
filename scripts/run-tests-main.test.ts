@@ -12,7 +12,11 @@ import {
    test-file path against EXCLUDE_DIR_PREFIXES; exercising real fs traversal against the actual
    repo IS the contract under test (the invariant only means something against real, current
    paths), mirroring scripts/run-tests-main-sharded.test.ts's identical justification for the
-   same rule. */
+   same rule. The process-boundary tests also need a real, isolated tree so
+   the runner can discover just the probe and its child can load it. */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // The real, currently-existing file pair in this repo whose relative paths
 // exhibit the substring collision this file's tests reproduce (see
@@ -175,3 +179,119 @@ describe(
     }, 30000);
   }
 );
+
+describe("the main runner's wall-clock budget", () => {
+  // Exercise both subprocess boundaries. Checking only the runner's own budget
+  // would miss an override inherited by tests that resolve unrelated deadlines.
+  const watchdog = join(import.meta.dir, "spawn-with-watchdog.ts");
+  const nestedBudget = (expectedTotal: number) => `import { expect, test } from "bun:test";
+import { resolveWatchdogBudgetMs, WATCHDOG_BUDGETS_MS } from ${JSON.stringify(watchdog)};
+test("nested budget", () => {
+  expect(process.env.DEBUG_TESTS).toBe("1");
+  expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_TOTAL)).toBe(${expectedTotal});
+  expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION)).toBe(60_000);
+});`;
+
+  function runProbe(override: string | undefined, probe = nestedBudget(90_000)) {
+    const root = mkdtempSync(join(tmpdir(), "main-budget-"));
+    try {
+      mkdirSync(join(root, "tests"));
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "tests/setup.ts"), "");
+      writeFileSync(join(root, "src/budget.test.ts"), probe);
+      const result = Bun.spawnSync(
+        [process.execPath, "--no-env-file", join(import.meta.dir, "run-tests-main.ts")],
+        {
+          cwd: root,
+          env: {
+            PATH: process.env.PATH,
+            DEBUG_TESTS: "1",
+            MINSKY_TEST_WATCHDOG_MS: override,
+          },
+          timeout: 20_000,
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps the normal budgets when no caller allowance is set", () => {
+    const run = runProbe(undefined);
+    expect(run.output).toContain("(pass) nested budget");
+    expect(run.code).toBe(0);
+  }, 30_000);
+
+  it("consumes a raised caller allowance before starting the tests", () => {
+    const run = runProbe("2700000");
+    expect(run.output).toContain("(pass) nested budget");
+    expect(run.code).toBe(0);
+  }, 30_000);
+
+  it("a failed child fails the run", () => {
+    const run = runProbe("2700000", nestedBudget(90_001));
+    expect(run.output).toContain("(fail) nested budget");
+    expect(run.code).toBe(1);
+  }, 30_000);
+
+  it("stops the tests when the caller's allowance runs out", () => {
+    // The child ends by itself after 10 s and would pass. The default is 15 minutes.
+    const run = runProbe(
+      "1000",
+      `import { test } from "bun:test";
+test("outlives the allowance", () => Bun.sleep(10_000), 15_000);`
+    );
+    expect(run.output).toContain("::error::");
+    expect(run.output).toContain("run-tests-main.ts");
+    expect(run.output).not.toContain("(pass) outlives the allowance");
+    expect(run.code).toBeGreaterThan(0);
+  }, 30_000);
+
+  // A direct run of the related-test gate keeps its own deliberate override.
+  function gatePartitionBudget(override: string | undefined): unknown {
+    const root = mkdtempSync(join(tmpdir(), "related-budget-"));
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src/foo.ts"), "export const foo = 1;\n");
+      writeFileSync(
+        join(root, "src/foo.test.ts"),
+        'import { foo } from "./foo";\ntest("foo", () => foo);\n'
+      );
+      const gate = join(import.meta.dir, "run-related-tests.ts");
+      writeFileSync(
+        join(root, "probe.ts"),
+        `import { runFastRelatedTestGate } from ${JSON.stringify(gate)};
+const budgets: unknown[] = [];
+await runFastRelatedTestGate(["src/foo.ts"], ${JSON.stringify(root)}, {
+  runBunTest: async (_files, _preload, _ignore, _cwd, budgetMs) => {
+    budgets.push(budgetMs);
+    return { exitCode: 1, combined: "", report: undefined, timedOut: true,
+      elapsedMs: 0, budgetMs: budgetMs ?? 0, timeoutMessage: "stopped" };
+  },
+});
+console.log("BUDGETS " + JSON.stringify(budgets));`
+      );
+      const result = Bun.spawnSync([process.execPath, "--no-env-file", join(root, "probe.ts")], {
+        cwd: root,
+        env: { PATH: process.env.PATH, MINSKY_TEST_WATCHDOG_MS: override },
+        timeout: 20_000,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const line = /^BUDGETS (.+)$/m.exec(result.stdout.toString())?.[1];
+      return line === undefined ? result.stderr.toString() : JSON.parse(line)[0];
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("the related-test gate hands an explicit override to its partition", () => {
+    expect(gatePartitionBudget(undefined)).toBe(60_000);
+    const budget = gatePartitionBudget("30000");
+    expect(budget).toBeGreaterThan(29_000);
+    expect(budget).toBeLessThanOrEqual(30_000);
+  }, 45_000);
+});

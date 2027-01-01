@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AdmissionInput, AdmissionJob, AdmissionResource } from "./work-admission";
 import type { AdmissionJournal, JournalIdentity, JournalRecord } from "./work-admission-journal";
 import {
+  occupiesReservation,
   scheduleWork,
   updateWork,
   type Schedule,
@@ -438,6 +439,39 @@ describe("a changing clock on the same evidence", () => {
     expect(store.records.at(-1)?.command.state.uses.map((r) => r.useId)).toEqual([offer.useId]);
   });
 
+  test("accept survives a second offer when the pace target is unset", () => {
+    const store = host();
+    const base = resource(48);
+    const windows = base.windows.map((w) => ({
+      ...w,
+      pace: { targetPointsPerHour: null, observedPointsPerHour: 1 },
+      exemptDemand: {
+        asOf: now,
+        until: end,
+        validUntil: end,
+        observedOrdinaryPointsPerHour: 1,
+        uses: [{ useId: "separate", points: 3, reflectedIn: "neither" as const }],
+      },
+    }));
+    const shared = {
+      ...queue({ jobs: [job("a"), job("b", 1)], resources: [{ ...base, windows }] }),
+      requirements: [
+        { jobId: "a", owner: "actor-a", tenure: "first", slots: ["runner-a"] },
+        { jobId: "b", owner: "actor-b", tenure: "first", slots: ["runner-b"] },
+      ],
+    };
+    const first = scheduleWork(store.open(), shared, "offer-a");
+    const second = scheduleWork(store.open(), shared, "offer-b");
+    if (first.kind !== "offered" || second.kind !== "offered")
+      throw new Error("Expected two outstanding offers");
+    expect(
+      updateWork(store.open(), shared, {
+        kind: "accept",
+        ...evidence(first.reservation, now),
+      }).kind
+    ).toBe("recorded");
+  });
+
   test("unchanged demand never rewrites a blocked queue as time passes", () => {
     const held = host();
     expect(scheduleWork(held.open(), paced(now, 12), "before").kind).toBe("held");
@@ -713,5 +747,293 @@ describe("each offer has its own deadline, resource and issuer", () => {
         ],
       });
     }
+  });
+});
+
+describe("provider directions on a recovered journal", () => {
+  function request(effect: "allow" | "stop", revision = "r1"): WorkQueue {
+    const r = resource();
+    const route = {
+      evidenceId: "proof",
+      resourceId: r.resourceId,
+      provider: "gemini",
+      payer: r.provider,
+      modelId: "opus",
+      accountRef: r.accountRef,
+      subscriptionId: r.subscriptionId,
+      planId: r.planId,
+      verifiedAt: now,
+      validUntil: now + minute,
+    };
+    return queue({
+      jobs: [
+        {
+          ...job("a"),
+          delegation: { client: "codex", jobId: "a", attemptId: "first", routes: [route] },
+        },
+      ],
+      delegationPolicy: {
+        authority: "operator",
+        sourceRef: "operator-decision",
+        revision,
+        effectiveAt: now,
+        validUntil: now + minute,
+        providers: [{ provider: "gemini", effect }],
+        preferred: [],
+      },
+    });
+  }
+
+  test("an explicit stop withdraws the matching pending offer once, even after restart", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const accept = { kind: "accept" as const, ...evidence(a, now) };
+    const stop = request("stop", "r2");
+    expect(updateWork(store.open(), request("allow", "r2"), accept).kind).toBe("refused");
+    expect(updateWork(store.open(), stop, accept).kind).toBe("refused");
+    expect(scheduleWork(store.open(), stop, "new-direction").kind).toBe("held");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]).toMatchObject({
+      status: "withdrawn",
+      history: [{ kind: "withdrawn", reason: "provider-stopped", direction: { revision: "r2" } }],
+    });
+    expect(scheduleWork(store.open(), stop, "unchanged").kind).toBe("unchanged");
+    expect(store.records).toHaveLength(2);
+    expect(updateWork(store.open(), request("allow"), accept).kind).toBe("refused");
+  });
+
+  test("a delayed physical start and its return survive a stop without another charge or offer", () => {
+    const store = host();
+    const before = request("allow");
+    const a = issued(store, before);
+    const same = evidence(a, now);
+    expect(updateWork(store.open(), before, { kind: "accept", ...same }).kind).toBe("recorded");
+    const stop = request("stop", "r2");
+    const waiting = scheduleWork(store.open(), stop, "stopped");
+    expect(waiting.kind).toBe("held");
+    expect(store.records.at(-1)?.command.state.uses[0]?.status).toBe("accepted");
+    const start = { kind: "started" as const, ...same };
+    expect(updateWork(store.open(), stop, start).kind).toBe("recorded");
+    expect(updateWork(store.open(), stop, start).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), stop, "running").kind).toBe("held");
+    const done = { kind: "returned" as const, ...same, confirmedExit: true };
+    expect(updateWork(store.open(), stop, done).kind).toBe("recorded");
+    expect(updateWork(store.open(), stop, done).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), stop, "finished").kind).toBe("held");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]?.history.map((h) => h.kind)).toEqual(["accept", "started", "returned"]);
+    expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+  });
+
+  test("a missing or different assignment withholds acceptance and keeps the original reservation", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const blocked = request("stop", "r2");
+    const accept = { kind: "accept" as const, ...evidence(a, now) };
+    const offeredJob = blocked.input.jobs[0];
+    if (!offeredJob?.delegation) throw new Error("missing job");
+    const changed = { ...offeredJob, delegation: { ...offeredJob.delegation, attemptId: "retry" } };
+    const requests = [
+      queue({ ...blocked.input, delegationPolicy: null }),
+      queue({ ...blocked.input, jobs: [changed] }),
+      queue({ ...blocked.input, jobs: [] }),
+      queue({ ...blocked.input, resources: [] }),
+    ];
+    for (const [i, q] of requests.entries()) {
+      expect(updateWork(store.open(), q, accept).kind).toBe("refused");
+      expect(["held", "unchanged"]).toContain(scheduleWork(store.open(), q, `missing-${i}`).kind);
+      expect(store.records.at(-1)?.command.state.uses[0]?.status).toBe("offered");
+    }
+  });
+
+  test("an indexing or embedding call on the same payer is independent of delegation", () => {
+    const stopped = request("stop", "r2");
+    for (const operation of ["indexing", "embeddings"] as const) {
+      const q = queue({
+        ...stopped.input,
+        jobs: [{ ...job("a"), operation }],
+      });
+      const store = host();
+      const a = issued(store, q);
+      expect(a.proposal.direction).toBeUndefined();
+      expect(updateWork(store.open(), q, { kind: "accept", ...evidence(a, now) }).kind).toBe(
+        "recorded"
+      );
+      const mislabeled = queue({
+        ...stopped.input,
+        jobs: stopped.input.jobs.map((j) => ({ ...j, operation })),
+      });
+      expect(scheduleWork(host().open(), mislabeled, "mislabel").kind).toBe("held");
+    }
+  });
+
+  test.each([10, 11, minute + 1])(
+    "a physical start at +%i after a stop is recorded without permitting acceptance",
+    (elapsed) => {
+      const store = host();
+      const a = issued(store, request("allow"));
+      const stop = queue({ ...request("stop", "r2").input, assessedAt: now + 10 });
+      expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+      const at = now + elapsed;
+      const later = queue({ ...stop.input, assessedAt: at + 2 });
+      const proof = evidence(a, at);
+      const start = { ...proof, kind: "started" as const };
+      const accept = { ...proof, kind: "accept" as const };
+      const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+      expect(updateWork(store.open(), later, start).kind).toBe("recorded");
+      expect(updateWork(store.open(), later, start).kind).toBe("unchanged");
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+      expect(occupied()?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+      const exit = { ...proof, kind: "returned" as const, at: at + 1, confirmedExit: true };
+      expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+      expect(occupied()).toHaveLength(0);
+      const history = store.records.at(-1)?.command.state.uses[0]?.history;
+      expect(history?.map((event) => event.kind)).toEqual(["withdrawn", "started", "returned"]);
+    }
+  );
+
+  test.each([4, 8, 9, 10, 16, minute + 2])(
+    "an independently confirmed exit at +%i settles a stopped offer without a start report",
+    (elapsed) => {
+      const store = host();
+      const a = issued(store, request("allow"));
+      const stop = queue({ ...request("stop", "r2").input, assessedAt: now + 10 });
+      expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+      const later = queue({ ...stop.input, assessedAt: now + 2 * minute });
+      const exit = {
+        ...evidence(a, now + elapsed),
+        kind: "returned" as const,
+        confirmedExit: true,
+      };
+      const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+      for (const change of [
+        { at: now - 1 },
+        { at: later.input.assessedAt + 1 },
+        { tenure: "another" },
+        { resourceId: "another" },
+        { confirmedExit: false },
+      ]) {
+        expect(updateWork(store.open(), later, { ...exit, ...change }).kind).toBe("refused");
+      }
+      expect(occupied()).toHaveLength(1);
+      expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+      expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+      expect(occupied()).toHaveLength(0);
+      const history = store.records.at(-1)?.command.state.uses[0]?.history;
+      expect(history?.map((event) => event.kind)).toEqual(["withdrawn", "returned"]);
+      // A start after exit is impossible. Earlier work can still be reported
+      // after exit, without opening the reservation again.
+      const report = (at: number) => ({ ...evidence(a, at), kind: "started" as const });
+      const observe = (at: number) => updateWork(store.open(), later, report(at)).kind;
+      expect(observe(exit.at + 1)).toBe("refused");
+      expect(observe(now - 1)).toBe("refused");
+      expect(observe(now + 4)).toBe("recorded");
+      expect(observe(now + 4)).toBe("unchanged");
+      expect(observe(now + 5)).toBe("refused");
+      expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+      const uses = store.records.at(-1)?.command.state.uses;
+      expect(uses).toHaveLength(1);
+      expect(uses?.[0]?.status).toBe("returned");
+      expect(uses?.[0]?.history.map((event) => event.kind)).toEqual([
+        "withdrawn",
+        "returned",
+        "started",
+      ]);
+      expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+      expect(occupied()).toHaveLength(0);
+    }
+  );
+
+  test("a start before withdrawal can arrive afterwards without reviving the offer", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    const later = queue({ ...stop.input, assessedAt: now + 20 });
+    const start = { kind: "started" as const, ...evidence(a, now + 4) };
+    // A stop bars acceptance. A matching observation is still evidence, even at the stop.
+    for (const at of [now + 10, now + 11]) {
+      const accept = { ...evidence(a, at), kind: "accept" as const };
+      expect(updateWork(store.open(), later, accept).kind).toBe("refused");
+    }
+    for (const change of [
+      { at: now - 1 },
+      { at: now + 21 },
+      { scope: "unrelated" },
+      { tenure: "replaced" },
+      { owner: "another" },
+      { slots: ["other-machine"] },
+    ]) {
+      expect(updateWork(store.open(), later, { ...start, ...change }).kind).toBe("refused");
+    }
+    const early = queue({ ...stop.input, assessedAt: now + 9 });
+    expect(updateWork(store.open(), early, start).kind).toBe("refused");
+    // A confirmed exit alone suffices, but a report without confirmation cannot release capacity.
+    const unconfirmed = { ...start, kind: "returned" as const, at: now + 16, confirmedExit: false };
+    expect(updateWork(store.open(), later, unconfirmed).kind).toBe("refused");
+    expect(updateWork(store.open(), later, start).kind).toBe("recorded");
+    expect(updateWork(store.open(), later, start).kind).toBe("unchanged");
+    expect(updateWork(store.open(), later, { ...start, kind: "accept" }).kind).toBe("refused");
+    const exit = { ...start, kind: "returned" as const, confirmedExit: true, at: now + 8 };
+    expect(updateWork(store.open(), later, { ...exit, confirmedExit: false }).kind).toBe("refused");
+    expect(updateWork(store.open(), early, exit).kind).toBe("refused");
+    expect(updateWork(store.open(), later, exit).kind).toBe("recorded");
+    expect(scheduleWork(store.open(), early, "rewind").kind).toBe("refused");
+    expect(updateWork(store.open(), later, exit).kind).toBe("unchanged");
+    const uses = store.records.at(-1)?.command.state.uses;
+    expect(uses).toHaveLength(1);
+    expect(uses?.[0]?.history.map((h) => h.kind)).toEqual(["withdrawn", "started", "returned"]);
+    expect(uses?.[0]?.proposal.windows[0]?.costPoints).toBe(6);
+  });
+
+  test("ledger and machine reservations use the same pending and released states", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    const occupied = () => store.records.at(-1)?.command.state.uses.filter(occupiesReservation);
+    expect(occupied()).toHaveLength(1);
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    expect(occupied()).toHaveLength(1);
+    const start = { kind: "started" as const, ...evidence(a, now + 4) };
+    expect(updateWork(store.open(), stop, start).kind).toBe("recorded");
+    expect(occupied()).toHaveLength(1);
+    const exit = { ...start, kind: "returned" as const, at: now + 9, confirmedExit: true };
+    expect(updateWork(store.open(), stop, exit).kind).toBe("recorded");
+    expect(occupied()).toHaveLength(0);
+    const pause = host();
+    issued(pause);
+    expect(scheduleWork(pause.open(), queue({}, { pace: "paused" }), "pause").kind).toBe("held");
+    expect(pause.records.at(-1)?.command.state.uses.filter(occupiesReservation)).toHaveLength(0);
+  });
+
+  test("withdrawal alone cannot give another worker the machine or the reserved points", () => {
+    const store = host();
+    const a = issued(store, request("allow"));
+    const stopped = request("stop", "r2");
+    const stop = queue({ ...stopped.input, assessedAt: now + 10 });
+    expect(scheduleWork(store.open(), stop, "stop").kind).toBe("held");
+    const next = queue({ jobs: [job("b")], assessedAt: now + 20 });
+    expect(scheduleWork(store.open(), next, "same-slot").kind).toBe("held");
+    const otherSlot = queue(
+      { ...next.input, resources: [resource(14)] },
+      { requirements: next.requirements.map((r) => ({ ...r, slots: ["spare"] })) }
+    );
+    expect(scheduleWork(store.open(), otherSlot, "same-points").kind).toBe("held");
+    const sameJob = queue(
+      { ...otherSlot.input, jobs: [job("a")], resources: [resource()] },
+      {
+        requirements: otherSlot.requirements,
+      }
+    );
+    expect(scheduleWork(store.open(), sameJob, "same-job").kind).toBe("held");
+    const declined = { kind: "declined" as const, ...evidence(a, now + 16) };
+    expect(updateWork(store.open(), next, declined).kind).toBe("recorded");
+    expect(updateWork(store.open(), next, declined).kind).toBe("unchanged");
+    expect(scheduleWork(store.open(), next, "after-confirmation").kind).toBe("offered");
   });
 });

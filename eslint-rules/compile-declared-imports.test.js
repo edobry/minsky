@@ -159,6 +159,8 @@ function loadedByTheCompile() {
       else continue;
       const file = asFile(next);
       if (!file) throw new Error(`cannot follow ${name} from ${path}`);
+      // Text assets are compile inputs, not modules held to package declarations.
+      if (file.endsWith(".txt")) continue;
       queue.push(file);
     }
   }

@@ -113,8 +113,9 @@ export async function captureResetDay(
 ) {
   const state = await source.read();
   const event = resetDayEvents(state, now()).at(-1);
-  if (!state?.resetDay || !event?.eligible || event.evidenceUntil === null) return;
-  const entry = box.stage(state.resetDay, () => source.requestId());
+  const change = state?.resetDayChanges?.at(-1);
+  if (!change || !event?.eligible || event.evidenceUntil === null) return;
+  const entry = box.stage(change, () => source.requestId());
   const { service } = source;
   if (!entry || !service) return;
   const g = permission(service);
@@ -128,12 +129,13 @@ export async function captureResetDay(
     return;
   }
 
-  const body = `Codex reset day ${event.date} Pacific ${event.status}. No confirmed hour, eligibility or refill. Review pace and preserve holds. No launch authorized.`;
+  const hour = event.at ? `Stated for ${new Date(event.at).toISOString()}` : "No stated hour";
+  const body = `Codex reset day ${event.date} Pacific ${event.status}. ${hour}. No confirmed eligibility or refill. Review pace and preserve holds. No launch authorized.`;
   if (!g.actions.includes("submit") || Buffer.byteLength(body, "utf8") > g.maxBodyBytes) return;
   // Re-read the private marker after any delay in admission. A superseded request
   // is retained for audit but can never be launched by replaying an old snapshot.
   const checked = await source.read();
-  if (!isDeepStrictEqual(checked?.resetDay, entry.day)) return;
+  if (!isDeepStrictEqual(checked?.resetDayChanges?.at(-1), entry.day)) return;
   const expiresAtMs = Math.min(g.expiresAtMs, event.evidenceUntil);
   const claimed = box.reserve(entry, () => {
     const submittedAt = now();

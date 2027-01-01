@@ -1,69 +1,52 @@
 /**
  * Connect a Claude cloud session to the private Tailnet, with nobody typing a key.
  *
- * The machine makes a key pair and publishes the public part on a throwaway
- * branch. The Mac creates a one-time Tailnet key, encrypts it to that machine and
- * sends it as a message. A start and a resume are the same, because a paused
- * machine loses its place on the Tailnet. The other side is
- * `scripts/cloud-workspace/claude-tailnet-exchange.ts`; the steps are described in
- * `docs/claude-cloud-environment.md`.
+ * The Mac creates a one-time Tailnet key and sends it to the session as a message.
+ * A hook of the repository on the cloud machine takes that message before the
+ * model sees it and joins (`.minsky/hooks/cloud-join-message.ts`). A start and a
+ * resume are the same, because a paused machine loses its place on the Tailnet.
+ * The steps are described in `docs/claude-cloud-environment.md`.
  *
- * The key is in no message, argument, result or note, only encrypted. Texts of
- * other programs are not repeated: a failure has fixed text, or the text of an
- * error that is written to be shown.
+ * The environment of the machine may block a host that the join needs. The key
+ * message carries the relay hosts and the Cockpit's address for that, and where the
+ * device stays away, one more message without the key gives Claude a turn, in which
+ * it can propose the hosts on a card. The Mac sees neither the card nor the reason.
+ *
+ * The key is in that message only, which goes to `claude` on standard input. It is
+ * in no argument, result, note or progress text. Texts of other programs are not
+ * repeated: a failure has fixed text, or the text of an error that is written to
+ * be shown.
  */
 
-import type { BranchDeletion } from "@minsky/domain/repository/github-branch-message";
 import { claudeSessionUrl, isClaudeSessionId } from "@minsky/domain/session/cloud/claude-session";
+import { writeJoinMessage, writeSettingsMessage } from "@minsky/domain/session/cloud/join-message";
+import { deviceSuffix } from "@minsky/domain/session/cloud/key-handover";
 import {
-  createExchangeId,
-  createOneTimeCode,
-  deviceSuffix,
-  type ExchangeSecret,
-  groupHex,
-  HandoverRefusedError,
-  type HandoverResult,
-  readRequest,
-  readResult,
-  type SealedBlock,
-  sealSecret,
-} from "@minsky/domain/session/cloud/key-handover";
-import { type WorkerKey, WorkerKeyError } from "@minsky/domain/tailscale/worker-keys";
+  type WorkerKey,
+  WorkerKeyError,
+  WORKER_KEY_SECONDS,
+} from "@minsky/domain/tailscale/worker-keys";
 import { type ClaudeCloudDependencies, runClaudeCloudRequest } from "./claude-cloud";
 
-/** Longer than the start hook may take (519 seconds), because its turn comes first. */
-export const REQUEST_WAIT_MS = 15 * 60_000;
-/** Above the sum of `joinTailnet`'s limits, and below the life of the key. A test compares them. */
+/**
+ * A new machine first runs its start hook, with up to 240 seconds for installs, and
+ * then the join, up to 220 seconds. The key lives 15 minutes, so it outlasts the wait.
+ * A test compares this with the key's life and with the join's own limits.
+ */
 export const JOIN_WAIT_MS = 10 * 60_000;
-const REQUEST_POLL_MS = 10_000;
+/**
+ * From when Claude took the key message. A start took 61 seconds and a resume 5 to 42, so
+ * a machine that is only slow rarely gets the second message, and its hook then blocks it.
+ */
+export const CARD_AFTER_MS = 2 * 60_000;
 const JOIN_POLL_MS = 5_000;
 const STATUS_LIMIT_MS = 10_000;
 /** Three pings of at most five seconds each. */
 const PING_LIMIT_MS = 20_000;
 
-const WORKER_SCRIPT = "bun scripts/cloud-workspace/claude-tailnet-exchange.ts";
-
-/** The first message of a new session. The assignment follows once the machine is connected. */
-export const WAITING_BRIEF =
-  "Minsky is preparing this machine. Do not run commands and do not change files yet. " +
-  "Reply READY and end your turn. Minsky's next messages connect the machine to the private " +
-  "Tailnet; the assignment comes after that.";
-
 export { deviceSuffix };
 
-function branchPrefix(suffix: string): string {
-  return `claude/tailnet-${suffix}-`;
-}
-
-export function exchangeBranch(
-  suffix: string,
-  kind: "request" | "result",
-  exchangeId: string
-): string {
-  return `${branchPrefix(suffix)}${kind}-${exchangeId}`;
-}
-
-export type ConnectStep = "session" | "device" | "ask" | "request" | "key" | "send" | "join";
+export type ConnectStep = "session" | "device" | "key" | "send" | "join";
 
 export interface ConnectRequest {
   sessionId: string;
@@ -75,12 +58,6 @@ export interface ConnectRequest {
 
 export interface ConnectDeps {
   claude: ClaudeCloudDependencies;
-  branches: {
-    /** Null when there is no such branch. */
-    read(branch: string): Promise<string | null>;
-    list(prefix: string): Promise<string[]>;
-    remove(branch: string): Promise<BranchDeletion>;
-  };
   keys: {
     create(tag: string): Promise<WorkerKey>;
     remove(key: { id: string; expiresAt: string }): Promise<void>;
@@ -89,13 +66,17 @@ export interface ConnectDeps {
   tailscale(args: string[], timeoutMs: number): Promise<{ exitCode: number; stdout: string }>;
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** The relay hosts of this Mac's region, none when they cannot be read. Never throws. */
+  relayHosts(): Promise<string[]>;
+  /** The private Cockpit's address; the message leaves it out unless it is `https`. */
+  cockpitUrl?: string;
   /** Told what is being waited for. */
   onProgress?(text: string): void;
 }
 
 export type ConnectResult = {
   deviceName: string;
-  /** What was deleted, and what could not be. */
+  /** What became of a key that was not used. */
   notes: string[];
 } & (
   | { status: "connected"; address: string; alreadyConnected: boolean }
@@ -125,11 +106,10 @@ class Connection {
   readonly notes: string[] = [];
   /** Where an unexpected error is counted. */
   step: ConnectStep = "device";
+  /** When the key's time is over, by this Mac's clock. */
+  private keyEndsAt = Infinity;
+  private relays: string[] = [];
   private readonly suffix: string;
-  private readonly exchange: ExchangeSecret = {
-    exchangeId: createExchangeId(),
-    code: createOneTimeCode(),
-  };
 
   constructor(
     private readonly request: ConnectRequest,
@@ -151,59 +131,45 @@ class Connection {
     const present = await this.answering(devices);
     if (present !== null) return { address: present, alreadyConnected: true };
 
-    const publicKey = await this.askForPublicKey();
-    // The machine can have joined by itself while it was asked, and then needs no key.
-    const meanwhile = await this.lookAgain();
-    if (meanwhile !== null) return { address: meanwhile, alreadyConnected: true };
     this.step = "key";
-    this.deps.onProgress?.("The machine sent its public key. Creating a one-time Tailnet key.");
+    // Read before the key is made, so that none of its 15 minutes goes into it.
+    this.relays = await this.deps.relayHosts();
+    if (this.relays.length === 0) {
+      this.deps.onProgress?.(
+        "The relays of this Mac's region could not be read, so the key goes without them. " +
+          "The environment has to allow them, or no traffic passes."
+      );
+    }
+    this.deps.onProgress?.("Creating a one-time Tailnet key.");
+    // Counted from before the request, so never later than the key's real end.
+    this.keyEndsAt = this.deps.now() + WORKER_KEY_SECONDS * 1000;
     const key = await this.createKey();
+    let address: string;
     try {
-      return { address: await this.handOver(key, publicKey), alreadyConnected: false };
+      address = await this.handOver(key);
     } catch (error) {
       // The key's end comes first: it is still valid for some minutes.
-      await this.removeKey(key);
-      // A handover can fail because the machine joined by itself.
+      const deleted = await this.removeKey(key);
+      // The device can have appeared while the key was being deleted.
       const joined = await this.lookAgain();
       if (joined !== null) return { address: joined, alreadyConnected: true };
+      if (deleted) this.notes.push(`Key ${key.id} was deleted`);
       throw error;
     }
+    // Another join of the machine may have brought it online, and then the key is unused.
+    await this.removeKey(key);
+    return { address, alreadyConnected: false };
   }
 
   /** The address of this session's device if it now answers, or null. */
-  private async lookAgain(): Promise<string | null> {
-    return this.answering((await this.onlineDevices()) ?? []);
+  private async lookAgain(deadline = Infinity): Promise<string | null> {
+    return this.answering((await this.onlineDevices(deadline)) ?? [], deadline);
   }
 
-  /** Delete this session's leftover branches. Those of other sessions may be in use. */
-  async clearBranches(): Promise<string[]> {
-    let branches: string[];
-    try {
-      branches = await this.deps.branches.list(branchPrefix(this.suffix));
-    } catch {
-      // intentional-swallow: the returned text says what is left to do.
-      return [`GitHub did not list the branches ${branchPrefix(this.suffix)}*; some may be left`];
-    }
-    const problems: string[] = [];
-    for (const branch of branches) {
-      if (!(await this.removeBranch(branch))) {
-        problems.push(`Branch ${branch} could not be deleted; delete it on GitHub`);
-      }
-    }
-    return problems;
-  }
-
-  private async removeBranch(branch: string): Promise<boolean> {
-    try {
-      const deletion = await this.deps.branches.remove(branch);
-      if (deletion !== "already-gone") {
-        this.notes.push(`Branch ${branch} was deleted with the ${deletion} token`);
-      }
-      return true;
-    } catch {
-      // intentional-swallow: `clearBranches` reports it, after it has tried once more at the end.
-      return false;
-    }
+  /** A Tailscale call that may not run past `deadline`; null when that has passed. */
+  private async ask(args: string[], limitMs: number, deadline: number) {
+    const left = deadline - this.deps.now();
+    return left > 0 ? this.deps.tailscale(args, Math.min(limitMs, left)) : null;
   }
 
   /**
@@ -211,8 +177,9 @@ class Connection {
    * online, or null without a status. After a resume the old and the new device
    * have the same name.
    */
-  private async onlineDevices(): Promise<string[] | null> {
-    const status = await this.deps.tailscale(["status", "--json"], STATUS_LIMIT_MS);
+  private async onlineDevices(deadline = Infinity): Promise<string[] | null> {
+    const status = await this.ask(["status", "--json"], STATUS_LIMIT_MS, deadline);
+    if (status === null) return null;
     let peers: Peer[];
     try {
       const parsed = JSON.parse(status.stdout) as {
@@ -237,85 +204,71 @@ class Connection {
    * The first address that answers a ping: a paused machine can still be listed as
    * online. Over a relay the exit code is 1 although a pong came, so the text counts.
    */
-  private async answering(addresses: string[]): Promise<string | null> {
+  private async answering(addresses: string[], deadline = Infinity): Promise<string | null> {
     for (const address of addresses) {
       const ping = ["ping", "--until-direct=false", "--c", "3", address];
-      const { stdout } = await this.deps.tailscale(ping, PING_LIMIT_MS);
-      if (/^pong from /m.test(stdout)) return address;
+      const reply = await this.ask(ping, PING_LIMIT_MS, deadline);
+      if (reply === null) break;
+      if (/^pong from /m.test(reply.stdout)) return address;
     }
     return null;
   }
 
   /**
-   * Send one message, once. False when it is not known whether it arrived: it may
-   * have, so the wait goes on, and nothing is sent again.
+   * Send the key, once. False when it is not known whether the message arrived: it
+   * may have, so the wait goes on, and nothing is sent again.
    */
-  private async send(step: "ask" | "send", brief: string): Promise<boolean> {
-    this.step = step;
+  private async send(key: WorkerKey): Promise<boolean> {
+    this.step = "send";
     const { sessionId, directory } = this.request;
-    const launchId = `${this.exchange.exchangeId}-${step}`;
+    const brief = writeJoinMessage({
+      key: key.authKey,
+      suffix: this.suffix,
+      relays: this.relays,
+      cockpitUrl: this.deps.cockpitUrl,
+      expires: key.expiresAt,
+    });
     const result = await runClaudeCloudRequest(
-      { kind: "follow-up", launchId, directory, sessionId, brief },
+      { kind: "follow-up", launchId: crypto.randomUUID(), directory, sessionId, brief },
       this.deps.claude
     );
     if (result.outcome === "accepted") return true;
     if (result.outcome === "unconfirmed") return false;
     throw new StepFailure(
-      step,
+      "send",
       `Claude did not take the message (${[result.outcome, ...result.issues].join(", ")}). ` +
         `Check the session at ${claudeSessionUrl(sessionId)} and that \`claude\` is signed in`
     );
   }
 
-  private async poll<T>(
-    waitMs: number,
-    everyMs: number,
-    attempt: () => Promise<T | null>
-  ): Promise<T | null> {
-    const deadline = this.deps.now() + waitMs;
+  /** The address of the device once it is online and answers, or null at `deadline`. */
+  private async waitForDevice(deadline: number): Promise<string | null> {
     for (;;) {
-      const found = await attempt();
-      if (found !== null) return found;
-      if (this.deps.now() >= deadline) return null;
-      await this.deps.sleep(everyMs);
+      const address = await this.lookAgain(deadline);
+      if (address !== null) return address;
+      const left = deadline - this.deps.now();
+      if (left <= 0) return null;
+      await this.deps.sleep(Math.min(JOIN_POLL_MS, left));
     }
   }
 
-  private async askForPublicKey(): Promise<string> {
-    const { exchangeId, code } = this.exchange;
-    const confirmed = await this.send("ask", requestMessage(this.suffix, this.exchange));
-    const branch = exchangeBranch(this.suffix, "request", exchangeId);
-    this.deps.onProgress?.("Waiting for the machine's public key, at most 15 minutes.");
-    let readable = true;
-    const text = await this.poll(REQUEST_WAIT_MS, REQUEST_POLL_MS, async () => {
-      try {
-        const message = await this.deps.branches.read(branch);
-        readable = true;
-        return message;
-      } catch {
-        // intentional-swallow: read again until the limit, and told in the failure.
-        readable = false;
-        return null;
-      }
-    });
-    if (text === null) {
-      const cause = readable
-        ? "The machine may be busy, gone, or on a checkout without the command"
-        : "GitHub could not be read at the last try";
-      throw new StepFailure(
-        confirmed ? "request" : "ask",
-        `${confirmed ? "No" : "It is not known whether the message arrived, and no"} request ` +
-          `arrived within 15 minutes. ${cause}. No key was created. ` +
-          `Look at ${claudeSessionUrl(this.request.sessionId)}, then connect again`
-      );
-    }
-    this.step = "request";
-    await this.removeBranch(branch);
+  /**
+   * One message without the key, which gives Claude a turn where the hook of the
+   * machine has blocked hosts on record. False when Claude did not take it; the
+   * wait for the join goes on either way.
+   */
+  private async giveClaudeATurn(): Promise<boolean> {
+    const { sessionId, directory } = this.request;
+    const brief = writeSettingsMessage();
     try {
-      return readRequest(text, { exchangeId, code });
-    } catch (error) {
-      if (!(error instanceof HandoverRefusedError)) throw error;
-      throw new StepFailure("request", `${error.message} No key was created`);
+      const { outcome } = await runClaudeCloudRequest(
+        { kind: "follow-up", launchId: crypto.randomUUID(), directory, sessionId, brief },
+        this.deps.claude
+      );
+      return outcome === "accepted" || outcome === "unconfirmed";
+    } catch {
+      // intentional-swallow: said by the caller; the wait for the join matters more.
+      return false;
     }
   }
 
@@ -328,95 +281,80 @@ class Connection {
     }
   }
 
-  private async removeKey(key: WorkerKey): Promise<void> {
+  /**
+   * True when the key is gone, also when Tailscale had used it up or removed it. Else
+   * false, with a note that says until when it is valid.
+   */
+  private async removeKey(key: WorkerKey): Promise<boolean> {
     const { id, expiresAt } = key;
     try {
       await this.deps.keys.remove({ id, expiresAt });
-      this.notes.push(`Key ${id} was deleted`);
+      return true;
     } catch (error) {
       this.notes.push(
         error instanceof WorkerKeyError
           ? error.message
           : `Key ${id} could not be deleted and expires ${expiresAt}. Revoke it in Tailscale's console`
       );
+      return false;
     }
   }
 
-  private async handOver(key: WorkerKey, publicKey: string): Promise<string> {
-    const { exchangeId } = this.exchange;
-    this.step = "send";
-    const sealed = sealSecret(key.authKey, publicKey, exchangeId);
-    const confirmed = await this.send("send", acceptMessage(this.suffix, exchangeId, sealed));
+  private async handOver(key: WorkerKey): Promise<string> {
+    const confirmed = await this.send(key);
+    const takenAt = this.deps.now();
     this.step = "join";
     this.deps.onProgress?.(
-      confirmed
-        ? "Claude took the message with the encrypted key. Waiting for the device, at most 10 minutes."
-        : "It is not known whether the message with the encrypted key arrived. Waiting for the device, at most 10 minutes."
+      `${
+        confirmed
+          ? "Claude took the message with the key."
+          : "It is not known whether the message with the key arrived."
+      } Waiting for the device, at most 10 minutes.`
     );
-    const found = await this.poll<string | HandoverResult>(
-      JOIN_WAIT_MS,
-      JOIN_POLL_MS,
-      async () =>
-        (await this.answering((await this.onlineDevices()) ?? [])) ?? (await this.readFailure())
-    );
-    if (typeof found === "string") return found;
-    if (found) {
-      const { failedStep, message } = found;
-      throw new StepFailure(
-        "join",
-        `The machine did not join (step ${failedStep ?? "unknown"}): ${message}`
-      );
+    let waitEndsAt = takenAt + JOIN_WAIT_MS;
+    let waited = "10 minutes";
+    let cardMayWait = false;
+    let address: string | null = null;
+    // No second message after one that may not have arrived: without it nothing is on record.
+    if (confirmed) address = await this.waitForDevice(takenAt + CARD_AFTER_MS);
+    if (address === null && confirmed) {
+      cardMayWait = await this.giveClaudeATurn();
+      if (cardMayWait) {
+        waitEndsAt = this.keyEndsAt;
+        waited = "the 15 minutes of the key's life";
+        this.deps.onProgress?.(
+          "The machine is not online yet. If its environment does not allow Tailscale's " +
+            `hosts, the session shows a card now; accept it here: ${claudeSessionUrl(this.request.sessionId)}`
+        );
+      } else {
+        this.deps.onProgress?.(
+          "Claude did not take the second message, so the session gets no turn to propose " +
+            "hosts that its environment may lack."
+        );
+      }
     }
+    address ??= await this.waitForDevice(waitEndsAt);
+    if (address !== null) return address;
+    const afterCard = cardMayWait
+      ? '. After a later "Accept" one `resume` is enough; run it only after the card was answered.'
+      : "";
     throw new StepFailure(
       confirmed ? "join" : "send",
       `${confirmed ? "No" : "It is not known whether the message arrived, and no"} device ` +
         `${this.deviceName} with the tag ${this.request.workerTag} came online and answered a ` +
-        `ping within 10 minutes. The machine's own message is at ` +
-        `${claudeSessionUrl(this.request.sessionId)}. If it says that it was already connected, ` +
-        "its environment holds a TS_AUTHKEY, which gives it another name"
+        `ping within ${waited}. Likely causes: the session's checkout is older than the hook ` +
+        "that takes the message, its environment blocks Tailscale's hosts, or the machine did " +
+        `not start. The machine's own answer is at ${claudeSessionUrl(this.request.sessionId)}${afterCard}`
     );
   }
-
-  /** What the machine reports when it did not join, or null. */
-  private async readFailure(): Promise<HandoverResult | null> {
-    const { exchangeId } = this.exchange;
-    try {
-      const text = await this.deps.branches.read(exchangeBranch(this.suffix, "result", exchangeId));
-      return text === null ? null : readResult(text, this.exchange);
-    } catch {
-      // intentional-swallow: the report only names the step. Without a genuine one, the device
-      // decides.
-      return null;
-    }
-  }
-}
-
-function requestMessage(suffix: string, { exchangeId, code }: ExchangeSecret): string {
-  return `Minsky connects this machine to the private Tailnet, as described in docs/claude-cloud-environment.md. Run this command once, from the repository's root, with a time limit of 10 minutes:
-
-${WORKER_SCRIPT} request ${exchangeId} ${suffix} <<'CODE'
-${code}
-CODE
-
-It makes a key pair for this machine and pushes the public part to a throwaway branch. It changes neither your checkout nor your branch. If it fails or breaks off, run the same command once more. Do not open its files. Then end your turn; Minsky sends the next step.`;
-}
-
-function acceptMessage(suffix: string, exchangeId: string, { block, sha256 }: SealedBlock): string {
-  return `Minsky sends this machine its one-time Tailnet key, encrypted so that only this machine can open it. Run this command once, from the repository's root, with a time limit of 10 minutes:
-
-${WORKER_SCRIPT} accept ${exchangeId} ${suffix} ${sha256} <<'BLOCK'
-${groupHex(block)}
-BLOCK
-
-It joins the machine to the Tailnet and prints the result. Do not repeat it, also not after a failure. Report the printed message in one sentence and end your turn; Minsky checks the connection itself.`;
 }
 
 /**
  * Bring the machine of a Claude session onto the Tailnet, after a start or a
  * resume. Success means that this Mac's Tailscale client sees the device online
- * and that it answers a ping. There is at most one exchange in a call. Send the
- * assignment afterwards. A message can reach a turn that is still running, so the
- * order of messages is no order of work: the key is sent only once the request is here.
+ * and that it answers a ping. A call makes at most one key and sends it in one
+ * message, behind which at most one message without it goes, and deletes the key before it returns, whether or not it was used. Send the assignment afterwards: a message that reaches a turn that is
+ * still running may pass the hook by.
  */
 export async function connectClaudeWorkspace(
   request: ConnectRequest,
@@ -428,22 +366,17 @@ export async function connectClaudeWorkspace(
     const message = "A Claude session id has the form session_...; nothing was sent";
     return { status: "failed", failedStep: "session", message, deviceName, notes };
   }
-  // What fails here is tried again at the end, and reported there.
-  await connection.clearBranches();
-  let outcome:
-    | { status: "connected"; address: string; alreadyConnected: boolean }
-    | { status: "failed"; failedStep: ConnectStep; message: string };
   try {
-    outcome = { status: "connected", ...(await connection.connect()) };
+    return { status: "connected", ...(await connection.connect()), deviceName, notes };
   } catch (error) {
     // An unknown error may quote what it worked on, so only its step is reported.
     const known = error instanceof StepFailure;
-    outcome = {
+    return {
       status: "failed",
       failedStep: known ? error.step : connection.step,
       message: known ? error.message : "The step broke off with an unexpected error",
+      deviceName,
+      notes,
     };
   }
-  notes.push(...(await connection.clearBranches()));
-  return { ...outcome, deviceName, notes };
 }

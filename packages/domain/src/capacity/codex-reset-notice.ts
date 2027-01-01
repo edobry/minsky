@@ -5,11 +5,20 @@
 import { z } from "zod";
 import {
   civil,
-  nextResetDay,
-  projectResetDay,
-  resetDayRevision,
+  creditWords,
+  dayWords,
+  hedgeWords,
+  promotionWords,
+  readResetDay,
   resetDaySchema,
 } from "./reset-day";
+import {
+  RESET_DAY_CHANGES_LIMIT,
+  resetDayChangeSchema,
+  resetDayRevision,
+  sameDay,
+  withResetDay,
+} from "./reset-day-changes";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -179,12 +188,10 @@ export const resetNoticeStateSchema = z.strictObject({
   cursor: epoch.nullable(),
   notice: notice.nullable(),
   archive: z.array(archived).max(HISTORY_LIMIT),
+  // Absent in older records, and whenever the schedule names no day.
   resetDay: resetDaySchema.optional(),
-  previousDays: z
-    .array(resetDaySchema)
-    .max(HISTORY_LIMIT - 1)
-    .optional(),
-  resetDayDisputed: z.literal(true).optional(),
+  // Oldest first. The last one describes the day above, or how it went away.
+  resetDayChanges: z.array(resetDayChangeSchema).max(RESET_DAY_CHANGES_LIMIT).optional(),
 });
 
 export type ResetNoticeState = z.infer<typeof resetNoticeStateSchema>;
@@ -231,7 +238,6 @@ const clauses = (text: string) => text.trim().split(/[.!](?:\s+|$)/);
 const subject = /^(?:(?:another|second|a second|new) )?(?:codex )?reset\b/i;
 const timing =
   /^(?: (?:lands|landing|will land|coming|is coming))?(?: (?:today|tomorrow))? (?:before|by|at)\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])m\s*(pst|pdt|pt|pacific(?: time)?)(?: (?:today|tomorrow))?$/i;
-const dayWords = /\b(?:today|tomorrow)\b/gi;
 const clockWords = /\b\d+(?::\d+)?\s*[ap]m\b/gi;
 
 // Only resolve “another one” when a completed reset is the sole possible referent.
@@ -281,13 +287,15 @@ const completion =
   /(?:^|[.!]\s+)(?:mostly propagated|(?:codex )?reset (?:has )?(?:completed|landed|propagated|is complete))(?=[.!]|$)/i;
 const cancellation = /(?:^|[.!]\s+)(?:codex )?reset (?:is |was |has been )?cancell?ed(?=[.!]|$)/i;
 
+// An announcement to everyone names everyone's limits. A reply speaks to one person.
+const everyonesLimits = /\byour (?:(?:codex|rate|usage|weekly) )*(?:limits?|usage)\b/gi;
+
 function nonPromise(item: Post) {
-  if (item.reset_type === "banked" || /\b(?:banked|saved|credits?)\b/i.test(item.text))
-    return "banked";
-  if (/\b(?:your|my|personal|rollover)\b/i.test(item.text)) return "personal";
-  if (/\b(?:double|promo\w*|boost\w*)\b/i.test(item.text)) return "promotion";
-  if (/\b(?:maybe|might|could|teaser|hopefully|if|not|never|unlikely)\b|\?/i.test(item.text))
-    return "hint";
+  if (item.reset_type === "banked" || creditWords.test(item.text)) return "banked";
+  const text = item.text.startsWith("@") ? item.text : item.text.replace(everyonesLimits, "");
+  if (/\b(?:your|my|personal|rollover)\b/i.test(text)) return "personal";
+  if (promotionWords.test(item.text)) return "promotion";
+  if (hedgeWords.test(item.text)) return "hint";
   return null;
 }
 
@@ -595,6 +603,30 @@ function failed(state: ResetNoticeState, failure: Failure | "source-stale") {
   return state;
 }
 
+/** Only a new tracker generation can show that a day went away. */
+function recordResetDay(
+  state: ResetNoticeState,
+  pending: z.infer<typeof scheduled> | null,
+  latest: Post | null
+) {
+  const last = state.resetDayChanges?.at(-1);
+  const { resetDay: day, checkedAt, notice: timed } = state;
+  const later = (item: Post | null) =>
+    item !== null && item.id !== last?.id && item.announced_at > (last?.announcedAt ?? 0);
+  const superseded =
+    later(pending) ||
+    later(latest) ||
+    // The timed reader took over the same post, or the post moved to the results.
+    (timed !== null && timed.status !== "cancelled" && timed.id === last?.id) ||
+    latest?.id === last?.id;
+  const firstSeenAt = state.archive.find((row) => row.id === day?.id)?.firstSeenAt;
+  const changes = withResetDay(state.resetDayChanges ?? [], day, checkedAt, {
+    firstSeenAt,
+    superseded,
+  });
+  if (changes.length > 0) state.resetDayChanges = changes;
+}
+
 export function updateResetNotice(
   previous: ResetNoticeState | null,
   input: Input,
@@ -616,7 +648,7 @@ export function updateResetNotice(
     notice: previous?.notice ?? null,
     archive: previous?.archive ?? [],
     ...(previous?.resetDay && { resetDay: previous.resetDay }),
-    ...(previous?.previousDays && { previousDays: previous.previousDays }),
+    ...(previous?.resetDayChanges && { resetDayChanges: previous.resetDayChanges }),
   };
   if (input.kind === "error") return failed(state, input);
   const parsed = envelope.safeParse(input.payload);
@@ -646,25 +678,14 @@ export function updateResetNotice(
     const observed = pending?.source.type === "observed" || latest?.source.type === "observed";
     uncertain(state, observed ? "observed" : data.active_watch ? "hint" : "no-schedule");
   }
-  const day = nextResetDay(
-    previous?.resetDay,
-    pending,
-    latest,
-    state.archive,
-    now,
-    state.notice?.status === "scheduled" ? state.notice.id : undefined
-  );
+  const day = readResetDay(pending);
+  // Keep a stated hour while the tracker still files that instant for this announcement.
+  const known = previous?.resetDay;
+  const kept = known?.id === day?.id && known?.hour?.at === pending?.scheduled_for;
+  if (day) state.resetDay = { ...day, ...(kept && known?.hour && { hour: known.hour }) };
+  else delete state.resetDay;
   if (!previous || generated !== previous.cursor) {
-    if (day === "conflict") state.resetDayDisputed = true;
-    else if (day && day !== previous?.resetDay) {
-      const last = previous?.resetDay;
-      if (last) {
-        // A repeated clock cannot give two different facts the same event identity.
-        if (day.changedAt <= last.changedAt) return { ...state, resetDayDisputed: true };
-        state.previousDays = [...(previous.previousDays ?? []), last].slice(1 - HISTORY_LIMIT);
-      }
-      state.resetDay = day;
-    }
+    recordResetDay(state, pending, latest);
     return state;
   }
 
@@ -677,58 +698,70 @@ export function updateResetNotice(
   };
   delete replay.corroboration;
   delete replay.corroboratedUntil;
-  if (
-    state.notice !== previous.notice ||
-    state.archive !== previous.archive ||
-    day !== previous.resetDay
-  ) {
-    // A later forecast can overwrite reason while adjudicating another post.
-    if (day !== previous.resetDay) replay.resetDayDisputed = true;
+  if (day?.id !== previous.resetDay?.id || day?.date !== previous.resetDay?.date)
+    delete replay.resetDay;
+  else if (state.resetDay?.hour?.at !== previous.resetDay?.hour?.at)
+    replay.resetDay = state.resetDay;
+  if (state.notice !== previous.notice || state.archive !== previous.archive) {
     uncertain(replay, state.reason === "elapsed" ? "elapsed" : "conflict");
   }
   return replay;
 }
 
-/** A stale source cannot renew a day, and an unrelated timed dispute cannot hide it. */
-export function currentResetDay(state: ResetNoticeState | null, now: number) {
-  if (
-    !state?.resetDay ||
-    state.cursor === null ||
-    !Number.isSafeInteger(now) ||
-    now < state.checkedAt ||
-    state.cursor > state.checkedAt ||
-    state.resetDay.announcedAt > state.cursor ||
-    state.resetDay.changedAt > state.checkedAt ||
-    state.failures !== 0 ||
-    state.health === "error" ||
-    state.health === "stale" ||
-    state.resetDayDisputed ||
-    now - state.cursor >= RESET_NOTICE_FRESH_MS
-  )
-    return;
-  const day = state.resetDay;
-  const linked = state.archive.some(
-    (row) =>
-      row.id === day.id &&
-      row.announcedAt === day.announcedAt &&
-      row.firstSeenAt === day.firstSeenAt
+/** A failed check does not extend the last good reading. */
+function readingCurrent(state: ResetNoticeState, now: number) {
+  return (
+    state.cursor !== null && now >= state.checkedAt && now - state.cursor < RESET_NOTICE_FRESH_MS
   );
-  if (linked) return projectResetDay(day, now);
 }
 
-/** Recover an observation after a missed notice tick, not a new message per poll.
- * Historical keys permit passive reconciliation only. The authenticated sender
- * owns reservation, receipt and the independent response, never this public feed. */
+/**
+ * The announced day, while the last good public reading behind it is current. A failed check
+ * does not extend that reading. A dispute about some other, timed post does not hide the day.
+ */
+export function currentResetDay(state: ResetNoticeState | null, now: number) {
+  const day = state?.resetDay;
+  if (!day || !readingCurrent(state, now) || now >= day.endsAt) return;
+  return {
+    date: day.date,
+    endsAt: day.endsAt,
+    announcedAt: day.announcedAt,
+    sourceUrl: `${SOURCE}${day.id}`,
+    ...(day.hour && { at: day.hour.at, hourSourceUrl: `${SOURCE}${day.hour.id}` }),
+  };
+}
+
+// The same period for which the page marks a refill.
+const RESET_DAY_GONE_MS = 24 * HOUR_MS;
+
+/**
+ * The newest change to the announced day, while the reading behind it is current. A day that went
+ * away stays news for a day after that, even when its own date has passed.
+ */
+export function currentResetDayChange(state: ResetNoticeState | null, now: number) {
+  const change = state?.resetDayChanges?.at(-1);
+  if (!state || !change || !readingCurrent(state, now)) return;
+  const { resetDay: day } = state;
+  // Two answers for one tracker generation leave no day, and say nothing about a withdrawal.
+  const holds =
+    change.status === "announced"
+      ? day !== undefined && sameDay(change, day) && now < day.endsAt
+      : day === undefined && now - change.changedAt < RESET_DAY_GONE_MS;
+  return holds ? resetDayRevision(change) : undefined;
+}
+
+/**
+ * Every kept change, for a sender that missed a check. Only the newest, current one may start a
+ * message. The earlier ones identify messages that were sent before.
+ */
 export function resetDayEvents(state: ResetNoticeState | null, now: number) {
-  if (!state?.resetDay) return [];
-  const eligible = currentResetDay(state, now) !== undefined;
-  // Validity of an observation is not a prediction of the next renewal.
-  const evidenceUntil =
-    eligible && state.cursor !== null ? state.cursor + RESET_NOTICE_FRESH_MS : null;
-  const history = (state.previousDays ?? []).map((day) => ({
-    ...resetDayRevision(day),
-    eligible: false,
-    evidenceUntil: null,
-  }));
-  return [...history, { ...resetDayRevision(state.resetDay), eligible, evidenceUntil }];
+  const changes = state?.resetDayChanges ?? [];
+  const current = currentResetDayChange(state, now);
+  const until = (state?.cursor ?? 0) + RESET_NOTICE_FRESH_MS;
+  return changes.map((change) => {
+    const event = resetDayRevision(change);
+    const eligible = event.eventId === current?.eventId;
+    // When to read the source again. It says nothing about the hour of the reset.
+    return { ...event, eligible, evidenceUntil: eligible ? until : null };
+  });
 }

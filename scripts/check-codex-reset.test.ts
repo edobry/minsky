@@ -2,140 +2,97 @@ import { describe, expect, test } from "bun:test";
 import { pendingResetNews, acknowledgeNews, waitForNews } from "./codex-reset-delivery";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import {
-  currentResetDay,
-  resetDayEvents,
   resetNoticeStateSchema,
+  type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
+import type { ResetTransportResult } from "./codex-reset-io";
 import { runResetCheck, type ResetCheckIo } from "./check-codex-reset";
-import {
-  POSTED,
-  DUE,
-  START,
-  POST,
-  feed,
-  forecast,
-  example,
-  INVALID_WITHDRAWAL,
-  REVISED_ADVICE_ID,
-  TEN_MINUTE_ADVICE,
-  minuteMs,
-  sourceRoot,
-  later,
-  decPost,
-  by,
-  asUTC,
-  secondText,
-  archiveRow,
-  activity,
-  advice,
-  reply,
-  resetEvents,
-  evidenceExample,
-  receiver,
-} from "./check-codex-reset-fixtures";
 
-describe("public reset check", () => {
-  test("a newer day stays visible through a timed dispute and a restart before expiry", async () => {
-    const { io, advance, writes } = example();
-    // The mirror must disagree on the same attributed post. An unknown publication
-    // state alone does not contradict a deadline that matches the primary.
-    const disagree: ResetCheckIo["beacon"] = async (at) => {
-      const mirror = forecast(at);
-      return {
-        kind: "ok",
-        payload: { ...mirror, answer: { ...mirror.answer, deadline: "2026-12-25T22:00:00Z" } },
-      };
-    };
-    // The installed record already had a dispute when the new reply was first seen.
-    const older = await runResetCheck({
-      ...io,
-      beacon: disagree,
-    });
-    expect(older.state.reason).toBe("tracker-dispute");
-    const seen = Date.parse("2026-12-29T01:02:26.223Z");
-    const id = "2137714741552595054";
-    const tick = 60_000;
-    const reader: ResetCheckIo = {
-      ...io,
-      read: async () => resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(writes.at(-1)))),
-      fetch: async (at) => ({
-        kind: "ok",
-        payload: {
-          meta: { api_version: "v1", generated_at: new Date(at - 1_000).toISOString() },
-          data: {
-            scheduled_reset: {
-              id,
-              status: "scheduled",
-              reset_type: "regular",
-              announced_at: "2026-12-29T00:58:05.000Z",
-              scheduled_for: "2026-12-30T08:00:00Z",
-              text: "@reader We will reset again tomorrow",
-              source: {
-                type: "x_post",
-                author: "thsottiaux",
-                url: `https://x.com/thsottiaux/status/${id}`,
-              },
-            },
-            latest_reset: null,
+const POSTED = "2026-12-25T19:39:35.000Z";
+const DUE = "2026-12-25T21:00:00.000Z";
+const START = Date.parse(POSTED) + 10_000;
+const POST = "2136547424890200433";
+
+function feed(
+  at: number,
+  due = DUE,
+  text = "Codex reset before 1 PM Pacific."
+): ResetTransportResult {
+  return {
+    kind: "ok",
+    payload: {
+      meta: { api_version: "v1", generated_at: new Date(at).toISOString() },
+      data: {
+        latest_reset: null,
+        scheduled_reset: {
+          id: POST,
+          status: "scheduled",
+          reset_type: "regular",
+          announced_at: POSTED,
+          scheduled_for: due,
+          text,
+          source: {
+            type: "x_post",
+            author: "thsottiaux",
+            url: `https://x.com/thsottiaux/status/${POST}`,
           },
         },
-      }),
-      beacon: disagree,
-    };
-    advance(seen);
-    const first = await runResetCheck(reader);
-    if (!older.state.notice) throw new Error("Expected the earlier timed post");
-    expect(first.state.notice?.id).toBe(older.state.notice.id);
-    expect(first.state.reason).toBe("tracker-dispute");
-    const day = currentResetDay(first.state, seen);
-    if (!day) throw new Error("Expected a visible day despite the older dispute");
-    expect(day).toMatchObject({ id, date: "2026-12-29", deadline: null });
-    expect(JSON.stringify(writes)).not.toContain("@reader");
-    advance(seen + 3 * tick);
-    expect((await runResetCheck(reader)).checked).toBe(false);
-    advance(seen + 4 * tick);
-    const next = await runResetCheck(reader);
-    expect(next.checked).toBe(true);
-    expect(currentResetDay(next.state, seen + 5 * tick)).toEqual(day);
-    expect(writes).toHaveLength(3);
+        active_watch: null,
+        stats: {},
+      },
+    },
+  };
+}
 
-    // The unattended notices tick reads this cache without any recommendation call.
-    const reopen = () => resetNoticeStateSchema.parse(JSON.parse(JSON.stringify(writes.at(-1))));
-    const recovered = resetDayEvents(reopen(), seen + 5 * tick);
-    expect(recovered).toEqual([
-      expect.objectContaining({
-        eventId: day.eventId,
-        eligible: true,
-        evidenceUntil: seen + 9 * tick - 1_000,
-        deadline: null,
-      }),
-    ]);
-    advance(seen + 8 * tick);
-    const withdrawn = await runResetCheck({
-      ...reader,
-      fetch: async (at) => ({
-        kind: "ok",
-        payload: {
-          meta: { api_version: "v1", generated_at: new Date(at).toISOString() },
-          data: { scheduled_reset: null, latest_reset: null },
+function forecast(at: number) {
+  return {
+    calculatedAt: new Date(at).toISOString(),
+    validUntil: new Date(at + 45 * 60_000).toISOString(),
+    staleSince: null,
+    publicationState: "scheduled",
+    sourceHealth: [],
+    answer: {
+      state: "scheduled",
+      deadline: DUE,
+      posts: [
+        {
+          postId: POST,
+          sourceUrl: `https://x.com/thsottiaux/status/${POST}`,
+          publishedAt: POSTED,
+          authorHandle: "thsottiaux",
         },
-      }),
-    });
-    expect(withdrawn.checked).toBe(true);
-    const changes = resetDayEvents(reopen(), seen + 8 * tick);
-    expect(changes).toEqual([
-      expect.objectContaining({ eventId: day.eventId, eligible: false, evidenceUntil: null }),
-      expect.objectContaining({
-        status: "withdrawn",
-        changedAt: seen + 8 * tick,
-        eligible: true,
-        evidenceUntil: seen + 13 * tick,
-      }),
-    ]);
-    expect(changes[1]?.eventId).not.toBe(day.eventId);
-    expect(resetDayEvents(reopen(), seen + 13 * tick).every((event) => !event.eligible)).toBe(true);
-  });
+      ],
+    },
+  };
+}
 
+function example() {
+  const calls: number[] = [];
+  const writes: ResetNoticeState[] = [];
+  let time = START;
+  const io: ResetCheckIo = {
+    now: () => time,
+    read: async () => writes.at(-1) ?? null,
+    beacon: async (at) => ({ kind: "ok", payload: forecast(at) }),
+    fetch: async (at) => {
+      calls.push(at);
+      return feed(at);
+    },
+    write: async (state) => {
+      writes.push(state);
+    },
+  };
+  return {
+    io,
+    calls,
+    writes,
+    advance: (at: number) => {
+      time = at;
+    },
+  };
+}
+
+describe("public reset check", () => {
   test("a restart preserves the due time and a missed check catches up once", async () => {
     const { io, calls, writes, advance } = example();
     const first = await runResetCheck(io);
@@ -729,6 +686,105 @@ describe("public reset check", () => {
   });
 });
 
+const INVALID_WITHDRAWAL = "invalid withdrawal";
+const REVISED_ADVICE_ID = "001ed256-670d-4b2d-9f8f-ccf24bafe4d8";
+const TEN_MINUTE_ADVICE = "You have 10 mins";
+const minuteMs = 60_000;
+const sourceRoot = "https://x.com/thsottiaux/status/";
+const later = Date.parse("2026-12-26T22:21:00Z");
+const decPost = "2136595292728484104";
+const by = "2026-12-27T00:00:00.000Z";
+const asUTC = (time: number) => new Date(time).toISOString();
+const secondText =
+  "Mostly propagated. Second reset landing tomorrow by 4pm PST. Enjoy the holidays.";
+function archiveRow(sourceId: string, at: number, textFull: string) {
+  return {
+    id: "d935550d-e7a0-4460-a372-70d83707a415",
+    sourceKind: "x_post",
+    authorHandle: "thsottiaux",
+    sourceId,
+    sourceUrl: sourceRoot + sourceId,
+    sourceTimestamp: asUTC(at),
+    textFull,
+    capturedAt: asUTC(at + 4_000),
+    version: 1,
+    changed: false,
+    previousVersionId: null,
+    lastRecheckAt: null,
+    recheckResult: null,
+    unreachableAt: null,
+  };
+}
+const activity = archiveRow("2136950463580999714", later + 7_000, "It is time");
+const advice = archiveRow(
+  "2136950577896870018",
+  later + 35_000,
+  "Give it 15 mins, should be all set"
+);
+const reply = archiveRow("2136951193494839677", later + 181_000, "@someone You have 10 mins");
+
+function resetEvents(state: ResetNoticeState) {
+  if (!state.bulletin) throw new Error("Missing public reset bulletin");
+  return state.bulletin.events;
+}
+
+function evidenceExample() {
+  const h = example();
+  const calls: number[] = [];
+  const published = Date.parse("2026-12-25T22:49:48Z");
+  let items: unknown[] = [archiveRow(decPost, published, secondText)];
+  const io: ResetCheckIo = {
+    ...h.io,
+    fetch: async (at) => ({
+      kind: "ok",
+      payload: {
+        meta: { api_version: "v1", generated_at: asUTC(at) },
+        data: {
+          latest_reset: null,
+          scheduled_reset: {
+            id: decPost,
+            status: "scheduled",
+            reset_type: "regular",
+            announced_at: asUTC(published),
+            scheduled_for: by,
+            text: secondText,
+            source: { type: "x_post", author: "thsottiaux", url: sourceRoot + decPost },
+          },
+        },
+      },
+    }),
+    beacon: async (at) => ({
+      kind: "ok",
+      payload: {
+        ...forecast(at),
+        publicationState: "hinted",
+        answer: {
+          state: "hinted",
+          deadline: null,
+          posts: [
+            {
+              postId: "2136713824992731588",
+              authorHandle: "thsottiaux",
+              sourceUrl: `${sourceRoot}2136713824992731588`,
+              publishedAt: "2026-12-26T06:40:48Z",
+            },
+          ],
+        },
+      },
+    }),
+    evidence: async (at) => {
+      calls.push(at);
+      return { kind: "ok", payload: { items } };
+    },
+  };
+  const run = async (at: number, rows?: unknown[]) => {
+    if (rows) items = rows;
+    h.advance(at);
+    return (await runResetCheck(io)).state;
+  };
+  return { run, io, calls };
+}
+
 describe("material public reset news", () => {
   test.each([
     "hint",
@@ -1270,6 +1326,39 @@ describe("private reset delivery", () => {
 });
 
 describe("supervisor notification", () => {
+  // Each example has a separate in-memory recipient. Never wake an actual worker.
+  function receiver() {
+    let notify: (() => void) | undefined;
+    let fail: (() => void) | undefined;
+    let expire: (() => void) | undefined;
+    const stopped: string[] = [];
+    const empty = pendingResetNews(null, null, later);
+    const io: Parameters<typeof waitForNews>[0] = {
+      read: async () => empty,
+      listen: (wake, failure) => {
+        notify = wake;
+        fail = failure;
+        return () => {
+          stopped.push("listener");
+        };
+      },
+      deadline: (end) => {
+        expire = end;
+        return () => {
+          stopped.push("deadline");
+        };
+      },
+    };
+    return {
+      io,
+      empty,
+      stopped,
+      wake: () => notify?.(),
+      breakLink: () => fail?.(),
+      end: () => expire?.(),
+    };
+  }
+
   test("a waiting supervisor receives a single follow-up even if the writer replaces the file during the first read", async () => {
     const h = receiver();
     const { run } = evidenceExample();
