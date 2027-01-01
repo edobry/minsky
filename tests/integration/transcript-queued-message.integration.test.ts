@@ -1150,6 +1150,20 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await versions(id)).toEqual(prior);
     });
 
+    test("upgrades empty claude_code link-writer stubs before first Codex ingest", async () => {
+      const id = newChat();
+      await db.insert(agentTranscriptsTable).values({
+        agentSessionId: id,
+        harness: "claude_code",
+        cwd: "/Users/edobry/Projects/minsky",
+      });
+      await ingestCodexConversation(db, [first(id)]);
+      const [chat] =
+        await client`SELECT harness FROM agent_transcripts WHERE agent_session_id=${id}`;
+      expect(chat?.harness).toBe("codex");
+      expect(await versions(id)).toHaveLength(2);
+    });
+
     test("rejects mismatched parts, changed or shorter prefixes and Claude collisions without writes", async () => {
       const id = newChat();
       const claude = newChat();
