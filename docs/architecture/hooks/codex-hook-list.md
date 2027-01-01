@@ -34,7 +34,7 @@ An entry added to Claude's list does not reach Codex. The compile output and the
    until it is reviewed again.
 3. Compile and commit. Then the person reviews it in Codex.
 
-Google's Antigravity runs the scripts of this list too, without a review by the person
+Google's Antigravity also runs the scripts chosen from Claude's settings, without a review by the person
 ([Minsky in Antigravity](../antigravity.md)). One that cannot work there goes into
 `ANTIGRAVITY_LEFT_OUT` in `antigravity-hook-policy.ts`.
 
@@ -43,6 +43,30 @@ compile fails, names it, and writes nothing. Otherwise a check would disappear f
 A changed timeout fails a test; a changed status text is only reported. In a project that has none of
 these entries, neither file is written. If an earlier compile left one there, the compile and
 `compile --check` fail and name it, because Codex would go on running a list that nothing keeps right.
+
+### Adding a tool that only Codex has
+
+Add a `codexTools` entry at the end of its event in `CODEX_REGISTRATIONS`. Give it the
+script, timeout, status message and a nonempty list of exact tool names. Use only letters,
+digits and underscores. The compiler rejects a wildcard, a repeated name or a mix of
+`codexTools` and `claudeMatcher`. Test the generated command with the fields Codex supplies.
+
+`CODEX_TURNED_ON` selects the entries backed by Claude settings. Only those contribute to
+the Claude entry count and to the list that Antigravity inherits. The compiler still requires
+an exact match for each one. A Codex-only registration cannot enable this project's hook list
+in a different checkout that lacks the Claude entries.
+
+The GitHub connector uses `mcp__codex_apps__github__` names. For `edobry/minsky`, the
+check refuses connector writes and points to Minsky for creation, edits, merges and reviews. Create a ready PR with
+`session_pr_create` and `draft: false`. For an explicitly requested draft use `draft: true`
+and give the reason in `draftReason`. The connector cannot record that reason. Conversion to
+draft is refused and the existing PR stays ready. The check leaves other repositories alone
+and warns if the target is unclear.
+
+The create and update names appeared in Codex tool records. The other three come from the
+connector's tool definitions. An isolated test feeds synthetic requests to the generated
+command. It exercises the check without sending GitHub a request. Live refusal depends on
+Codex sending the same names and fields and on the person's review below.
 
 ## Trust
 
