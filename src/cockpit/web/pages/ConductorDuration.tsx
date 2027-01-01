@@ -147,11 +147,14 @@ export function nativeDuration(items: DisplayLane[], now: number) {
         >
           {localDateTime.format(first)}
         </time>
-        {!earliest && !recheck && ongoing.length > 0 && (
+        {!earliest && ongoing.length > 0 && (
           <span className="flex flex-wrap gap-x-2">
             {ongoing.map(({ item, until }) => (
               <span className="font-medium tabular-nums" key={item.entry.route}>
-                {item.name + " +" + timeLeft(until - first)}
+                {item.name +
+                  " +" +
+                  timeLeft(until - first) +
+                  (item.lane.kind === "on-pace" ? " until renewal" : "")}
               </span>
             ))}
             <span className="text-muted-foreground">

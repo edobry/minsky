@@ -85,6 +85,28 @@ test("a temporary gap interrupts continuous work without implying a lasting shor
   });
 });
 
+test("a proven shortfall ends at the first uncertain, missing or unpriced interval", () => {
+  for (const cause of ["overlap", "gap", "unpriced", "unknown commitment"]) {
+    const data = example();
+    const middle = required(data.outlook[1]);
+    const last = required(data.outlook[2]);
+    middle.feasibleCeiling = required(last.feasibleCeiling);
+    const next = required(last.feasibleCeiling);
+    last.feasibleCeiling = { ...next, value: 5, lower: 4, upper: 7 };
+    if (cause === "gap") last.startAt += 1;
+    if (cause === "unpriced")
+      last.coverage.missing.push({ route: "claude", reason: "unconverted" });
+    if (cause === "unknown commitment") last.feasibleCeiling = null;
+    expect(measuredDuration(data, now)).toMatchObject({
+      kind: "unresolved",
+      at: now + hour,
+      until: now + 2 * hour,
+      observed: 5.5,
+      feasible: 4,
+    });
+  }
+});
+
 test("requires current measured coverage even when every earlier allowance has a price", () => {
   const example = fleetExample();
   const previous = required(example.history[0]);

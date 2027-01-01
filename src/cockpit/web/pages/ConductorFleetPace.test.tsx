@@ -68,6 +68,31 @@ test("recent work can continue past a shortfall at the chosen pace", () => {
   expect(figure().textContent).toContain(when(2));
 });
 
+test("a later range or missing interval cannot extend a confirmed shortfall", () => {
+  for (const cause of ["overlap", "gap"]) {
+    const data = fleetExample();
+    const [first, second] = data.outlook;
+    if (!first || !second) throw new Error("Expected the forecast to cross an hour");
+    first.feasibleCeiling = { ...first.feasibleCeiling, value: 4, upper: 4, lower: 4 };
+    if (cause === "overlap") {
+      second.feasibleCeiling = { ...second.feasibleCeiling, value: 5, upper: 7, lower: 4 };
+    } else {
+      second.startAt += hour / 2;
+    }
+    const view = show({ ...data, firstConstraint: null, firstUncoveredAt: null });
+    // Only the first hour is contiguous and proved. The last, low interval
+    // cannot tell us what happened after the first hour.
+    const fills = figure().querySelectorAll('rect[class*="fill-warn-amber"]');
+    expect(fills).toHaveLength(1);
+    expect(fills[0]?.getAttribute("x")).toBe("25");
+    expect(fills[0]?.getAttribute("width")).toBe("25");
+    expect(figure().textContent).toContain("4 of 5.5 jobs/h");
+    expect(figure().textContent).toContain("Projected shortfall through " + when(1));
+    expect(figure().textContent).toContain("Later coverage is unknown");
+    view.unmount();
+  }
+});
+
 test("names the first shortfall and the earlier change that work can absorb", () => {
   show(fleetExample());
   const view = within(figure());

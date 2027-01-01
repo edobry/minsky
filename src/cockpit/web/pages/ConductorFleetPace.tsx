@@ -197,6 +197,12 @@ function observedOutlook(duration: MeasuredDuration, now: number) {
     note: (
       <>
         <Clock at={at} /> · {formatJobRate(duration.feasible)} of {perHour(observed)} can continue.
+        {kind === "unresolved" && (
+          <>
+            {" "}
+            Projected shortfall through <Clock at={duration.until} />. Later coverage is unknown.
+          </>
+        )}
         {kind === "gap" && (
           <>
             {" "}
@@ -230,11 +236,15 @@ function Scale({
   const split = x(data.asOf);
   const continuing = measured && measured.at > data.asOf && measured.observed > 0 ? measured : null;
   const caption = "Measured use and projected capacity in reference jobs per hour";
-  const deficit = measured
-    ? measured.kind === "limit" || measured.kind === "gap"
-      ? measured.at
-      : null
-    : data.firstUncoveredAt;
+  // Shade only the first continuous loss supported by the comparison.
+  // A later low point cannot bridge a hole or an overlap in the ranges.
+  const deficit = measured ? ("feasible" in measured ? measured.at : null) : data.firstUncoveredAt;
+  const deficitEnd =
+    measured?.kind === "gap"
+      ? measured.returns
+      : measured?.kind === "unresolved"
+        ? measured.until
+        : end;
   // Use the same scale as the plotted intervals. Keep clock labels apart on
   // the narrowest phone. The table retains every boundary, including close ones.
   const ticks: number[] = [];
@@ -277,18 +287,20 @@ function Scale({
           ))}
           {series.map((s) => {
             const demand = measured?.observed ?? s.effectivePace?.value;
+            const from = deficit === null ? null : Math.max(s.startAt, deficit);
             return (
               <g key={s.startAt}>
-                {deficit !== null &&
-                  s.startAt >= deficit &&
+                {from !== null &&
+                  from < s.endAt &&
+                  s.endAt <= deficitEnd &&
                   s.feasibleCeiling &&
                   demand != null &&
                   s.feasibleCeiling.value < demand && (
                     <rect
                       className="fill-warn-amber/20"
-                      x={x(s.startAt)}
+                      x={x(from)}
                       y={y(demand)}
-                      width={x(s.endAt) - x(s.startAt)}
+                      width={x(s.endAt) - x(from)}
                       height={y(s.feasibleCeiling.value) - y(demand)}
                     />
                   )}

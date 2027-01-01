@@ -526,29 +526,36 @@ waiting for a reading. The provider’s name and the marks open History and plan
 everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
 and times from the bars.
 
-The opening comparison answers how long Minsky can keep its current pace.
-The headline gives the first sustained shortfall when the service can
-estimate it. An earlier limit on one provider may leave enough capacity
-elsewhere. Check again at renewal. A possible refill stays conditional
-until the readings confirm it.
+The opening comparison estimates how long Minsky can keep its current
+pace. **Observed** is the rate of completed, accepted work in the last
+measured interval. **Pace set** is the rate applied across Minsky. A plan
+alone cannot establish that setting. The two rates can lead to different
+answers.
 
-When the service can compare the same work across providers, the chart
-uses reference jobs per hour for that mix of work. **Available** shows the
-rates each provider could sustain independently. **Feasible** shows how
-much can run together after shared limits and commitments. **Pace set**
-is the setting applied across Minsky. **Observed** is the measured rate
-during the stated past interval. Exempt work still uses capacity. A recorded
-plan by itself cannot establish the applied setting.
+When the same mix of work can be compared across providers, the chart
+uses reference jobs per hour. **Available** shows the rates each provider
+could sustain independently. **Feasible** shows how much can run together
+after shared limits and commitments. Exempt work still uses capacity.
 
 For example, suppose 10 jobs per hour are available, 8 can run together,
-the setting is 6 and recent use was 5.5. A drop in the ceiling to 7 still
-covers the setting. If it then falls to 4, the shortfall starts at that
-second change. Four jobs per hour can continue.
+the setting is 6 and recent use was 5.5. A drop to 7 still covers both.
+At 5.75 the setting is too high, but current use can continue. A drop to
+4 is the first shortfall at current pace. Four jobs per hour can continue.
 
-If the service can convert only some providers to common work, the chart
-names them and shows their subtotal separately. Without a combined forecast,
-the opening comparison uses each provider’s own pace on one clock. A
-recommendation for compatible work does not move a job.
+The headline uses a complete, current measurement and follows successive
+forecasts for the same work. **At least** means the forecast ends while
+capacity still covers use. Overlapping ranges make the answer uncertain.
+If a shortfall starts first, the chart shades it only while the evidence
+supports it. A recovery has its own time. A missing interval cannot show
+whether a shortfall persists.
+
+If only some providers can be compared, the chart names them and shows
+their subtotal. Without a measured comparison, **Together** gives the time
+until the first limit or renewal at each timed provider’s own rate. One
+timed provider gets its own name. **Codex +6h** means six more hours of
+Codex’s existing work after that first event. **Until renewal** calls for
+another reading then. No job transfer or refill is assumed. An untimed
+allowance keeps its balance.
 
 Compare Claude, Codex, Gemini on Antigravity, Other models on Antigravity
 and Grok Build in that order. An allowance is the quota for one period.

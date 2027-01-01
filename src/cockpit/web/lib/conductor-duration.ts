@@ -1,9 +1,10 @@
 import type { FleetPace } from "./conductor-fleet";
 
-type Break = { kind: "limit"; at: number; observed: number; feasible: number };
+type Shortfall = { at: number; observed: number; feasible: number };
 export type MeasuredDuration =
-  | Break
-  | { kind: "gap"; at: number; observed: number; feasible: number; returns: number }
+  | (Shortfall & { kind: "limit" })
+  | (Shortfall & { kind: "unresolved"; until: number })
+  | (Shortfall & { kind: "gap"; returns: number })
   | { kind: "idle"; at: number; observed: number }
   | { kind: "through"; at: number; observed: number }
   | { kind: "uncertain"; at: number; observed: number };
@@ -37,21 +38,27 @@ export function measuredDuration(data: FleetPace, now: number): MeasuredDuration
   if (observed === 0) return null;
 
   let cursor = now;
-  let loss: Break | undefined;
+  let loss: Shortfall | undefined;
   for (const slice of data.outlook) {
     if (slice.endAt <= now) continue;
     const capacity = slice.feasibleCeiling;
-    if (slice.startAt > cursor || !capacity || slice.coverage.missing.length) break;
+    if (slice.startAt > cursor || !capacity || slice.coverage.missing.length) {
+      if (loss) return { ...loss, kind: "unresolved", until: cursor };
+      break;
+    }
 
     if (capacity.lower >= rate.upper) {
       if (loss) return { ...loss, kind: "gap", returns: cursor };
     } else if (capacity.upper < rate.lower) {
-      loss ??= { kind: "limit", at: cursor, observed, feasible: capacity.value };
+      loss ??= { at: cursor, observed, feasible: capacity.value };
     } else {
       // Overlapping ranges cannot establish either uninterrupted coverage or exhaustion.
-      return loss ?? { kind: "uncertain", at: cursor, observed };
+      return loss
+        ? { ...loss, kind: "unresolved", until: cursor }
+        : { kind: "uncertain", at: cursor, observed };
     }
     cursor = slice.endAt;
   }
-  return loss ?? (cursor > now ? { kind: "through", at: cursor, observed } : null);
+  if (loss) return { ...loss, kind: "limit" };
+  return cursor > now ? { kind: "through", at: cursor, observed } : null;
 }

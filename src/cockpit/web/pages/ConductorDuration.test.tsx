@@ -42,6 +42,7 @@ type Options = {
   recheck?: boolean;
   shortLimit?: "first" | "missing" | "recheck";
   codex?: number;
+  codexRenewal?: boolean;
   partial?: boolean;
   delayed?: boolean;
   ambiguous?: boolean;
@@ -53,6 +54,7 @@ function page({
   recheck,
   shortLimit,
   codex = 8,
+  codexRenewal,
   partial,
   delayed,
   ambiguous,
@@ -116,6 +118,7 @@ function page({
       : { value: "no-pace-target", usedPercent: 85 },
     fleetPace: partial ? incompleteFleet("unconverted", now) : undefined,
   });
+  const codexWeek = { ...week, left: 80, resetAt: codexRenewal ? after(codex) : weekly };
   const balance = recheck ? { ...week, resetAt: after(6) } : week;
   const windows = [sample(balance, recheck ? null : worker ? 3 : 2)];
   if (shortLimit && shortLimit !== "missing")
@@ -127,13 +130,17 @@ function page({
         now={delayed ? now + 300000 : now}
         pools={[
           { name: "Claude", rows: shortLimit ? [balance, short] : [balance] },
-          { name: "Codex", rows: [{ ...week, left: 80 }] },
+          { name: "Codex", rows: [codexWeek] },
           { name: "Grok Build", rows: [] },
         ]}
         plan={plan}
         timings={{
           claude: { route: "claude", assessedAt: now, windows },
-          codex: { route: "codex", assessedAt: now, windows: [sample(week, codex)] },
+          codex: {
+            route: "codex",
+            assessedAt: now,
+            windows: [sample(codexWeek, codexRenewal ? null : codex)],
+          },
         }}
       />
     </MemoryRouter>
@@ -162,6 +169,17 @@ test("a renewal prompts a new check without predicting depletion or a refill", (
   expect(row("Claude").getByRole("img", { name: /^Recheck in 6h/ })).toBeDefined();
   expect(screen.getByText("Claude · weekly renewal")).toBeDefined();
   expect(screen.queryByText(/Claude · weekly limit/)).toBeNull();
+});
+
+test("keeps other coverage after a check and names a later provider's own renewal", () => {
+  const { rerender } = render(page({ recheck: true }));
+  expect(title()).toBe("6h together");
+  expect(screen.getByText("Codex +2h")).toBeDefined();
+  expect(screen.getByText("at its own pace")).toBeDefined();
+  rerender(page({ codexRenewal: true }));
+  expect(title()).toBe("2h together");
+  expect(screen.getByText("Codex +6h until renewal")).toBeDefined();
+  expect(row("Codex").getByRole("img", { name: /Recheck in 8h/ })).toBeDefined();
 });
 
 test("a matching worker stop replaces the time to spend the reserve, even with no route price", () => {
