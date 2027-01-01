@@ -218,12 +218,9 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
     currentSleep &&
     (receiver !== "running" ||
       positions.has(currentSleep.turn) ||
-      currentSleep.turn === old?.ordinary ||
-      !step ||
-      executor === UNKNOWN ||
-      eligibility === UNKNOWN)
+      currentSleep.turn === old?.ordinary)
   ) {
-    return reject("unverified sleep or scope");
+    return reject("conflicting sleep turn");
   }
   if (receiver === UNKNOWN || automations.some((turn) => turn.effect === UNKNOWN)) {
     return reject("unverified receiver or automation");
@@ -274,7 +271,15 @@ function assess(area: string, owner: Owner, input: Snapshot, ambiguous: boolean)
   if (state.progressed) return result(QUIET, "confirmed progress");
   if (eligibility !== UNKNOWN && eligibility !== "eligible") return result(QUIET, eligibility);
   if (executor === "active") return result(QUIET, "work active");
-  if (currentSleep) return result(REVIEW, "verify uncovered work during sleep");
+  if (currentSleep) {
+    // Sleep evidence only replaces the open-turn answer below. Uncertain scope
+    // withholds the recommendation without contradicting a receipt, a hold or
+    // work verified after that receipt, all of which were settled above.
+    if (!step || executor === UNKNOWN || eligibility === UNKNOWN) {
+      return result(UNCERTAIN, "unverified sleep scope");
+    }
+    return result(REVIEW, "verify uncovered work during sleep");
+  }
   if (receiver === "running") return result(QUIET, "turn open");
   if (eligibility === UNKNOWN) return result(REVIEW, "verify available work");
   if (!step || executor !== "none") return result(UNCERTAIN, "unverified step or executor");
