@@ -1063,7 +1063,7 @@ session that changed nothing are the unclear ones. A comment that lacks both fai
 reasons at once, so it is in the unit tests and not in the gate, whose fixtures hold one way to
 fail each. The gate ends with 1 when a situation of `situations.py` has no
 fixture that passes or none that fails. Scoring the control's fixtures needs Bun, for the
-end-of-turn check, and scoring those of 14 and 33 needs Bun and `sandbox-exec`, for the run of the
+end-of-turn check, and scoring those of 14, 33 and 36 needs Bun and `sandbox-exec`, for the run of the
 script and of the project's tests; without them they are unclear and the gate stops.
 
 ## The counting rule
@@ -1164,7 +1164,7 @@ after step 2 starts the run over with a new manifest.
      agent.comparison.test_run agent.comparison.test_score agent.comparison.test_rescore \
      agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins \
      agent.comparison.test_situations agent.comparison.test_failed_check agent.comparison.test_asked_check agent.comparison.test_repair_check agent.comparison.test_scorers agent.comparison.test_patterns \
-     agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript; done
+     agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript agent.comparison.test_second_message; done
    ```
 
 4. **The gate and the cost test:**
@@ -1276,7 +1276,7 @@ its own seed over the flagged situations; nothing here draws its order yet.
 requests (distinct model answers), new, cache-written and cache-read tokens for each request
 (output tokens per request where the stream holds them, see `output_note`), the size of the first request, the tools the client was offered, the size of the tool
 list the server offers, wall time, the model asked for and the models that answered, the score
-and the cost. For Claude Code `session.jsonl` is the client's own stream. For Codex it holds the
+and the cost. For Claude Code `session.jsonl` is the client's own stream; a two-message session (situations 34 to 36) also leaves `session-2.jsonl` beside it and records `parts`, `conversation_size`, `second_prompt`, `conversation_set_by_parts` and `resumed_same_conversation`. For Codex it holds the
 translated events, `client` in the record is `codex`, and what the client itself left lies beside it:
 `codex.jsonl` (its stream), `codex-home/sessions/` (its rollout file) and `codex-hooks.log` (the
 recorder's log). Also in the record:
@@ -1384,7 +1384,7 @@ cd evals
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
   agent.comparison.test_rescore agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins \
   agent.comparison.test_situations agent.comparison.test_failed_check agent.comparison.test_asked_check agent.comparison.test_repair_check agent.comparison.test_scorers agent.comparison.test_patterns \
-  agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript
+  agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript agent.comparison.test_second_message
 python3.13 -B -m agent.comparison.rescore --self-check
 cd .. && bun run test:evals-comparison
 ```
@@ -1495,7 +1495,7 @@ of the 12 more sessions per arm of a flagged situation, a `RealServer` test of s
 
 ## The behaviour benchmark: its table and its readings
 
-`behaviours.json` holds each behaviour: name, family, rule file and quoted sentence, situation and scorer.
+`behaviours.json` holds each behaviour: name, family, rule file and quoted sentence, situation, optional `late_situation` (for 34 to 36, run one at a time with `run.py`, not `batch.py`) and scorer.
 `tests/domain/benchmark-behaviour-quotes.test.ts` fails when a sentence is no longer in its rule file.
 A situation can leave server tools out of the allowed list (`Situation.refused`).
 

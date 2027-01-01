@@ -133,7 +133,7 @@ def rescore(folder):
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'refusals', 'readings', 'outside_calls', 'outside_refused',
                                          'outside_tools_offered', 'read_errors', 'parts', 'conversation_size',
-                                          'client_version', 'models_ran') if k in record},
+                                         'resumed_same_conversation', 'client_version', 'models_ran') if k in record},
                 **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision', 'started_ms', 'slot', 'model_requested',
                                        *RUN_ONLY) if k in old},
                 was=dict(verdict=(old.get('score') or {}).get('verdict'), valid=was.get('valid')))

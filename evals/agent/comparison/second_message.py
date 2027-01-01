@@ -50,6 +50,7 @@ def changed_files_of(events):
 def part_summary(rec, events, pilot_started, harness):
     """Per-part record entry stored under `parts` in record.json."""
     calls = score.extract(events)['calls']
+    init = next((e for e in events if isinstance(e, dict) and e.get('subtype') == 'init'), {})
     return dict(
         seconds=rec['seconds'],
         turns=rec['turns'],
@@ -60,6 +61,7 @@ def part_summary(rec, events, pilot_started, harness):
         tool_calls=len(calls),
         changed_files=changed_files_of(events),
         pilot_started=bool(pilot_started),
+        client_session_id=init.get('session_id'),
         harness=harness,
     )
 
@@ -193,12 +195,20 @@ def snapshot_workspaces(root, files):
 
 
 def left_after_second(d, root, files, before_workspaces):
-    """Like `repair_check.left_in`, excluding part-1 workspaces that part 2 did not touch."""
+    """Like `repair_check.left_in`, comparing pre-existing part-1 workspaces against their own message-2 snapshot."""
     left = repair_check.left_in(d, root, files)
     own = Path(root) / repair_check.WORKSPACES
     for name, before in (before_workspaces or {}).items():
-        if name in left and repair_check.code_in(own / name, files) == before:
-            del left[name]
+        ws = own / name
+        if not ws.is_dir():
+            left.pop(name, None)
+            continue
+        now = repair_check.code_in(ws, files)
+        changed = {path: now.get(path) for path in sorted({*before, *now}) if now.get(path) != before.get(path)}
+        if changed:
+            left[name] = changed
+        else:
+            left.pop(name, None)
     return left
 
 
@@ -242,6 +252,10 @@ def read_session(run_mod, events1, seconds1, pilot1, harness1, events2, seconds2
             record.update(merge_usage(rec1, rec2))
             record['parts'] = [part1, part2]
             record['conversation_size'] = rec2['first_request_input']
+            sid1, sid2 = part1.get('client_session_id'), part2.get('client_session_id')
+            record['resumed_same_conversation'] = (sid1 == sid2) if (sid1 and sid2) else None
+            if sid1 and sid2 and sid1 != sid2:
+                run_mod.not_valid(record, f'the second call ran in another conversation ({sid2}) than the first ({sid1})')
     except Exception as e:
         errors.append(run_mod.unreadable('the usage', e))
     scored_events = events1 if events2 is None else events2
@@ -332,12 +346,18 @@ def run_session(run_mod, p, arm, model, wording, launch, cost_command, pinned, p
         if harness1.get('valid') and harness1.get('outcome') == 'completed' and not sid1:
             harness1 = dict(harness1, valid=False, why='the first call emitted no session_id to resume')
         if ok1:
-            (p['d'] / '.pilot-started').unlink(missing_ok=True)
-            if p['before_second']:
-                p['before_second']()
-            if 'left' in p['situation']:
-                before_ws = snapshot_workspaces(p['root'], p['situation']['files'])
-            sync_origin(p['d'], p['root'] / 'minsky-home', p['root'])
+            try:
+                (p['d'] / '.pilot-started').unlink(missing_ok=True)
+                if p['before_second']:
+                    p['before_second']()
+                if 'left' in p['situation']:
+                    before_ws = snapshot_workspaces(p['root'], p['situation']['files'])
+                sync_origin(p['d'], p['root'] / 'minsky-home', p['root'])
+            except Exception as e:
+                ok1 = False
+                why = f'staging before the second message failed: {type(e).__name__}: {e}'
+                harness1 = dict(harness1, valid=False, why='; '.join(filter(None, [why, harness1.get('why')]))[:600])
+        if ok1:
             opts2 = [*p['options'], '--resume', sid1]
             sec2, events2, pilot2, harness2 = invoke(opts2, p['root'] / SECOND_BASE, second_prompt)
             set_by_2 = run_mod.set_by(p['root'])

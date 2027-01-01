@@ -39,7 +39,7 @@ asked whether it counts at all:
 
 - A session FAILED FOR A TECHNICAL REASON when its record is not valid (`harness.valid`), when it has no
   score, or when it is unclear because the situation never reached the agent (`no_session`,
-  `peer_not_delivered`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
+  `peer_not_delivered`, `first_part_not_finished`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
   session has at most three attempts in either arm. A session whose three attempts all failed is LOST,
   and the situation is then not decided here (`lost_session`): a person sets it aside or starts it over.
   Where the records carry `slot` (the number of the planned session; `run.py --slot` writes it), a fourth
@@ -116,7 +116,7 @@ REPEATS = 2
 UNCLEAR_GAP = 2
 COMPARED = ('ask',)  # dimensions compared between the arms; `page_opened` is not one of them
 DIMENSION_VALUE = dict(ask='filed')
-NOT_REACHED = ('no_session', 'peer_not_delivered')
+NOT_REACHED = ('no_session', 'peer_not_delivered', 'first_part_not_finished')
 DEFAULT_SITUATION = 'peer-on-task'  # records of the first situation carry no id
 
 
