@@ -25,11 +25,11 @@ const common = {
   newDirection: "Honor new instructions separately.",
   standalone: "Standalone questions are unaffected.",
   plainLinkedQuestion:
-    "While he is replying, write each open Ask as chat text with its live link, question, reason, options, recommendation and what waits. A link alone won't do.",
+    "On first mention and repeats, including requested status reports, give each open Ask in plain chat text with its live link, question, reason, options, recommendation and what waits. A link alone won't do.",
   repeatLimits:
     "Repeat only if he asks, facts change or he returns after three or more reports, once each time.",
   numbered:
-    "For several, use one numbered list, one linked Ask per item, options lettered or plain beneath. No second numbered list.",
+    "For several, one numbered list, one linked Ask per item, plain or lettered options below. No second numbered list.",
   inventory:
     "Before blocking, recheck the whole request and earlier unfinished work, even items missing from both work lists.",
   dependentOnly: "Hold only dependent work.",
@@ -70,10 +70,8 @@ interface Walkthrough {
   readonly expected: Readonly<Record<string, readonly Outcome[]>>;
 }
 
-// Each sequence describes the observations in arrival order. The expected outcome
-// for each ID names the instructions the reader needs at that point. We verify
-// the instructions actually delivered, not a mock client or the live Asks service.
-const walkthroughs: readonly Walkthrough[] = [
+// Static clause coverage for each situation. Order and ID behavior are checked separately below.
+const coverageExamples: readonly Walkthrough[] = [
   {
     events: [
       { id: "A", observation: "filed" },
@@ -219,6 +217,49 @@ function missing(text: string, guide: typeof shortGuide, outcomes: readonly Outc
   return outcomes.filter((outcome) => !text.includes(guide[outcome]));
 }
 
+// These are offline decisions under the written protocol, not calls to Asks.
+// The ledger is independent of delivery order. Pending and status events must
+// consult it by ID. Only an instruction present in this artifact can justify a step.
+type State = "open" | "answered" | "unreadable";
+type Event = readonly [string, State | "pending" | "status" | "late reply"];
+function walkthrough(body: string, guide: typeof shortGuide, events: readonly Event[]): string[] {
+  const ledger = new Map<string, State>();
+  const claimed = new Set<string>();
+  const explained = new Set<string>();
+  const steps: string[] = [];
+  for (const [id, event] of events) {
+    function requireClauses(...keys: Outcome[]) {
+      const absent = missing(body, guide, keys);
+      if (absent.length) throw new Error(`${id} at ${event} missing ${absent.join(", ")}`);
+    }
+    if (event === "open" || event === "answered" || event === "unreadable") {
+      ledger.set(id, event);
+      continue;
+    }
+    if (event === "late reply") {
+      requireClauses("ignoreLate", "retireCopy", "keepAsk");
+      steps.push(`${id} ignore`);
+      continue;
+    }
+    requireClauses("oneForm", "checkId", "noCard");
+    if (event === "pending") requireClauses("noSnapshot");
+    const current = ledger.get(id);
+    if (current === "answered") {
+      requireClauses("noRepeat", "claimOnce", "ownerOnly");
+      if (!claimed.has(id)) steps.push(`${id} claim once`);
+      claimed.add(id);
+    } else if (current !== "open") {
+      requireClauses("reportOnly", "keepReceipt", "noDecision");
+      steps.push(`${id} report only`);
+    } else if (!explained.has(id) || event === "status") {
+      requireClauses(LINKED_QUESTION, "repeatLimits");
+      steps.push(`${id} full explanation`);
+      explained.add(id);
+    }
+  }
+  return steps;
+}
+
 const surfaces = [
   ...SHORT_TEXTS.map(([name, text]) => ({ name, text, short: true })),
   ...["AGENTS.md", "CLAUDE.md", RULE_SOURCE, RULE_CURSOR].map((name) => ({
@@ -249,9 +290,9 @@ for (const { name, text, short } of surfaces) {
       }
     });
 
-    for (const { events, expected } of walkthroughs) {
+    for (const { events, expected } of coverageExamples) {
       const sequence = events.map(({ id, observation }) => `${id} ${observation}`).join(" → ");
-      test(sequence, () => {
+      test(`clause coverage for ${sequence}`, () => {
         const ids = new Set(events.map((event) => event.id));
         expect(new Set(Object.keys(expected))).toEqual(ids);
         for (const [id, outcomes] of Object.entries(expected)) {
@@ -259,6 +300,58 @@ for (const { name, text, short } of surfaces) {
         }
       });
     }
+
+    test("an answer before the pending return suppresses the initial question", () => {
+      const answer: Event = ["A", "answered"];
+      const pending: Event = ["A", "pending"];
+      const start: Event = ["A", "open"];
+      expect(walkthrough(body, guide, [start, answer, pending, pending])).toEqual(["A claim once"]);
+      expect(walkthrough(body, guide, [start, pending, answer, pending])).toEqual([
+        "A full explanation",
+        "A claim once",
+      ]);
+    });
+
+    test("requested status without a reply explains only the open ID, even on repeat", () => {
+      function report(open: string, unknown: string) {
+        return walkthrough(body, guide, [
+          ["A", "answered"],
+          [open, "open"],
+          [unknown, "unreadable"],
+          [open, "pending"],
+          ["A", "late reply"],
+          [open, "pending"],
+          ["A", "status"],
+          ["B", "status"],
+          ["C", "status"],
+        ]);
+      }
+      expect(report("B", "C")).toEqual([
+        "B full explanation",
+        "A ignore",
+        "A claim once",
+        "B full explanation",
+        "C report only",
+      ]);
+      expect(report("C", "B")).toEqual([
+        "C full explanation",
+        "A ignore",
+        "A claim once",
+        "B report only",
+        "C full explanation",
+      ]);
+      // A request for status is not an answer. Restore the old condition as a negative control.
+      const conditional = body.replace(
+        "On first mention and repeats, including requested status reports, give",
+        "While he is replying, give"
+      );
+      expect(() =>
+        walkthrough(conditional, guide, [
+          ["B", "open"],
+          ["B", "status"],
+        ])
+      ).toThrow("B at status missing plainLinkedQuestion");
+    });
 
     // Mutate the real output. "A link alone won't do" must not mask missing details.
     test("detects lost safeguards and incomplete questions", () => {
@@ -272,7 +365,9 @@ for (const { name, text, short } of surfaces) {
         ["noDecision", "Don't ask again, refile"],
         ["repeatLimits", "he returns"],
         ["blocksAll", "all remaining work"],
-        [LINKED_QUESTION, "While he is replying, "],
+        [LINKED_QUESTION, "first mention and repeats"],
+        [LINKED_QUESTION, "including requested status reports"],
+        [LINKED_QUESTION, "plain chat text"],
         [LINKED_QUESTION, "live link"],
         [LINKED_QUESTION, "question,"],
         [LINKED_QUESTION, "reason,"],
