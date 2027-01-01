@@ -437,9 +437,12 @@ that logic is duplicated rather than imported from this doc's `conversation-iden
 **What it does NOT do:** spawn a child process, augment `tools/list`, or expose
 `__proxy_restart_server` — none of those apply to a shared daemon a shim merely bridges to.
 It DOES track `Mcp-Session-Id` across requests, transparently re-initialize the session
-after a daemon restart invalidates it, retry with backoff across a daemon's cold-start
-window (so a restart is never surfaced as a tool-call error), and send an explicit `DELETE`
-on the session at shutdown.
+after a daemon restart invalidates it, and send an explicit `DELETE` on the session at
+shutdown. Within the shim retry window it retries only explicit connection refusals and
+daemon responses that reject an unknown transport id (including `Retry-After` delays that
+fit inside the caller's budget). A reset or timeout before response headers is reported
+once as delivery unconfirmed without resend. A failed automatic re-initialization surfaces
+as `session-lost`; the next call may start a fresh shared handshake.
 
 **Thinness is load-bearing, not incidental.** The entire resource case for the shared-daemon
 topology rests on this process staying near the Bun runtime floor (~34MB shipped, vs. ~55MB
