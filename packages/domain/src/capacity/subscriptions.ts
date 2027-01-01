@@ -11,7 +11,7 @@ import {
 import { MAX_HISTORY_LINE_CHARS, historicalCodexIdentity } from "./history-preview";
 import { deriveSessionRef, prepareQuota } from "./history-store";
 import { parsePlanType } from "./plan-evidence";
-import { bindSessions } from "./postgres-history-store";
+import { bindSessions, lockQuotaForCalibration } from "./postgres-history-store";
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { codexIdentityFromMeta, UUID_SHAPE, type ClaudeConfigSubset } from "./collector";
@@ -233,10 +233,12 @@ export async function migrateIdentity(
 ) {
   return db.transaction(
     async (tx) => {
-      if (apply)
+      if (apply) {
+        await tx.execute(lockQuotaForCalibration);
         await tx.execute(
           sql`lock table capacity_quota_history, capacity_account_aliases, capacity_accounts, capacity_subscriptions, capacity_sessions in share row exclusive mode`
         );
+      }
       const q = quotaHistory,
         a = capacityAliases,
         s = capacitySubscriptions;
