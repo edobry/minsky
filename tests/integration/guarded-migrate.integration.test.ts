@@ -41,7 +41,7 @@ import {
   UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
 } from "../../packages/domain/src/persistence/unmerged-migration-guard";
 import { createReviewerSql } from "../../services/reviewer/src/db/client";
-import { applyMigrations } from "../../services/reviewer/src/db/migrate";
+import { applyMigrations, REVIEWER_MIGRATIONS_TABLE } from "../../services/reviewer/src/db/migrate";
 import { reviewerSchema } from "../../services/reviewer/src/db/schema";
 import {
   newHandle,
@@ -555,7 +555,45 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
-  test("an unqualified DROP cannot borrow the proof for a different schema's ordinary index", async () => {
+  test("a unique index installed by another tree survives the original tree's drop", async () => {
+    const db = await newDatabase();
+    try {
+      const ordinary = { tag: "0001_plain", sql: "CREATE INDEX shared_i ON public.t(a);" };
+      expect((await db.run(folderOf(BASE, ordinary))).applied).toEqual([ordinary.tag]);
+      const tree = { ...MINSKY_MIGRATIONS, ledgerTable: REVIEWER_MIGRATIONS_TABLE };
+      const other = { tag: "0000_other", sql: "CREATE TABLE other_root (a int);" };
+      await db.run(folderOf(other), { tree });
+      const replace = {
+        tag: "0001_replace",
+        sql: "DROP INDEX public.shared_i;--> statement-breakpoint\nCREATE UNIQUE INDEX shared_i ON public.t(a);",
+      };
+      const second = folderOf(other, replace);
+      await expect(db.run(second, { tree })).rejects.toThrow(NEEDS_YES);
+      await db.ask(second, replace.tag);
+      expect((await db.run(second, { tree })).applied).toEqual([replace.tag]);
+
+      const folder = folderOf(BASE, ordinary, {
+        tag: "0002_remove",
+        sql: "DROP INDEX public.shared_i;",
+      });
+      const preview = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: folder,
+      });
+      expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+      expect(await db.ledger()).toBe(2);
+      const [index] = await db.sql`SELECT indisunique FROM pg_catalog.pg_index
+        WHERE indexrelid = pg_catalog.to_regclass('public.shared_i')`;
+      expect(index?.indisunique).toBe(true);
+      await db.sql`INSERT INTO t (a) VALUES (1)`;
+      await expect(db.sql`INSERT INTO t (a) VALUES (1)`).rejects.toMatchObject({ code: "23505" });
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("qualified and unqualified drops both ask before removing an index", async () => {
     const db = await newDatabase(1);
     try {
       const setup = {
@@ -576,7 +614,12 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await expect(db.run(folderOf(BASE, setup, drop))).rejects.toThrow(NEEDS_YES);
       expect(await db.ledger()).toBe(2);
       const qualified = { ...drop, sql: "DROP INDEX public.shared_name;" };
-      expect((await db.run(folderOf(BASE, setup, qualified))).applied).toEqual([qualified.tag]);
+      // Qualifying the name picks the right schema but cannot prove uniqueness.
+      const approved = folderOf(BASE, setup, qualified);
+      await expect(db.run(approved)).rejects.toThrow(NEEDS_YES);
+      expect(await db.ledger()).toBe(2);
+      await db.ask(approved, qualified.tag);
+      expect((await db.run(approved)).applied).toEqual([qualified.tag]);
       const [indexes] = await db.sql`SELECT
         pg_catalog.to_regclass('public.shared_name') IS NULL AS removed,
         pg_catalog.to_regclass('first_path.shared_name') IS NOT NULL AS kept`;

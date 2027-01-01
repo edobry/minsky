@@ -52,24 +52,22 @@ or changes a limit while preserving existing data and protections. Use the previ
 check. A new nullable column and an ordinary index are common examples. A single
 `UPDATE` in the same file makes that file require approval.
 
-| Kind                 | Examples                                                                                                                                      | Needs approval |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| adds                 | New table, view, type or enum value, ordinary index, empty or constant-default column of a recognized built-in type                           | No             |
-| changes a limit      | Add a simple null check, set `NOT NULL`, change a default, rename an index, remove a known non-unique index                                   | No             |
-| weakens a protection | Drop a constraint, `NOT NULL`, a view or a potentially unique index, replace a view, add a foreign key that can change or delete related rows | Yes            |
-| slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                                  | Yes            |
-| touches stored data  | Drop a table or column, change its type, rename it, rewrite rows, insert, update, delete or truncate                                          | Yes            |
-| unknown              | Unreadable SQL, unavailable parser, procedural code, triggers, rights, row security or extensions                                             | Yes            |
+| Kind                 | Examples                                                                                                                    | Needs approval |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| adds                 | New table, view, type or enum value, ordinary index, empty or constant-default column of a recognized built-in type         | No             |
+| changes a limit      | Add a simple null check, set `NOT NULL`, change a default, rename an index                                                  | No             |
+| weakens a protection | Drop a constraint, `NOT NULL`, a view or an index, replace a view, add a foreign key that can change or delete related rows | Yes            |
+| slow index           | Build a JSON or vector index (`gin`, `hnsw`, `ivfflat`) on an existing table                                                | Yes            |
+| touches stored data  | Drop a table or column, change its type, rename it, rewrite rows, insert, update, delete or truncate                        | Yes            |
+| unknown              | Unreadable SQL, unavailable parser, procedural code, triggers, rights, row security or extensions                           | Yes            |
 
 The command uses Postgres' parser. Each action in an `ALTER TABLE` is checked even
 on a new table. Only an unconditional creation in this file counts as a new table.
-A replacement constraint or unique index can have the same name and protect different
-values. Its removal still requires approval. Moving a table to another schema also
-moves its indexes, so the command stops relying on earlier index names after a move
-or any operation whose effect on those names is uncertain. To remove an ordinary
-index without approval, both the table in `CREATE INDEX` and the index in `DROP INDEX`
-must name their schema. An unqualified name can resolve to a different object on
-another connection.
+Dropping a constraint or index requires approval even if the file recreates it
+under the same name. Minsky and Reviewer keep separate migration histories in
+one database. Either can replace an ordinary index with a unique one. Even a
+schema-qualified name in the original history cannot prove that removing the
+index will preserve uniqueness.
 
 An ordinary index must use B-tree with a built-in default comparison for every
 key. A table and its columns declared in the file can establish this when the

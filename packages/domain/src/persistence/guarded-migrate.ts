@@ -202,31 +202,26 @@ export async function hasCatalogPrecedence(tx: Tx): Promise<boolean> {
 
 /** Judge `pending` with the rule. Preview and execution both call this. */
 export async function judgeMigrationFiles(
-  tree: MigrationFile[],
+  // Keep the caller signature. Another runner can change objects outside this tree.
+  _tree: MigrationFile[],
   pending: MigrationFile[],
   allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL,
   catalogFirst = false,
   tx?: Tx
 ): Promise<JudgedMigration[]> {
-  const indexFacts = await readTreeFacts(tree.map((file) => file.text));
   const judged: JudgedMigration[] = [];
   for (const file of pending) {
-    const strict = judgeMigration(await describeMigrationFile(file.text, indexFacts), allowed);
+    const strict = judgeMigration(await describeMigrationFile(file.text), allowed);
     if (!catalogFirst || !strict.needsApproval) {
       judged.push({ file, judgment: strict });
       continue;
     }
     const checks: IndexCheck[] = [];
-    const facts = await describeMigrationFile(
-      file.text,
-      indexFacts,
-      true,
-      async (target, piece) => {
-        if (!tx || !(await hasBuiltinComparisons(tx, target))) return false;
-        checks.push({ ...target, piece });
-        return true;
-      }
-    );
+    const facts = await describeMigrationFile(file.text, undefined, true, async (target, piece) => {
+      if (!tx || !(await hasBuiltinComparisons(tx, target))) return false;
+      checks.push({ ...target, piece });
+      return true;
+    });
     const judgment = judgeMigration(facts, allowed);
     judged.push({
       file,

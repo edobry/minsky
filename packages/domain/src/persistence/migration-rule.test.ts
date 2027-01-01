@@ -19,7 +19,7 @@ import answers from "./migration-rule.answers.json";
 const WEAKENS = "weakens-protection";
 const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
 const ADD_COLUMN = "ALTER TABLE t ADD COLUMN a text;";
-// Only explicit schemas prove that two historical names refer to the same object.
+// Even a schema-qualified ordinary index may have been replaced by the other migration tree.
 const ORDINARY_INDEX = "CREATE INDEX p ON public.t(a);";
 const BARE_DROP = "DROP INDEX p;";
 const DROP_OTHER = "DROP INDEX other.p;";
@@ -27,8 +27,6 @@ const DROP_PUBLIC_INDEX = "DROP INDEX public.p;";
 const EXAMPLE_TABLE = "public.example";
 const MIXED_SQL = "CREATE TABLE example (id integer); DO $$ BEGIN PERFORM 1; END $$;";
 const NO_INDEXES: TreeFacts = {
-  beforeDrop: new Map(),
-  ordinaryIndexes: new Set(),
   tables: [],
   readable: true,
 };
@@ -119,7 +117,7 @@ test("first callers share one parser initialization and a later read reuses it",
     const [empty, tree, facts] = await Promise.all([
       readTreeFacts([]),
       readTreeFacts([sql]),
-      describeMigrationFile(sql, { beforeDrop: new Map(), ordinaryIndexes: new Set(), tables: [], readable: true }),
+      describeMigrationFile(sql, { tables: [], readable: true }),
     ]);
     const first = starts;
     const again = await readTreeFacts([sql]);
@@ -456,11 +454,24 @@ describe("facts per statement", () => {
     expect(await kindsOf(file, await readTreeFacts([file]))).toEqual(["unknown", WEAKENS]);
   });
 
-  test("a removed index asks when it is unique in the tree or not found there", async () => {
+  test("the other migration tree can replace a qualified index after its creation", async () => {
+    const file = "DROP INDEX IF EXISTS public.p";
+    const tree = await readTreeFacts([ORDINARY_INDEX, file]);
+    // A built-in comparison proves a CREATE is safe, never what a DROP removes.
+    const facts = await describeMigrationFile(file, tree, true, async () => true);
+    expect(judgeMigration(facts)).toMatchObject({
+      needsApproval: true,
+      reasons: [{ kind: WEAKENS, statement: file }],
+    });
+    expect(facts[0]?.reason).toContain("non-unique");
+    expect(await kindsOf("DROP INDEX public.p, other.p;", tree)).toEqual([WEAKENS, WEAKENS]);
+  });
+
+  test("any index drop needs approval, even if the tree created an ordinary index", async () => {
     const tree = await readTreeFacts([UNIQUE_U, "CREATE INDEX plain ON public.t (b);"]);
     expect(await kindsOf("DROP INDEX u;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX nowhere;", tree)).toEqual([WEAKENS]);
-    expect(await kindsOf("DROP INDEX public.plain;", tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf("DROP INDEX public.plain;", tree)).toEqual([WEAKENS]);
   });
 
   test("CREATE TABLE IF NOT EXISTS does not make a table new: it may exist with data", async () => {
@@ -489,16 +500,16 @@ describe("facts per statement", () => {
   });
 
   // mt#6455: search_path can bind a bare name to a different schema on each run.
-  test("an ordinary index needs a proven schema at creation and drop", async () => {
+  test("a schema qualification cannot prove that the live index is ordinary", async () => {
     const known = await readTreeFacts([ORDINARY_INDEX]);
     expect(await kindsOf(BARE_DROP, known)).toEqual([WEAKENS]);
-    expect(await kindsOf(DROP_PUBLIC_INDEX, known)).toEqual(["changes-limit"]);
+    expect(await kindsOf(DROP_PUBLIC_INDEX, known)).toEqual([WEAKENS]);
     const unqualified = await readTreeFacts(["CREATE INDEX p ON t(a);"]);
     expect(await kindsOf(DROP_PUBLIC_INDEX, unqualified)).toEqual([WEAKENS]);
     expect(await kindsOf(BARE_DROP, unqualified)).toEqual([WEAKENS]);
   });
 
-  test("a bare drop or rename retires earlier proofs even for a qualified name", async () => {
+  test("a bare drop or rename cannot justify dropping a qualified index", async () => {
     for (const sql of [BARE_DROP, "ALTER INDEX p RENAME TO moved;"]) {
       const tree = await readTreeFacts(["CREATE INDEX p ON other.t(a);", sql]);
       expect(await kindsOf(DROP_OTHER, tree)).toEqual([WEAKENS]);
@@ -538,7 +549,7 @@ describe("facts per statement", () => {
       "DROP INDEX public.p;--> statement-breakpoint\nCREATE INDEX p ON public.t (a, b);";
     const unique = "DROP INDEX u;--> statement-breakpoint\nCREATE UNIQUE INDEX u ON t (a, b);";
     const tree = await readTreeFacts([ORDINARY_INDEX, UNIQUE_U, ordinary, unique]);
-    expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "unknown"]);
+    expect(await kindsOf(ordinary, tree)).toEqual([WEAKENS, "unknown"]);
     expect(await kindsOf(unique, tree)).toEqual([WEAKENS, "unknown"]);
   });
 
@@ -569,14 +580,14 @@ describe("facts per statement", () => {
     const tree = await readTreeFacts([ORDINARY_INDEX]);
     expect(await kindsOf(DROP_OTHER, tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX public.p CASCADE;", tree)).toEqual([WEAKENS]);
-    expect(await kindsOf(DROP_PUBLIC_INDEX, tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf(DROP_PUBLIC_INDEX, tree)).toEqual([WEAKENS]);
   });
 
   test("a past creation cannot authorize dropping a name after it was removed or reused", async () => {
     const first = DROP_PUBLIC_INDEX;
     const later = "DROP INDEX IF EXISTS public.p;";
     const tree = await readTreeFacts([ORDINARY_INDEX, first, later]);
-    expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf(first, tree)).toEqual([WEAKENS]);
     expect(await kindsOf(later, tree)).toEqual([WEAKENS]);
 
     const changed = "DO $$ BEGIN DROP INDEX p; CREATE UNIQUE INDEX p ON t(a); END $$;";
@@ -589,7 +600,7 @@ describe("facts per statement", () => {
       ORDINARY_INDEX,
       later,
     ]);
-    expect(await kindsOf(later, reintroduced)).toEqual(["changes-limit"]);
+    expect(await kindsOf(later, reintroduced)).toEqual([WEAKENS]);
   });
 
   test("moving a table into a schema can replace a known ordinary index with a unique one", async () => {
@@ -614,16 +625,16 @@ describe("facts per statement", () => {
     expect(await kindsOf(drop, tree)).toEqual([WEAKENS]);
   });
 
-  test("a later unique declaration cannot change what an earlier ordinary drop removes", async () => {
+  test("a later unique declaration cannot justify an earlier drop", async () => {
     const first = DROP_PUBLIC_INDEX;
     const tree = await readTreeFacts([ORDINARY_INDEX, first, "CREATE UNIQUE INDEX p ON t(a);"]);
-    expect(await kindsOf(first, tree)).toEqual(["changes-limit"]);
+    expect(await kindsOf(first, tree)).toEqual([WEAKENS]);
   });
 
   test("reusing a name in the same file cannot carry the previous index's proof forward", async () => {
     const file = "DROP INDEX public.p; CREATE UNIQUE INDEX p ON public.t(a); DROP INDEX public.p;";
     const tree = await readTreeFacts([ORDINARY_INDEX, file]);
-    expect(await kindsOf(file, tree)).toEqual(["changes-limit", "unknown", WEAKENS]);
+    expect(await kindsOf(file, tree)).toEqual([WEAKENS, "unknown", WEAKENS]);
   });
 
   test("replacing a foreign key does not prove the original relationship survives", async () => {

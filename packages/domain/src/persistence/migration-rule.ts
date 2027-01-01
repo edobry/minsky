@@ -20,7 +20,7 @@ export type StatementKind =
   | "adds"
   /**
    * Adds a constraint with no unproved CHECK, sets NOT NULL, changes a default,
-   * renames an index or removes a known ordinary index.
+   * or renames an index.
    */
   | "changes-limit"
   /** Removes a safeguard or makes later writes change other rows. */
@@ -48,9 +48,6 @@ export interface StatementFact {
 
 /** What the files of a whole migration tree say, for judging one of them. */
 export interface TreeFacts {
-  /** Non-unique indexes known before a file containing DROP, and at the end of the tree. */
-  beforeDrop: ReadonlyMap<string, ReadonlySet<string>>;
-  ordinaryIndexes: ReadonlySet<string>;
   /** Display labels only, with public as the conventional default. */
   tables: readonly string[];
   /** False if any statement was unreadable. The list of created tables may be incomplete. */
@@ -136,65 +133,11 @@ function loadParser(): Promise<Parser> {
   return parser;
 }
 
-/** Postgres names indexes in the schema of their table. Keep quoted dots unambiguous. */
-const indexKey = (schema: string, name: string): string => JSON.stringify([schema, name]);
-
 interface FileContext {
-  ordinaryIndexes: Set<string>;
   /** True only at a statement boundary where the caller can verify the effective path. */
   catalogFirst: boolean;
   /** Columns declared with a known scalar type on a newly created relation. */
   newTables: Map<string, Set<string>>;
-}
-
-function indexNames(node: Node) {
-  return arr(node.objects).map((entry) => {
-    const parts = arr(obj(obj(entry).List).items).map((item) => str(typed(item)[1].sval));
-    const name = parts.at(-1) ?? "";
-    return { name, key: parts.length === 2 ? indexKey(parts[0] ?? "", name) : undefined };
-  });
-}
-
-/** Keep only proven ordinary indexes. An opaque operation can change a name's meaning. */
-function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | UnreadStatement): void {
-  if ("failed" in statement) {
-    ordinary.clear();
-    return;
-  }
-  const { type, node } = statement;
-  const schema = str(obj(node.relation).schemaname);
-  if (type === "IndexStmt" && node.idxname) {
-    // A bare relation name can bind to a different schema on every run.
-    if (!schema) return;
-    const key = indexKey(schema, str(node.idxname));
-    if (node.unique || node.if_not_exists) ordinary.delete(key);
-    else ordinary.add(key);
-  } else if (
-    type === "DropStmt" &&
-    node.removeType === "OBJECT_INDEX" &&
-    node.behavior !== "DROP_CASCADE"
-  ) {
-    for (const { key } of indexNames(node)) {
-      if (key) ordinary.delete(key);
-      else ordinary.clear();
-    }
-  } else if (type === "RenameStmt" && node.renameType === "OBJECT_INDEX") {
-    if (!schema) {
-      ordinary.clear();
-      return;
-    }
-    ordinary.delete(indexKey(schema, str(obj(node.relation).relname)));
-    ordinary.delete(indexKey(schema, str(node.newname)));
-  } else if (
-    !ADDS.has(type) &&
-    type !== "CreateStmt" &&
-    type !== "AlterEnumStmt" &&
-    !(type === "CreateSchemaStmt" && arr(node.schemaElts).length === 0)
-  ) {
-    // SET SCHEMA moves a table's indexes too. A column drop, a constraint rename
-    // or an opaque operation can also free or reuse a name without DROP INDEX.
-    ordinary.clear();
-  }
 }
 
 /** A default B-tree class depends on the actual key types on this connection. */
@@ -494,7 +437,7 @@ const DROPS_DATA = new Set([
   "OBJECT_SEQUENCE",
 ]);
 
-function drop(node: Node, context: FileContext): Finding[] {
+function drop(node: Node): Finding[] {
   const removeType = str(node.removeType);
   if (DROPS_DATA.has(removeType)) {
     return [["touches-data", `drops a ${removeType.replace("OBJECT_", "").toLowerCase()}`]];
@@ -506,14 +449,16 @@ function drop(node: Node, context: FileContext): Finding[] {
     return [["weakens-protection", "drops a view that may restrict access"]];
   }
   if (removeType !== "OBJECT_INDEX" || node.concurrent === true) {
-    return [["unknown", `drops a ${removeType} outside the known ordinary case`]];
+    return [["unknown", `drops a ${removeType} outside the known cases`]];
   }
-  return indexNames(node).map(({ name, key }): Finding => {
-    // A new unique index with the same name may have different keys or a filter.
-    if (!key || !context.ordinaryIndexes.has(key)) {
-      return ["weakens-protection", `drops index ${name} without proof that it is non-unique`];
-    }
-    return ["changes-limit", `removes the ordinary index ${name}, which can be built again`];
+  // Both migration trees can reuse a qualified name. Neither tree proves what
+  // this index enforces on the target, even immediately after a preview.
+  const indexes = arr(node.objects);
+  if (!indexes.length) return [["unknown", "drops an unidentified index"]];
+  return indexes.map((entry): Finding => {
+    const parts = arr(obj(obj(entry).List).items);
+    const name = parts.map((item) => str(typed(item)[1].sval)).join(".");
+    return ["weakens-protection", `drops index ${name} without proof that it is non-unique`];
   });
 }
 
@@ -567,7 +512,7 @@ function findingsOf(type: string, node: Node, context: FileContext): Finding[] {
     case "AlterTableStmt":
       return alterTable(node, context);
     case "DropStmt":
-      return drop(node, context);
+      return drop(node);
     case "RenameStmt":
       return str(node.renameType) === "OBJECT_INDEX"
         ? [["changes-limit", "renames an index"]]
@@ -640,30 +585,17 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
 export async function readTreeFacts(
   sqlTexts: string[]
 ): Promise<TreeFacts & { createdTables: ReturnType<typeof tableIdentity>[] }> {
-  const ordinaryIndexes = new Set<string>();
-  const beforeDrop = new Map<string, ReadonlySet<string>>();
   const tables = new Map<string, ReturnType<typeof tableIdentity>>();
   let readable = "parse" in (await loadParser());
   for (const sqlText of sqlTexts) {
     const statements = await parseFile(sqlText);
-    if (
-      statements.some(
-        (s) => "type" in s && s.type === "DropStmt" && s.node.removeType === "OBJECT_INDEX"
-      )
-    ) {
-      // Identical files cannot be distinguished by text. In that case require proof anew.
-      beforeDrop.set(sqlText, beforeDrop.has(sqlText) ? new Set() : new Set(ordinaryIndexes));
-    }
     for (const statement of statements) {
       if ("failed" in statement) readable = false;
       if ("type" in statement && statement.type === "CreateStmt")
         tables.set(tableKey(statement.node.relation), tableIdentity(statement.node.relation));
-      advanceIndexes(ordinaryIndexes, statement);
     }
   }
   return {
-    beforeDrop,
-    ordinaryIndexes,
     tables: [...tables.values()].map(({ schema, name }) => `${schema ?? "public"}.${name}`),
     createdTables: [...tables.values()],
     readable,
@@ -673,13 +605,13 @@ export async function readTreeFacts(
 /** The facts about every statement of one migration file. */
 export async function describeMigrationFile(
   sqlText: string,
-  tree: TreeFacts,
+  // Preserve the positional argument for existing callers. History cannot authorize a drop.
+  _tree?: TreeFacts,
   catalogFirst = false,
   proveIndex?: (target: IndexTarget, piece: number) => Promise<boolean>
 ): Promise<StatementFact[]> {
   const statements = await parseFile(sqlText);
   const context: FileContext = {
-    ordinaryIndexes: new Set(tree.beforeDrop.get(sqlText) ?? tree.ordinaryIndexes),
     newTables: new Map(),
     catalogFirst: false,
   };
@@ -698,7 +630,6 @@ export async function describeMigrationFile(
         }
       }
     }
-    advanceIndexes(context.ordinaryIndexes, statement);
   }
   return facts;
 }
