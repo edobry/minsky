@@ -68,6 +68,9 @@ export const CODEX_EDIT_TOOL = "apply_patch";
 /** The name the repository's Codex configuration gives the Minsky server. */
 const CODEX_MINSKY_SERVER = "minsky";
 
+// The cloud key must never reach Codex, whatever the server is called.
+const KEY_ON_ANY_SERVER = "mcp__.+__session_tailnet_key";
+
 export interface CodexToolFact extends CodexFact {
   /** `not-known`: the sources disagree and no run settles it. */
   kind: "fires" | "not-known" | "no-codex-tool";
@@ -174,6 +177,7 @@ export type ToolClass =
 export function classifyToolName(name: string): ToolClass {
   const fact = Object.hasOwn(CODEX_TOOLS, name) ? CODEX_TOOLS[name] : undefined;
   if (fact) return fact.kind === "fires" ? { kind: "fires", codexName: name } : { kind: fact.kind };
+  if (name === KEY_ON_ANY_SERVER) return { kind: "fires", codexName: name };
   const anyServer = ANY_SERVER_TOOL.exec(name)?.[1];
   if (anyServer) return { kind: "fires", codexName: `mcp__${CODEX_MINSKY_SERVER}__${anyServer}` };
   if (name === ANY_MCP_TOOL || /^mcp__[A-Za-z0-9-]+__[A-Za-z0-9_-]+$/.test(name)) {
@@ -203,7 +207,7 @@ export interface CodexMatcher {
 }
 
 /**
- * Write a plain list where possible. Anchor the entire expression for hyphenated names.
+ * Write a plain list where possible. Anchor hyphenated names and the server pattern on the key tool.
  *
  * Codex compares a matcher of only letters, digits, `_` and `|` with the WHOLE tool name; any
  * other character turns it into a regular expression that may match part of a name (0.179.0,
@@ -258,5 +262,6 @@ export function toCodexMatcher(
   if (codexNames.includes(`${prefix}edit-file`)) codexNames.push(`${prefix}edit_file_[0-9a-f]{12}`);
   if (codexNames.includes(`${prefix}migrate-backend`)) codexNames.push(`${prefix}migrate_backend`);
   const matcher = codexNames.join("|");
-  return { matcher: matcher.includes("-") ? `^(?:${matcher})$` : matcher, dropped };
+  const anchor = matcher.includes("-") || codexNames.includes(KEY_ON_ANY_SERVER);
+  return { matcher: anchor ? `^(?:${matcher})$` : matcher, dropped };
 }

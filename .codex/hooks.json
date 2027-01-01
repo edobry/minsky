@@ -289,7 +289,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_tailnet_key",
+        "matcher": "^(?:mcp__.+__session_tailnet_key)$",
         "hooks": [
           {
             "type": "command",

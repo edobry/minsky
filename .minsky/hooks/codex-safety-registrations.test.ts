@@ -191,15 +191,21 @@ describe("generated Codex pre-tool entries with the captured worker envelope", (
     });
   }
 
-  test("a local Codex key request stops before the tool runs", async () => {
-    const tool = "mcp__minsky__session_tailnet_key";
-    const script = "cloud-key-tool.ts";
-    const answer = await run(script, tool, {});
-    expect(answer.refusal).toContain("only for Claude cloud machines");
-    const keyChecks = hooks.filter((entry) => entry.hook === `${script}"`);
-    expect(keyChecks.map((entry) => entry.event)).toEqual(["PreToolUse"]);
-    expect(keyChecks.some((entry) => matcherFits(entry.matcher, `${tool}_status`))).toBe(false);
-  });
+  // The same server can be configured under another name. In either case the
+  // actual generated command must refuse the key request before it runs.
+  for (const server of ["minsky", "other-project"]) {
+    test(`a local Codex key request through ${server} stops before the tool runs`, async () => {
+      const tool = `mcp__${server}__session_tailnet_key`;
+      const script = "cloud-key-tool.ts";
+      const answer = await run(script, tool, {});
+      expect(answer.refusal).toContain("only for Claude cloud machines");
+      const keyChecks = hooks.filter((entry) => entry.hook === `${script}"`);
+      expect(keyChecks.map((entry) => entry.event)).toEqual(["PreToolUse"]);
+      for (const other of [`${tool}_status`, `unrelated_${tool}`, "mcp____session_tailnet_key"]) {
+        expect(keyChecks.some((entry) => matcherFits(entry.matcher, other))).toBe(false);
+      }
+    });
+  }
 
   test("the worker check requires a worker and a declaration for the target", async () => {
     const name = "mcp__minsky__session_edit_file_2b4508df1450";

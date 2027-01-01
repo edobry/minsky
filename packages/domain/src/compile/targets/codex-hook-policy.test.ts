@@ -179,6 +179,8 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
     expect(regexes.map((e) => e.script)).toEqual([
       GENERATED_EDIT,
       WRITE_GATE,
+      // The key refusal must match any configured server but only that exact tool.
+      "cloud-key-tool",
       "two-strikes-record",
       "standing-goal",
     ]);
