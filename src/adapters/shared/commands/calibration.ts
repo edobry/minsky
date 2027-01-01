@@ -33,7 +33,6 @@ import {
 } from "../command-registry";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
-import { getMinskyStateDir } from "@minsky/shared/paths";
 import { buildSweptEntries } from "../../../domain/calibration/swept-entries";
 import {
   blockingClaims,
@@ -64,7 +63,8 @@ import {
 } from "../../../domain/calibration/calibration-sweep";
 import {
   calibrationReviewStorePath,
-  projectStateKey,
+  calibrationLogPath,
+  findGitRepoRoot,
   WATERMARK_STORE_FILENAME,
   WATERMARK_LOCK_FILENAME,
   CLAIM_STORE_FILENAME,
@@ -197,53 +197,6 @@ async function readFileOrNull(filePath: string): Promise<string | null> {
 // the follow-up this leaves), so this is the READ-side translation: the
 // same math the write side does, applied here at consumption time instead
 // of at the registry's declaration site.
-//
-// Repo-root resolution is duplicated (a `.git`-ascent walk), not imported
-// from `.minsky/hooks/types.ts`'s `findRepoRoot` — this file is production
-// `src/` code and does not depend on the `.minsky/hooks/` dev-tooling tree
-// (the reverse direction — hooks importing `packages/domain` — is
-// established since mt#4373; this direction is not, and pulling in
-// `types.ts`'s ~1300 lines of unrelated hook-dispatch machinery for one
-// function is not worth the coupling). This MUST resolve identically to the
-// write side for the SAME repo, or this reader silently looks in the wrong
-// project's subdirectory — the defect this whole migration exists to fix.
-// `workspacePath` is already the intended repo root for every existing
-// caller of this file (the OLD `join(workspacePath, relPath)` join already
-// assumed that, with no ascent, and never handled a subdirectory correctly
-// either — this preserves that exact assumption rather than introducing a
-// new one), so the `.git` walk is a fidelity match for the common case, not
-// a behavior change for this file.
-async function findGitRepoRoot(startDir: string): Promise<string> {
-  const { existsSync, statSync, readFileSync } = await import("node:fs");
-  const { join, dirname, resolve, isAbsolute } = await import("node:path");
-
-  const isGitRepoRootCandidate = (dir: string): boolean => {
-    const dotGit = join(dir, ".git");
-    if (!existsSync(dotGit)) return false;
-    try {
-      if (statSync(dotGit).isDirectory()) return true;
-      // `.git` is a file — accept only a parseable `gitdir:` indirection
-      // (worktree layout) whose target exists and is a directory. Mirrors
-      // `.minsky/hooks/types.ts`'s `resolveGitDir`/`isRepoRootCandidate`.
-      const content = String(readFileSync(dotGit, "utf-8"));
-      const match = content.match(/^gitdir:\s*(.+?)\s*$/m);
-      if (!match?.[1]) return false;
-      const target = match[1].trim();
-      const resolved = isAbsolute(target) ? target : resolve(dir, target);
-      return existsSync(resolved) && statSync(resolved).isDirectory();
-    } catch {
-      return false;
-    }
-  };
-
-  let dir = resolve(startDir);
-  for (;;) {
-    if (isGitRepoRootCandidate(dir)) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return resolve(startDir);
-    dir = parent;
-  }
-}
 
 /**
  * Resolve a `CALIBRATION_LOG_REGISTRY` / derived-entry `path` (still
@@ -254,34 +207,15 @@ export async function resolveCalibrationStatePath(
   workspacePath: string,
   relPath: string
 ): Promise<string> {
-  const { join } = await import("node:path");
-  const repoRoot = await findGitRepoRoot(workspacePath);
-  const key = projectStateKey(repoRoot);
-  const bareName = relPath.replace(/^\.minsky\//, "");
-  return join(getMinskyStateDir(), "projects", key, bareName);
+  return calibrationLogPath(findGitRepoRoot(workspacePath), relPath);
 }
 
 /**
- * Resolve one calibration-review STATE store, from the same repo root the LOGS use.
- *
- * PR #3581 R1 (BLOCKING) — and the reviewer was right in a way worth recording. Every
- * store call site below used to pass `workspacePath` RAW while
- * `resolveCalibrationStatePath` above passes `await findGitRepoRoot(workspacePath)`.
- * Under the OLD repo-rooted `join(workspacePath, relPath)` that divergence degraded
- * gracefully — a subdirectory just produced a nearby wrong path, and the module note
- * above reasons explicitly from that ("never handled a subdirectory correctly either").
- *
- * A project key does NOT degrade gracefully: it is a hash, so ANY difference in the
- * string — a subdirectory, a trailing slash, an unresolved symlink — yields a
- * COMPLETELY different `projects/<key>/` directory rather than a nearby one. The store
- * would land somewhere other than the calibration logs it indexes, which is the
- * separated-store failure this whole task exists to end.
- *
- * So the stores now derive their root exactly as the logs do. Same function, same
- * input, one call away from each other.
+ * Resolve the store from the same checkout as its logs. Passing a subdirectory
+ * directly would select a different project key and lose the review history.
  */
 async function calibrationReviewStore(workspacePath: string, filename: string): Promise<string> {
-  return calibrationReviewStorePath(filename, await findGitRepoRoot(workspacePath));
+  return calibrationReviewStorePath(filename, findGitRepoRoot(workspacePath));
 }
 
 async function writeFileMkdir(filePath: string, content: string): Promise<void> {
