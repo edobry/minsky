@@ -51,7 +51,7 @@ const promptCommandParams = {
     description:
       "A verified project worker in an existing checkout. " +
       "Omit for local preparation. " +
-      "Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,tools,steps}}. " +
+      "Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,cleanup,tools,steps}}. " +
       "Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. " +
       "Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. " +
       "Use a nonsecret label for the worker MCP connection in binding. " +
@@ -62,6 +62,8 @@ const promptCommandParams = {
       "If the worker publishes, resolve session_commit and session_pr_create separately without publishing. " +
       "For each name supply observed.publication[name]={operation,binding,host,root,repository,revision,runId,taskId,sessionId,read}. " +
       "Use that operation's destination to read replaceMarker. Stop if inspection is unavailable. " +
+      "After all reads remove only the two probes. Supply observed.cleanup={host,root,before,after}. " +
+      "Before probing and after cleanup, record probesAbsent=true and matching SHA-256 digests for index and worktree including untracked files. " +
       "Map tools to exercised, unverified or unavailable. " +
       "Project receipts require memory_search and memory_get. " +
       "List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. " +

@@ -50,7 +50,9 @@ const routes = {
   session_search_replace: { ...bound, before: writeMarker, read: replaceMarker },
   session_exec: { ...bound, read: expected.fileMarker },
 };
+const baseline = { index: "1".repeat(64), worktree: "2".repeat(64), probesAbsent: true };
 const observed = {
+  cleanup: { ...location, before: baseline, after: baseline },
   routes,
   checkout,
   live,

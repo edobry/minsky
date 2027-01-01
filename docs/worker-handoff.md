@@ -214,7 +214,9 @@ cannot detect a replay of both the assignment and its observations.
    `observed.tools` record each as `exercised`, `unavailable` or `unverified`.
    Project preparation checks workspace instructions, hooks, `memory_search` and
    `memory_get`. Check Bun and `session_exec` for scoped tests.
-4. Use disposable files outside the work being edited. Choose fresh, distinct marker values
+4. Before probing, choose two new paths inside the worker checkout and outside the
+   assigned files. Confirm both are absent, including ignored files and symlinks.
+   Save the initial state described below. Choose fresh, distinct marker values
    for each attempt. Have the shell put `expected.shellMarker` in one file. Read it with the
    file probe. Have the file probe put `expected.fileMarker` in a second file. Read it with
    the worker shell. Record `{host, root, read}` for each read in `observed.files` and
@@ -247,6 +249,31 @@ For a read-only audit without commands, supply just the reader route. For a scop
 author the host must also inspect the exact writable and test files and load effective
 guidance from that same checkout. A missing inspector stops authoring. Supplying
 JSON alone cannot perform that inspection. The parent retains publication.
+
+#### Remove both probe files before delivery
+
+The host owns cleanup, including for read-only assignments and failed probes. After the
+last read, including both publication inspections when applicable, remove only the two
+files this attempt created. Verify their identities and contents first. If either has
+been replaced or changed unexpectedly, preserve it, stop and report the path. Leave
+the index, existing edits, untracked files and enrollment untouched.
+
+Supply `observed.cleanup` with the physical `host` and `root` and two records, `before`
+and `after`. Capture them before creating the first file and after removing the last.
+Each record contains the following fields.
+
+- `probesAbsent` is true only after checking both paths directly, including ignored paths.
+- `index` is a lowercase SHA-256 digest of the ordered Git index entries, including paths,
+  modes, stages and object IDs.
+- `worktree` is a lowercase SHA-256 digest of a deterministic listing of tracked and
+  untracked paths, modes and contents, including deletions and symlink targets.
+
+Compare both records in the same checkout. Stop if evidence is missing, a probe remains
+or either digest changed. Matching status letters alone can hide edits to a dirty file.
+Verify the original work is still in scope before sending any batch. The first commit
+can stage all changes. Repeat the complete procedure on resume.
+
+#### Deliver the checked prompt
 
 Compare `handoff.checkout` to the current run and check `handoff.delivery` is
 `handoff-required` and `handoff.launch.input` is `prompt`. Deliver the unchanged prompt

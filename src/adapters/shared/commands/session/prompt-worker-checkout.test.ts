@@ -55,7 +55,9 @@ const routes = {
   session_search_replace: { ...bound, before: writeMarker, read: replaceMarker },
   session_exec: { ...bound, read: expected.fileMarker },
 };
+const baseline = { index: "1".repeat(64), worktree: "2".repeat(64), probesAbsent: true };
 const observed = {
+  cleanup: { ...location, before: baseline, after: baseline },
   routes,
   checkout,
   live,
@@ -285,6 +287,59 @@ describe("preparing a Codex assignment in another checkout", () => {
     expect(disk.readFileSync(control, "utf8")).toBe("untouched");
   });
 
+  test("the first batch waits for both publication reads and removal of both probes", async () => {
+    const { execute } = command();
+    const probeA = "scratch-reader";
+    const probeB = "scratch-writer";
+    const files = new Map([
+      [application, "prior edit"],
+      ["notes.txt", "prior untracked"],
+    ]);
+    const index = new Map([[application, "prior staged"]]);
+    const snapshot = () => ({
+      index: textDigest(JSON.stringify([...index])),
+      worktree: textDigest(JSON.stringify([...files])),
+      probesAbsent: !files.has(probeA) && !files.has(probeB),
+    });
+    const before = snapshot();
+    files.set(probeA, expected.shellMarker);
+    files.set(probeB, expected.fileMarker);
+    files.set(probeB, writeMarker);
+    files.set(probeB, replaceMarker);
+    const inspected = {
+      session_commit: { ...publication.session_commit, read: files.get(probeB) },
+      session_pr_create: { ...publication.session_pr_create, read: files.get(probeB) },
+    };
+    const prepare = (cleanup: unknown) =>
+      execute({
+        ...codex,
+        type: "implementation",
+        scope: manyFiles,
+        workerCheckout: remote({ publication: inspected, cleanup }),
+      });
+    const check = () => prepare({ ...location, before, after: snapshot() });
+    await expect(check()).rejects.toThrow(/cleanup/i);
+    files.delete(probeA);
+    await expect(check()).rejects.toThrow(/cleanup/i);
+    files.delete(probeB);
+    index.set(probeB, replaceMarker);
+    await expect(check()).rejects.toThrow(/cleanup.*index/i);
+    index.delete(probeB);
+    files.set(application, "unrelated change");
+    await expect(check()).rejects.toThrow(/cleanup.*worktree/i);
+    files.set(application, "prior edit");
+    expect(snapshot()).toEqual(before);
+    await expect(prepare(undefined)).rejects.toThrow(/cleanup/i);
+    await expect(prepare({ ...location, before, after: before, root: workspace })).rejects.toThrow(
+      /cleanup.*root/i
+    );
+    const ready = await check();
+    expect(ready.batches?.[0]?.prompt).toContain("session_commit");
+    expect(ready.batches?.at(-1)?.prompt).toContain(createPrOperation);
+    expect(files.get("notes.txt")).toBe("prior untracked");
+    expect(index.get(application)).toBe("prior staged");
+  });
+
   test("a named writer that leaves the generic marker in place cannot pass", async () => {
     const { execute } = command();
     const path = `${worker}/writer`;
@@ -452,6 +507,8 @@ describe("preparing a Codex assignment in another checkout", () => {
     const { schema, checkoutHelp } = command();
     for (const field of [
       "binding",
+      "cleanup",
+      "probesAbsent",
       "writeMarker",
       "before",
       "replaceMarker",

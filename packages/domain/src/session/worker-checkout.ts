@@ -69,6 +69,15 @@ const publicationDestination = checkout.extend({
   read: identifier,
 });
 
+// The host snapshots the same checkout before creating either probe and after
+// removing both. Include untracked work and check ignored probe paths directly.
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const probeState = z.object({
+  index: digest,
+  worktree: digest,
+  probesAbsent: z.literal(true),
+});
+
 const evidence = z.object({
   expected: z.object({
     checkout,
@@ -84,6 +93,7 @@ const evidence = z.object({
   observed: z.object({
     checkout,
     live,
+    cleanup: location.extend({ before: probeState, after: probeState }),
     shell: observation,
     files: observation,
     routes: z.partialRecord(route, observation.extend({ binding, before: identifier.optional() })),
@@ -243,12 +253,19 @@ export function checkWorkerCheckout(controller: CheckoutController, input: unkno
   same("files marker", observed.files.read, expected.shellMarker);
   same("shell marker", observed.shell.read, expected.fileMarker);
 
+  const scope = checkScope(controller, actual.root);
+  const { cleanup } = observed;
+  same("cleanup host", cleanup.host, actual.host);
+  same("cleanup root", cleanup.root, actual.root);
+  same("cleanup index", cleanup.after.index, cleanup.before.index);
+  same("cleanup worktree", cleanup.after.worktree, cleanup.before.worktree);
+
   requireWorkerTools(observed.tools, expected.required);
 
   return {
     ...actual,
     live: observed.live,
-    scope: checkScope(controller, actual.root),
+    scope,
     binding: expected.binding,
     routes: checkedRoutes(parsed.data),
     publicationRoutes: checkedPublication(parsed.data),
