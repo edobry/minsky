@@ -527,7 +527,15 @@ type SearchFailure =
   | "canary-stub-read-failed"
   | "canary-stub-unparseable";
 
+type LookupClient = "claude-code" | "antigravity" | "unknown";
+
+/** Legacy and unrecognized labels do not count toward either client. */
+export function lookupClient(value: unknown): LookupClient {
+  return value === "claude-code" || value === "antigravity" ? value : "unknown";
+}
+
 export interface LogEntry {
+  client?: LookupClient;
   v?: string;
   ts: string;
   sessionId: string;
@@ -548,6 +556,7 @@ export interface LogEntry {
 // Project the fields at the file boundary too. A legacy caller may still supply promptPrefix.
 const LOG_FIELDS: (keyof LogEntry)[] = [
   "v",
+  "client",
   "ts",
   "sessionId",
   "promptLength",
@@ -681,7 +690,12 @@ export function writeLog(
   if (!rotateLogIfNeeded(path, LOG_ROTATE_BYTES, fs)) return;
   try {
     const line = JSON.stringify(
-      { ...entry, v: HOOK_VERSION, issue: knownIssue(entry.issue) },
+      {
+        ...entry,
+        v: HOOK_VERSION,
+        client: lookupClient(entry.client),
+        issue: knownIssue(entry.issue),
+      },
       LOG_FIELDS
     );
     fs.appendFileSync(path, `${line}\n`, { encoding: "utf8", mode: PRIVATE_FILE });
@@ -1006,10 +1020,20 @@ export function runMemorySearch(
 export async function run(
   input: ClaudeHookInput,
   ctx: DispatchContext,
-  deps?: MemoryHookDeps
+  deps: MemoryHookDeps & { argv?: readonly string[] } = {}
 ): Promise<GuardOutcome | null> {
   if (input.hook_event_name !== "UserPromptSubmit") return null;
-  return handlePrompt(input, deriveDispatchSearchTimeoutMs(ctx), deps);
+  // This labels one registered route. It is never proof of identity or authority.
+  const argv = deps.argv ?? process.argv;
+  const marked =
+    argv.length === 3 &&
+    argv[1] === join(import.meta.dir, "dispatch-userpromptsubmit.ts") &&
+    argv[2] === "--minsky-claude-entry";
+  return handlePrompt(input, deriveDispatchSearchTimeoutMs(ctx), {
+    ...deps,
+    write: (entry) =>
+      (deps.write ?? writeLog)({ ...entry, client: marked ? "claude-code" : "unknown" }),
+  });
 }
 
 /**

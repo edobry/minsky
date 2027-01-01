@@ -803,10 +803,12 @@ describe("writeLog", () => {
       promptPrefix: "synthetic-prefix",
       error: "synthetic-error",
     };
+    Reflect.set(entry, "client", "synthetic-untrusted-label");
     writeLog(entry, "/mock/test.log", fs);
     const saved = JSON.parse(fs.files.get("/mock/test.log") ?? "{}");
     expect(saved).not.toHaveProperty("promptPrefix");
     expect(saved).not.toHaveProperty("error");
+    expect(saved.client).toBe("unknown");
   });
 
   const privatePath = "/mock/memory/diagnostics.log";
@@ -818,7 +820,8 @@ describe("writeLog", () => {
     writeLog(entry, privatePath, fs);
     expect(fs.modes.get("/mock/memory")).toBe(0o700);
     expect(fs.modes.get(privatePath)).toBe(0o600);
-    expect(JSON.parse(fs.files.get(privatePath) ?? "{}")).toEqual({ ...entry, v: HOOK_VERSION });
+    const saved = JSON.parse(fs.files.get(privatePath) ?? "{}");
+    expect(saved).toEqual({ ...entry, v: HOOK_VERSION, client: "unknown" });
   });
 
   it("restricts existing diagnostics before append and after rotation", () => {
