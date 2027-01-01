@@ -118,6 +118,8 @@ compile:
   targets:
     - claude.md
     - claude-rules
+    - agents.md
+    - cursor-rules-ts
 ```
 
 - The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
