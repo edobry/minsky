@@ -603,6 +603,11 @@ export async function alertReviewFailure(
     }
 
     const nowMs = deps.nowMs ?? Date.now();
+    // Once this sweep alert reached the operator, there is no need to read
+    // and classify unrelated webhook failures again for the same commit.
+    const receipt = deps.askEmitter && sweepReceipt(ctx, deps.askEmitter, nowMs);
+    if (receipt?.delivered) return "suppressed_duplicate";
+
     const priors = await fetchPriorFailures(db, ctx.deliveryId, nowMs);
     const aggregation = aggregatePriorFailures(priors, { ...coords, errorClass });
 
@@ -682,8 +687,6 @@ export async function alertReviewFailure(
       return "no_emitter";
     }
 
-    const receipt = sweepReceipt(ctx, deps.askEmitter, nowMs);
-    if (receipt?.delivered) return "suppressed_duplicate";
     const emitted = await deps.askEmitter.emitReviewFailureAlert({
       owner: ctx.owner,
       repo: ctx.repo,

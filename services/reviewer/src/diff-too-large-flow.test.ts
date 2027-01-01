@@ -33,7 +33,7 @@ import {
 } from "./diff-too-large-notice";
 import { alertReviewFailure, recordReviewFailure, SUPPRESSION_WINDOW_MS } from "./failure-alert";
 import { submissionFailuresTable } from "./db/schemas/submission-failures-schema";
-import type { WebhookEventRecord } from "./db/schemas/webhook-events-schema";
+import { webhookEventsTable, type WebhookEventRecord } from "./db/schemas/webhook-events-schema";
 
 const SECRET = "test-webhook-secret-mt4955";
 const HEAD_A = "a".repeat(40);
@@ -116,6 +116,7 @@ function tooLarge406(): Error {
 /** In-memory fake DB recording submission-failure upserts and webhook outcomes. */
 function createRecordingDb(initialCircuits: OpenCircuit[] = [], rejectCircuitWrite = false) {
   const circuits = new Map<string, OpenCircuit>();
+  const reads = { webhookHistory: 0 };
   for (const c of initialCircuits) {
     circuits.set(submissionFailureKey("edobry", "minsky", c.prNumber, c.headSha), c);
   }
@@ -177,6 +178,7 @@ function createRecordingDb(initialCircuits: OpenCircuit[] = [], rejectCircuitWri
     select: () => ({
       from: (table: unknown) => ({
         where: () => {
+          if (table === webhookEventsTable) reads.webhookHistory++;
           const rows =
             table === submissionFailuresTable
               ? [...circuits.values()].map((c) => ({
@@ -195,7 +197,7 @@ function createRecordingDb(initialCircuits: OpenCircuit[] = [], rejectCircuitWri
     }),
   } as unknown as ReviewerDb;
 
-  return { db, circuits, executedSql, outcomes };
+  return { db, circuits, executedSql, outcomes, reads };
 }
 
 function makeOverCapOctokit(headSha: string, listError?: Error): Octokit {
@@ -799,7 +801,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
       consecutiveCount: 2,
       alerted: true,
     };
-    const { db, executedSql, outcomes, circuits } = createRecordingDb([prior], true);
+    const { db, executedSql, outcomes, circuits, reads } = createRecordingDb([prior], true);
     const alerts: unknown[] = [];
     const checks: TerminalCheckRunPublication[] = [];
     const comments: string[] = [];
@@ -834,6 +836,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     expect(sweep.retriggeredCount).toBe(1);
     expect(executedSql.some((q) => q.params.includes(DIFF_TOO_LARGE_ERROR_CLASS))).toBe(true);
     expect([...circuits.values()]).toEqual([prior]);
+    expect(reads.webhookHistory).toBe(1);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
       stage: "sweeper",
@@ -852,6 +855,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     const next = await runSweep(BASE_CONFIG, SWEEPER_CFG, deps, nextDrain);
     await nextDrain.close(5_000);
     expect(next.retriggeredCount).toBe(1);
+    expect(reads.webhookHistory).toBe(1);
     expect(checks).toHaveLength(2);
     expect(outcomes).toEqual([]);
     expect(alerts).toHaveLength(1);
