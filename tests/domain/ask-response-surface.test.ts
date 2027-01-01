@@ -274,6 +274,15 @@ for (const { name, text, short } of surfaces) {
     const body = section(text, short);
     const guide = short ? shortGuide : fullGuide;
 
+    if (short) {
+      test("the timed progress line names both current work and its status", () => {
+        const line = text.split("\n").find((row) => row.includes("15 tool calls"));
+        expect(line).toContain("give one line on current work and its status");
+        expect(line).toContain("every 10 min or 15 tool calls, whichever comes first.");
+        expect(line).toContain("Report blockers and plan-changing findings at once.");
+      });
+    }
+
     test("delivers the full protocol, including recovery and the scope of a wait", () => {
       for (const clause of Object.values(guide)) expect(body).toContain(clause);
       expect(body).toContain("claim: true");
