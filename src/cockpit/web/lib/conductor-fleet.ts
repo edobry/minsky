@@ -68,6 +68,21 @@ const slice = z.object({
   feasibleCeiling: rate.nullable(),
   effectivePace: rate.nullable(),
   observedRate: rate.nullable(),
+  // A price for every source does not establish that every job was observed.
+  // An invalid optional census must leave the independently useful rates intact.
+  observedCoverage: z
+    .object({
+      mixId: z.string().min(1),
+      included: z.array(route).min(1),
+      excluded: z.array(route),
+      reportedAt: timestamp,
+    })
+    .refine(({ included, excluded }) => {
+      const all = [...included, ...excluded];
+      return all.length === route.options.length && new Set(all).size === all.length;
+    })
+    .optional()
+    .catch(undefined),
   reasons: z.object({
     availableRate: reason.optional(),
     feasibleCeiling: reason.optional(),
@@ -247,6 +262,10 @@ export function independentFleet(value: unknown, receivedAt: number): FleetPace 
   if (!data || data.asOf !== assembledAt || data.firstConstraint?.route === "claude")
     return undefined;
   for (const interval of [...data.history, ...data.outlook]) {
+    // The private failure cannot certify an outcome for Claude. Remove just
+    // this optional proof from the parsed copy and keep independent balances.
+    if (interval.observedCoverage?.included.includes("claude"))
+      interval.observedCoverage = undefined;
     const claude = interval.sources.find((s) => s.route === "claude");
     if (
       claude &&
