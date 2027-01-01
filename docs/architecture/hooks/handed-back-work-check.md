@@ -117,8 +117,9 @@ its honest "not checked", or says in a line why the check cannot run. Both texts
 refused stays refused by any route, so that a question about another way is not read as leave to
 get around a refusal.
 
-In Claude Code the message is already on the person's screen when a Stop hook runs. So the agent is
-also asked to close with a message that stands on its own and says what they need not do any more.
+In Claude Code the person may already have seen the first closing message when Stop runs.
+The feedback asks the agent to name a route that avoids the step or explain why it remains
+necessary. An earlier request may still be visible even when the agent changes course.
 
 ## Records
 
@@ -141,7 +142,14 @@ bun scripts/replay-handed-back-work.ts --since 2026-12-22T00:00Z --list
 
 ## When it goes back to logging only
 
-A hold is wrong when the text gives no step and leaves no question open. The calibration review
+For a first hold, count it as wrong when the text gives no step and leaves no question open.
+Both logs mark a follow-up about an agent's limit with `recheck: true`. Read that reply together
+with the preceding step in the same stretch. Count the recheck as wrong if there was no real
+handoff, the reply offers no limit, or it already establishes why the person must act or how the
+agent can finish without them. A limit alone can leave the earlier step unresolved even if the
+reply does not repeat it. Include these holds in the same sample and denominator.
+
+The calibration review
 reads this log whenever 10 new holds have come in, about every two days at the measured rate. Once
 30 holds are read it decides: above one in five wrong, `HOLD_ENABLED` is set to `false`. Whether a
 step could have been avoided is a separate label and does not count as wrong.

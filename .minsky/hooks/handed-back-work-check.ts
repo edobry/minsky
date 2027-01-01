@@ -176,18 +176,33 @@ const TAKING_IT =
   /\b(?:I(?:'m| am| have|'ve| will|'ll)?|we(?:'re| are| have|'ve| will|'ll)?) (?:using|building|implementing|switching|taking|use[sd]?|built|switched|implemented|took|can (?:use|build|do))\b/i;
 
 function searchedForAnotherWay(text: string): boolean {
-  // Count only sources in an actual lookup, not an intention, denial or unrelated mention.
-  const searches =
-    text.match(
-      /\b(?:searched|checked|reviewed|looked (?:in|through|for)|consulted)\b[^.!?]{0,160}/gi
-    ) ?? [];
-  const sources = searches.map((s) => s.split(/\b(?:not|without|except|skipping)\b/i)[0]).join(" ");
-  const record = /\b(?:task|spec|mt#\d+)\b/i.test(sources);
-  const result =
-    /\b(?:found (?:no|none|nothing|only)|no (?:other |viable )?(?:alternative|route|way|match)|(?:both|all|they) require|neither (?:has|offers|provides|turned up))\b/i;
+  // Match the actor as well as the verb. Starting at "checked" loses "never" or "might have".
+  const lookup =
+    /^(?:(?:I|we) (?:also |have |already )?|(?:I've|we've) )(?:searched|checked|reviewed|looked (?:in|through|for)|consulted)\b/i;
+  const outcome =
+    /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?)\b)|no (?:other |viable )?(?:alternative|route|way|match)\b|(?:both|all|they) require\b|neither (?:has|offers|provides|turned up)\b)/i;
   const noTask = /\b(?:there is|there's|I have) no task\b/i.test(text);
-  const substitute = /\b(?:skills?|tools? folders?|owner)\b/i.test(sources);
-  return (noTask ? substitute : record) && /\bmemor(?:y|ies)\b/i.test(sources) && result.test(text);
+  const source = noTask ? /\b(?:skills?|tools? folders?|owner)\b/i : /\b(?:task|spec|mt#\d+)\b/i;
+  let record = false;
+  let memory = false;
+  for (const sentence of text.split(/[.!?;]\s+/)) {
+    const clause = sentence.replace(/^(?:but|so|and) /i, "").trim();
+    if (record && memory && outcome.test(clause)) return true;
+    if (!lookup.test(clause)) {
+      record = false;
+      memory = false;
+      continue;
+    }
+    const [search = "", result = ""] = clause.split(
+      /(?:,?\s+(?:and|so|but)\s+|,\s+)(?=(?:(?:I|we) )?(?:found|no |neither |both |all |they ))/i
+    );
+    const checked =
+      search.split(/\b(?:not|never|without|except|skipping|or|couldn't|didn't)\b/i)[0] ?? "";
+    record ||= source.test(checked);
+    memory ||= /\bmemor(?:y|ies)\b/i.test(checked);
+    if (record && memory && outcome.test(result)) return true;
+  }
+  return false;
 }
 
 function limitWithoutAnswer(text: string, finding?: Finding): string | undefined {
@@ -540,6 +555,7 @@ export function run(
     matchCount: finding?.phrases.length ?? 0,
     suppressionReasons,
     ...(decision?.afterHold ? { afterHold: decision.afterHold } : {}),
+    ...(decision?.recheck ? { recheck: true } : {}),
     ...(problem ? { problem } : {}),
     ...captureFields(judgedText),
   };

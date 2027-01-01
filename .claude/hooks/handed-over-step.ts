@@ -366,7 +366,12 @@ function addressedStep(clause: string): FoundStep | undefined {
     !ASKS_FOR_AN_ANSWER.test(clause)
   ) {
     const first = { verb: asked[1], words: asked[1] };
-    return { kind: "asked", clause, acts: actsOf(first, rest, clause.slice(0, asked.index)) };
+    const acts = actsOf(first, rest, clause.slice(0, asked.index));
+    // A walkthrough describes why the reader would open the view. Retain any later work.
+    if (/^you(?:'d|\s+would)\s+/i.test(clause) && DESCRIBES_VIEW.test(acts[0]?.words ?? "")) {
+      acts.shift();
+    }
+    return { kind: "asked", clause, acts };
   }
   const owned = OWNED_ACT.exec(clause);
   const verb = owned?.slice(1).find((group) => group !== undefined);
@@ -395,7 +400,7 @@ const CONDITIONAL_NOTICE =
   /^(?:if\b[^,.;!?]{0,90}\b(?:pop-?up|dialog|notice|warning|prompt|alert|window)\b[^,.;!?]{0,60}\b(?:appears?|returns?|comes?\s+back|shows?\s+up|pops?\s+up|still\s+there)\b[^,.;!?]*,|(?:press|click|tap|select|dismiss|close)\b[^,.;!?]{0,60}\bif\s+you\s+(?:ever\s+)?(?:see|get|encounter)\s+(?:one|it|another|a|the)\b)/i;
 // A walkthrough of a view is different from "You'd open Settings and paste the key".
 const DESCRIBES_VIEW =
-  /^you(?:'d|\s+would)\s+open\s+(?:the\s+)?(?:log|page|view|report|dashboard)\s+to\s+(?:trust|understand|inspect|read|review|see|check)\b/i;
+  /^open\s+(?:the\s+)?(?:log|page|view|report|dashboard)\s+to\s+(?:trust|understand|inspect|read|review|see|check)\b/i;
 
 function describedWork(lead: string, clause: string, listOfWork: boolean): boolean {
   if (CONDITIONAL_NOTICE.test(clause)) return true;
@@ -428,6 +433,14 @@ function reasonToPass(act: Act): StepPassReason | undefined {
   if (isAYes(act)) return "approval";
   const own = act.words.replace(SIDE_CLAUSE, " ");
   if (PERSON_ONLY.test(own)) return "person-only";
+  if (
+    /^(?:plug|unplug|connect|disconnect)$/i.test(act.verb) &&
+    /\b(?:plug(?: in)?|unplug|connect|disconnect) (?:your |the |a )?physical (?:token|key|switch)\b/i.test(
+      own
+    )
+  ) {
+    return "person-only";
+  }
   if (MONEY_OR_USAGE.test(own)) return "money-or-usage";
   return undefined;
 }
@@ -480,7 +493,6 @@ export function findHandedOverSteps(text: string): HandedOverSteps | null {
           depth > approvedBelow ||
           (at >= approvedFrom && !/[.!?]\S*\s/.test(line.slice(approvedFrom, at)));
         if (isApproved) continue;
-        if (DESCRIBES_VIEW.test(clause)) continue;
         const addressed = addressedStep(clause);
         if (addressed?.kind === "asked") {
           asksReader = true;

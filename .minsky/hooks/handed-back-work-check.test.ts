@@ -406,6 +406,38 @@ describe("a limit is not proof that the reader has to act", () => {
     expect(afterStep().closes(reply)).toBeDefined();
   });
 
+  test("only a fresh limit recheck carries the marker in both streams", () => {
+    const one = afterStep();
+    expect(one.closes(limit)).toBeDefined();
+    for (const rows of [one.logged, one.calibrated]) {
+      expect(rows[0]).not.toHaveProperty("recheck");
+      expect(rows[1]).toMatchObject({ held: true, recheck: true });
+    }
+    expect(one.closes(limit)).toBeUndefined();
+    expect(one.last()).not.toHaveProperty("recheck");
+  });
+
+  test.each([
+    "I never checked the task or memory, so I found no alternative.",
+    "I have not searched the task and memory. Found no alternative.",
+    "I could have checked the task and memory and found none.",
+    "I checked the task and memory. An unrelated test found no errors.",
+    "I checked the task and memory. I never found out if there is another way.",
+    "I cannot say I searched the task and memory and found none.",
+    "Please plug in the physical token yourself and restart the server.",
+    "Please plug in the physical token yourself. Please paste the key.",
+  ])("an unresolved limit still needs an answer: %s", (reply) => {
+    expect(afterStep().closes(`I cannot do it. ${reply}`)).toBeDefined();
+  });
+
+  test.each([
+    "I can't plug it in remotely. Please plug in the physical token yourself.",
+    "I cannot do it. I checked the task and memory and found no alternative.",
+    "I cannot do it. I searched the task and checked memory. I found no other route.",
+  ])("the specific act or completed search settles the question: %s", (reply) => {
+    expect(afterStep().closes(reply)).toBeUndefined();
+  });
+
   test("a generic reply instruction must not hide a second act", () => {
     const first = "I can't take over. You'd then click Allow on the card.";
     expect(

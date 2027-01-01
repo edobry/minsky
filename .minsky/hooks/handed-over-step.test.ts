@@ -370,3 +370,20 @@ describe("what is reported about a step", () => {
     ]);
   });
 });
+
+test.each([
+  ["You'd open the dashboard to check the status, then restart the server.", "restart"],
+  ["You would open the log to check the result and paste the key.", "paste"],
+  ["You'd open the view to inspect the queue, then remove the file.", "remove"],
+])("a walkthrough cannot hide the next action in the same clause: %s", (line, verb) => {
+  const found = findHandedOverSteps(line);
+  expect(found?.steps.flatMap((step) => step.acts.map((act) => act.verb))).toEqual([verb]);
+  expect(found?.pass).toBeUndefined();
+});
+
+test("a physical token excuses only the physical action", () => {
+  expect(findHandedOverSteps("Please plug in the physical token yourself.")?.pass).toBe(
+    "person-only"
+  );
+  expect(findHandedOverSteps("Please paste the physical token identifier.")?.pass).toBeUndefined();
+});
