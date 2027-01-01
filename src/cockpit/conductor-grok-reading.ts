@@ -6,9 +6,11 @@ export function createGrokReader(usage: () => Promise<string | null>, now = Date
     try {
       const raw = await usage();
       const observedAt = now();
-      const { weekly, plan, includedOnly, reason } = grokPlan(raw, observedAt);
+      const { weekly, plan, includedOnly, paidUsage, reason } = grokPlan(raw, observedAt);
       if (!weekly) return reason === "expired" ? { status: "expired" as const } : null;
-      return { source: "grok-cli" as const, observedAt, plan, weekly, includedOnly };
+      // Pages opened before paidUsage existed refuse a reading without includedOnly.
+      const billing = { includedOnly, paidUsage };
+      return { source: "grok-cli" as const, observedAt, plan, weekly, ...billing };
     } catch {
       // intentional-swallow: the route must not disclose private CLI or account diagnostics.
       return null;

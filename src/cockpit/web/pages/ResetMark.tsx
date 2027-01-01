@@ -32,7 +32,20 @@ function Arrived({ at, now }: { at: number; now: number }) {
 export type TimedReset = { at: number; bound?: "by" | "at"; sourceUrl: string };
 const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
+const clockTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
 function Due({ day, now }: { day: ResetDay; now: number }) {
+  // With an hour the day is the viewer's own, which can differ from the Pacific one.
+  if (day.at !== undefined) {
+    const today = localDay.format(day.at) === localDay.format(now);
+    return (
+      <DueLink
+        href={day.sourceUrl}
+        label={`Reset ${today ? "today" : shortDay.format(day.at)} ${clockTime.format(day.at)}`}
+        detail={`Announced for ${localDateTime.format(day.at)}. Opens the post.`}
+      />
+    );
+  }
   const date = calendarDay.format(Date.parse(day.date));
   return (
     <DueLink

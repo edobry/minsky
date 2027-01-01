@@ -13,6 +13,18 @@ const usage = z.object({
   payAsYouGo: z.unknown().optional(),
 });
 const included = z.object({ mode: z.literal("disabled") });
+// The CLI says "unlimited" when no monthly limit is set. Whether credit was bought or auto top-up
+// is on is not in its output, so credit added later shows only once some of it has been spent.
+const unspent = z.object({ mode: z.literal("unlimited"), usedCents: z.literal(0) });
+// These plans pay for extra usage from prepaid credit and stop when it runs out. Teams share one
+// balance, and Pro and Pro+ are older plans that are billed afterwards.
+// https://docs.grok.com/build/agents-window/help/account-and-billing/overages
+const prepaid = plans.extract(["Free", "Plus", "Premium", "Super", "Ultra"]);
+const billing = {
+  off: "Pay-as-you-go is off.",
+  none: "No monthly limit on paid usage is set. No paid usage is reported.",
+  unverified: "Check billing before assigning work.",
+} as const;
 const identity = {
   program: GROK,
   name: "Grok Build",
@@ -30,6 +42,7 @@ function unavailable(reason: "unavailable" | "expired" | "invalid") {
     availability: "unknown",
     weekly: null,
     includedOnly: false,
+    paidUsage: "unverified",
     how:
       reason === "expired"
         ? "The reported week has ended. Check again for the new allowance."
@@ -37,7 +50,17 @@ function unavailable(reason: "unavailable" | "expired" | "invalid") {
   } as const;
 }
 
-/** Read only the plan frame from grok usage --json. A per-conversation cost is not a limit. */
+function readPaidUsage({ plan, payAsYouGo }: z.infer<typeof usage>): keyof typeof billing {
+  if (included.safeParse(payAsYouGo).success) return "off";
+  const unused = prepaid.safeParse(plan).success && unspent.safeParse(payAsYouGo).success;
+  return unused ? "none" : "unverified";
+}
+
+/**
+ * Read only the plan frame from grok usage --json. A per-conversation cost is not a limit.
+ * `includedOnly` says that paid fallback is off, which starting a worker needs. `paidUsage` says
+ * whether the week can be counted as included capacity, which is advice.
+ */
 export function grokPlan(stdout: string | null, now: number) {
   if (!stdout) return unavailable("unavailable");
   let value: unknown;
@@ -53,8 +76,7 @@ export function grokPlan(stdout: string | null, now: number) {
   if (end <= now) return unavailable("expired");
   if (!Number.isFinite(end) || end - now > WEEK_MS) return unavailable("invalid");
   const left = 100 - data.usedPercent;
-  const includedOnly = included.safeParse(data.payAsYouGo).success;
-  const billing = includedOnly ? "Pay-as-you-go is off." : "Check billing before assigning work.";
+  const paidUsage = readPaidUsage(data);
   const remaining = left > 0 && left < 0.01 ? "<0.01" : String(Number(left.toFixed(2)));
   return {
     ...identity,
@@ -65,8 +87,9 @@ export function grokPlan(stdout: string | null, now: number) {
     reason: undefined,
     availability: left === 0 ? "exhausted" : "headroom",
     weekly: { remainingFraction: left / 100, resetsAt: data.resetsAt },
-    includedOnly,
-    how: `Grok reports ${remaining}% left this week. Renews ${data.resetsAt}. ${billing}`,
+    includedOnly: paidUsage === "off",
+    paidUsage,
+    how: `Grok reports ${remaining}% left this week. Renews ${data.resetsAt}. ${billing[paidUsage]}`,
   } as const;
 }
 

@@ -294,7 +294,7 @@ export function checksForSubscription(input: SubscriptionInput): PaceCheck[] {
   }
 
   if ("weekly" in plan) {
-    if (!plan.includedOnly) holds.add("billing-unverified");
+    if (plan.paidUsage === "unverified") holds.add("billing-unverified");
     return [check("grok", SHARED_SCOPE, WEEK_MINUTES, plan.weekly, [...holds])];
   }
 
