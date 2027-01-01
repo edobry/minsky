@@ -269,6 +269,32 @@ describe("checkout of a private Clove workspace", () => {
     expect(calls).toEqual([]);
   });
 
+  test("an overlapping profile operation stops before reporting an unallocated id as retained", async () => {
+    const { deps, calls } = fixture();
+    deps.profileBusy = async () => true;
+    expect(await checkoutCloveWorkspace(REQUEST, deps)).toEqual({
+      status: STOP,
+      reason: "profile-lock",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("keeps the profile lock from allocation through private restore", async () => {
+    const { deps } = fixture();
+    let held = 0;
+    deps.host.lock = () => {
+      if (held > 0) throw new Error("busy");
+      held += 1;
+      return () => {
+        held -= 1;
+      };
+    };
+    deps.restore = async () => {
+      if (held === 0) throw new Error("released after allocation");
+    };
+    expect((await checkoutCloveWorkspace(REQUEST, deps)).status).toBe("checked-out");
+  });
+
   test("only a successful registration releases a task claim, even after a mount", async () => {
     for (const fail of [true, false]) {
       const { deps, calls } = fixture();

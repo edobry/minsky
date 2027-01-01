@@ -24,6 +24,14 @@ describe("CLI exit status from a returned command result", () => {
     }
   );
 
+  test("prepare-claude-handoff reports a blocked Clove setup to the shell", () => {
+    const blocked = { status: "blocked", reason: "workspace-not-ready" };
+    expect(shouldSetFailureExitCode("tasks.prepare-claude-handoff", blocked, 0)).toBe(true);
+    expect(
+      shouldSetFailureExitCode("tasks.prepare-claude-handoff", { status: "prepared" }, 0)
+    ).toBe(false);
+  });
+
   test("signals failure when lint returns findings without throwing", () => {
     expect(shouldSetFailureExitCode(LINT, FINDING, undefined)).toBe(true);
   });

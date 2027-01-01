@@ -49,6 +49,27 @@ describe("ordinary fallback setup", () => {
     expect(await repair?.compare(dir, "a".repeat(40), "b".repeat(40))).toBe("unsupported-install");
   });
 
+  test("a ready ordinary fallback refreshes from the last installed commit", async () => {
+    const files = receipt();
+    const installed = "a".repeat(40);
+    const head = "b".repeat(40);
+    beginFallback(id, dir, files)({ source, ready: true, reason: "image" }, installed);
+    const repair = fallbackRepair(id, dir, {
+      files,
+      verifyHead: async () => {},
+      verifyTarget: async () => {},
+      verify: async () => {},
+    });
+    const claim = await repair?.begin({
+      id,
+      logicalPath: dir,
+      branchName: "task/mt-123",
+      repository: "https://example.com/owner/repo.git",
+      commit: head,
+    });
+    expect(claim?.installedCommit).toBe(installed);
+  });
+
   test("source-only updates can reuse an ordinary install without trusting an image", async () => {
     const from = "a".repeat(40);
     const to = "b".repeat(40);

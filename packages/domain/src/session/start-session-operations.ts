@@ -1312,7 +1312,10 @@ Error: ${getErrorMessage(nestedError)}`
     if (finishFallback) {
       try {
         checkTarget();
-        finishFallback(setup);
+        const installed = (
+          await deps.gitService.execInRepository(sessionDir, "git rev-parse --verify HEAD")
+        ).trim();
+        finishFallback(setup, installed);
       } catch {
         // intentional-swallow: the pending marker still blocks reuse after an interrupted write.
         setup = { source: "ordinary", ready: false, reason: "verification" };

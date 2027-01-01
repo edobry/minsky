@@ -39,6 +39,8 @@ export interface CheckoutDependencies {
   host: CloveHost;
   /** False includes a previous allocation. Throw if the ownership check is inconclusive. */
   unreserved(id: string): Promise<boolean>;
+  /** True when another managed operation holds the shared profile lock. */
+  profileBusy?(): Promise<boolean>;
   /** Claim this task before the first disk reservation. Clear it only after database insertion. */
   reserveStart?(id: string): () => void;
   advertised(request: CheckoutRequest): Promise<{
@@ -132,6 +134,7 @@ export async function checkoutCloveWorkspace(
     }
   };
   try {
+    if (await deps.profileBusy?.()) return { status: STOP, reason: "profile-lock" };
     if (!(await deps.unreserved(id))) return retained(reason);
     reason = "target";
     const target = await pin(request, deps);
@@ -182,44 +185,52 @@ export async function checkoutCloveWorkspace(
     const volume = Object.freeze(
       await provisionCloveVolume({ id, targetCommit: target.commit }, guarded)
     );
-    const verify = async (phase: "pristine" | "prepared" = "pristine") => {
-      await deps.verify(volume, target, phase);
-      await checkTarget();
-      if ((await host.compare(volume.sourceCommit, target.commit)) !== MATCH) {
-        throw new Error("Clove install inputs changed");
-      }
-    };
-    reason = "checkout";
-    await checkTarget();
-    await deps.restore(volume, target);
-    await verify();
-    let started = false;
-    let prepared = false;
-    return {
-      status: "checked-out",
-      volume,
-      target,
-      registered,
-      async confirm() {
-        if (!prepared) throw new Error("Incomplete private installation");
-        await verify("prepared");
-      },
-      async prepare() {
-        if (started) return retained("already-started");
-        started = true;
-        try {
-          await verify();
-          await deps.prepare(volume, target);
-          await verify("prepared");
-          await deps.recordPrepared?.(volume, target);
-          prepared = true;
-          return { status: "prepared" };
-        } catch {
-          // intentional-swallow: never expose installer diagnostics or credential-bearing URLs.
-          return retained("prepare");
+    const unlock = await host.lock();
+    try {
+      const verify = async (phase: "pristine" | "prepared" = "pristine") => {
+        await deps.verify(volume, target, phase);
+        await checkTarget();
+        if ((await host.compare(volume.sourceCommit, target.commit)) !== MATCH) {
+          throw new Error("Clove install inputs changed");
         }
-      },
-    };
+      };
+      reason = "checkout";
+      await checkTarget();
+      await deps.restore(volume, target);
+      await verify();
+      let started = false;
+      let prepared = false;
+      return {
+        status: "checked-out",
+        volume,
+        target,
+        registered,
+        async confirm() {
+          if (!prepared) throw new Error("Incomplete private installation");
+          await verify("prepared");
+        },
+        async prepare() {
+          if (started) return retained("already-started");
+          started = true;
+          try {
+            await verify();
+            await deps.prepare(volume, target);
+            await verify("prepared");
+            await deps.recordPrepared?.(volume, target);
+            prepared = true;
+            return { status: "prepared" };
+          } catch {
+            // intentional-swallow: never expose installer diagnostics or credential-bearing URLs.
+            return retained("prepare");
+          } finally {
+            unlock();
+          }
+        },
+      };
+    } catch (error) {
+      unlock();
+      throw error;
+    }
   } catch {
     // intentional-swallow: only the stage and recoverable workspace id may leave the provider.
     if (reserved) return retained(reason);

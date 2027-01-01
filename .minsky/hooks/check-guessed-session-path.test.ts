@@ -103,7 +103,7 @@ describe("findMissingSessionPaths", () => {
       findMissingSessionPaths(
         `ls ${path}`,
         () => exists,
-        () => undefined,
+        (candidate) => (ordinary && candidate === logicalPath ? logicalPath : undefined),
         () => false,
         (candidate) => ordinary && candidate === path
       );
@@ -111,7 +111,8 @@ describe("findMissingSessionPaths", () => {
     expect(inspect(false)).toEqual([
       { path, sessionId: `${reservedId}.deleting`, reason: "unverified" },
     ]);
-    expect(inspect(true, false)).toHaveLength(1);
+    // An absent ordinary cleanup directory is a missing path, not a kept Clove allocation.
+    expect(inspect(true, false)).toEqual([{ path, sessionId: `${reservedId}.deleting` }]);
   });
 
   test.each([logicalPath, mountPath])(

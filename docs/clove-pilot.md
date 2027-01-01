@@ -25,6 +25,9 @@ The same flag is available on the local `tasks dispatch` and
 `tasks prepare-claude-handoff` commands. It applies to one invocation.
 Omit the flag to use the ordinary start path. A remote request cannot opt in.
 Existing managed workspaces keep their own volumes when the flag is omitted.
+A pending Clove start claim for the same task still blocks that ordinary start
+until registration finishes or the retained workspace is recovered. The claim
+is not cleared by omitting the flag.
 
 For a direct start, inspect `session.setup` in the JSON result. It reports
 `source` (`ordinary` or `clove`), `ready` and `reason`. A missing tool or

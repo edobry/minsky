@@ -50,6 +50,7 @@ const WORKSPACE_COMMANDS = new Set([
   "session.update",
   "session.generate_prompt",
   "tasks.dispatch",
+  "tasks.prepare-claude-handoff",
 ]);
 
 /** Lint and workspace operations can return failures. Preserve an earlier exit code. */
@@ -60,6 +61,9 @@ export function shouldSetFailureExitCode(
 ): boolean {
   if (current !== undefined && current !== 0 && current !== "0") return false;
   if (typeof result !== "object" || result === null) return false;
+  if (commandId === "tasks.prepare-claude-handoff") {
+    return "status" in result && result.status === "blocked";
+  }
   if (WORKSPACE_COMMANDS.has(commandId)) return "success" in result && result.success === false;
   return commandId === "validate.lint" && "status" in result && result.status === "fail";
 }

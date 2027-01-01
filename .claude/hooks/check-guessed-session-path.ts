@@ -132,10 +132,22 @@ export function findMissingSessionPaths(
       seen.add(fullPath);
       const present = exists(fullPath);
       if (present && root === logicalRoot && ordinaryDeletion(fullPath, sessions)) continue;
-      const logical = `${logicalRoot}${sessionId}`;
+      const deleting =
+        root === logicalRoot &&
+        sessionId.endsWith(".deleting") &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+          sessionId.slice(0, -".deleting".length)
+        );
+      const ownerId = deleting ? sessionId.slice(0, -".deleting".length) : sessionId;
+      const logical = `${logicalRoot}${ownerId}`;
+      // An absent ordinary cleanup directory is not an allocation. A reserved owner still is.
+      if (!present && deleting && map(logical, sessions) === logical) {
+        missing.push({ path: fullPath, sessionId });
+        continue;
+      }
       // A reservation can precede either path. Mapping the logical name checks the owner
       // even then. A missing physical path alone cannot distinguish a guess from an owner.
-      if (configured && map(present ? fullPath : logical, sessions) !== logical) {
+      if (configured && map(present && !deleting ? fullPath : logical, sessions) !== logical) {
         const reason = !present && released(fullPath, sessions) ? "released" : "unverified";
         missing.push({ path: fullPath, sessionId, reason });
       } else if (!present) {

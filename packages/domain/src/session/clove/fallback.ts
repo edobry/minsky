@@ -12,6 +12,7 @@ import {
   confirmFallbackTarget,
   confirmFallbackInputs,
 } from "./completion";
+import { commitId } from "./volume";
 import { CloveStartError, type WorkspaceIdentity, type WorkspaceSetup } from "./workspace";
 
 const ORDINARY = "ordinary";
@@ -23,6 +24,7 @@ const receipt = z.strictObject({
   source: z.literal(ORDINARY),
   ready: z.boolean(),
   reason: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  commit: commitId.optional(),
 });
 const failures = new Set([PENDING, VERIFY, "compile", "nested", "install", "target"]);
 
@@ -63,8 +65,12 @@ export function beginFallback(id: string, dir: string, files: FallbackFiles = lo
   const path = marker(dir);
   const pending = { id, source: ORDINARY, ready: false, reason: PENDING };
   files.create(path, JSON.stringify(pending));
-  return (setup: WorkspaceSetup) => {
-    const next = receipt.parse({ id, ...setup });
+  return (setup: WorkspaceSetup, commit?: string) => {
+    const next = receipt.parse({
+      id,
+      ...setup,
+      ...(commit && commitId.safeParse(commit).success ? { commit } : {}),
+    });
     if (next.ready === failures.has(next.reason)) throw new Error("Invalid fallback state");
     files.replace(path, pending, next);
   };
@@ -120,7 +126,12 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
     throw new Error("Cannot repair an interrupted or unverified fallback workspace");
   }
   const path = marker(dir);
-  const previous = { id, ...state };
+  const stored = receipt.parse(JSON.parse(files.read(path) ?? ""));
+  const previous = {
+    id,
+    ...state,
+    ...(stored.commit ? { commit: stored.commit } : {}),
+  };
   const pending = { ...previous, ready: false, reason: PENDING };
   // A failed refresh may have partially replaced the private installation.
   // A retry must install again even if Git reports no new commits.
@@ -152,8 +163,8 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
       };
       return {
         wasReady: previous.ready,
-        ...(!previous.ready && { needsInstall: true as const }),
-        installedCommit: input.commit,
+        ...((!previous.ready || !previous.commit) && { needsInstall: true as const }),
+        installedCommit: previous.commit ?? input.commit,
         confirmOwner,
         release() {
           active = false;
@@ -174,7 +185,12 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
         async complete(commit: string) {
           await confirmOwner();
           await io.verify(dir, { ...input, commit });
-          files.replace(path, pending, { ...previous, ready: true, reason: "verified" });
+          files.replace(path, pending, {
+            ...previous,
+            ready: true,
+            reason: "verified",
+            commit,
+          });
         },
       };
     },

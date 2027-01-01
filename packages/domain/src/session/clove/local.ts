@@ -231,6 +231,20 @@ function localProvider(
   const git = gitIn(repo, fixture);
   const line = async (...args: string[]) => (await git(...args)).replace(/\n$/, "");
   const check = (volume: CloveVolume) => verifyMountedCopy(root, volume, controls);
+  const acquire = host.lock.bind(host);
+  let held = 0;
+  let releaseHeld: (() => void) | undefined;
+  host.lock = async () => {
+    if (held === 0) releaseHeld = await acquire();
+    held += 1;
+    return () => {
+      held -= 1;
+      if (held === 0) {
+        releaseHeld?.();
+        releaseHeld = undefined;
+      }
+    };
+  };
   const locked = async (work: () => Promise<void>) => {
     const release = await host.lock();
     try {
@@ -248,13 +262,14 @@ function localProvider(
           return () => completeMutation(root, key, id);
         }
       : undefined,
+    async profileBusy() {
+      return !absent(mutationPath(root, host.profile));
+    },
     async unreserved(id) {
       const logical = join(state, SESSIONS, id);
-      const mutation = mutationPath(root, host.profile);
       return (
         absent(logical) &&
         !isManagedPath(logical, id, localProbe(state)) &&
-        absent(mutation) &&
         (!taskId || !pendingCloveStart(taskId, state))
       );
     },
