@@ -11,7 +11,7 @@
  *   bun run test:components
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { AgentDrivenPeek } from "./AgentDrivenPeek";
 import { StubWebSocket, firstStubWs } from "../lib/stub-websocket";
 
@@ -97,6 +97,29 @@ describe("AgentDrivenPeek (mt#2912)", () => {
     expect(JSON.parse(firstStubWs().sent[0] ?? "{}")).toEqual({ text: "go ahead" });
     // Still exactly one connection — sending a message doesn't open a second one.
     expect(StubWebSocket.instances).toHaveLength(1);
+  });
+
+  test("a crashed peek is usable again once the drive is resumed elsewhere", async () => {
+    render(<AgentDrivenPeek sessionId="peek-swap" />);
+    act(() => {
+      firstStubWs().simulateOpen();
+      firstStubWs().simulateMessage({ type: "minsky_acp_session_new", sessionId: "codex-1" });
+      firstStubWs().simulateMessage({ type: "minsky_error", message: "Sign-in changed" });
+    });
+    const input = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(input().disabled).toBe(true);
+    act(() => firstStubWs().simulateClose(4001));
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(2), { timeout: 2000 });
+    act(() => {
+      StubWebSocket.instances[1]?.simulateOpen();
+      StubWebSocket.instances[1]?.simulateMessage({
+        type: "minsky_acp_session_resumed",
+        sessionId: "codex-1",
+      });
+    });
+    expect(screen.getByText("Live")).toBeDefined();
+    expect(screen.queryByText("Sign-in changed")).toBeNull();
+    expect(input().disabled).toBe(false);
   });
 
   test("switching sessionId opens a fresh connection for the new session (never reuses a stale one across ids)", async () => {

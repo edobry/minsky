@@ -1,8 +1,8 @@
 {
   "workflows": {
     "lint": {
-      "jsonCommand": "bunx eslint . --format json",
-      "fixCommand": "bunx eslint . --fix"
+      "jsonCommand": "bunx --bun eslint . --format json",
+      "fixCommand": "bunx --bun eslint . --fix"
     },
     "test": {
       "jsonCommand": "bun test --reporter json"

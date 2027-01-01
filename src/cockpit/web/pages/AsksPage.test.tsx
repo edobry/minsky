@@ -381,6 +381,26 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
     expect(screen.getAllByRole("radio").length).toBe(LONG_OPTION_LABELS.length);
   });
 
+  test("the inbox has one pending count, independent of grouping by task", async () => {
+    const first = { ...askWithLongOptions(), parentTaskId: "mt#4060" };
+    const second = { ...first, id: "another-ask", title: "A different choice on the same task" };
+    renderAsksPage([first, second]);
+    expect(await screen.findByText("2 pending")).toBeDefined();
+    expect(screen.queryByText(/\d+ decisions/)).toBeNull();
+  });
+
+  test("the filing reasons are available on expansion without two more lines on every row", async () => {
+    const whyOperator = "The public name is the owner's decision.";
+    const whyNow = "The navigation cannot ship without the final name.";
+    const item = { ...askWithLongOptions(), metadata: { operatorNeed: { whyOperator, whyNow } } };
+    renderAsksPage([item]);
+    const expand = await screen.findByRole("button", { name: `Expand question: ${item.title}` });
+    expect(screen.queryByText(whyNow)).toBeNull();
+    fireEvent.click(expand);
+    expect(screen.getByText(whyOperator)).toBeDefined();
+    expect(screen.getByText(whyNow)).toBeDefined();
+  });
+
   test("the action bar is a wrapping band, NOT an unshrinkable cell on the title line", async () => {
     const { container } = renderAsksPage([askWithLongOptions()]);
     const optionButton = await waitFor(() =>
@@ -956,6 +976,7 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     );
     return {
       sent,
+      client,
       /** What the 10-second refresh does, with a different answer. */
       async refresh(next: AskItem[]) {
         asks = next;
@@ -969,6 +990,22 @@ describe("AsksPage choose, then send (mt#5804)", () => {
   const radio = (i: number) =>
     screen.getByRole("radio", { name: LONG_OPTION_LABELS[i] as string }) as HTMLInputElement;
   const shown = () => waitFor(() => radio(0));
+
+  test("an inline answer refreshes pending counts without evicting work summaries", async () => {
+    const { client } = renderInbox([askWithLongOptions()], ok);
+    await shown();
+    const scoped = ["plant-board", "open-ask-count", "minsky"];
+    const global = ["plant-board", "open-ask-count", "unscoped"];
+    const pending = ["project-triage", "pending", "minsky"];
+    const working = ["project-triage", "working", "minsky"];
+    for (const key of [scoped, global, pending, working]) client.setQueryData(key, 1);
+    fireEvent.click(radio(0));
+    fireEvent.click(sendButton());
+    await settleRequests();
+    for (const key of [scoped, global, pending])
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(working)?.isInvalidated).toBe(false);
+  });
 
   test("one tap on an option sends no request", async () => {
     const { sent } = renderInbox([askWithLongOptions()], ok);

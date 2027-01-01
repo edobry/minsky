@@ -27,6 +27,16 @@ const STAGE_HEALTH_NOTE =
  */
 export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescription])[] = [
   [
+    "handed-back-work-check",
+    {
+      description:
+        "Holds the turn once when the closing message gives the person a step to carry out, or answers their question with something nobody checked, and asks whether the step is needed. At most one hold between two typed messages.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("handed-back-work-check"), HOOK_OBSERVERS_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
     "retrospective-trigger-confirm",
     {
       description:

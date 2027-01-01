@@ -68,12 +68,18 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
+import { createGrokReader } from "./conductor-grok-reading";
+import { readGrokUsage } from "../adapters/shared/commands/grok-usage";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
-import { antigravityGeneration, createAntigravityReader } from "./conductor-antigravity-reading";
+import {
+  currentAntigravityGeneration,
+  createAntigravityReader,
+} from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  GROK_READING_PATH,
   ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
@@ -523,7 +529,14 @@ export interface CockpitServerOptions {
   /** Test-only, together with a synthetic assessment. */
   overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideGrokUsage?: typeof readGrokUsage;
+  overrideGrokNow?: () => number;
   overrideConductorUsage?: typeof readAntigravityUsage;
+  /** Synthetic time and sign-in only alongside an injected usage reader. */
+  overrideConductorMeter?: {
+    now: () => number;
+    generation: () => string | null | Promise<string | null>;
+  };
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
    * the real route and its access rule without reading any local state. Never set in production.
@@ -694,6 +707,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
+            GROK_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
@@ -706,10 +720,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // Read-only provider limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
+      const meter = opts.overrideConductorUsage
+        ? opts.overrideConductorMeter
+        : { now: Date.now, generation: currentAntigravityGeneration };
       const readAntigravity = createAntigravityReader(
         opts.overrideConductorUsage ?? readAntigravityUsage,
-        Date.now,
-        opts.overrideConductorUsage ? undefined : antigravityGeneration
+        meter?.now,
+        meter?.generation
       );
       app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -718,6 +735,23 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           return;
         }
         const reading = await readAntigravity();
+        if (!reading) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json(reading);
+      });
+      const readGrok = createGrokReader(
+        opts.overrideGrokUsage ?? readGrokUsage,
+        opts.overrideGrokNow
+      );
+      app.post(GROK_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, GROK_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const reading = await readGrok();
         if (!reading) {
           res.status(503).json({ status: "unavailable" });
           return;

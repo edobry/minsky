@@ -104,7 +104,7 @@ export function startsLocalDaemonShim(value: unknown): boolean {
   );
 }
 
-function isDisabled(value: unknown): boolean {
+export function isDisabled(value: unknown): boolean {
   return isPlainObject(value) && (value["disabled"] === true || value["enabled"] === false);
 }
 

@@ -1461,17 +1461,15 @@ describe("harness-agnostic drive-record fields (mt#4935)", () => {
       cwd: SCRATCH_CWD,
       spawnFn,
       mcpConfig: null,
+      // Codex must use its own ACP process, never the Claude default.
       harnessKind: "codex",
-      transportId: DEFAULT_TRANSPORT_ID,
+      transportId: "acp",
       harnessConversationId: "known-conversation-id",
       authMode: "api-key",
-      // Since PR #3595 R1 finding 4, "api-key" with no credential THROWS —
-      // inject one so this test exercises the record-construction path, not
-      // the credential-refusal path (that's ClaudeStreamJsonTransport's own
-      // claude-transport.test.ts).
-      getAnthropicApiKey: () => "sk-ant-test-key",
+      getOpenAiApiKey: () => "fixture-key",
     });
 
+    expect(record.transportId).toBe("acp");
     expect(record.harnessKind).toBe("codex");
     expect(record.harnessConversationId).toBe("known-conversation-id");
     expect(record.authMode).toBe("api-key");

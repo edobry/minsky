@@ -215,7 +215,7 @@ describe("private Antigravity pace on ordinary owner readings", () => {
   });
 });
 
-test("links only an unchanged owner-controlled empty sign-in generation", () => {
+test("requires independent continuity alongside an unchanged owner-controlled marker", () => {
   const file = {
     isFile: () => true,
     mode: 0o600n,
@@ -227,8 +227,14 @@ test("links only an unchanged owner-controlled empty sign-in generation", () => 
     ctimeNs: 1000n,
     mtimeNs: 1000n,
   };
-  const generation = (change: Partial<typeof file>) =>
-    adapter.antigravityGeneration(() => ({ ...file, ...change }), 501);
+  // The CLI creates a flag only when absent. A persistent empty file cannot
+  // attest to the current account. Inject a separate fictional generation.
+  expect(adapter.antigravityGeneration(() => file, 501)).toBeNull();
+  const generation = (change: Partial<typeof file>, proof: string | null = KEY) =>
+    adapter.antigravityGeneration(() => ({ ...file, ...change }), 501, proof);
+  expect(generation({}, null)).toBeNull();
+  expect(generation({}, "")).toBeNull();
+  expect(generation({}, "next-generation")).not.toBe(generation({}));
   const first = generation({});
   expect(first).toBeTruthy();
   expect(generation({})).toBe(first);
@@ -242,7 +248,7 @@ test("links only an unchanged owner-controlled empty sign-in generation", () => 
     { isFile: () => false },
   ])
     expect(generation(change)).toBeNull();
-  expect(adapter.antigravityGeneration(() => undefined, 501)).toBeNull();
+  expect(adapter.antigravityGeneration(() => undefined, 501, KEY)).toBeNull();
 });
 
 test("does not cross an ambiguous group transition, a repeated instant or an impossible period", async () => {
@@ -296,4 +302,74 @@ test("invalidates an entire sign-in on a marker error and cannot leak a previous
   }
   const fresh = await source()(NOW, fixture());
   expect(fresh?.groups[0]?.timing?.windows[0]?.reason).toBe("sampling");
+});
+
+test("a conflicting instant cannot seed an estimate after half an hour of flat usage", async () => {
+  // mt#6814: neither the first nor a later reading at an ambiguous instant
+  // can support a rate. Restart from the next distinct observation.
+  for (const conflict of [
+    [0.2, 0.8],
+    [0.2, 0.8, 0.6],
+  ]) {
+    const read = source();
+    for (const left of conflict) await read(NOW, fixture(left));
+    for (let i = 1; i < 30; i++) await read(NOW + i * MINUTE, fixture(0.2));
+    const flat = await read(NOW + 30 * MINUTE, fixture(0.2));
+    expect(flat?.groups[0]?.weekly?.remainingFraction).toBe(0.2);
+    expect(flat?.groups[0]?.timing?.windows[0]?.pointsPerHour).toBeNull();
+    expect(flat?.groups[0]?.timing?.windows[0]?.runsOutAt).toBeNull();
+    const spent = await read(NOW + 31 * MINUTE, fixture(0.1));
+    expect(spent?.groups[0]?.timing?.windows[0]).toMatchObject({
+      from: NOW + MINUTE,
+      kind: RUNS_OUT,
+      pointsPerHour: 20,
+      runsOutAt: NOW + 61 * MINUTE,
+    });
+  }
+});
+
+test("a reversed clock cannot make an already seen timestamp usable again", async () => {
+  const read = source();
+  await read(NOW, fixture(0.2));
+  await read(NOW - MINUTE, fixture(0.4));
+  const repeated = await read(NOW, fixture(0.8));
+  expect(repeated?.groups[0]?.weekly?.remainingFraction).toBe(0.8);
+  for (let i = 1; i < 30; i++) await read(NOW + i * MINUTE, fixture(0.2));
+  const flat = await read(NOW + 30 * MINUTE, fixture(0.2));
+  expect(flat?.groups[0]?.timing?.windows[0]?.pointsPerHour).toBeNull();
+  expect(flat?.groups[0]?.timing?.windows[0]?.runsOutAt).toBeNull();
+  const spent = await read(NOW + 31 * MINUTE, fixture(0.1));
+  expect(spent?.groups[0]?.timing?.windows[0]).toMatchObject({
+    from: NOW + MINUTE,
+    kind: RUNS_OUT,
+    pointsPerHour: 20,
+  });
+});
+
+test("each usage read is bracketed by completed metadata checks and survives a failed one", async () => {
+  let time = NOW;
+  let marker = KEY;
+  const calls: string[] = [];
+  const read = createAntigravityReader(
+    async () => {
+      calls.push("balance");
+      return fixture();
+    },
+    () => time,
+    async () => {
+      await Promise.resolve();
+      calls.push("dates");
+      if (!marker) throw new Error(KEY);
+      return marker;
+    }
+  );
+  const first = await read();
+  expect(calls).toEqual(["dates", "balance", "dates"]);
+  expect(first?.groups[0]?.timing?.windows[0]?.reason).toBe("sampling");
+  time += MINUTE;
+  marker = "";
+  const second = await read();
+  expect(second?.groups[0]?.weekly?.remainingFraction).toBe(0.25);
+  expect(second?.groups[0]?.timing?.windows[0]?.reason).toBe("unverified");
+  expect(JSON.stringify(second)).not.toContain(KEY);
 });

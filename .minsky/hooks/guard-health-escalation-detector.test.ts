@@ -380,6 +380,48 @@ describe("run (guard-dispatcher entry point)", () => {
   });
 });
 
+describe("run reads the decision log on disk (mt#7080)", () => {
+  /** Run twice in one chat against a real failure log and the given decision log. */
+  function runWith(decisions: object[]): (string | null)[] {
+    const scratchDir = mkdtempSync(join(tmpdir(), "mt7080-decision-log-"));
+    const prevStateDir = process.env.MINSKY_STATE_DIR;
+    process.env.MINSKY_STATE_DIR = scratchDir;
+    try {
+      writeSustainedCriticalLog(scratchDir);
+      const rows = decisions.map((fields) =>
+        JSON.stringify({
+          timestamp: new Date(Date.now() + 1_000).toISOString(),
+          guardName: SUSTAINED_INCIDENT_GUARD_NAME,
+          event: "PreToolUse",
+          decision: "allow",
+          guardOutcome: "decided",
+          durationMs: 1,
+          ...fields,
+        })
+      );
+      writeFileSync(join(scratchDir, "fire-log.jsonl"), `${rows.join("\n")}\n`);
+      return [1, 2].map(() => run(baseInput(), stubContext())?.additionalContext ?? null);
+    } finally {
+      if (prevStateDir === undefined) delete process.env.MINSKY_STATE_DIR;
+      else process.env.MINSKY_STATE_DIR = prevStateDir;
+      rmSync(scratchDir, { recursive: true, force: true });
+    }
+  }
+
+  test("a clean decision after the last failure means no warning", () => {
+    expect(runWith([{}])).toEqual([null, null]);
+  });
+
+  test("a crash, an older decision or another guard's decision keeps the warning", () => {
+    const old = new Date(Date.now() - 60 * 60_000).toISOString();
+    for (const row of [{ guardOutcome: "crashed" }, { timestamp: old }, { guardName: "other" }]) {
+      const [first, second] = runWith([row]);
+      expect(first).toContain(SUSTAINED_INCIDENT_GUARD_NAME);
+      expect(second).toBeNull();
+    }
+  });
+});
+
 describe("the error-message cap is bounded in the unit the ceiling counts (mt#4359)", () => {
   // `truncateMessage` bounded CODE POINTS while the ceiling this guard declares
   // (1300) is enforced in UTF-16 units — `guard-feedback-shape.test.ts` compares

@@ -23,6 +23,8 @@ const priority = {
 
 type State = keyof typeof priority;
 
+export const earlierDeliveriesReason = "Earlier delivery history unavailable";
+
 function classify(
   item: QueuePull,
   record: RecordForHead,
@@ -64,13 +66,10 @@ function classify(
     return { state: "unknown", reason: "Lease expired or incomplete · check the worker" };
   }
   if (!item.complete) return { state: "unknown", reason: "Standing bot review unconfirmed" };
-  if (
-    record.since &&
-    !delivery &&
-    posted < Date.parse(record.since) &&
-    (item.verdict || !item.reviewed)
-  ) {
-    return { state: "unknown", reason: "Earlier delivery history unavailable" };
+  // A posted review stands at any age: leases and submission failures, checked above, are
+  // looked up without a time limit. Only a PR with no review depends on the older deliveries.
+  if (record.since && !delivery && !item.reviewed) {
+    return { state: "unknown", reason: earlierDeliveriesReason };
   }
   if (item.verdict) {
     return {

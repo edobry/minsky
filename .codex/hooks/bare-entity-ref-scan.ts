@@ -21,12 +21,14 @@
 //                        wearing a short-id prefix (`ask#…86ac1dbe`). A real
 //                        short id is `#` followed by decimal digits only, so
 //                        this is wrong by construction too.
-//   4. refused-link    — a minsky:// link in a Claude app chat, where a tap on
-//                        it opens nothing (mt#6067). It links nothing there, so
-//                        class 2 is not checked for it as well.
+//   4. refused-link    — a minsky:// link in a Claude app chat, a Grok Build
+//                        Agents Window chat, or an Antigravity chat, where a
+//                        click does not open it (mt#6067, mt#6881, mt#6920).
+//                        It links nothing there, so class 2 is not checked for
+//                        it as well.
 //
 // TWO LINK FORMS COUNT (mt#5919): `minsky://<type>/<id>`, and the web address a
-// Minsky tool returns for the entity, which is what a Claude app chat must write
+// Minsky tool returns for the entity, which is what those chats must write
 // (`cockpit-deeplinks.mdc`). Web addresses are recognised by
 // `parseEntityLink`, the inverse of the builder, not by a pattern of this file's.
 //
@@ -229,7 +231,7 @@ export interface ScanOptions {
    * known, and a web link is matched on its path shape alone.
    */
   linkBases?: EntityLinkBases;
-  /** The message is shown in a Claude app chat, which refuses minsky:// links. */
+  /** The message is shown where minsky:// links are refused: a Claude app chat, a Grok Build Agents Window chat, or an Antigravity chat. */
   claudeApp?: boolean;
 }
 
@@ -262,7 +264,7 @@ export function scanMessage(text: string, options: ScanOptions = {}): ScanResult
     flagged.push({
       kind: "refused-link",
       ref,
-      reason: "the Claude app does not open minsky:// links",
+      reason: "this chat does not open minsky:// links",
     });
   }
 

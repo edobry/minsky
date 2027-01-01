@@ -212,6 +212,150 @@ function publicQuestion(input: unknown) {
   return questions.length ? { questions } : null;
 }
 
+/** Only a supported, complete question can stand in for a message row. */
+function isCodexAuditQuestion(record: unknown): boolean {
+  const payload = readField(record, "payload");
+  if (
+    readField(record, "type") !== "response_item" ||
+    readField(payload, "type") !== "function_call" ||
+    readField(payload, "name") !== CODEX_QUESTION_TOOL
+  )
+    return false;
+  const args = parseJsonlLine(String(readField(payload, "arguments")));
+  const questions = list(readField(args, "questions"));
+  return (
+    questions.length > 0 &&
+    questions.every((q) => {
+      const title = readField(q, "question") ?? readField(q, "title");
+      return typeof title === "string" && title.trim() !== "";
+    })
+  );
+}
+
+// Completion notifications repeat work already recorded in response items.
+// A user event without a readable request must never justify an empty audit.
+const NON_INPUT_ITEMS: readonly unknown[] = [
+  "AgentMessage",
+  "CommandExecution",
+  "Reasoning",
+  "McpToolCall",
+  "FileChange",
+  "Extension",
+  "FunctionCallOutput",
+  "SubAgentActivity",
+  "ContextCompaction",
+];
+
+function nonInputEvent(payload: unknown): boolean {
+  switch (readField(payload, "type")) {
+    case "thread_settings_applied":
+    case "task_started":
+    case "task_complete":
+    case "token_count":
+    case "agent_reasoning":
+    case "agent_message":
+    case "turn_aborted":
+      return true;
+    case "item_completed":
+      return NON_INPUT_ITEMS.includes(readField(readField(payload, "item"), "type"));
+    default:
+      return false;
+  }
+}
+
+/** Validate before projection: toBlocks treats every non-text part as an image.
+ * Codex can redact the image itself, leaving just the input_image marker. */
+function readableMessage(payload: unknown): boolean {
+  const role = readField(payload, "role");
+  if (role !== "developer" && role !== "system" && role !== "user" && role !== "assistant")
+    return false;
+  const content = readField(payload, "content");
+  if (typeof content === "string") return content.trim() !== "";
+  if (!Array.isArray(content) || !content.length) return false;
+  return content.every((part) => {
+    const type = readField(part, "type");
+    const text = readField(part, "text");
+    if (role === "user" && type === "input_image") return text === undefined;
+    return (
+      type === (role === "assistant" ? "output_text" : "input_text") &&
+      typeof text === "string" &&
+      text.trim() !== ""
+    );
+  });
+}
+
+export interface CodexAuditEvidence {
+  supported: boolean;
+  delivered: boolean;
+  question: boolean;
+}
+
+/** Inspect every record, even after finding a delivery or question. A malformed
+ * user message cannot be projected at all. Unknown events cannot prove a zero count. */
+export function codexAuditEvidence(records: readonly unknown[]): CodexAuditEvidence | undefined {
+  const evidence = { supported: true, delivered: false, question: false };
+  for (const record of records) {
+    const kind = readField(record, "type");
+    const payload = readField(record, "payload");
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      evidence.supported = false;
+      continue;
+    }
+    if (kind === "session_meta" || kind === "turn_context" || kind === "compacted") continue;
+    if (kind === "event_msg") {
+      if (!nonInputEvent(payload)) evidence.supported = false;
+      continue;
+    }
+    if (kind !== "response_item") {
+      evidence.supported = false;
+      continue;
+    }
+    const tool = readField(payload, "name");
+    switch (readField(payload, "type")) {
+      case "message":
+        if (!readableMessage(payload)) {
+          if (readField(payload, "role") === "user") return undefined;
+          evidence.supported = false;
+        }
+        break;
+      case "function_call":
+        if (
+          typeof tool !== "string" ||
+          !tool ||
+          typeof readField(payload, "arguments") !== "string"
+        ) {
+          evidence.supported = false;
+        } else if (tool === CODEX_QUESTION_TOOL) {
+          if (!isCodexAuditQuestion(record)) return undefined;
+          evidence.question = true;
+        }
+        break;
+      case "function_call_output": {
+        const output = readField(payload, "output");
+        if (TOOLS_OF_OTHER_CHATS.includes(tool)) {
+          if (typeof output !== "string" || !PEER_ENVELOPE.test(output) || !peerText(output))
+            evidence.supported = false;
+          else evidence.delivered = true;
+        } else if (typeof readField(payload, "call_id") !== "string" || output === undefined) {
+          evidence.supported = false;
+        }
+        break;
+      }
+      case "additional_tools":
+      case "configuration_update":
+      case "custom_tool_call":
+      case "custom_tool_call_output":
+      case "reasoning":
+      case "agent_message":
+      case "web_search_call":
+        break;
+      default:
+        evidence.supported = false;
+    }
+  }
+  return evidence;
+}
+
 /** One parsed rollout file. The caller supplies parts in their original order. */
 export interface CodexRolloutPart {
   records: readonly unknown[];

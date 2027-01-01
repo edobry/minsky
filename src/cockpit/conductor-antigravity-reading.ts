@@ -4,7 +4,7 @@
  */
 import { lstatSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { antigravityPlan, type AntigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { createAntigravityTiming, type GroupTiming } from "./conductor-antigravity-timing";
 
@@ -59,13 +59,10 @@ function markerMetadata(): Marker | undefined {
   });
 }
 
-// agy creates an empty marker on sign-in. Only use metadata as a discontinuity
-// signal. Never open it or any credential, or send this value to the browser.
-export function antigravityGeneration(
-  stat: () => Marker | undefined = markerMetadata,
-  uid = process.getuid?.()
-): string | null {
-  const file = stat();
+// A still-present flag proves only that the CLI has used unified sign-in.
+// Require independent continuity, and treat a changed flag as a break as well.
+// Never open this file or send either signal to the browser.
+function fileStamp(file: Marker | undefined, uid: number | undefined) {
   if (
     uid === undefined ||
     !file?.isFile() ||
@@ -79,9 +76,102 @@ export function antigravityGeneration(
   return `${file.dev}:${file.ino}:${file.ctimeNs}:${file.mtimeNs}`;
 }
 
-function generation(get: () => string | null) {
+export function antigravityGeneration(
+  stat: () => Marker | undefined,
+  uid: number | undefined,
+  proof?: string | null
+): string | null {
+  if (!proof) return null;
+  const stamp = fileStamp(stat(), uid);
+  return stamp ? `${stamp}:${proof}` : null;
+}
+
+interface StampOptions {
+  cwd: "/";
+  env: Record<string, never>;
+  stdin: "ignore";
+  stdout: "ignore";
+  stderr: "ignore";
+  timeout: number;
+  killSignal: "SIGKILL";
+  ipc(value: unknown): void;
+}
+
+export interface GenerationHost {
+  system: string;
+  arch: string;
+  client: string | null;
+  defaultLocation: boolean;
+  directory: string;
+  bun: string;
+  regular: (path: string) => boolean;
+  marker: () => Marker | undefined;
+  uid: number | undefined;
+  run: (argv: string[], options: StampOptions) => Promise<number>;
+}
+
+// The page allows 15s, of which agy can use 10s. Bound both local checks to
+// one second each and leave the remaining three seconds for transport.
+const STAMP_TIMEOUT_MS = 1000;
+
+export async function readGeneration(host: GenerationHost) {
+  if (
+    host.system !== "darwin" ||
+    host.arch !== "arm64" ||
+    !host.defaultLocation ||
+    host.client !== "/opt/homebrew/bin/agy" ||
+    !isAbsolute(host.bun) ||
+    basename(host.bun) !== "bun" ||
+    !isAbsolute(host.directory) ||
+    !host.directory.endsWith("/src/cockpit")
+  )
+    return null;
+  const script = join(host.directory, "conductor-antigravity-stamp.ts");
+  if (!host.regular(script)) return null;
+  const file = host.marker();
+  if (!fileStamp(file, host.uid)) return null;
+
+  let messages = 0;
+  let proof: string | null = null;
+  const exit = await host.run([host.bun, "run", "--no-env-file", "--no-install", script], {
+    cwd: "/",
+    env: {},
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    timeout: STAMP_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    ipc(value) {
+      messages++;
+      if (typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) proof = value;
+    },
+  });
+  if (exit !== 0 || messages !== 1) return null;
+  return antigravityGeneration(() => file, host.uid, proof);
+}
+
+export function currentAntigravityGeneration() {
+  return readGeneration({
+    system: process.platform,
+    arch: process.arch,
+    client: Bun.which("agy"),
+    defaultLocation: !["AGY_HOME", "GEMINI_CLI_HOME", "GOOGLE_APPLICATION_CREDENTIALS"].some(
+      (name) => name in process.env
+    ),
+    directory: import.meta.dir,
+    bun: process.versions.bun ? process.execPath : "",
+    regular: (path) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true,
+    uid: process.getuid?.(),
+    marker: markerMetadata,
+    run: (argv, options) => Bun.spawn(argv, options).exited,
+  });
+}
+
+type GenerationReader = () => string | null | Promise<string | null>;
+
+async function generation(get: GenerationReader) {
   try {
-    return get();
+    return await get();
   } catch {
     // intentional-swallow: unavailable metadata precludes comparison, never a balance.
     return null;
@@ -92,13 +182,13 @@ function generation(get: () => string | null) {
 export function createAntigravityReader(
   usage: () => Promise<string | null>,
   now: () => number = Date.now,
-  readGeneration?: () => string | null
+  readGeneration?: GenerationReader
 ): () => Promise<QuotaReading | null> {
   let pending: Promise<QuotaReading | null> | undefined;
   const timing = createAntigravityTiming();
 
   async function read() {
-    const before = readGeneration ? generation(readGeneration) : null;
+    const before = readGeneration ? await generation(readGeneration) : null;
     let reading: QuotaReading | null;
     try {
       reading = projectUsage(await usage(), now());
@@ -110,7 +200,7 @@ export function createAntigravityReader(
       timing.clear();
       return reading;
     }
-    const after = generation(readGeneration);
+    const after = before ? await generation(readGeneration) : null;
     try {
       const estimates = timing.observe(
         reading.groups,

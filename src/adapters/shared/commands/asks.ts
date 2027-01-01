@@ -92,6 +92,9 @@ import {
   validateAsksWait,
 } from "./asks-wait";
 import * as served from "./asks-create-texts";
+import { OPERATOR_NEED_KEY } from "@minsky/shared/ask-operator-need";
+import { checkOpenDecision, operatorNeedFor, operatorNeedParams } from "./asks-operator-need";
+import { ownRequestDeps, ownRequestFor, ownRequestParams } from "./asks-own-request";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
@@ -126,6 +129,7 @@ import {
   respondAsCaller,
   respondFromTranscript,
   typedWordsParams,
+  type ChatLookup,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -712,6 +716,8 @@ export const asksCreateParams = {
     description: "Pointers to artifacts the responder may need",
     required: false,
   },
+  ...operatorNeedParams,
+  ...ownRequestParams,
   downsideIfWrong: {
     schema: z.string().optional(),
     description: DOWNSIDE_PARAM_DESCRIPTION,
@@ -1993,6 +1999,7 @@ export function registerAsksCommands(
   container?: AppContainerInterface,
   workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
     answerSinks?: AnsweredAskSinks;
+    typedChat?: ChatLookup;
   },
   synchronizeCodex?: SynchronizeCodex
 ): void {
@@ -2197,12 +2204,13 @@ export function registerAsksCommands(
                 recordedBy: source.responder,
               },
               await getAskDb(container),
-              synchronizeCodex
+              synchronizeCodex,
+              workflow?.typedChat
             )
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 
         return answered.then(async (result) => {
-          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          // No write by this call means no event or wake, even if another reply closed the Ask.
           if (result.recorded === false) return result;
           await notifyAnsweredAskBestEffort(result.ask, answerSinks);
           if (typed) return result;
@@ -2271,18 +2279,9 @@ export function registerAsksCommands(
         // mt#6154: a permission question must carry options and name what goes
         // wrong if the yes was a mistake; otherwise there is nothing to ask.
         validatePermissionQuestionNamesDownside(params);
-        // mt#3326: reject a create whose question/options fail any form-lint
-        // check, unless the caller explicitly acknowledges them. Runs last —
-        // fixing form/wording is usually the last thing an author checks.
-        //
-        // mt#2918 / PR #2755: the question is normalized to its PERSISTED form
-        // before it is linted, so `validate` and `execute` judge the same text.
-        // Without this a URL-reading check (`portal-no-link`) rejects a body
-        // whose only missing link the transform was about to add.
-        // `validateFormLintNotViolated` also normalizes internally, so a caller
-        // that forgets this is still correct; `linkifyExternalRefs` is
-        // idempotent, which is what makes applying it at both seams safe.
+        // Acknowledging a form warning cannot replace the reason for involving the operator.
         validateFormLintNotViolated(normalizeQuestionForLint(params));
+        operatorNeedFor(params);
       },
       execute: async (params, ctx: CommandExecutionContext): Promise<AsksCreateResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.create"));
@@ -2314,6 +2313,40 @@ export function registerAsksCommands(
           ? { capabilityRegistry }
           : {};
 
+        const need = operatorNeedFor(params);
+        const whyNotCovered = await ownRequestFor(params, ownRequestDeps(container));
+        const filing: CreateAskParams = {
+          blocking: params.blocking,
+          waiterId: params.waiterId,
+          kind: params.kind as AskKind,
+          title: params.title as string,
+          question: params.question as string,
+          options: params.options as AskOption[] | undefined,
+          contextRefs: params.contextRefs as ContextRef[] | undefined,
+          parentTaskId: params.parentTaskId as string | undefined,
+          parentSessionId: params.parentSessionId as string | undefined,
+          deadline: params.deadline as string | undefined,
+          metadata: withDownsideMetadata(
+            params.metadata as Record<string, unknown> | undefined,
+            params.downsideIfWrong as string | undefined
+          ),
+          classifierVersion: params.classifierVersion as string | undefined,
+          requestor: params.requestor as string | undefined,
+          callerActorId: params.callerActorId as string | undefined,
+          serviceStrategy: params.serviceStrategy as
+            | "asap"
+            | "scheduled"
+            | "deadline-bound"
+            | undefined,
+          windowKey: params.windowKey as string | undefined,
+          forceImmediate: params.forceImmediate as boolean | undefined,
+          severity: params.severity as AskSeverity | undefined,
+          projectId: resolvedProjectId,
+        };
+        if (need) {
+          filing.metadata = { ...filing.metadata, [OPERATOR_NEED_KEY]: need, whyNotCovered };
+          await checkOpenDecision(repo, normalizeQuestionForLint(filing), need);
+        }
         const {
           ask: result,
           formWarnings,
@@ -2321,123 +2354,82 @@ export function registerAsksCommands(
           waitCommand,
           waitNext,
           wait,
-        } = await createAskWithFormLint(
-          repo,
-          {
-            blocking: params.blocking,
-            waiterId: params.waiterId,
-            kind: params.kind as AskKind,
-            title: params.title as string,
-            question: params.question as string,
-            options: params.options as AskOption[] | undefined,
-            contextRefs: params.contextRefs as ContextRef[] | undefined,
-            parentTaskId: params.parentTaskId as string | undefined,
-            parentSessionId: params.parentSessionId as string | undefined,
-            deadline: params.deadline as string | undefined,
-            metadata: withDownsideMetadata(
-              params.metadata as Record<string, unknown> | undefined,
-              params.downsideIfWrong as string | undefined
-            ),
-            classifierVersion: params.classifierVersion as string | undefined,
-            requestor: params.requestor as string | undefined,
-            // mt#4476: the MCP server overwrote this with the resolved caller identity
-            // before the handler ran, so it is trustworthy in a way `requestor` is not.
-            callerActorId: params.callerActorId as string | undefined,
-            // Service-window fields (mt#1411 spine — mt#1488)
-            serviceStrategy: params.serviceStrategy as
-              | "asap"
-              | "scheduled"
-              | "deadline-bound"
-              | undefined,
-            windowKey: params.windowKey as string | undefined,
-            forceImmediate: params.forceImmediate as boolean | undefined,
-            // mt#3595 — drives the substrate-sent page; see the param's schema
-            // description for when it applies.
-            severity: params.severity as AskSeverity | undefined,
-            // ADR-021 / mt#2563: stamp the resolved project on the new Ask.
-            projectId: resolvedProjectId,
-          },
-          routerOptions,
-          {
-            ...workflow,
-            onProgress: ctx?.onProgress,
-            onCreated: async ({ ask: result, formLintMatches }) => {
-              // Emit ask.created event (best-effort via EventEmitter — never throws).
-              // Resolve DB connection from the same container the repo used.
-              if (container?.has("persistence")) {
-                try {
-                  const persistenceProvider = container.get(
-                    "persistence"
-                  ) as SqlCapablePersistenceProvider;
-                  if (persistenceProvider.getDatabaseConnection) {
-                    const db = await persistenceProvider.getDatabaseConnection();
-                    if (db) {
-                      const eventEmitter = createEventEmitter(
-                        db as import("drizzle-orm/postgres-js").PostgresJsDatabase
-                      );
-                      await eventEmitter.emit({
-                        eventType: "ask.created",
-                        payload: {
-                          askId: result.id,
-                          kind: result.kind,
-                          title: result.title,
-                          question: result.question,
-                        },
-                        actor: (params.requestor as string) ?? undefined,
-                        relatedTaskId: (params.parentTaskId as string) ?? undefined,
-                        relatedSessionId: (params.parentSessionId as string) ?? undefined,
-                      });
-                      // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
-                      // reviewable via events_list — see buildPolicyClosedEvent.
-                      const policyClosedEvent = buildPolicyClosedEvent(result);
-                      if (policyClosedEvent) {
-                        await eventEmitter.emit(policyClosedEvent);
-                      }
+        } = await createAskWithFormLint(repo, filing, routerOptions, {
+          ...workflow,
+          onProgress: ctx?.onProgress,
+          onCreated: async ({ ask: result, formLintMatches }) => {
+            // Emit ask.created event (best-effort via EventEmitter — never throws).
+            // Resolve DB connection from the same container the repo used.
+            if (container?.has("persistence")) {
+              try {
+                const persistenceProvider = container.get(
+                  "persistence"
+                ) as SqlCapablePersistenceProvider;
+                if (persistenceProvider.getDatabaseConnection) {
+                  const db = await persistenceProvider.getDatabaseConnection();
+                  if (db) {
+                    const eventEmitter = createEventEmitter(
+                      db as import("drizzle-orm/postgres-js").PostgresJsDatabase
+                    );
+                    await eventEmitter.emit({
+                      eventType: "ask.created",
+                      payload: {
+                        askId: result.id,
+                        kind: result.kind,
+                        title: result.title,
+                        question: result.question,
+                      },
+                      actor: (params.requestor as string) ?? undefined,
+                      relatedTaskId: (params.parentTaskId as string) ?? undefined,
+                      relatedSessionId: (params.parentSessionId as string) ?? undefined,
+                    });
+                    // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
+                    // reviewable via events_list — see buildPolicyClosedEvent.
+                    const policyClosedEvent = buildPolicyClosedEvent(result);
+                    if (policyClosedEvent) {
+                      await eventEmitter.emit(policyClosedEvent);
                     }
                   }
-                } catch (err: unknown) {
-                  // Best-effort: swallow any errors resolving the DB or building the emitter.
-                  log.warn(
-                    "asks.create: failed to emit ask.created event (best-effort, swallowed)",
-                    {
-                      error: getLoggableErrorSummary(err),
-                    }
-                  );
                 }
-              }
-
-              // Form-lint (mt#2798; consequential at this boundary since mt#3326)
-              // — humility.mdc §Escalation packaging's "Form" sub-checklist,
-              // structurally checked via createAskWithFormLint above. By the time
-              // execute() runs, a non-empty formLintMatches means EITHER
-              // acknowledgeFormWarnings was true (the validate hook above already
-              // rejected the create otherwise) OR the only match present is the
-              // calibration-first missing-force-immediate check (mt#3436), which
-              // never blocks. Record either case on the calibration JSONL so
-              // /calibration-review can see override/fire frequency for both.
-              if (formLintMatches.length > 0) {
-                // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
-                // bypass, not the raw acknowledgeFormWarnings flag — a caller can
-                // pass that flag for an unrelated reason (or defensively) on a
-                // create whose ONLY match is the advisory missing-force-immediate
-                // check, which has nothing to acknowledge. Gate on whether a
-                // BLOCKING match was actually present.
-                const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
-                await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
-                  timestamp: new Date().toISOString(),
-                  askId: result.id,
-                  kind: result.kind,
-                  matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
-                  acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
+              } catch (err: unknown) {
+                // Best-effort: swallow any errors resolving the DB or building the emitter.
+                log.warn("asks.create: failed to emit ask.created event (best-effort, swallowed)", {
+                  error: getLoggableErrorSummary(err),
                 });
               }
-            },
-          }
-        );
+            }
+
+            // Form-lint (mt#2798; consequential at this boundary since mt#3326)
+            // — humility.mdc §Escalation packaging's "Form" sub-checklist,
+            // structurally checked via createAskWithFormLint above. By the time
+            // execute() runs, a non-empty formLintMatches means EITHER
+            // acknowledgeFormWarnings was true (the validate hook above already
+            // rejected the create otherwise) OR the only match present is the
+            // calibration-first missing-force-immediate check (mt#3436), which
+            // never blocks. Record either case on the calibration JSONL so
+            // /calibration-review can see override/fire frequency for both.
+            if (formLintMatches.length > 0) {
+              // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
+              // bypass, not the raw acknowledgeFormWarnings flag — a caller can
+              // pass that flag for an unrelated reason (or defensively) on a
+              // create whose ONLY match is the advisory missing-force-immediate
+              // check, which has nothing to acknowledge. Gate on whether a
+              // BLOCKING match was actually present.
+              const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
+              await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
+                timestamp: new Date().toISOString(),
+                askId: result.id,
+                kind: result.kind,
+                matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
+                acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
+              });
+            }
+          },
+        });
         return {
           ...result,
           formWarnings,
-          packagingReminder: packagingReminderFor(result),
+          packagingReminder: packagingReminderFor(result, wait),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(waitNext ? { waitNext } : {}),

@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { assessResetCycle, type ResetCycleInput } from "./reset-cycle";
-import type { ResetFrame } from "./reset-interval";
+import { matchResetInterval, type ResetFrame } from "./reset-interval";
 
 const NOW = Date.parse("2026-12-26T00:40:00Z");
 const FINISH = Date.parse("2026-12-27T00:00:00Z");
@@ -151,4 +151,54 @@ describe("one local decision per reset check", () => {
     const replay = assessResetCycle({ ...fixture(), prior: result }, pending);
     expect(replay.frames).toEqual(result.frames);
   });
+});
+
+test("a moving end and two false zeros cannot establish a week, then two matching pairs can", () => {
+  const original = fixture();
+  const first = Date.parse("2026-12-30T01:35:26.980Z");
+  const ends = Date.parse("2027-01-06T01:56:05Z");
+  const old = Date.parse("2027-01-04T23:33:53Z");
+  const deadline = first + 6 * HOUR;
+  const template = original.meter.direct[0];
+  if (!template) throw new Error("Missing fixture balance");
+  for (const paired of [false, true]) {
+    let prior: ReturnType<typeof assessResetCycle> | null = null;
+    for (let i = 0; i < 33; i++) {
+      const now = first + i * MIN;
+      const usedPercent = [6, 8, 10, 11].includes(i) || i >= 14 ? 0 : 100;
+      const resetAt = usedPercent === 100 ? old : Math.min(ends, now - 21_980 + 10_080 * MIN);
+      const row = { ...template, observedAt: now, receivedAt: now, usedPercent, resetAt };
+      const passive = paired ? [{ ...row, observedAt: now - 1000, receivedAt: now - 1000 }] : [];
+      const record: ReturnType<typeof assessResetCycle> = assessResetCycle(
+        {
+          ...original,
+          now,
+          prior,
+          rows: [],
+          host: { ...original.host, at: now },
+          offer: {
+            ...original.offer,
+            announcedAt: first - HOUR,
+            deadline,
+            checkedAt: now,
+            verifiedUntil: now + MIN,
+          },
+          policy: { ...original.policy, until: deadline },
+          meter: { ...original.meter, direct: [row], passive },
+        },
+        matchResetInterval
+      );
+      // Agreement on the balance does not establish when or why a refill happened.
+      expect(record.decision.outlook.confirmation).not.toBe("observed");
+      expect(record.decision.starts).toBe(0);
+      expect(record.frames.at(-1)?.observedAt ?? null).toBe(paired ? now : null);
+      const period = "currentPeriod" in record ? record.currentPeriod : null;
+      if (paired && i >= 22) {
+        expect(period).toMatchObject({ resetAt: ends, confirmedAt: first + 22 * MIN });
+      } else {
+        expect(period ?? null).toBeNull();
+      }
+      prior = structuredClone(record);
+    }
+  }
 });

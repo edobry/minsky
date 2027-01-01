@@ -56,7 +56,7 @@ function periods(groups: readonly Group[], now: number): string | null {
 }
 
 function measure(
-  series: Map<string, Series>,
+  series: Map<string, Series> | undefined,
   key: string,
   durationMinutes: Duration,
   limit: Group["weekly"],
@@ -75,21 +75,22 @@ function measure(
     runsOutAt: null,
   };
 
-  const previous = series.get(key);
   if (
+    !series ||
     remainingFraction === null ||
     resetAt === null ||
     !(resetAt > now && resetAt - now <= durationMinutes * MINUTE) ||
     boundary === "unverified" ||
     remainingFraction === 0
   ) {
-    series.delete(key);
+    series?.delete(key);
     if (remainingFraction === 0) return { ...base, kind: "used-up" };
     if (remainingFraction === null) return { ...base, reason: "missing" };
     if (resetAt === null) return { ...base, reason: "no-renewal" };
     return { ...base, reason: boundary ?? "changed" };
   }
 
+  const previous = series.get(key);
   // Compare with every observation, including points too close together to
   // keep. An upward correction must never look like spending across a refill.
   if (!previous || previous.reset !== resetAt || remainingFraction > previous.last) {
@@ -137,26 +138,31 @@ export function createAntigravityTiming() {
 
   function observe(groups: readonly Group[], at: number, marker: string | null) {
     const weeks = periods(groups, at);
+    // Keep the timestamp to reject further duplicates. No balance at a repeated
+    // or reversed instant may anchor a later comparison.
+    const comparable = !prior || at > prior.at ? series : undefined;
     let boundary: Reason | undefined;
     if (!marker || !weeks || !Number.isSafeInteger(at) || at <= 0) {
       clear();
       boundary = "unverified";
     } else {
       if (prior) {
-        if (marker !== prior.marker || weeks !== prior.weeks || at <= prior.at)
-          boundary = "changed";
+        if (marker !== prior.marker || weeks !== prior.weeks || !comparable) boundary = "changed";
         else if (at - prior.at > MAX_GAP) boundary = "gap";
       }
+      // Clear the rate on a clock reversal, but keep the latest instant.
+      // Returning to that instant must not seed a new series either.
+      const latest = Math.max(at, prior?.at ?? at);
       if (boundary) clear();
-      prior = { at, marker, weeks };
+      prior = { at: latest, marker, weeks };
     }
     return groups.map(
       ({ models, weekly, fiveHour }): GroupTiming => ({
         models,
         observedAt: at,
         windows: [
-          measure(series, `${models}-weekly`, WEEK, weekly, at, boundary),
-          measure(series, `${models}-5h`, FIVE_HOURS, fiveHour, at, boundary),
+          measure(comparable, `${models}-weekly`, WEEK, weekly, at, boundary),
+          measure(comparable, `${models}-5h`, FIVE_HOURS, fiveHour, at, boundary),
         ],
       })
     );
