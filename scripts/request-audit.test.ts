@@ -390,6 +390,310 @@ const PRIOR = "12345678-aaaa-4abc-bcde-111111111111";
 const BRAIN = `${HOME}/.gemini/antigravity/brain/${PRIOR}/.system_generated/logs`;
 const FULL = `${BRAIN}/transcript_full.jsonl`;
 const CODEX_PATH = `${CODEX}/sessions/rollout-2026-12-01T09-00-00-${CODEX_CHAT}.jsonl`;
+describe("Codex audits without personal input", () => {
+  const meta = { type: "session_meta", payload: { id: CODEX_CHAT, source: "vscode" } };
+  const parentRequest = "Paint the fence.";
+  const envelope = "<codex_delegation><input>Check the gate.</input></codex_delegation>";
+  const peer = (output = envelope) => ({
+    type: "response_item",
+    timestamp: at(),
+    payload: { type: "function_call_output", name: "send_message_to_thread", output },
+  });
+
+  const followUp = CODEX_PATH.replace("09-00-00", "10-00-00");
+  const choice = "Choose the colour";
+  const card = {
+    type: "response_item",
+    timestamp: at(),
+    payload: {
+      type: "function_call",
+      id: "only-question",
+      name: "request_user_input_async",
+      arguments: JSON.stringify({ questions: [{ title: choice }] }),
+    },
+  };
+
+  test("an unanswered question alone is readable and requires a judgment", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "chat", text: choice }]);
+    expect(await audit.check()).toBe(1);
+  });
+
+  const unreadable = { type: "event_msg", payload: { type: "unknown_event", text: choice } };
+  const malformed = (part: unknown) => ({
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [part] },
+  });
+  test.each([
+    ["a question with an unknown event", [card, unreadable]],
+    ["an unknown event after a delivery and a question", [peer(), card, unreadable]],
+    ["a null part", [peer(), malformed(null)]],
+    ["a malformed text part", [peer(), malformed({ type: "input_text", text: 4 })]],
+    ["an unsupported part beside a question", [peer(), card, malformed({ type: "new" })]],
+    [
+      "a text part disguised as an image",
+      [peer(), malformed({ type: "input_image", text: choice })],
+    ],
+  ] as const)("rejects %s on extract and check", async (_, records) => {
+    const raw = jsonl(meta, ...records.slice(0, -1));
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_CHAT);
+    const path = `${audit.folder}/messages.json`;
+    const before = fake.disk.get(path);
+    if (!before) throw new Error("Expected an audit before appending unreadable input.");
+    fake.disk.set(CODEX_PATH, jsonl(meta, ...records));
+    const check = await audit.check();
+    const fresh = fakeIo({ [CODEX_PATH]: jsonl(meta, ...records) });
+    const start = await runRequestAudit(["extract", CODEX_CHAT], fresh.io);
+    expect({ start, check }).toEqual({ start: 2, check: 2 });
+    expect(fake.disk.get(path)).toBe(before);
+  });
+
+  test("a supported image marker is a personal input, even without a URL", async () => {
+    // The existing reader accepts redacted image markers and keeps them for judgment.
+    const image = codexTyped("image-one", choice);
+    const row = { ...image, payload: { ...image.payload, content: [{ type: "input_image" }] } };
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer(), row) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "him", text: "[image]" }]);
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("unknown events and responses cannot hide behind a recognized delivery", async () => {
+    const raw = jsonl(meta, peer(), { type: "event_msg", payload: { type: "token_count" } });
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(await audit.check()).toBe(0);
+    for (const item of [
+      { type: "event_msg" },
+      { type: "event_msg", payload: { type: "item_completed" } },
+      { type: "event_msg", payload: { type: "unknown_event", text: choice } },
+      { type: "response_item", payload: { type: "unknown_response", content: choice } },
+      { type: "response_item", payload: { type: "function_call" } },
+      { type: "response_item", payload: { type: "function_call_output" } },
+    ]) {
+      fake.disk.set(CODEX_PATH, raw + jsonl(item));
+      expect(await audit.check()).toBe(2);
+      expect(await runRequestAudit(["extract", CODEX_CHAT], fake.io)).toBe(2);
+    }
+  });
+
+  test("a missing or replaced continuation cannot erase an unanswered question", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer()), [followUp]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "chat", text: choice }]);
+    const saved = `${audit.folder}/messages.json`;
+    const before = fake.disk.get(saved);
+    if (!before) throw new Error("Expected a saved audit before removing the continuation.");
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    expect(await audit.check()).toBe(2);
+    fake.disk.set(followUp, jsonl(meta, peer()));
+    expect(await audit.check()).toBe(2);
+    expect(fake.disk.get(saved)).toBe(before);
+    fake.disk.set(followUp, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("an older audit with only a file count still detects a lost part", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer()), [followUp]: jsonl(meta, card) });
+    const audit = await extract(fake, CODEX_CHAT);
+    const path = `${audit.folder}/messages.json`;
+    const old = JSON.parse(fake.disk.get(path) ?? "{}");
+    delete old.chats[0].codexParts;
+    const legacy = JSON.stringify(old);
+    fake.disk.set(path, legacy);
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    expect(fake.disk.get(path)).toBe(legacy);
+    fake.disk.set(followUp, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+  });
+
+  test("each reread remembers new parts and appended questions across archive moves", async () => {
+    const raw = jsonl(meta, peer());
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_PATH);
+    const archived = `${CODEX_PATH.replace("/sessions/", "/archived_sessions/")}.zst`;
+    fake.disk.delete(CODEX_PATH);
+    fake.disk.set(archived, raw);
+    fake.disk.set(followUp, jsonl(meta));
+    expect(await audit.check()).toBe(0);
+    fake.disk.delete(followUp);
+    expect(await audit.check()).toBe(2);
+    const renamed = followUp.replace("10-00-00", "11-00-00");
+    fake.disk.set(renamed, jsonl(meta, card));
+    expect(await audit.check()).toBe(1);
+    fake.disk.set(renamed, jsonl(meta));
+    expect(await audit.check()).toBe(2);
+  });
+
+  test("checks a peer delivery alone and notices a new request on reread", async () => {
+    const raw = jsonl(meta, peer());
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    fake.io.env.CODEX_THREAD_ID = CODEX_CHAT;
+    const audit = await extract(fake);
+    expect(audit.listed).toEqual([]);
+    expect(fake.printed[0]).toContain("0 messages of his");
+    expect(fake.printed[0]).toContain("1 peer");
+    expect(fake.printed.join("\n")).not.toContain("Check the gate.");
+    expect(await audit.check()).toBe(0);
+    fake.disk.set(CODEX_PATH, raw + jsonl(codexTyped("later", "Paint the gate.")));
+    expect(await audit.check()).toBe(1);
+  });
+
+  test.each(["Paint the door?", "Paint the door? The key is here.", "Choose the paint"])(
+    "keeps the pending decision through peer activity until a personal reply: %s",
+    async (title) => {
+      const question = {
+        type: "response_item",
+        timestamp: at(),
+        payload: {
+          type: "function_call",
+          id: "card-one",
+          name: card.payload.name,
+          arguments: JSON.stringify({ questions: [{ title }] }),
+        },
+      };
+      const raw = jsonl(meta, peer(), question);
+      const fake = fakeIo(
+        { [CODEX_PATH]: raw },
+        {
+          "ask#1": { kind: "ask", outcome: "found", status: "suspended" },
+        }
+      );
+      const audit = await extract(fake, CODEX_CHAT);
+      expect(audit.listed).toMatchObject([{ from: "chat", text: title }]);
+      const withPeer = raw + jsonl(peer());
+      fake.disk.set(CODEX_PATH, withPeer);
+      expect(await audit.check()).toBe(1);
+      const door = {
+        kind: "question",
+        request: "Paint the door?",
+        state: "open",
+        record: "ask#1",
+        owner: "New chat",
+      };
+      audit.judge({ [audit.idOf(title)]: { requests: [door] } });
+      expect(await audit.check()).toBe(0);
+      expect(fake.printed.join("\n")).toContain("1 open");
+      expect((await extract(fake, CODEX_CHAT)).listed).toEqual(audit.listed);
+      fake.disk.set(CODEX_PATH, withPeer + jsonl(codexTyped("answer", "Blue, please.")));
+      const answered = await extract(fake, CODEX_CHAT);
+      expect(answered.listed).toMatchObject([
+        { from: "him", text: "Blue, please.", replyTo: title },
+      ]);
+    }
+  );
+
+  test("a valid delivery cannot cover for an unreadable request or question", async () => {
+    for (const unexpected of [
+      { type: "unknown", message: { content: "Please paint." } },
+      typed("Please paint."),
+      { type: "event_msg", payload: { type: "user_message", message: "Please paint." } },
+      { type: "response_item", payload: { type: "message", role: "user" } },
+      { type: "response_item", payload: { type: "message", role: "unknown" } },
+      {
+        type: "response_item",
+        payload: { type: "function_call", name: card.payload.name, arguments: "{" },
+      },
+    ]) {
+      const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer(), unexpected) });
+      expect(await runRequestAudit(["extract", CODEX_CHAT], fake.io)).toBe(2);
+    }
+  });
+
+  test("rejects an ambiguous ID or a different identity in a continuation", async () => {
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer()) });
+    const audit = await extract(fake, CODEX_CHAT);
+    const collision = `${CLAUDE}/${CODEX_CHAT}.jsonl`;
+    fake.disk.set(collision, jsonl(typed("Paint the shed.")));
+    expect(await audit.check()).toBe(2);
+    fake.disk.delete(collision);
+    const later = CODEX_PATH.replace("09-00-00", "10-00-00");
+    fake.disk.set(later, jsonl({ ...meta, payload: { id: "another-chat" } }, peer()));
+    expect(await audit.check()).toBe(2);
+    fake.disk.set(later, jsonl(meta));
+    expect(await audit.check()).toBe(0);
+  });
+
+  test("still accepts a Claude peer turn alongside a personal request", async () => {
+    const incoming = { ...typed("Check the gate."), origin: { kind: "peer" } };
+    const fake = fakeIo({
+      [`${CLAUDE}/helper.jsonl`]: jsonl(incoming),
+      [`${CLAUDE}/garden.jsonl`]: jsonl(typed(parentRequest)),
+    });
+    const audit = await extract(fake, "helper", "garden");
+    expect(audit.listed).toMatchObject([{ from: "him", text: parentRequest }]);
+  });
+
+  test("rejects unverified peer evidence even alongside an ordinary conversation", async () => {
+    const other = { ...meta, payload: { id: "another-chat" } };
+    for (const invalid of [
+      jsonl(meta),
+      jsonl(other, peer()),
+      jsonl(meta, {
+        type: "response_item",
+        payload: { type: "message", role: "assistant", phase: "commentary", content: [] },
+      }),
+      jsonl(meta, peer("")),
+      // An ordinary commentary row and a parent request cannot authenticate this result.
+      jsonl(meta, peer("not an envelope"), {
+        type: "response_item",
+        payload: { type: "message", role: "assistant", phase: "commentary", content: [] },
+      }),
+      jsonl(meta, peer("<codex_delegation><input>Unfinished")),
+      jsonl(meta, peer(), peer("<codex_delegation><control>go</control></codex_delegation>")),
+      jsonl(meta, { type: "unknown" }),
+      `${jsonl(meta, peer())}{`,
+    ]) {
+      const fake = fakeIo({
+        [CODEX_PATH]: invalid,
+        [`${CLAUDE}/garden.jsonl`]: jsonl(typed(parentRequest)),
+      });
+      for (const ids of [[CODEX_CHAT], [CODEX_CHAT, "garden"]]) {
+        expect(await runRequestAudit(["extract", ...ids], fake.io)).toBe(2);
+      }
+    }
+  });
+
+  test("revalidates the rollout identity and keeps disputed authorship for judgment", async () => {
+    const raw = jsonl(meta, peer());
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_CHAT);
+    const unbound = `/elsewhere/rollout-2026-12-01T09-00-00-${CODEX_CHAT}.jsonl`;
+    fake.disk.set(unbound, raw);
+    expect(await runRequestAudit(["extract", unbound], fake.io)).toBe(2);
+    expect(await runRequestAudit(["extract", CODEX_CHAT, unbound], fake.io)).toBe(2);
+    fake.disk.set(CODEX_PATH, raw.replace(CODEX_CHAT, "another-chat"));
+    expect(await audit.check()).toBe(2);
+    fake.disk.set(CODEX_PATH, raw + jsonl(codexTyped("label", "[from Helper] Carry on.")));
+    const disputed = await extract(fake, CODEX_CHAT);
+    expect(disputed.listed).toMatchObject([{ from: "unverified" }]);
+    expect(await disputed.check()).toBe(1);
+  });
+
+  test("an explicit ID settles conflicting defaults but does not excuse a missing parent", async () => {
+    const fake = fakeIo({
+      [CODEX_PATH]: jsonl(meta, peer()),
+      [`${CLAUDE}/garden.jsonl`]: jsonl(typed(parentRequest)),
+    });
+    fake.io.env.CODEX_THREAD_ID = CODEX_CHAT;
+    fake.io.env.CLAUDE_CODE_SESSION_ID = "garden";
+    expect(await runRequestAudit(["extract"], fake.io)).toBe(2);
+    const audit = await extract(fake, CODEX_CHAT, "garden");
+    expect(audit.listed).toMatchObject([{ from: "him", text: parentRequest }]);
+    audit.judge({ [audit.idOf(parentRequest)]: { none: "fixture" } });
+    const origins = { [CODEX_CHAT]: { after: ["missing"] }, garden: { first: "The first chat." } };
+    fake.disk.set(`${audit.folder}/chats.json`, JSON.stringify(origins));
+    expect(await audit.check()).toBe(1);
+    origins[CODEX_CHAT] = { after: ["garden"] };
+    fake.disk.set(`${audit.folder}/chats.json`, JSON.stringify(origins));
+    expect(await audit.check()).toBe(0);
+  });
+});
+
 const OPENER = "One more thing.";
 const PRIOR_TEXT = "Private earlier request";
 const priorStep = (text: string, extra: Record<string, unknown> = {}) => ({
