@@ -559,11 +559,14 @@ limits. The percentages cannot be added across providers or periods.
 
 Claude’s weekly reading remains useful without an hourly target. For
 example, with 99.7% left and 5 points reserved, 94.7 points remain before
-the worker limit. That alone gives no duration. For a dated reading, History
-and planning can also show an estimate if recent rates still apply to that
-same period and plan.
-The range shows what those rates imply. It carries no probability and
-cannot authorize more work.
+the worker limit. That alone gives no duration.
+
+When the reading ages, the number beside the bar stays at the last
+measurement. Below it, **5 min** gives the age and **≈89.5–89.6% now**
+shows how much would remain if recent rates held. The estimate uses
+rates from the same week and plan. One supported rate gives one number.
+Without a supported rate, you see just the measurement and its age.
+The range carries no probability and cannot authorize more work.
 
 ### History and planning
 
