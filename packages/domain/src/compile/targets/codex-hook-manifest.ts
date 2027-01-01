@@ -96,6 +96,20 @@ export function codexHookCommand(script: string): string {
   return `"$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.codex/hooks/${script}.ts"`;
 }
 
+const PROMPT_DISPATCHER = "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts";
+
+/** The prompt marker belongs to the Claude command alone. Never strip arbitrary arguments. */
+export function claudeHookScript(event: string, command: string): string {
+  return event === "UserPromptSubmit" && command === `${PROMPT_DISPATCHER} --minsky-claude-entry`
+    ? PROMPT_DISPATCHER
+    : command;
+}
+
+export function claudeHookFile(event: string, command: string): string {
+  const script = claudeHookScript(event, command);
+  return script.slice(script.lastIndexOf("/") + 1);
+}
+
 /** Claude's list, one item per command, in file order. */
 export function claudeHookEntries(hooks: ClaudeHooksBlock): ClaudeHookEntry[] {
   return Object.entries(hooks).flatMap(([event, groups]) =>
@@ -104,7 +118,7 @@ export function claudeHookEntries(hooks: ClaudeHooksBlock): ClaudeHookEntry[] {
         event,
         claudeMatcher: group.matcher,
         // Only the file name: a command may hold a path on somebody's machine.
-        script: (hook.command ?? "(no command)").replace(/^.*\//, "").replace(/\.ts$/, ""),
+        script: claudeHookFile(event, hook.command ?? "(no command)").replace(/\.ts$/, ""),
         timeout: hook.timeout,
         statusMessage: hook.statusMessage,
       }))
