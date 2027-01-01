@@ -7,7 +7,7 @@ export function registerPath(home: string, override?: string): string {
   return override ?? join(home, ".local", "share", "minsky", "supervisor-handover", "owners.json");
 }
 
-export const APP = z.enum(["claude", "antigravity", "codex"]);
+export const APP = z.enum(["claude", "antigravity", "codex", "grok"]);
 export const label = z
   .string()
   .min(1)
@@ -57,25 +57,38 @@ export function readRegister(contents: string): Record<string, Area> {
 }
 
 // A mark carries the exact public chat name. Never infer an area from a partial name or slug.
+// Keep every historical title that still appears in transcripts or standing-goal marks.
 const areas = new Map([
   ["Rules supervisor", "rules"],
   ["Tests and CI supervisor", "tests-ci"],
   ["GitOps supervisor", "gitops"],
   ["Conductor supervisor", "conductor"],
+  ["Conductor coordinator", "conductor-coordinator"],
+  ["Conductor UI", "conductor-ui"],
+  ["Conductor service planning — pace and priorities", "conductor-service-planning"],
   ["Local production supervisor", "local-production"],
   ["Database supervisor", "database"],
   ["Reviewer supervisor", "reviewer"],
   ["Benchmarks supervisor", "benchmarks"],
   ["Design supervisor", "design"],
   ["Product design supervisor", "product-design"],
+  ["Product design experiment", "product-design"],
   ["Engineering review supervisor", "engineering-review"],
   ["Change provenance supervisor", "change-provenance"],
+  ["Change provenance", "change-provenance"],
   ["Handover supervisor", "handover"],
+  ["Remote supervisor", "remote"],
+  ["Mesh Supervisor", "mesh"],
+  ["Hooks supervisor", "hooks"],
+  ["Asks supervisor", "asks"],
+  ["Memory supervisor", "memory"],
+  ["Token efficiency supervisor", "token-efficiency"],
+  ["Supervisor supervisor", "supervisor-supervisor"],
 ]);
 
 export interface GoalOwner {
   area: string;
-  app: "codex" | "claude";
+  app: "codex" | "claude" | "grok";
   holder: string;
   since: string;
 }
@@ -96,7 +109,7 @@ export function goalOwner(
   if (
     !row ||
     row.phase !== "active" ||
-    (row.app !== "codex" && row.app !== "claude") ||
+    (row.app !== "codex" && row.app !== "claude" && row.app !== "grok") ||
     !row.holder ||
     !UUID_RE.test(row.holder) ||
     !(Date.parse(row.since) <= nowMs) ||
