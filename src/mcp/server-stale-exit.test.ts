@@ -115,7 +115,7 @@ async function connect(port: number, fetchImpl: typeof fetch = fetch) {
   });
   const send = async (message: JsonRpcMessage) => {
     client.observeInbound(message);
-    return (await Array.fromAsync(client.send(message))).at(-1);
+    return Array.fromAsync(client.send(message));
   };
   await send({
     jsonrpc: "2.0",
@@ -262,7 +262,9 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       internals.triggerStaleSignal(internals.server);
 
       // No limit of its own: a server that never answers runs into the test's timeout.
-      expect(JSON.stringify(await stuck)).toContain("may have taken effect");
+      const replies = await stuck;
+      expect(replies).toHaveLength(1);
+      expect(JSON.stringify(replies[0])).toContain("may have taken effect");
       await untilTrue(() => exits.length > 0, { limitMs: 12_000 });
       expect(exits).toEqual([0]);
     } finally {
@@ -303,7 +305,17 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       first.stop();
       second = await listen(next.server, first.port);
 
-      expect(JSON.stringify(await late)).toContain('"text":"ok from the next server"');
+      const replies = await late;
+      expect(replies).toEqual([
+        expect.objectContaining({
+          jsonrpc: "2.0",
+          id: 2,
+          result: expect.objectContaining({
+            content: [{ type: "text", text: "ok from the next server" }],
+          }),
+        }),
+      ]);
+      expect(replies[0]).not.toHaveProperty("error");
       expect(closed).toEqual({ complete: true, status: 404 });
       expect(refusals).toEqual([
         {

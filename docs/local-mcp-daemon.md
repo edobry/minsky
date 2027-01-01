@@ -344,10 +344,16 @@ moved and a file the daemon loads has changed
 Working out what it loads takes a fraction of a second after that call. From then on:
 
 - **Calls that are already running** finish, and their callers get the real reply.
-- **Calls that start in the meantime** are answered from the old code, and the daemon waits for them
-  too. Commits and pull request work (`session_commit`, `session_update`, `session_pr_*`) are
-  accepted. Other commands that cannot be undone, such as deletes and migrations, are refused with
-  an error that says nothing was done.
+- **While the daemon waits for running calls**, it accepts new commits and pull request work
+  (`session_commit`, `session_update`, `session_pr_*`). The old code handles those calls, and
+  the daemon waits for them too. It refuses other commands that cannot be undone, such as deletes
+  and migrations, with an error that says nothing was done.
+- **Once the daemon commits to exit**, it can still receive a POST carrying an MCP transport ID
+  before the listener closes. It rejects that request before dispatch with HTTP 404, JSON-RPC
+  error `-32001` (`Session not found`, null ID), `Connection: close` and `Retry-After: 1`.
+  A complete rejection means the old daemon did not run that call. The header asks clients
+  to wait one second before reconnecting. The installed shim may reconnect sooner.
+  A connection reset alone leaves the outcome unknown. Check the state before repeating a write.
 - **Calls that only wait for a status** return early, with the last known state and a `notFinished`
   text that asks to make the same call again: `session_pr_checks` with `wait`,
   `session_pr_wait-for-review`, `session_pr_drive` in review mode (state `NOT_FINISHED`) and
