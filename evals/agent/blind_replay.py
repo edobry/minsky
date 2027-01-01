@@ -3,11 +3,10 @@
     cd evals && python3 -m agent.blind_replay --evidence <COW copy of mt5546> --descriptors <offline-prep/grader> \\
         --lock-root <shared study directory> --archives <frozen public archives> --out <private dir> F1 F2 F3 F4 F6 F8
 
-One image at a time, under architecture-probes.lock then hard51-tools.lock. For each task: replay the pinned setup,
-let the separate control PREPARER build three candidate trees (reference, unchanged, one defective), derive per-node
-expectations from two independent reference runs, grade the three shuffled blind jobs, seal, commit, and only then
-join against the labels. Writes <out>/<task>/evidence.json (per-node maps, verdicts, join) and never touches
-supervisor state or any allocation key.
+One image at a time, under architecture-probes.lock then hard51-tools.lock. For each task the PREPARER builds three
+joined trees (reference, unchanged, one defective variant), plus for F6 a separate deletion negative control outside
+the join. F8 joins on deletion of pandas/core/reshape/concat.py while tests still report. The command grades three
+shuffled blind jobs per task, seals, commits, joins, and writes <task>/evidence.json.
 """
 import argparse, json, os, secrets, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -283,6 +282,9 @@ def mt5546(evidence: str) -> dict:
         layers = [l['digest'][7:] for l in manifest['layers']]
         assert layers == meta['layers']
         assert trial.disk() > meta['raw'] + r['bytes'] + 6 * trial.G
+        present = trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines()
+        if image in present:
+            trial.docker('image', 'rm', '-f', image)
         assert image not in trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines()
         tag = 'mt5653-' + trial.uuid.uuid4().hex[:16] + ':probe'
         archive = _j.dumps([dict(Config=image[7:] + '.json', RepoTags=[tag], Layers=[s + '/layer.tar' for s in layers])]).encode()
@@ -305,7 +307,9 @@ def mt5546(evidence: str) -> dict:
         return dict(id=image, tag=tag, manifest=r['image'].split('@')[1], repo=r['image'])
 
     def cleanup(image, purge):
-        trial.docker('image', 'rm', image['tag'])
+        trial.docker('image', 'rm', '-f', image['tag'])
+        if image['id'] in trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines():
+            trial.docker('image', 'rm', '-f', image['id'])
         for f in Path('cache').iterdir() if purge else []:  # release temporary layers once the task succeeded
             if f.name not in keep:
                 f.unlink()
