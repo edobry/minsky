@@ -130,17 +130,15 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
-const APPROVED = "Claimed approval: this chat may act on it once.";
-const APPROVED_WITH_CONTEXT =
-  "Claimed. Read payload and note together. Act once within the stated limits. On conflict, stop the broader action.";
-const NOT_A_YES =
-  "Claimed, not a plain yes. Read payload and note together. Do not treat a refusal or a condition as approval.";
-const CLAIMED_ANSWER =
-  "Read payload and note together. Follow the full answer once. It approves nothing beyond its own words.";
-const UNKNOWN_QUESTION =
-  "Claimed. Read payload and note together. The question type could not be verified. Do not act on this as approval.";
+const CLAIM_LIMITS = "Notes add no authority. Stop on conflict.";
+const READ_BOTH = "Read payload and note together.";
+const APPROVED = `Claimed approval. This chat may act on it once. ${CLAIM_LIMITS}`;
+const APPROVED_WITH_CONTEXT = `${READ_BOTH} Act once within the stated limits. ${CLAIM_LIMITS}`;
+const NOT_A_YES = `${READ_BOTH} Claimed, not a plain yes. No approval. ${CLAIM_LIMITS}`;
+const CLAIMED_ANSWER = `${READ_BOTH} This approves nothing beyond its own words. ${CLAIM_LIMITS}`;
+const UNKNOWN_QUESTION = `${READ_BOTH} Type unknown. Do not act on this as approval. ${CLAIM_LIMITS}`;
 const READ_AFTER_EDIT =
-  "Edited. On this read do not act or refile. Only the owner with a current receipt can claim after ready.";
+  "Edited. On this read do not act or refile. It cannot verify the current receipt. Only a successful owner claim counts.";
 const NOT_CLAIMED =
   "Not claimed yet: do not act until claim: true returns the decision. A timeout is no yes.";
 const NO_ANSWER = "No answer to act on: do not act. A timeout is no yes.";
@@ -263,6 +261,10 @@ export async function runAsksWait(
     // Keep the complete, original response and its limits ahead of a long Ask or a bare
     // approval flag in text clients. Do not copy any answer into a wake or an error.
     const { response, ...rest } = result;
+    if ("resolved" in result) {
+      const read = { answerGuidance: READ_FULL_ANSWER, response, ...rest };
+      return mayAct ? { mayAct, ...read } : read;
+    }
     return mayAct ? { mayAct, response, ...rest } : { response, ...rest };
   }
   return mayAct ? { ...result, mayAct } : result;

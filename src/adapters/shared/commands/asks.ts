@@ -2104,7 +2104,7 @@ export function registerAsksCommands(
       ].join(" "),
       requiresSetup: true,
       parameters: asksGetParams,
-      execute: async (params): Promise<Ask & { mayAct?: string }> => {
+      execute: async (params): Promise<Ask & { mayAct?: string; answerGuidance?: string }> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.get"));
 
         const rawId = params.id as string;
@@ -2116,6 +2116,10 @@ export function registerAsksCommands(
         // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
         const linked = withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
         const mayAct = mayActOnRead(ask);
+        if (ask.response?.responder === "operator") {
+          const read = { answerGuidance: READ_FULL_ANSWER, ...linked };
+          return mayAct ? { mayAct, ...read } : read;
+        }
         return mayAct ? { ...linked, mayAct } : linked;
       },
     })

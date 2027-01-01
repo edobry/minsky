@@ -13,6 +13,7 @@ const DIRECTION = "direction.decide";
 const REDIRECT = "Fix the check instead. Leave the exception unused.";
 const YES = { chosen: "approve" };
 const DENIAL = { chosen: "deny" };
+const EDIT_LIMIT = "do not act or refile";
 const READ_BOTH = /payload and (?:the )?note together/i;
 
 async function example(
@@ -58,9 +59,18 @@ async function example(
   return { id, repo, waiterId, answer, wait, claim: () => wait({ waiterId, claim: true }) };
 }
 
+function expectLimits(result: Awaited<ReturnType<typeof runAsksWait>>) {
+  expect(result).toHaveProperty(
+    "mayAct",
+    expect.stringMatching(/notes? (?:add|grant)s? no (?:extra )?authority/i)
+  );
+  expect(result).toHaveProperty("mayAct", expect.stringMatching(/stop .*conflict|conflict.*stop/i));
+}
+
 function expectNoAnswer(result: Awaited<ReturnType<typeof runAsksWait>>, status: string) {
   expect(result).toMatchObject({ status, approved: false });
   expect(result).not.toHaveProperty("response");
+  expect(result).not.toHaveProperty("answerGuidance");
   expect(JSON.stringify(result)).not.toContain(REDIRECT);
 }
 
@@ -72,6 +82,7 @@ describe("keeping the decision and all the operator's words together", () => {
 
     const claimed = await ask.claim();
     expect(claimed).toMatchObject({ status: "answered", approved: true, response });
+    expectLimits(claimed);
     const fields = Object.keys(claimed);
     expect(fields.indexOf("response")).toBeLessThan(fields.indexOf("approved"));
     expect(fields.indexOf("mayAct")).toBeLessThan(fields.indexOf("approved"));
@@ -117,6 +128,7 @@ describe("keeping the decision and all the operator's words together", () => {
       expect(result).toHaveProperty("response", response);
       expect(result).toHaveProperty("mayAct", expect.stringMatching(READ_BOTH));
       expect(result).toHaveProperty("mayAct", expect.stringMatching(limit));
+      expectLimits(result);
     }
   );
 
@@ -127,6 +139,7 @@ describe("keeping the decision and all the operator's words together", () => {
     const result = await ask.claim();
     expect(result).toMatchObject({ status: "answered", approved: true, response });
     expect(result).not.toHaveProperty("response.note");
+    expectLimits(result);
     expect(result).toHaveProperty("mayAct", expect.stringContaining("may act on it once"));
   });
 
@@ -142,6 +155,28 @@ describe("keeping the decision and all the operator's words together", () => {
     expect(fields.indexOf("response")).toBeLessThan(fields.indexOf("ask"));
     expect(await ask.claim()).toMatchObject({ status: "answered", approved: true, response });
   });
+
+  test.each([true, false])(
+    "a read gives limits without authorizing work, receipt %s",
+    async (receipt) => {
+      const ask = await example(DIRECTION, new FakeAskRepository(), receipt);
+      await ask.answer({ responder: "operator", payload: { chosen: "test" }, note: REDIRECT });
+      const read = await ask.wait({});
+      expect(read).toHaveProperty(
+        "answerGuidance",
+        expect.stringContaining("never grants extra authority")
+      );
+      expect(read).toHaveProperty(
+        "answerGuidance",
+        expect.stringContaining("stop the broader action")
+      );
+      expect(Object.keys(read).indexOf("answerGuidance")).toBeLessThan(
+        Object.keys(read).indexOf("response")
+      );
+      if (receipt) expectLimits(await ask.claim());
+      else expect(read).not.toHaveProperty("mayAct");
+    }
+  );
 
   test("a receiptless read preserves the same words without suggesting a claim", async () => {
     const ask = await example(APPROVAL, new FakeAskRepository(), false);
@@ -170,7 +205,7 @@ describe("keeping the decision and all the operator's words together", () => {
     await ask.answer({ responder: "operator", payload: YES, note: REDIRECT });
     expectNoAnswer(await ask.claim(), "unarmed");
     const read = await ask.wait({});
-    expect(read).toHaveProperty("mayAct", expect.stringContaining("do not act or refile"));
+    expect(read).toHaveProperty("mayAct", expect.stringContaining(EDIT_LIMIT));
   });
 
   test("a renewed receipt still works after the filer corrects the question", async () => {
@@ -184,7 +219,7 @@ describe("keeping the decision and all the operator's words together", () => {
     await ask.answer({ responder: "operator", payload: YES, note: REDIRECT });
     expectNoAnswer(await ask.claim(), "unarmed");
     const read = await ask.wait({});
-    expect(read).toHaveProperty("mayAct", expect.stringContaining("do not act or refile"));
+    expect(read).toHaveProperty("mayAct", expect.stringContaining(EDIT_LIMIT));
     expect(read).toHaveProperty("mayAct", expect.stringContaining("current receipt"));
     if (!("resolved" in read) || !read.resolved) throw new Error("Missing edited read");
     expect(mayActOnRead(read.ask)).toContain("current receipt");
@@ -197,6 +232,26 @@ describe("keeping the decision and all the operator's words together", () => {
     });
   });
 
+  test("an edit after a replacement can invalidate that replacement too", async () => {
+    const ask = await example();
+    const { receipt } = await editAskContent(ask.repo, {
+      id: ask.id,
+      question: "Make a new example?",
+      waiterId: ask.waiterId,
+    });
+    if (!receipt?.renewed) throw new Error("Expected a replacement receipt");
+    await editAskContent(ask.repo, { id: ask.id, question: "Change the next example?" });
+    await ask.answer({ responder: "operator", payload: YES, note: REDIRECT });
+    const read = await ask.wait({});
+    if (!("resolved" in read) || !read.resolved) throw new Error("Missing edited read");
+    expectNoAnswer(await ask.wait({ waiterId: receipt.waiterId, claim: true }), "unarmed");
+    for (const hint of [mayActOnRead(read.ask), "mayAct" in read ? read.mayAct : undefined]) {
+      expect(hint).toContain(EDIT_LIMIT);
+      expect(hint).toContain("cannot verify the current receipt");
+      expect(hint).not.toContain("can claim");
+    }
+  });
+
   test("an agent's recorded note never becomes an operator direction", async () => {
     const ask = await example();
     await ask.answer({ responder: OWNER, payload: YES, note: REDIRECT });
@@ -204,6 +259,7 @@ describe("keeping the decision and all the operator's words together", () => {
     const read = await ask.wait({});
     expect(read).toHaveProperty("mayAct", expect.stringContaining("nothing to claim"));
     if (!("resolved" in read) || !read.resolved) throw new Error("Missing ordinary read");
+    expect(read).not.toHaveProperty("answerGuidance");
     const text = formatAskWaitMessage(read);
     expect(text).toContain(REDIRECT);
     expect(text).not.toContain("Note from the operator");
@@ -251,6 +307,7 @@ describe("keeping the decision and all the operator's words together", () => {
     const result = await ask.claim();
     expect(result).toMatchObject({ status: "answered", approved: false, response });
     expect(result).toHaveProperty("mayAct", expect.stringMatching(/do not act/i));
+    expectLimits(result);
     expectNoAnswer(await ask.claim(), "unarmed");
   });
 });
