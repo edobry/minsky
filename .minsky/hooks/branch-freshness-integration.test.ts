@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { requestsAllFiles, verifyIntegration } from "./branch-freshness-integration";
+import {
+  commitRefusal,
+  requestsAllFiles,
+  verifyIntegration,
+  refusalHeading,
+} from "./branch-freshness-integration";
+import { computeDiffOverlap } from "./check-branch-fresh";
 import type { ExecResult, ToolHookInput } from "./types";
+import type { FreshnessReason } from "./fire-log";
 
 const BRANCH = "task/correction";
 const MAIN = "origin/main";
@@ -187,14 +194,15 @@ describe("an earlier local integration with pending corrections", () => {
   });
 });
 
+const call: ToolHookInput = {
+  tool_name: "mcp__minsky__session_commit",
+  tool_input: { sessionId: "example", all: true, message: "fix tests" },
+  hook_event_name: "PreToolUse",
+  session_id: "test",
+  cwd: "/fixture",
+};
+
 test("only the explicit all-files workspace commit is eligible", () => {
-  const call: ToolHookInput = {
-    tool_name: "mcp__minsky__session_commit",
-    tool_input: { sessionId: "example", all: true, message: "fix tests" },
-    hook_event_name: "PreToolUse",
-    session_id: "test",
-    cwd: "/fixture",
-  };
   expect(requestsAllFiles(call)).toBe(true);
   for (const flags of [
     { all: false },
@@ -209,4 +217,163 @@ test("only the explicit all-files workspace commit is eligible", () => {
   for (const tool_name of ["mcp__minsky__session_pr_create", "mcp__minsky__session_pr_edit"]) {
     expect(requestsAllFiles({ ...call, tool_name })).toBe(false);
   }
+});
+
+describe("the first observed reason for a refused commit", () => {
+  const reason = (overrides: Partial<Parameters<typeof commitRefusal>[0]>) =>
+    commitRefusal({
+      input: call,
+      result: fixture().request.result,
+      named: true,
+      refreshed: true,
+      checkedPush: true,
+      pushStarted: true,
+      checkedHistory: true,
+      localHasMain: true,
+      integration: undefined,
+      ...overrides,
+    });
+
+  test("distinguishes skipped checks, inconclusive reads and observed negatives", () => {
+    const { request } = fixture();
+    const { result } = request;
+    const noPush = { pushStarted: false, checkedPush: false };
+    expect(reason({ named: false })).toBe("workspace-unnamed");
+    expect(reason({ refreshed: false, checkedPush: false })).toBe("refresh-failed");
+    expect(reason({ result: { ...result, comparisonRan: false }, ...noPush })).toBe(
+      "comparison-skipped"
+    );
+    for (const undetermined of [
+      "invented private output",
+      "working-tree probe failed: private detail",
+    ]) {
+      const unknown = { ...result, overlap: { ...result.overlap, undetermined } };
+      expect(reason({ result: unknown, ...noPush })).toBe("overlap-unknown");
+    }
+    expect(reason(noPush)).toBe("push-check-skipped");
+    // An existing overlap must not hide a later failed push comparison.
+    expect(reason({ checkedPush: false, localHasMain: false })).toBe("push-check-failed");
+    expect(reason({ checkedHistory: false, localHasMain: null })).toBe("history-skipped");
+    expect(reason({ localHasMain: null })).toBe("history-unknown");
+    expect(reason({ localHasMain: false })).toBe("main-not-integrated");
+    expect(reason({ input: { ...call, tool_input: { all: false } } })).toBe("unsupported-commit");
+    expect(
+      reason({ input: { ...call, tool_name: "mcp__minsky__session_pr_create" } })
+    ).toBeUndefined();
+    expect(reason({})).toBe("unknown");
+  });
+
+  test("names only known initial probes, even if later checks did not run", () => {
+    const { request } = fixture();
+    const { result } = request;
+    const probes = [
+      ["branch", "branch-diff-failed"],
+      ["main", "main-diff-failed"],
+      ["status", "working-tree-failed"],
+    ] as const;
+    for (const [failed, expected] of probes) {
+      // Use the actual overlap result so a change to its wording cannot hide a failed probe.
+      const overlap = computeDiffOverlap(request.repoDir, DESTINATION, MAIN, request.gitTimeout, {
+        filesChangedInRange: (_, range) => {
+          const side = range === `${MAIN}...${DESTINATION}` ? "branch" : "main";
+          return side === failed ? null : [];
+        },
+        workingTreeFiles: () => (failed === "status" ? null : []),
+      });
+      expect(
+        reason({
+          result: { ...result, overlap },
+          pushStarted: false,
+          checkedPush: false,
+        })
+      ).toBe(expected);
+    }
+  });
+
+  // Keep the same successful Git output in each case. Only the warning changes.
+  const warnings = [
+    ["symbolic-ref", 1, "snapshot-warning"],
+    ["status", 1, "status-warning"],
+    ["diff-index", 1, "index-warning"],
+    ["ls-remote", 1, "advertisement-warning"],
+    ["merge-base", 1, "main-ancestry-warning"],
+    ["merge-base", 2, "topic-ancestry-warning"],
+    ["status", 2, "recheck-warning"],
+  ] as const;
+  for (const [operation, occurrence, expected] of warnings) {
+    test(`exit zero with stderr at ${expected} still denies without retaining output`, () => {
+      const { request, read, marker } = fixture();
+      let seen = 0;
+      const sentinel = "invented private Git diagnostic";
+      const integration = verifyIntegration(request, (cmd) => {
+        const result = read(cmd);
+        if (cmd[4] !== operation || ++seen !== occurrence) return result;
+        return { ...result, stderr: sentinel };
+      });
+      expect(integration.verified).toBe(false);
+      expect(marker).toEqual([]);
+      expect(seen).toBe(occurrence);
+      expect(JSON.stringify(integration)).not.toContain(sentinel);
+      const code = reason({ integration });
+      expect(code).toBe(expected);
+      if (!code) throw new Error("missing refusal code");
+      expect(refusalHeading(code)).not.toContain(sentinel);
+    });
+  }
+
+  const notAncestor = { ...success(""), exitCode: 1 };
+  const cases: Array<[FreshnessReason, string, ExecResult]> = [
+    ["checkout-unverified", "symbolic-ref", success("refs/heads/another")],
+    ["origin-unverified", "remote", success("one\ntwo")],
+    ["pending-unverified", "status", success("UU unresolved\0")],
+    ["refs-unverified", "rev-parse", failure],
+    ["advertisement-unavailable", "ls-remote", failure],
+    ["advertisement-mismatch", "ls-remote", success(PUBLISHED.replace(TIP, HEAD))],
+    ["ancestry-unknown", "merge-base", failure],
+    ["tip-not-integrated", "merge-base", notAncestor],
+    ["deadline-reached", "merge-base", { ...failure, timedOut: true }],
+  ];
+  for (const [expected, operation, response] of cases) {
+    test(expected, () => {
+      const { request, read, marker } = fixture();
+      const integration = verifyIntegration(request, (cmd) => {
+        if (cmd[4] !== operation || (operation === "rev-parse" && cmd[5] === "--git-dir"))
+          return read(cmd);
+        return response;
+      });
+      expect(integration.verified).toBe(false);
+      expect(marker).toEqual([]);
+      const code = reason({ integration });
+      expect(code).toBe(expected);
+      if (!code) throw new Error("missing refusal code");
+      expect(refusalHeading(code)).not.toContain(failure.stderr);
+    });
+  }
+
+  test("reports a failed repeat read separately from an actual change", () => {
+    for (const missing of [false, true]) {
+      const { request, read, ancestry, marker } = fixture();
+      const integration = verifyIntegration(request, (cmd) => {
+        if (!ancestry.length || cmd[4] !== "status") return read(cmd);
+        return missing ? failure : success("?? changed\0");
+      });
+      expect(integration.verified).toBe(false);
+      expect(reason({ integration })).toBe(missing ? "recheck-unavailable" : "checkout-changed");
+      expect(marker).toEqual([]);
+    }
+  });
+
+  test("separates an expired deadline, incomplete comparison and failed marker", () => {
+    const { request, read, marker } = fixture();
+    const expired = verifyIntegration({ ...request, deadline: 0 }, read);
+    expect(reason({ integration: expired })).toBe("deadline-reached");
+    const incomplete = verifyIntegration(
+      { ...request, result: { ...request.result, branchRef: MAIN } },
+      read
+    );
+    expect(reason({ integration: incomplete })).toBe("comparison-incomplete");
+    const unrecorded = verifyIntegration({ ...request, remember: () => false }, read);
+    expect(reason({ integration: unrecorded })).toBe("marker-failed");
+    expect(marker).toEqual([]);
+  });
 });

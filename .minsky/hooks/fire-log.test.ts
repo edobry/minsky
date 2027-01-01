@@ -43,6 +43,7 @@ function makeInMemoryFs(initial?: Record<string, string>): FireLogFsDeps & {
   };
 }
 
+const COMMIT_TOOL = "mcp__minsky__session_commit";
 const LOG_PATH = "/fake/state/fire-log.jsonl";
 
 // Shared fixture literals — extracted to satisfy custom/no-magic-string-duplication.
@@ -96,6 +97,104 @@ describe("classifyOverride", () => {
 // recordFireLogEntry / readFireLogEntries — the JSONL round-trip
 // ---------------------------------------------------------------------------
 
+describe("bounded branch freshness evidence", () => {
+  const field = "freshnessReason";
+  const code = "main-not-integrated";
+  const sentinel = "invented-message-and-file";
+  const entry = {
+    guardName: "check-branch-fresh",
+    event: "PreToolUse",
+    toolName: COMMIT_TOOL,
+    guardOutcome: "decided",
+    durationMs: 2,
+    decision: "deny",
+    freshnessReason: code,
+  } as const;
+
+  test("keeps each Git warning separate from a failed read in the same log", () => {
+    const fs = makeInMemoryFs();
+    const opts = { fs, logPath: LOG_PATH };
+    const reasons = [
+      "branch-diff-failed",
+      "main-diff-failed",
+      "working-tree-failed",
+      "snapshot-warning",
+      "status-warning",
+      "index-warning",
+      "advertisement-warning",
+      "main-ancestry-warning",
+      "topic-ancestry-warning",
+      "recheck-warning",
+      "ancestry-unknown",
+      "tip-not-integrated",
+      "deadline-reached",
+    ] as const;
+    for (const freshnessReason of reasons) recordFireLogEntry({ ...entry, freshnessReason }, opts);
+    const rows = readFireLogEntries(opts);
+    expect(rows.map((row) => row.freshnessReason)).toEqual([...reasons]);
+    expect(summarizeFireLog(rows).totalFires).toBe(reasons.length);
+  });
+
+  test("allows only a known condition for the specific denied operation", () => {
+    const fs = makeInMemoryFs();
+    const opts = { fs, logPath: LOG_PATH };
+    recordFireLogEntry(entry, opts);
+    recordFireLogEntry({ ...entry, decision: "allow" }, opts);
+    recordFireLogEntry({ ...entry, toolName: "mcp__minsky__session_pr_create" }, opts);
+    recordFireLogEntry({ ...entry, guardName: "unrelated" }, opts);
+    recordFireLogEntry({ ...entry, event: "PostToolUse" }, opts);
+    // The writer is callable from plain JavaScript without a static type check.
+    recordFireLogEntry(Object.assign({}, entry, { freshnessReason: sentinel }), opts);
+    const raw = fs.files[LOG_PATH] ?? "";
+    expect(raw).not.toContain(sentinel);
+    expect(raw.split(field)).toHaveLength(2);
+    const entries = readFireLogEntries(opts);
+    expect(entries).toHaveLength(6);
+    expect(entries[0]).toHaveProperty(field, code);
+    for (const other of entries.slice(1)) expect(other).not.toHaveProperty(field);
+  });
+
+  test("unknown and misplaced reasons never erase a valid decision or alter counts", () => {
+    const row = { ...entry, timestamp: "2026-01-01T00:00:00Z" };
+    const input = [
+      row,
+      { ...row, freshnessReason: undefined },
+      { ...row, freshnessReason: sentinel },
+      { ...row, freshnessReason: "constructor" },
+      { ...row, freshnessReason: { message: sentinel } },
+      { ...row, decision: "allow" },
+      { ...row, toolName: "unrelated" },
+    ];
+    const raw = input.map((r) => JSON.stringify(r)).join("\n");
+    const fs = makeInMemoryFs({ [LOG_PATH]: raw });
+    const entries = readFireLogEntries({ fs, logPath: LOG_PATH });
+    expect(entries[0]).toHaveProperty(field, code);
+    for (const other of entries.slice(1)) expect(other).not.toHaveProperty(field);
+    expect(JSON.stringify(entries)).not.toContain(sentinel);
+    expect(fs.files[LOG_PATH]).toBe(raw);
+    const summary = summarizeFireLog(entries);
+    expect(summary.totalFires).toBe(input.length);
+    expect(summary.byGuard[entry.guardName]?.byDecision).toEqual({ allow: 1, deny: 6, warn: 0 });
+  });
+
+  test("a log write failure never escapes into the denial", () => {
+    const fs = makeInMemoryFs();
+    fs.appendFileSync = () => {
+      throw new Error("disk full");
+    };
+    const errors: string[] = [];
+    expect(() =>
+      recordFireLogEntry(entry, {
+        fs,
+        logPath: LOG_PATH,
+        stderrWrite: (s) => errors.push(s),
+      })
+    ).not.toThrow();
+    expect(errors).toHaveLength(1);
+    expect(fs.files[LOG_PATH]).toBeUndefined();
+  });
+});
+
 describe("recordFireLogEntry", () => {
   test("appends a well-formed JSONL line with guard name, event, decision, duration, timestamp", () => {
     const fs = makeInMemoryFs();
@@ -126,7 +225,7 @@ describe("recordFireLogEntry", () => {
         durationMs: 1,
         overrideEnvVar: SKIP_FRESHNESS_VAR_NAME,
         overrideClassification: AUTHORIZED_EXCEPTION,
-        toolName: "mcp__minsky__session_commit",
+        toolName: COMMIT_TOOL,
         sessionId: "sess-9",
       },
       { logPath: LOG_PATH, fs }
@@ -134,7 +233,7 @@ describe("recordFireLogEntry", () => {
     const entries = readFireLogEntries({ logPath: LOG_PATH, fs });
     expect(entries[0]?.overrideEnvVar).toBe(SKIP_FRESHNESS_VAR_NAME);
     expect(entries[0]?.overrideClassification).toBe(AUTHORIZED_EXCEPTION);
-    expect(entries[0]?.toolName).toBe("mcp__minsky__session_commit");
+    expect(entries[0]?.toolName).toBe(COMMIT_TOOL);
     expect(entries[0]?.sessionId).toBe("sess-9");
   });
 

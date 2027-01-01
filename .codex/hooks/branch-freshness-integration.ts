@@ -7,6 +7,44 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } fro
 import { relative, resolve } from "node:path";
 import { execWithPath, type ToolHookInput } from "./types";
 import type { BranchFreshnessResult } from "./branch-freshness-context";
+import type { FreshnessReason } from "./fire-log";
+
+const DESCRIPTIONS: Record<FreshnessReason, string> = {
+  "workspace-unnamed": "The call did not name a workspace.",
+  "refresh-failed": "The remote refresh failed.",
+  "comparison-skipped": "The file comparison did not run.",
+  "branch-diff-failed": "The initial branch file comparison failed.",
+  "main-diff-failed": "The initial main file comparison failed.",
+  "working-tree-failed": "The initial working-tree status check failed.",
+  "snapshot-warning": "Git exited zero with a warning while checking the initial checkout.",
+  "status-warning": "Git status exited zero with a warning on the first snapshot.",
+  "index-warning": "The index read exited zero with a warning on the first snapshot.",
+  "advertisement-warning": "The remote listing exited zero with a warning.",
+  "main-ancestry-warning": "The main ancestry check exited zero with a warning.",
+  "topic-ancestry-warning": "The topic ancestry check exited zero with a warning.",
+  "recheck-warning": "Git exited zero with a warning while rechecking the checkout.",
+  "overlap-unknown": "The initial file comparison was inconclusive.",
+  "push-check-skipped": "The outgoing file comparison did not run.",
+  "push-check-failed": "The outgoing file comparison failed.",
+  "comparison-incomplete": "The comparison lacks a confirmed overlap and matching refs.",
+  "history-skipped": "The local history check did not run.",
+  "history-unknown": "The local history check was inconclusive.",
+  "main-not-integrated": "The local branch lacks the checked upstream tip.",
+  "unsupported-commit": "This call is ineligible for the all-files integration check.",
+  "checkout-unverified": "The checkout root or branch could not be verified.",
+  "origin-unverified": "The fetch and push destinations could not be confirmed as one origin.",
+  "pending-unverified": "The pending files or index could not be verified.",
+  "refs-unverified": "The local revision and both remote refs could not be pinned.",
+  "advertisement-unavailable": "The remote tips could not be read.",
+  "advertisement-mismatch": "The remote listing did not match the pinned revisions.",
+  "ancestry-unknown": "The ancestry check was inconclusive.",
+  "tip-not-integrated": "A remote tip was absent from the pinned history.",
+  "recheck-unavailable": "The second checkout snapshot could not be verified.",
+  "checkout-changed": "The checkout changed during verification.",
+  "deadline-reached": "A Git operation or the integration check ran out of time.",
+  "marker-failed": "The required push comparison could not be retained.",
+  unknown: "The check could not establish a more specific reason.",
+};
 
 const COMMIT = "mcp__minsky__session_commit";
 const SHA = /^[0-9a-f]{40}$/;
@@ -40,17 +78,38 @@ interface ProofRequest {
 
 type GitRead = (...args: string[]) => string | null;
 
-function reader(request: ProofRequest, exec: typeof execWithPath): GitRead {
+interface ReadEvidence {
+  timeout?: true;
+  absentAncestor?: true;
+  warning?: "status" | "diff-index" | "other";
+}
+
+function reader(request: ProofRequest, exec: typeof execWithPath, evidence: ReadEvidence): GitRead {
   return (...args) => {
     const limit = args[0] === "ls-remote" ? request.fetchTimeout : request.gitTimeout;
     const timeout = Math.min(limit, request.deadline - Date.now());
-    if (timeout <= 0) return null;
+    if (timeout <= 0) {
+      evidence.timeout = true;
+      return null;
+    }
     const result = exec(["git", "-C", request.repoDir, "--no-replace-objects", ...args], {
       timeout,
       rawStdout: true,
     });
     // A warning about an ambiguous ref can accompany exit zero. Never echo URLs or git output.
-    if (result.timedOut || result.exitCode !== 0 || result.stderr.trim()) return null;
+    if (result.timedOut || result.exitCode !== 0 || result.stderr.trim()) {
+      if (result.timedOut) evidence.timeout = true;
+      else if (result.exitCode === 0) {
+        const operation = args[0];
+        evidence.warning =
+          operation === "status" || operation === "diff-index" ? operation : "other";
+      }
+      // Only a clean exit 1 on --is-ancestor is evidence that a tip is missing.
+      else if (args[0] === "merge-base" && result.exitCode === 1 && !result.stderr.trim()) {
+        evidence.absentAncestor = true;
+      }
+      return null;
+    }
     return result.stdout.replace(/\n$/, "");
   };
 }
@@ -143,34 +202,34 @@ function snapshot(
   branch: string,
   mainRef: string,
   identify: FileIdentity
-): Snapshot | null {
+): Snapshot | FreshnessReason {
   if (
     git("rev-parse", "--git-dir") !== ".git" ||
-    git("symbolic-ref", "HEAD") !== `refs/heads/${branch}` ||
-    !oneOrigin(git)
+    git("symbolic-ref", "HEAD") !== `refs/heads/${branch}`
   )
-    return null;
+    return "checkout-unverified";
+  if (!oneOrigin(git)) return "origin-unverified";
   const pending = pendingFiles(git, identify);
-  if (!pending) return null;
+  if (!pending) return "pending-unverified";
   const branchRef = `origin/${branch}`;
   // Require the same refs the overlap check and the push-time marker will resolve.
   const names = git("rev-parse", "--symbolic-full-name", mainRef, branchRef);
-  if (names !== `refs/remotes/${mainRef}\nrefs/remotes/${branchRef}`) return null;
+  if (names !== `refs/remotes/${mainRef}\nrefs/remotes/${branchRef}`) return "refs-unverified";
   const ids = git("rev-parse", "HEAD", mainRef, branchRef)?.split("\n");
-  if (!ids || ids.length !== 3 || !ids.every((id) => SHA.test(id))) return null;
+  if (!ids || ids.length !== 3 || !ids.every((id) => SHA.test(id))) return "refs-unverified";
   const [head, base, tip] = ids;
-  if (!head || !base || !tip || head === tip) return null;
+  if (!head || !base || !tip || head === tip) return "refs-unverified";
   return { head, base, tip, pending };
 }
 
-function advertised(git: GitRead, branch: string, mainRef: string, pins: Snapshot): boolean {
+function advertised(git: GitRead, branch: string, mainRef: string, pins: Snapshot): boolean | null {
   // A fetch can succeed with a restricted refspec, leaving a tracking ref stale.
   const base = `refs/heads/${mainRef.slice("origin/".length)}`;
   const destination = `refs/heads/${branch}`;
   const listing = git("ls-remote", "--symref", "--exit-code", "origin", "HEAD", base, destination);
-  const rows = listing?.split("\n");
+  if (listing === null) return null;
+  const rows = listing.split("\n");
   return (
-    !!rows &&
     rows.length === 4 &&
     rows.includes(`ref: ${base}\tHEAD`) &&
     rows.includes(`${pins.base}\tHEAD`) &&
@@ -179,10 +238,50 @@ function advertised(git: GitRead, branch: string, mainRef: string, pins: Snapsho
   );
 }
 
-export type IntegrationProof = { verified: true } | { verified: false; reason: string };
+export type IntegrationProof =
+  | { verified: true }
+  | { verified: false; code: FreshnessReason; reason: string };
 
-function refuse(reason: string): IntegrationProof {
-  return { verified: false, reason };
+function refuse(code: FreshnessReason): IntegrationProof {
+  return { verified: false, code, reason: DESCRIPTIONS[code] };
+}
+
+interface DenialEvidence {
+  input: ToolHookInput;
+  named: boolean;
+  refreshed: boolean;
+  result: BranchFreshnessResult;
+  pushStarted: boolean;
+  checkedPush: boolean;
+  checkedHistory: boolean;
+  localHasMain: boolean | null;
+  integration: IntegrationProof | undefined;
+}
+
+// This runs only after denial. Use observed outcomes in evaluation order, with no new Git reads.
+export function commitRefusal(e: DenialEvidence): FreshnessReason | undefined {
+  if (e.input.tool_name !== COMMIT) return undefined;
+  if (!e.named) return "workspace-unnamed";
+  if (!e.refreshed) return "refresh-failed";
+  if (!e.result.comparisonRan || !e.result.overlap) return "comparison-skipped";
+  // addPushOverlap can preserve a known overlap or produce an undetermined result on error.
+  if (e.pushStarted && !e.checkedPush) return "push-check-failed";
+  const failure = e.result.overlap.undetermined;
+  // The push probe can include arbitrary text. Only the three fixed initial failures identify a step.
+  if (failure === "branch-diff probe failed") return "branch-diff-failed";
+  if (failure === "main-diff probe failed") return "main-diff-failed";
+  if (failure === "working-tree probe failed") return "working-tree-failed";
+  if (failure) return "overlap-unknown";
+  if (!e.checkedPush) return "push-check-skipped";
+  if (!e.checkedHistory) return "history-skipped";
+  if (e.localHasMain === null) return "history-unknown";
+  if (!e.localHasMain) return "main-not-integrated";
+  if (!requestsAllFiles(e.input)) return "unsupported-commit";
+  return e.integration && !e.integration.verified ? e.integration.code : "unknown";
+}
+
+export function refusalHeading(code: FreshnessReason): string {
+  return `Branch-freshness guard [${code}] ${DESCRIPTIONS[code]}`;
 }
 
 /** Only called for a named, blocked all-files commit with a previously integrated local base. */
@@ -205,34 +304,54 @@ export function verifyIntegration(
     !mainRef?.startsWith("origin/") ||
     mainRef === branchRef
   ) {
-    return refuse("The refresh or file comparison was incomplete.");
+    return refuse(!refreshed ? "refresh-failed" : "comparison-incomplete");
   }
-  const git = reader(request, exec);
+  const evidence: ReadEvidence = {};
+  const git = reader(request, exec, evidence);
+  const failedRead = (why: FreshnessReason, warning: FreshnessReason) => {
+    if (evidence.timeout) return refuse("deadline-reached");
+    return refuse(evidence.warning ? warning : why);
+  };
   const identify =
     request.identifyFile ??
     ((path: string) => workingFileIdentity(request.repoDir, path, request.deadline));
   const pins = snapshot(git, currentBranch, mainRef, identify);
-  if (!pins || !advertised(git, currentBranch, mainRef, pins)) {
-    return refuse("The pending files or the current destination could not be verified.");
+  if (typeof pins === "string") {
+    if (evidence.warning === "status") return refuse("status-warning");
+    if (evidence.warning === "diff-index") return refuse("index-warning");
+    return failedRead(pins, "snapshot-warning");
   }
-  for (const ancestor of [pins.base, pins.tip]) {
+  const matched = advertised(git, currentBranch, mainRef, pins);
+  if (!matched) {
+    return failedRead(
+      matched === null ? "advertisement-unavailable" : "advertisement-mismatch",
+      "advertisement-warning"
+    );
+  }
+  for (const [ancestor, warning] of [
+    [pins.base, "main-ancestry-warning"],
+    [pins.tip, "topic-ancestry-warning"],
+  ] as const) {
     if (git("merge-base", "--is-ancestor", ancestor, pins.head) !== "") {
-      return refuse("Could not confirm both remote tips in the local history.");
+      return failedRead(
+        evidence.absentAncestor ? "tip-not-integrated" : "ancestry-unknown",
+        warning
+      );
     }
   }
   const after = snapshot(git, currentBranch, mainRef, identify);
+  if (typeof after === "string") return failedRead("recheck-unavailable", "recheck-warning");
   if (
-    !after ||
     after.head !== pins.head ||
     after.tip !== pins.tip ||
     after.base !== pins.base ||
-    after.pending !== pins.pending ||
-    Date.now() >= request.deadline
+    after.pending !== pins.pending
   ) {
-    return refuse("The checkout changed or the proof ran out of time.");
+    return refuse("checkout-changed");
   }
+  if (Date.now() >= request.deadline) return refuse("deadline-reached");
   if (!request.remember(mainRef, pins.base)) {
-    return refuse("Could not retain the checked base for the push.");
+    return refuse("marker-failed");
   }
   return { verified: true };
 }

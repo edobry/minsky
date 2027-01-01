@@ -66,7 +66,7 @@ import {
   MIN_DERIVED_BUDGET_MS,
 } from "./types";
 import type { ToolHookInput, HostCapInfo, MergeDetectFs } from "./types";
-import { recordFireLogEntry, classifyOverride } from "./fire-log";
+import { recordFireLogEntry, classifyOverride, type FreshnessReason } from "./fire-log";
 
 export { resolveGitDir, findRepoRoot };
 export type { MergeDetectFs };
@@ -98,7 +98,12 @@ import {
   type CallWorkspace,
   type DiffOverlapResult,
 } from "./branch-freshness-context";
-import { requestsAllFiles, verifyIntegration } from "./branch-freshness-integration";
+import {
+  commitRefusal,
+  refusalHeading,
+  requestsAllFiles,
+  verifyIntegration,
+} from "./branch-freshness-integration";
 
 export {
   denialBranchName,
@@ -1079,13 +1084,15 @@ if (import.meta.main) {
      * budget-exhausted fallback returns a `mainRef` without ever running `listCommitsAhead`,
      * so it looks exactly like a completed evaluation from the outside.
      */
-    outcome?: "decided" | "crashed"
+    outcome?: "decided" | "crashed",
+    freshnessReason?: FreshnessReason
   ): never {
     recordFireLogEntry({
       guardName: GUARD_NAME,
       event: "PreToolUse",
       decision,
       ...(outcome !== undefined ? { guardOutcome: outcome } : {}),
+      ...(freshnessReason !== undefined ? { freshnessReason } : {}),
       durationMs: Date.now() - startMs,
       toolName: input.tool_name,
       sessionId: input.session_id,
@@ -1166,12 +1173,14 @@ if (import.meta.main) {
   // so its detection is covered by the budget guard.
   // A failed push probe preserves any already-known overlap for the refusal message.
   // Track its success independently. That older verdict alone cannot authorize a commit.
+  let pushStarted = false;
   let checkedPush = false;
   const result = await addPushOverlap(
     checkBranchFreshness(repoDir, undefined, hookStart),
     repoDir,
     hookStart,
     async (...args) => {
+      pushStarted = true;
       const files = await findPushedFilesMainChanged(...args);
       checkedPush = true;
       return files;
@@ -1198,8 +1207,11 @@ if (import.meta.main) {
   //     claims to have; running it here would make that claim false.
   // Whether an earlier merge already put main into the local branch while the remote lacks it
   // (mt#6396). Merging again would be a no-op that reads as a new merge. `null`: not known.
-  const localHasMain =
+  const checkedHistory = Boolean(
     result.mainRef && result.aheadCount > 0 && budgetAllows(hookStart, GIT_TIMEOUT_MS)
+  );
+  const localHasMain =
+    checkedHistory && result.mainRef
       ? localBranchContainsMain(repoDir, result.mainRef, GIT_TIMEOUT_MS)
       : null;
   const mergedEarlier =
@@ -1391,6 +1403,19 @@ if (import.meta.main) {
     fullMessage += `\n\n[check-branch-fresh] Auto-merge attempted (mt#2815) but hit conflicts — aborted, falling back to manual resolution.${files}`;
   }
 
+  const freshnessReason = commitRefusal({
+    input,
+    named: callNamesWorkspace,
+    refreshed: fetchResult.ok,
+    result,
+    pushStarted,
+    checkedPush,
+    checkedHistory,
+    localHasMain,
+    integration,
+  });
+  // The client may shorten the middle. Put the same observation in the first line and the event.
+  if (freshnessReason) fullMessage = `${refusalHeading(freshnessReason)}\n${fullMessage}`;
   writeOutput({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
@@ -1398,5 +1423,10 @@ if (import.meta.main) {
       permissionDecisionReason: fullMessage,
     },
   });
-  recordAndExit("deny", undefined, result.comparisonRan === true ? "decided" : "crashed");
+  recordAndExit(
+    "deny",
+    undefined,
+    result.comparisonRan === true ? "decided" : "crashed",
+    freshnessReason
+  );
 }

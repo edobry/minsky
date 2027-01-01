@@ -60,6 +60,7 @@ interface FireLogEntry {
   // deliberately NOT read as "decided": records written before the field
   // existed carry no evidence either way. See §guardOutcome below.
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  freshnessReason?: FreshnessReason; // Optional closed code on commit denials only.
   durationMs: number; // per-fire cost, not cumulative
   // Set ONLY when the guard crossed its DECLARED timeoutMs and
   // FINISHED ANYWAY. Carries the budget it crossed; `durationMs` is the cost.
@@ -72,6 +73,15 @@ interface FireLogEntry {
   sessionId?: string;
 }
 ```
+
+A denial by `check-branch-fresh` on `PreToolUse` for `mcp__minsky__session_commit` may
+carry `freshnessReason`. This code names the first observed obstacle to accepting the local
+integration. The existing `guardOutcome` still describes the evaluation itself. The writer
+accepts only the fixed codes in `.minsky/hooks/fire-log.ts`, never a command, path, commit
+subject or error string. The reader discards an unrecognized or misplaced code and keeps
+the valid decision in the counts. Historical records require no update. A failed write can
+leave no record, and has no effect on the result returned to the client. See
+[Finding the first reason](hooks/branch-freshness-guard.md#finding-the-first-reason-after-a-shortened-refusal).
 
 ## Override classification
 

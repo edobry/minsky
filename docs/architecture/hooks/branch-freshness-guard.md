@@ -338,6 +338,44 @@ commit local without publishing it. The existing limits described under “When 
 the commit” still apply. Check the push receipt and compare the remote head with the corrected
 commit. Reconcile an unconfirmed result before attempting another operation.
 
+### Finding the first reason after a shortened refusal
+
+Keep the edits local. The first line of a refused `session_commit` includes a short code
+before any commit subjects or paths. An agent that loses the answer can still check the
+existing [decision log](../evaluation-loop-fire-log.md#schema) without calling the guard again.
+
+Use `parseFireLogEntries` from `.minsky/hooks/fire-log.ts` on a bounded set of complete
+log lines from the client that saw the refusal. Match the conversation, time,
+`check-branch-fresh`, `PreToolUse`, `mcp__minsky__session_commit` and `deny`. Read
+`freshnessReason` only when one event matches. A missing record, absent field, `unknown`
+or multiple candidates leaves the specific condition unresolved. A later checkout or a
+host budget warning cannot recover it.
+
+The code identifies the first obstacle the guard could establish.
+
+- `working-tree-failed` means the initial status probe failed. This check uses Git's exit
+  code. It does not establish why Git failed. A successful comparison can still find an
+  overlap even if the separate outgoing file comparison fails (`push-check-failed`).
+- A skipped history check (`history-skipped`), an inconclusive read (`history-unknown`)
+  and a checked upstream tip absent from local history (`main-not-integrated`) require
+  different investigations.
+- The integration proof also requires empty standard error. A code ending in `-warning`
+  means Git exited zero with diagnostic output. `status-warning` and `index-warning`
+  identify the initial snapshot. `advertisement-warning` identifies the remote listing.
+  `main-ancestry-warning` and `topic-ancestry-warning` identify the two history reads.
+  `recheck-warning` identifies the repeated snapshot. No warning text enters this field.
+- `tip-not-integrated` requires an ancestry check that exited one without diagnostic output.
+  `marker-failed` means the required push comparison could not be retained and read back.
+
+A recorded `decided` outcome alone cannot distinguish these cases. Keep the existing
+marker files intact. No code grants permission to repeat a refused step.
+
+The isolated comparison uses a file-only origin and the same published tips for one local
+merge and two successive local merges. On the original revision `2260e14cf` both complete
+histories passed and retained the required comparison. A checkout missing the second update
+was refused. That control established the gap in the old log. It cannot identify the reason
+for an earlier refusal on another checkout.
+
 ### When the published branch is behind
 
 When `origin/main` is ahead of `origin/<branch>` there are two situations, and the block message
