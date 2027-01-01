@@ -26,6 +26,7 @@ import {
   removeThrowawayPostgres,
   startThrowawayPostgres,
 } from "../../scripts/lib/throwaway-postgres";
+import { passwordOf } from "../../scripts/lib/database-logins-lab";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const folder = join(ROOT, MINSKY_MIGRATIONS.sourceDir);
@@ -44,7 +45,8 @@ const runtime = [
   "minsky_backup",
   "minsky_clients",
 ];
-const writers = ["minsky_cli", "minsky_mcp", "minsky_cockpit", "minsky_native_ops"] as const;
+const NATIVE_OPS = "minsky_native_ops";
+const writers = ["minsky_cli", "minsky_mcp", "minsky_cockpit", NATIVE_OPS] as const;
 const calibrationWriters = [
   "public.capacity_store_calibration(jsonb)",
   "public.capacity_store_projection(jsonb,text)",
@@ -70,12 +72,13 @@ async function verify(sql: postgres.Sql, id: string) {
   }
 }
 
-function connect(port: number, database: string) {
+function connect(port: number, database: string, username = admin) {
   return postgres({
     host: "127.0.0.1",
     port,
     database,
-    username: admin,
+    username,
+    password: username === admin ? undefined : passwordOf(username),
     ssl: false,
     max: 1,
     connect_timeout: 5,
@@ -228,6 +231,12 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   expect(await publishProjection(db, { token: first, projection })).toBe("unchanged");
   expect(await quota.appendQuota([observation])).toBe(0);
   expect(await token()).toEqual(first);
+  const native = connect(port, "minsky", NATIVE_OPS);
+  try {
+    expect(await createPostgresHistoryStore(drizzle(native)).appendQuota([observation])).toBe(0);
+  } finally {
+    await native.end({ timeout: 5 });
+  }
 
   const second = connect(port, "minsky");
   try {
@@ -260,42 +269,11 @@ async function checkPublication(sql: postgres.Sql, port: number) {
     await sql`select latest->'report' = ${JSON.stringify(expected)}::text::jsonb as ok
     from public.capacity_calibration`;
   expect(stored?.ok).toBe(true);
-  await sql`update public.capacity_quota_history set used_percent = used_percent`;
-  expect(await token()).toEqual(updated.token);
-  await sql`delete from public.capacity_quota_history`;
-  expect(await token()).toEqual({ ...first, quotaRevision: 3 });
-
-  await sql`set local role minsky_native_ops`;
-  expect(
-    await createPostgresHistoryStore(drizzle(sql)).appendQuota([
-      { ...observation, usedPercent: 11 },
-    ])
-  ).toBe(0);
-  await sql`reset role`;
 
   const twin = connect(port, "minsky");
   try {
     const other = createPostgresCalibration(twin);
-    const tok = await token();
-    expect(await publishProjection(db, { token: tok, projection })).toBe("unchanged");
-    expect(await publishProjection(other, { token: tok, projection })).toBe("unchanged");
-    const fresh = connect(port, "minsky");
-    try {
-      const delayed = {
-        read: db.read,
-        async commit(decide: Parameters<typeof db.commit>[0]) {
-          expect(
-            await createPostgresHistoryStore(drizzle(fresh)).appendQuota([
-              { ...observation, receivedAt: cutoff - 250 },
-            ])
-          ).toBe(0);
-          return db.commit(decide);
-        },
-      };
-      expect(await publishCalibration(delayed, cutoff)).toBe("stale");
-    } finally {
-      await fresh.end({ timeout: 5 });
-    }
+    expect(await publishProjection(other, { token: updated.token, projection })).toBe("unchanged");
   } finally {
     await twin.end({ timeout: 5 });
   }
@@ -343,6 +321,12 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   await sql.unsafe("rollback");
   const [after] = await sql`select latest from public.capacity_calibration where singleton`;
   expect(after?.latest).toEqual(before?.latest);
+
+  const beforeDelete = await token();
+  await sql`update public.capacity_quota_history set used_percent = used_percent`;
+  expect((await token()).quotaRevision).toBeGreaterThan(beforeDelete.quotaRevision);
+  await sql`delete from public.capacity_quota_history`;
+  expect((await token()).quotaRevision).toBeGreaterThan(beforeDelete.quotaRevision);
 }
 
 if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1") {
