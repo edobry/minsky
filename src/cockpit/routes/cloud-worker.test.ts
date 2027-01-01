@@ -375,10 +375,26 @@ describe("passing the call to the Mac's server", () => {
 
   test("a server that cannot be reached throws", async () => {
     const fetchImpl = (async () => {
-      throw new Error("ECONNREFUSED");
+      // Model a refused connection. Message text alone cannot rule out delivery.
+      throw Object.assign(new Error("ECONNREFUSED"), { code: "ECONNREFUSED" });
     }) as unknown as typeof fetch;
 
-    expect(caller(fetchImpl)(TOOL, {}, CONVERSATION)).rejects.toThrow("unreachable");
+    await expect(caller(fetchImpl)(TOOL, {}, CONVERSATION)).rejects.toThrow("unreachable");
+  });
+
+  test("a refusal message after delivery cannot repeat the call", async () => {
+    const server = daemon();
+    const fetchImpl = (async (...args: Parameters<typeof fetch>) => {
+      const response = await server.fetchImpl(...args);
+      if (server.requests.at(-1)?.message?.method === "tools/call") {
+        throw new Error("ECONNREFUSED");
+      }
+      return response;
+    }) as typeof fetch;
+    const call = createDaemonToolCaller({ fetchImpl, readToken: () => TOKEN, retryWindowMs: 1000 });
+
+    await expect(call(TOOL, {}, CONVERSATION)).rejects.toMatchObject({ kind: "unknown" });
+    expect(server.requests.filter((r) => r.message?.method === "tools/call")).toHaveLength(1);
   });
 });
 

@@ -48,6 +48,7 @@ function sendAll(client: DaemonClient, msg: JsonRpcMessage): Promise<JsonRpcMess
 const CONTENT_TYPE_JSON = "application/json";
 const CONTENT_TYPE_SSE = "text/event-stream";
 const PROGRESS_METHOD = "notifications/progress";
+const INITIALIZED_METHOD = "notifications/initialized";
 const ECONNREFUSED_MESSAGE = "connect ECONNREFUSED";
 
 function jsonResponse(body: unknown, opts: { status?: number; sessionId?: string } = {}): Response {
@@ -210,8 +211,12 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
       // 2. tools/call with stale session -> daemon restarted -> 404 -32001
       () => sessionNotFoundResponse(),
       // 3. replayed initialize (session-less) -> new session id
-      () => jsonResponse({ jsonrpc: "2.0", id: "replay", result: {} }, { sessionId: "sess-new" }),
-      // 4. replayed notifications/initialized (best-effort, no body needed)
+      (): Response => {
+        // Reply to the actual replay ID so an unrelated response cannot complete recovery.
+        const { id } = JSON.parse(String(calls.at(-1)?.init.body)) as JsonRpcMessage;
+        return jsonResponse({ jsonrpc: "2.0", id, result: {} }, { sessionId: "sess-new" });
+      },
+      // 4. replayed notifications/initialized (accepted without a response body)
       () => new Response("", { status: 202 }),
       // 5. retried original tools/call, now with sess-new -> succeeds
       () =>
@@ -229,7 +234,7 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     // never observes its own traffic.
     client.observeInbound(INIT_REQUEST);
     await sendAll(client, INIT_REQUEST);
-    client.observeInbound({ jsonrpc: "2.0", method: "notifications/initialized" });
+    client.observeInbound({ jsonrpc: "2.0", method: INITIALIZED_METHOD });
 
     const result = await sendAll(client, TOOL_CALL);
 
@@ -241,6 +246,328 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     expect(staleCallHeaders["mcp-session-id"]).toBe("sess-old");
     const finalCallHeaders = calls[4]?.init.headers as Record<string, string>;
     expect(finalCallHeaders["mcp-session-id"]).toBe("sess-new");
+  });
+
+  test("a separate call recovers after a failed replay without sending a bare request", async () => {
+    const { calls, fetchImpl } = makeFakeFetch([
+      () => jsonResponse({ id: 1, result: {} }, { sessionId: "before" }),
+      () => jsonResponse({ id: 2, result: "ready" }),
+      sessionNotFoundResponse,
+      () => new Response("not ready", { status: 503 }),
+      (): Response => {
+        const body = JSON.parse(String(calls.at(-1)?.init.body)) as JsonRpcMessage;
+        if (body.method !== "initialize") return new Response("initialize first", { status: 400 });
+        return jsonResponse({ id: body.id, result: {} }, { sessionId: "after" });
+      },
+      () => new Response(null, { status: 202 }),
+      () => jsonResponse({ id: 4, result: "ok" }),
+    ]);
+    const client = new DaemonClient({
+      url: "http://d/mcp",
+      authToken: null,
+      fetchImpl,
+      onLog: () => {},
+      isConnectionRefused: () => false,
+    });
+    client.observeInbound(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
+    client.observeInbound({ jsonrpc: "2.0", method: INITIALIZED_METHOD });
+    expect(await sendAll(client, TOOL_CALL)).toEqual([{ id: 2, result: "ready" }]);
+    await expect(sendAll(client, { ...TOOL_CALL, id: 3 })).rejects.toMatchObject({
+      kind: "session-lost",
+    });
+    expect(client.sessionId).toBeNull();
+    expect(calls).toHaveLength(4);
+    expect(await sendAll(client, { ...TOOL_CALL, id: 4 })).toEqual([{ id: 4, result: "ok" }]);
+    expect(
+      calls.map(({ init }) => {
+        const message = JSON.parse(String(init.body)) as JsonRpcMessage;
+        return [message.method, new Headers(init.headers).get("mcp-session-id")];
+      })
+    ).toEqual([
+      ["initialize", null],
+      ["tools/call", "before"],
+      ["tools/call", "before"],
+      ["initialize", null],
+      ["initialize", null],
+      [INITIALIZED_METHOD, "after"],
+      ["tools/call", "after"],
+    ]);
+  });
+
+  function restarted(
+    onPost: (request: JsonRpcMessage, signal: AbortSignal) => Promise<Response>,
+    lateRejection?: Promise<Response>
+  ) {
+    const logs: string[] = [];
+    const sent: [string | undefined, string | null][] = [];
+    const fetchImpl = (async (_url: string | URL, init: RequestInit) => {
+      const request = JSON.parse(String(init.body)) as JsonRpcMessage;
+      const id = new Headers(init.headers).get("mcp-session-id");
+      sent.push([request.method, id]);
+      if (sent.length === 1) return jsonResponse({ id: 1, result: {} }, { sessionId: "old" });
+      if (id === "old") {
+        if (lateRejection && request.id === TOOL_CALL.id) return lateRejection;
+        return sessionNotFoundResponse();
+      }
+      return onPost(request, init.signal as AbortSignal);
+    }) as typeof fetch;
+    const client = new DaemonClient({
+      url: "http://d/mcp",
+      authToken: null,
+      fetchImpl,
+      onLog: (line) => logs.push(line),
+      isConnectionRefused: () => false,
+      retryWindowMs: 200,
+      requestTimeoutMs: 500,
+    });
+    client.observeInbound(INIT_REQUEST);
+    return { client, sent, logs };
+  }
+
+  const nullReply = { id: TOOL_CALL.id, result: null };
+  const strayReply = { id: 3, result: "other" };
+  const errorReply = { id: TOOL_CALL.id, error: { code: -1, message: "no" } };
+  test.each([
+    ["wrong ID", strayReply, null],
+    ["missing payload", { id: TOOL_CALL.id }, null],
+    ["both payloads", { ...nullReply, ...errorReply }, null],
+    ["invalid error", { id: TOOL_CALL.id, error: {} }, null],
+    ["error", errorReply, errorReply],
+    ["duplicate", [strayReply, nullReply, { id: TOOL_CALL.id, result: "again" }], nullReply],
+  ])("after reconnect, deliver at most one matching answer for %s", async (_, body, expected) => {
+    const { client, sent } = restarted(async (req) =>
+      req.method === "initialize"
+        ? jsonResponse({ id: req.id, result: {} }, { sessionId: "new" })
+        : jsonResponse(body)
+    );
+    await sendAll(client, INIT_REQUEST);
+    const response = sendAll(client, TOOL_CALL);
+    if (expected) expect(await response).toEqual([expected]);
+    else await expect(response).rejects.toMatchObject({ kind: "connection-lost" });
+    expect(sent).toHaveLength(4);
+  });
+
+  test("two stale calls and a new arrival share one complete handshake", async () => {
+    const admitted = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const { client, sent, logs } = restarted(async (req) => {
+      if (req.method === "initialize") {
+        admitted.resolve();
+        await finish.promise;
+        return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+      }
+      if (req.method === INITIALIZED_METHOD) return new Response(null, { status: 202 });
+      return jsonResponse({ id: req.id, result: "ok" });
+    });
+    await sendAll(client, INIT_REQUEST);
+    client.observeInbound({ jsonrpc: "2.0", method: INITIALIZED_METHOD });
+    const one = sendAll(client, TOOL_CALL);
+    const two = sendAll(client, { ...TOOL_CALL, id: 3 });
+    await admitted.promise;
+    const three = sendAll(client, { ...TOOL_CALL, id: 4 });
+    finish.resolve();
+    const results = await Promise.all([one, two, three]);
+    expect(logs).toEqual([
+      "[shim] daemon session lost (likely restart); re-initializing",
+      "[shim] re-initialize succeeded; retrying original request",
+    ]);
+    expect(results).toEqual([
+      [{ id: 2, result: "ok" }],
+      [{ id: 3, result: "ok" }],
+      [{ id: 4, result: "ok" }],
+    ]);
+    expect(sent).toEqual([
+      ["initialize", null],
+      ["tools/call", "old"],
+      ["tools/call", "old"],
+      ["initialize", null],
+      [INITIALIZED_METHOD, "new"],
+      ["tools/call", "new"],
+      ["tools/call", "new"],
+      ["tools/call", "new"],
+    ]);
+  });
+
+  test.each(["missing", "error", "unrelated"])(
+    "rejects invalid initialization (%s)",
+    async (mode) => {
+      const { client, sent } = restarted(async (req) => {
+        const id = mode === "unrelated" ? "wrong" : req.id;
+        const body =
+          mode === "error" ? { id, error: { code: -1, message: "no" } } : { id, result: {} };
+        return jsonResponse(body, mode === "missing" ? {} : { sessionId: "tentative" });
+      });
+      await sendAll(client, INIT_REQUEST);
+      await expect(sendAll(client, TOOL_CALL)).rejects.toMatchObject({ kind: "session-lost" });
+      expect(client.sessionId).toBeNull();
+      expect(sent).toHaveLength(3);
+    }
+  );
+
+  test.each([1000, 1500])(
+    "a retiring transport cannot extend the %i ms retry window",
+    async (budget) => {
+      clock.useFakeTimers();
+      try {
+        const { calls, fetchImpl } = makeFakeFetch([
+          () => jsonResponse({ id: 1, result: {} }, { sessionId: "old" }),
+          () => {
+            const response = sessionNotFoundResponse();
+            response.headers.set("retry-after", "1");
+            response.headers.set("connection", "close");
+            return response;
+          },
+          (): Response => {
+            const { id } = JSON.parse(String(calls.at(-1)?.init.body)) as JsonRpcMessage;
+            return jsonResponse({ id, result: {} }, { sessionId: "new" });
+          },
+          () => jsonResponse({ id: TOOL_CALL.id, result: "delivered" }),
+        ]);
+        const client = new DaemonClient({
+          url: "http://d/mcp",
+          authToken: null,
+          fetchImpl,
+          retryWindowMs: budget,
+        });
+        client.observeInbound(INIT_REQUEST);
+        await sendAll(client, INIT_REQUEST);
+        const result = sendAll(client, TOOL_CALL).catch((error: unknown) => error);
+        await pass(999, { stepMs: 999 });
+        expect(calls).toHaveLength(2);
+        await pass(1, { stepMs: 1 });
+        if (budget === 1000) {
+          expect(await result).toMatchObject({ kind: "session-lost" });
+          expect(calls).toHaveLength(2);
+        } else {
+          expect(await result).toEqual([{ id: TOOL_CALL.id, result: "delivered" }]);
+          expect(calls).toHaveLength(4);
+          expect(client.sessionId).toBe("new");
+        }
+        expect(clock.getTimerCount()).toBe(0);
+      } finally {
+        clock.useRealTimers();
+      }
+    }
+  );
+
+  test("an older call keeps its deadline when it joins a later handshake", async () => {
+    clock.useFakeTimers();
+    try {
+      const late = Promise.withResolvers<Response>();
+      const finish = Promise.withResolvers<void>();
+      const { client, sent } = restarted(async (req) => {
+        if (req.method === "initialize") {
+          await finish.promise;
+          return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+        }
+        return jsonResponse({ id: req.id, result: "ok" });
+      }, late.promise);
+      await sendAll(client, INIT_REQUEST);
+      let failed = false;
+      const older = sendAll(client, TOOL_CALL).catch((error: unknown) => {
+        failed = true;
+        return error;
+      });
+      await pass(100, { stepMs: 100 });
+      const newer = sendAll(client, { ...TOOL_CALL, id: 3 });
+      await pass(0);
+      // Check both sides of 200 ms. The newer caller can wait until 300 ms.
+      late.resolve(sessionNotFoundResponse());
+      await pass(99, { stepMs: 99 });
+      expect(failed).toBe(false);
+      await pass(1, { stepMs: 1 });
+      expect(failed).toBe(true);
+      await pass(50, { stepMs: 50 });
+      finish.resolve();
+      expect(await newer).toEqual([{ id: 3, result: "ok" }]);
+      expect(await older).toMatchObject({ kind: "session-lost" });
+      expect(sent).toHaveLength(5);
+      expect(clock.getTimerCount()).toBe(0);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
+  test("the recovery deadline also bounds a stalled replay", async () => {
+    clock.useFakeTimers();
+    try {
+      const entered = Promise.withResolvers<void>();
+      const { client, sent } = restarted(async (_req, signal) => {
+        entered.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+      await sendAll(client, INIT_REQUEST);
+      const failed = sendAll(client, TOOL_CALL).catch((err: unknown) => err);
+      await entered.promise;
+      await pass(200, { stepMs: 200 });
+      const timers = clock.getTimerCount();
+      await pass(300, { stepMs: 300 });
+      expect(await failed).toMatchObject({ kind: "session-lost" });
+      expect(timers).toBe(0);
+      expect(sent).toHaveLength(3);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
+  test("a late stale reply cannot replace a newer connection", async () => {
+    const delayed = Promise.withResolvers<Response>();
+    const sent = Promise.withResolvers<void>();
+    const ids: (string | null)[] = [];
+    const fetchImpl = (async (_url: string | URL, init: RequestInit) => {
+      const msg = JSON.parse(String(init.body)) as JsonRpcMessage;
+      const id = new Headers(init.headers).get("mcp-session-id");
+      ids.push(id);
+      if (msg.method === "initialize") {
+        return jsonResponse(
+          { id: msg.id, result: {} },
+          { sessionId: ids.length === 1 ? "a" : "b" }
+        );
+      }
+      if (id === "a" && msg.id === 2) {
+        sent.resolve();
+        return delayed.promise;
+      }
+      if (id === "a") return sessionNotFoundResponse();
+      return jsonResponse({ id: msg.id, result: "ok" });
+    }) as typeof fetch;
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+    client.observeInbound(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
+    const old = sendAll(client, TOOL_CALL);
+    await sent.promise;
+    expect(await sendAll(client, { ...TOOL_CALL, id: 3 })).toEqual([{ id: 3, result: "ok" }]);
+    delayed.resolve(sessionNotFoundResponse());
+    expect(await old).toEqual([{ id: 2, result: "ok" }]);
+    expect(ids).toEqual([null, "a", "a", null, "b", "b"]);
+  });
+
+  test("a write accepted after a reconnect stays indeterminate if its reply is lost", async () => {
+    const received: JsonRpcMessage["id"][] = [];
+    const { client } = restarted(async (req) => {
+      if (req.method === "initialize") {
+        return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+      }
+      received.push(req.id);
+      if (req.id === 5) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("lost after acceptance"));
+            },
+          })
+        );
+      }
+      return jsonResponse({ id: req.id, result: "read" });
+    });
+    await sendAll(client, INIT_REQUEST);
+    const write = { ...TOOL_CALL, id: 5, params: { name: "synthetic_write", arguments: {} } };
+    await expect(sendAll(client, write)).rejects.toMatchObject({ kind: "connection-lost" });
+    expect(await sendAll(client, TOOL_CALL)).toEqual([{ id: 2, result: "read" }]);
+    expect(received).toEqual([5, 2]);
   });
 
   test("throws DaemonRequestError when there is no cached initialize to replay", async () => {
@@ -318,6 +645,8 @@ describe("DaemonClient.closeSession", () => {
  * connection failure, which is the opposite diagnosis.
  */
 describe("DaemonClient — request timeout (mt#4450)", () => {
+  afterEach(() => clock.useRealTimers());
+
   /** The error shape `AbortSignal.timeout()` rejects with. */
   function timeoutError(): Error {
     const err = new Error("The operation timed out.");
@@ -337,18 +666,65 @@ describe("DaemonClient — request timeout (mt#4450)", () => {
     expect(calls[0]?.init.signal).toBeDefined();
   });
 
+  test.each(["AbortError", "TimeoutError"])(
+    "an early %s cannot establish either acceptance or expiry of the local timer",
+    async (name) => {
+      const failure = Object.assign(new Error("request interrupted"), { name });
+      const { fetchImpl, calls } = makeFakeFetch([failure]);
+      const client = new DaemonClient({
+        url: "http://d/mcp",
+        authToken: null,
+        fetchImpl,
+        requestTimeoutMs: 1234,
+        isConnectionRefused: () => true,
+      });
+      const error = await sendAll(client, TOOL_CALL).catch((err: unknown) => err);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.init.signal?.aborted).toBe(false);
+      expect(error).toBeInstanceOf(DaemonRequestError);
+      const { summary, detail } = describeDaemonFailure(error);
+      expect(summary).toContain("delivery unconfirmed");
+      expect(summary).toContain("VERIFY STATE");
+      expect(detail).toContain("request interrupted");
+      expect(detail).not.toContain("1234ms");
+      expect(detail).not.toContain("was accepted");
+    }
+  );
+
+  test("a body abort before the local timer fires reports a lost reply exactly once", async () => {
+    const { fetchImpl, calls } = makeFakeFetch([
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new DOMException("lost reply", "AbortError"));
+            },
+          })
+        ),
+    ]);
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+    await expect(sendAll(client, TOOL_CALL)).rejects.toMatchObject({ kind: "connection-lost" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init.signal?.aborted).toBe(false);
+  });
+
   test("a timeout is reported as an unanswered request, NOT as an unreachable daemon", async () => {
-    // The discriminating assertion. `DEFAULT_IS_CONNECTION_REFUSED` returns
-    // true for every network-level throw, so without the explicit timeout
-    // branch this same input produces "daemon unreachable after 15000ms retry
-    // window" — a message that sends the reader to look at whether the daemon
-    // is running, when in fact it accepted the request and held it.
-    const { fetchImpl } = makeFakeFetch([timeoutError()]);
+    // The timeout must win even when a custom classifier would allow a retry.
+    // An error name alone used to stand in for a local timeout. Exercise the
+    // actual timer so an early fetch rejection cannot claim the full interval.
+    clock.useFakeTimers();
+    const { fetchImpl, calls } = makeFakeFetch([
+      () => {
+        clock.advanceTimersByTime(1234);
+        throw timeoutError();
+      },
+    ]);
     const client = new DaemonClient({
       url: "http://d/mcp",
       authToken: null,
       fetchImpl,
       requestTimeoutMs: 1234,
+      isConnectionRefused: () => true,
     });
 
     const err = await sendAll(client, INIT_REQUEST).then(
@@ -357,6 +733,10 @@ describe("DaemonClient — request timeout (mt#4450)", () => {
     );
 
     expect(err).toBeInstanceOf(DaemonRequestError);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init.signal?.aborted).toBe(true);
+    expect(describeDaemonFailure(err).summary).toContain("delivery unconfirmed");
+    expect(err).toMatchObject({ kind: "timeout" });
     expect((err as Error).message).toContain("1234ms");
     expect((err as Error).message).toContain("never answered");
     expect((err as Error).message).not.toContain("unreachable");
@@ -622,38 +1002,97 @@ describe("severed in-flight request (mt#4828)", () => {
     }
   });
 
-  test("death BEFORE response headers stays unreachable, and IS retried", async () => {
-    // The contrasting case: nothing was ever served, so the daemon may never
-    // have received the call and replaying is safe. This is what makes the two
-    // kinds different findings rather than two names for one event.
-    const server = await listen((_req, res) => {
-      res.socket?.destroy();
+  test("loss before headers cannot replay a write that the server already read", async () => {
+    // The server can apply the entire request before writing its first header.
+    // Count completed reads instead of assuming a missing response means no delivery.
+    let received = 0;
+    const server = await listen((req, res) => {
+      req.on("end", () => {
+        received++;
+        res.socket?.destroy();
+      });
+      req.resume();
     });
-    // The retry window is measured on a clock that only the client's own pauses move, so a slow
-    // connection cannot use it up before the second attempt.
-    clock.useFakeTimers();
-    let attempts = 0;
-    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
-      attempts += 1;
-      return fetch(...request);
-    }) as typeof fetch;
-    const sleep = async (ms: number) => clock.advanceTimersByTime(ms);
-
     try {
-      const err = await sendAll(clientFor(server.port, { fetchImpl, sleep }), CALL).then(
+      const err = await sendAll(clientFor(server.port), CALL).then(
         () => null,
         (e: unknown) => e
       );
-
+      expect(received).toBe(1);
+      expect(server.connections()).toBe(1);
       expect(err).toBeInstanceOf(DaemonRequestError);
-      expect((err as DaemonRequestError).kind).toBe("unreachable");
-      // At once, then every 50 ms until 400 ms are over.
-      expect(attempts).toBe(9);
-      expect(server.connections()).toBeGreaterThan(1);
+      expect(describeDaemonFailure(err).summary).toContain("VERIFY STATE");
+      expect(describeDaemonFailure(err).summary).not.toContain("WAS accepted");
     } finally {
-      clock.useRealTimers();
       server.close();
     }
+  });
+
+  test("only a refused connection keeps the full cold-start retry budget", async () => {
+    clock.useFakeTimers();
+    const cause = Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+    const { fetchImpl, calls } = makeFakeFetch(
+      Array.from({ length: 9 }, () => new TypeError("fetch failed", { cause }))
+    );
+    const sleep = async (ms: number) => clock.advanceTimersByTime(ms);
+    try {
+      const client = new DaemonClient({
+        url: "http://d/mcp",
+        authToken: null,
+        fetchImpl,
+        sleep,
+        retryIntervalMs: 50,
+        retryWindowMs: 400,
+        onLog: () => {},
+      });
+      await expect(sendAll(client, CALL)).rejects.toMatchObject({ kind: "unreachable" });
+      // At once, then every 50 ms until 400 ms are over.
+      expect(calls).toHaveLength(9);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
+  test("a late retry timer cannot send the request past its original deadline", async () => {
+    clock.useFakeTimers();
+    try {
+      const { fetchImpl, calls } = makeFakeFetch([
+        new TypeError(ECONNREFUSED_MESSAGE),
+        () => jsonResponse({ id: CALL.id, result: "too late" }),
+      ]);
+      const client = new DaemonClient({
+        url: "http://d/mcp",
+        authToken: null,
+        fetchImpl,
+        sleep: async (ms) => clock.advanceTimersByTime(ms + 1),
+        retryIntervalMs: 50,
+        retryWindowMs: 50,
+        onLog: () => {},
+      });
+      await expect(sendAll(client, CALL)).rejects.toMatchObject({ kind: "unreachable" });
+      expect(calls).toHaveLength(1);
+      expect(clock.getTimerCount()).toBe(0);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
+  test("an unrelated 404 that mentions a lost session cannot authorize replay", async () => {
+    const { fetchImpl, calls } = makeFakeFetch([
+      () => jsonResponse({ id: 1, result: {} }, { sessionId: "current" }),
+      () =>
+        jsonResponse(
+          { id: 2, error: { code: -32010, message: "unrelated -32001" } },
+          { status: 404 }
+        ),
+      sessionNotFoundResponse,
+    ]);
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+    client.observeInbound(INIT_REQUEST);
+    await sendAll(client, INIT_REQUEST);
+    await expect(sendAll(client, TOOL_CALL)).rejects.toMatchObject({ kind: "http-error" });
+    expect(calls).toHaveLength(2);
+    expect(client.sessionId).toBe("current");
   });
 
   test("a healthy response over the same real socket still succeeds", async () => {
@@ -726,9 +1165,7 @@ describe("DaemonClient.send — a stream that ends with no reply (mt#5879)", () 
     const { fetchImpl } = makeFakeFetch([() => new Response(null, { status: 202 })]);
     const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
 
-    expect(await sendAll(client, { jsonrpc: "2.0", method: "notifications/initialized" })).toEqual(
-      []
-    );
+    expect(await sendAll(client, { jsonrpc: "2.0", method: INITIALIZED_METHOD })).toEqual([]);
   });
 });
 
@@ -963,7 +1400,10 @@ describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
 
   test("a reconnect gets a fresh private token, and the timers are cleared", async () => {
     clock.useFakeTimers();
-    const initialized = () => jsonResponse(REPLY, { sessionId: "id" });
+    const initialized = (): Response => {
+      const { id } = JSON.parse(String(calls.at(-1)?.init.body)) as JsonRpcMessage;
+      return jsonResponse({ ...REPLY, id }, { sessionId: "id" });
+    };
     const { calls, fetchImpl } = makeFakeFetch([
       initialized,
       sessionNotFoundResponse,
