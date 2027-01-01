@@ -380,8 +380,15 @@ describe("managed workspace dependency refresh", () => {
     }
   );
 
+  const alreadyMerged = async () => ({
+    workdir: WORKDIR,
+    updated: false,
+    skipped: true,
+    reason: "already in base",
+  });
+
   function failedFallback(reason: string, end = true, checkTarget = async () => {}) {
-    const { gitService, deps } = workspace();
+    const { gitService, deps, merge } = workspace();
     let stored: string | undefined;
     const files: FallbackFiles = {
       read: () => stored,
@@ -400,18 +407,14 @@ describe("managed workspace dependency refresh", () => {
     deps.isManaged = () => false;
     const verifyHead = mock(async () => {});
     deps.fallback = { files, verifyHead, verifyTarget: target, verify };
-    gitService.smartSessionUpdate = async () => ({
-      workdir: WORKDIR,
-      updated: false,
-      skipped: true,
-      reason: "already in base",
-    });
+    gitService.smartSessionUpdate = alreadyMerged;
     const installer = makeInstallDeps({});
     deps.refreshDependencies = (dir, git, initial, _, env, compare, repair) =>
       refreshDependenciesIfLockfileChanged(dir, git, initial, installer.deps, env, compare, repair);
     return {
       deps,
       gitService,
+      merge,
       target,
       verifyHead,
       verify,
@@ -570,12 +573,7 @@ describe("managed workspace dependency refresh", () => {
     });
     clove.begin = begin;
     const retry = async () => {
-      deps.gitService.smartSessionUpdate = async () => ({
-        workdir: WORKDIR,
-        updated: false,
-        skipped: true,
-        reason: "already in base",
-      });
+      deps.gitService.smartSessionUpdate = alreadyMerged;
       const result = await updateSessionImpl(params, deps);
       expect(result.setup?.ready).toBe(true);
       expect(state).toBe("ready");
@@ -593,6 +591,47 @@ describe("managed workspace dependency refresh", () => {
     gitService.popStash = pop;
     return pop;
   }
+
+  const failOnce = (message: string) => async (): Promise<never> => {
+    throw new Error(message);
+  };
+
+  test.each(["merged", "fetch", "install", "drift"])(
+    "a failed fallback restore after %s permits retry only on the verified checkout",
+    async (phase) => {
+      const { deps, gitService, merge, verifyHead, status } = failedFallback("image");
+      localEdit(gitService, true).mockImplementationOnce(failOnce("conflict"));
+      const read = gitService.execInRepository.bind(gitService);
+      const conflicts = ["local.ts", ""];
+      gitService.execInRepository = async (dir, cmd) => {
+        if (cmd === "git rev-parse stash@{0}") return after;
+        if (cmd.startsWith("git stash list")) return `stash@{0} ${after} saved`;
+        if (cmd.includes("--diff-filter=U")) return conflicts.shift() ?? "";
+        if (cmd.startsWith("git reset")) return "";
+        return read(dir, cmd);
+      };
+      if (phase === "drift") verifyHead.mockImplementationOnce(failOnce("changed HEAD"));
+      const refresh = deps.refreshDependencies;
+      if (phase === "install")
+        deps.refreshDependencies = async () => ({ checked: true, changed: true, installed: false });
+      gitService.smartSessionUpdate = merge;
+      if (phase === "fetch") merge.mockImplementationOnce(failOnce("fetch failed"));
+      const update = updateSessionImpl(params, deps);
+      if (phase === "fetch") await expect(update).rejects.toThrow("fetch failed");
+      else expect((await update).stashRestore).toMatchObject({ restored: false, rolledBack: true });
+      expect(status()).toMatchObject({
+        ready: false,
+        reason: phase === "drift" ? "pending" : "install",
+      });
+      expect(verifyHead).toHaveBeenCalledTimes(1);
+      if (phase === "drift") return;
+      // The worker has resolved the saved edits. No additional merge is required.
+      localEdit(gitService, false);
+      gitService.smartSessionUpdate = alreadyMerged;
+      deps.refreshDependencies = refresh;
+      expect((await updateSessionImpl(params, deps)).setup?.ready).toBe(true);
+    }
+  );
 
   test.each([
     ["verify", false],
@@ -712,9 +751,7 @@ describe("managed workspace dependency refresh", () => {
   test("a failed restore after the second fetch fails cannot release a claim", async () => {
     const { deps, gitService, state, finishUnready, complete } = retryableWorkspace();
     const pop = localEdit(gitService, true);
-    pop.mockImplementationOnce(async () => {
-      throw new Error("Failed to restore saved edits");
-    });
+    pop.mockImplementationOnce(failOnce("Failed to restore saved edits"));
     gitService.smartSessionUpdate = async () => {
       throw new Error("Failed to fetch the base");
     };
@@ -757,10 +794,7 @@ describe("managed workspace dependency refresh", () => {
 
   test("a failed publication restores once and permits another update without repeating the push", async () => {
     const { deps, state, retry, gitService, complete } = retryableWorkspace();
-    const pop = mock(async () => ({ workdir: WORKDIR, stashed: true }));
-    gitService.hasUncommittedChanges = async () => true;
-    gitService.stashChanges = async () => ({ workdir: WORKDIR, stashed: true });
-    gitService.popStash = pop;
+    const pop = localEdit(gitService, true);
     gitService.setPushOutcomes([
       { pushed: false, pushState: "unknown", pushUnconfirmed: true, pushDetail: "unconfirmed" },
     ]);
@@ -780,8 +814,7 @@ describe("managed workspace dependency refresh", () => {
 
   test("a failed restore still blocks retry after a failed push", async () => {
     const { deps, gitService, state, finishUnready, complete } = retryableWorkspace();
-    gitService.hasUncommittedChanges = async () => true;
-    gitService.stashChanges = async () => ({ workdir: WORKDIR, stashed: true });
+    localEdit(gitService, true);
     gitService.popStash = async () => {
       throw new Error("Cannot restore");
     };
@@ -871,7 +904,8 @@ describe("managed workspace dependency refresh", () => {
   test.each([false, true])(
     "a damaged install stays repairable if pre-merge verification refuses it (stash %s)",
     async (stashed) => {
-      const { deps, clove, merge, refresh, state, finishUnready } = retryableWorkspace();
+      const { deps, gitService, clove, merge, refresh, state, finishUnready } =
+        retryableWorkspace();
       deps.refreshDependencies = async () => ({ checked: true, changed: true, installed: false });
       await updateSessionImpl(params, deps);
       expect(state()).toBe(NEEDS_INSTALL);
@@ -880,10 +914,7 @@ describe("managed workspace dependency refresh", () => {
         throw new Error("missing dependency");
       };
       deps.refreshDependencies = refresh;
-      deps.gitService.hasUncommittedChanges = async () => stashed;
-      deps.gitService.stashChanges = async () => ({ workdir: WORKDIR, stashed: true });
-      const pop = mock(async () => ({ workdir: WORKDIR, stashed: true }));
-      deps.gitService.popStash = pop;
+      const pop = localEdit(gitService, stashed);
       await expect(updateSessionImpl(params, deps)).rejects.toThrow("missing dependency");
       expect(pop).toHaveBeenCalledTimes(stashed ? 1 : 0);
       expect(merge).toHaveBeenCalledTimes(1);
@@ -975,12 +1006,7 @@ describe("managed workspace dependency refresh", () => {
 
         // The worker put back the installed manifest. A no-op update can now recheck it.
         restored.delete(editedPath);
-        deps.gitService.smartSessionUpdate = async () => ({
-          workdir: WORKDIR,
-          updated: false,
-          skipped: true,
-          reason: "already in base",
-        });
+        deps.gitService.smartSessionUpdate = alreadyMerged;
         const retry = await updateSessionImpl(params, deps);
         expect(retry.setup).toEqual({ source: "clove", ready: true, reason: "unchanged" });
         expect(state()).toBe("ready");
@@ -1022,12 +1048,7 @@ describe("managed workspace dependency refresh", () => {
         verify: outputs,
       });
       // A previous conflict is already committed. Nothing further needs to merge.
-      gitService.smartSessionUpdate = async () => ({
-        workdir: WORKDIR,
-        updated: false,
-        skipped: true,
-        reason: "already in base",
-      });
+      gitService.smartSessionUpdate = alreadyMerged;
       const compare = mock(async () => "inputs-changed");
       clove.compare = compare;
       deps.refreshDependencies = (dir, git, initial, _, env, compareInputs, repair) =>
@@ -1085,12 +1106,7 @@ describe("managed workspace dependency refresh", () => {
 
   test("revalidates a no-op merge before releasing the update", async () => {
     const { deps, complete } = workspace();
-    deps.gitService.smartSessionUpdate = async () => ({
-      workdir: WORKDIR,
-      updated: false,
-      skipped: true,
-      reason: "already in base",
-    });
+    deps.gitService.smartSessionUpdate = alreadyMerged;
     const result = await updateSessionImpl(params, deps);
     expect(result.setup?.ready).toBe(true);
     expect(complete).toHaveBeenCalledWith(before);

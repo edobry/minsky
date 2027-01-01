@@ -682,14 +682,21 @@ export async function updateSessionImpl(
         }
       }
       if (merged || update) compile = await compileAfterRestore();
+      // For a fallback the saved edits can be repaired separately. Only the owner
+      // of this exact checkout may record a mandatory reinstall on the next update.
+      if (!mounted && setup?.ready && stashRestore && !stashRestore.restored) {
+        setup = { ...setup, ready: false, reason: "stash" };
+      }
       if (
         managed &&
         update &&
         setup &&
         mergedHead &&
         !setup.ready &&
-        ["comparison", "install", "nested", "refresh", "verification"].includes(setup.reason) &&
-        (!stashRestore || stashRestore.restored)
+        ["comparison", "install", "nested", "refresh", "verification", "stash"].includes(
+          setup.reason
+        ) &&
+        (!mounted || !stashRestore || stashRestore.restored)
       ) {
         try {
           await update.finishUnready(
@@ -1166,7 +1173,8 @@ export async function updateSessionImpl(
           await deps.gitService.popStash(workdir);
           log.debug("Restored stashed changes after error");
         } catch (stashError) {
-          failedPhase = undefined;
+          // A mounted claim still requires a proven restore before retry.
+          if (mounted) failedPhase = undefined;
           log.warn("Failed to restore stashed changes after error; they remain in stash@{0}", {
             stashError: getLoggableErrorSummary(stashError),
             workdir,
