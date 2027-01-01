@@ -155,6 +155,15 @@ describe("tasks.get model view", () => {
     expect(saved).toBe(
       Buffer.byteLength(JSON.stringify(spec)) - Buffer.byteLength(JSON.stringify(marker))
     );
+    // Measure the command-backed response and pay for the extra flag in the same
+    // compact JSON representation. A smaller response alone can be a net loss.
+    const requestGrowth =
+      Buffer.byteLength(JSON.stringify(view)) - Buffer.byteLength(JSON.stringify(read));
+    expect({ requestGrowth, saved, net: saved - requestGrowth }).toEqual({
+      requestGrowth: 17,
+      saved: 43,
+      net: 26,
+    });
     expect(calls).toEqual(Array.from({ length: 3 }, () => expect.objectContaining(read)));
     const [normal, optedIn] = calls;
     if (!normal || !optedIn) throw new Error("Expected both task reads");
