@@ -193,6 +193,17 @@ async function verify(sql: postgres.Sql, input: Awaited<ReturnType<typeof previe
   console.log(`Same four rows in order, ${INDEX} condition ${after.condition}`);
 }
 
+/** Validate the approved image, then create the container from that same ID. */
+export async function launchPinnedPostgres(
+  handle: Handle,
+  imageId: string,
+  start: typeof startThrowawayPostgres = startThrowawayPostgres,
+  inspect: Docker = docker
+) {
+  checkImage(inspect, imageId);
+  return start(handle, PURPOSE, USER, inspect, { image: imageId });
+}
+
 /** The locally approved tag and the container must resolve to the same image. */
 export function checkImage(
   inspect: Docker,
@@ -268,7 +279,7 @@ async function run(input: Awaited<ReturnType<typeof preview>>, imageId: string) 
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
-    const { port, id } = await startThrowawayPostgres(handle, PURPOSE, USER);
+    const { port, id } = await launchPinnedPostgres(handle, imageId);
     startedId = id;
     checkImage(docker, imageId, { id, handle });
     confirmBounds(docker, id, port);

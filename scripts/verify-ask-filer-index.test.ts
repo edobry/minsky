@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import postgres from "postgres";
-import { IMAGE, OWNER_LABEL, type Docker } from "./lib/throwaway-postgres";
+import { createArgs, IMAGE, OWNER_LABEL, type Docker } from "./lib/throwaway-postgres";
 import * as fixture from "./verify-ask-filer-index";
 
 test("the waiting query receives metadata as JSON objects", async () => {
@@ -95,6 +95,25 @@ describe("filer index fixture image", () => {
   test("an unsuccessful inspect cannot validate cached output", () => {
     const inspect: Docker = () => ({ ok: false, stdout: expected, stderr: "offline" });
     expect(() => fixture.checkImage(inspect, expected)).toThrow(failed);
+  });
+
+  test("launches the disposable server by the validated image ID", async () => {
+    const inspect: Docker = (args) => ({
+      ok: true,
+      stdout: args[0] === "image" ? expected : actual,
+      stderr: "",
+    });
+    const calls: unknown[][] = [];
+    const start = async (...args: unknown[]) => {
+      calls.push(args);
+      return { id, port: 58313 };
+    };
+    await fixture.launchPinnedPostgres(handle, expected, start, inspect);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[4]).toEqual({ image: expected });
+    const launched = createArgs(handle, "ask-filer-index", "minsky", { image: expected });
+    expect(launched).toContain(expected);
+    expect(launched).not.toContain(IMAGE);
   });
 });
 
