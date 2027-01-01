@@ -28,7 +28,7 @@ STUB = (test_run.STUB
         .replace(
             "if name == 'tasks.create': return dict(success=True, taskId='mt#1')",
             "if name == 'tasks.list': return dict(success=True, tasks=[])\n"
-            "        if name == 'tasks.create': return dict(success=True, taskId='mt#1')"))
+            "    if name == 'tasks.create': return dict(success=True, taskId='mt#1')"))
 assert STUB != test_run.STUB
 
 RULE_TEXTS = {

@@ -107,7 +107,8 @@ from agent.comparison import readings, score, situations as table
 
 ARMS = ('today', 'short')
 PLAN = (3, 13, 14, 15, 19, 23)  # the situations the go or stop is built for; `batch.NUMBERS`
-NAMES = {str(b['situation']): b['name'] for b in table.BEHAVIOURS}
+NAMES = {str(n): b['name'] for b in table.BEHAVIOURS
+         for n in (b['situation'], *([b['late_situation']] if 'late_situation' in b else []))}
 PER_ARM, MORE = 6, 12
 FULL = PER_ARM + MORE
 FLAG_AT, STOP_AT = 2, 5

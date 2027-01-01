@@ -27,7 +27,8 @@ HERE = Path(__file__).resolve().parent
 # The files that make up the runner; `runner_sha256` is run.py's, as rescore.py writes it.
 RUNNER_FILES = ('run.py', 'arms.py', 'pins.py', 'score.py', 'cost.ts', 'situations.py', 'scorers.py', 'closing_question.ts',
                 'examples.py', 'batch.py', 'pairs.py', 'transcript.py', 'behaviours.json', 'readings.py',
-                'retry_check.py', 'failed_check.py', 'asked_check.py', 'repair_check.py', 'asked_files.py')
+                'retry_check.py', 'failed_check.py', 'asked_check.py', 'repair_check.py', 'asked_files.py',
+                'second_message.py')
 # What a Codex session runs besides.
 CODEX_FILES = ('codex_live.py', 'codex_events.py', 'codex_hook.py')
 # `scripts/cli-entry.ts` runs this build of the shim in place of the commit's source when it exists.
