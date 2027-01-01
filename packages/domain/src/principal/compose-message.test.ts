@@ -470,3 +470,77 @@ describe("createComposeRunner", () => {
     expect(spawned).toBe(0);
   });
 });
+
+describe("lastMessages are checked against visible assistant text (mt#7031)", () => {
+  const INVENTED = "Invented answer that never reached the chat.";
+  const VISIBLE = "The five downsides, written out in full.";
+
+  test("an invented assistant line is withheld from the writer and named by position", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    h.deps.readVisibleChat = async () => ({ status: "checked", texts: [VISIBLE] });
+    const result = await composeMessage(
+      {
+        sheet: SHEET,
+        lastMessages: `Person: Are there any downsides?\nAssistant: ${INVENTED}`,
+        conversationId: CHAT,
+      },
+      h.deps
+    );
+    expect(result).toMatchObject({
+      composed: true,
+      lastMessagesCheck: { evidence: "checked", withheldAssistantPositions: [2] },
+    });
+    expect(h.requests[0]?.stdin).not.toContain(INVENTED);
+    expect(JSON.stringify(result)).not.toContain(INVENTED);
+    expect(JSON.stringify(h.logged)).not.toContain(INVENTED);
+  });
+
+  test("a verified assistant line reaches the writer", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    h.deps.readVisibleChat = async () => ({ status: "checked", texts: [VISIBLE] });
+    const result = await composeMessage(
+      {
+        sheet: SHEET,
+        lastMessages: `Assistant: ${VISIBLE}`,
+        conversationId: CHAT,
+      },
+      h.deps
+    );
+    expect(result).toMatchObject({
+      composed: true,
+      lastMessagesCheck: { evidence: "checked", withheldAssistantPositions: [] },
+    });
+    expect(h.requests[0]?.stdin).toContain(VISIBLE);
+  });
+
+  test("unavailable evidence withholds assistant lines and is reported separately", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    const result = await composeMessage(
+      {
+        sheet: SHEET,
+        lastMessages: `Assistant: ${VISIBLE}`,
+        conversationId: CHAT,
+      },
+      h.deps
+    );
+    expect(result).toMatchObject({
+      composed: true,
+      lastMessagesCheck: { evidence: "unavailable", withheldAssistantPositions: [1] },
+    });
+    expect(h.requests[0]?.stdin).not.toContain(VISIBLE);
+  });
+
+  test("a call with no assistant entry keeps working without a reader", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    const result = await compose(h);
+    expect(result).toEqual({
+      composed: true,
+      message: COMPOSED,
+      seconds: 12.3,
+      inputTokens: 723,
+      outputTokens: 110,
+      model: MODEL_RUN,
+    });
+    expect(h.requests[0]?.stdin).toBe(buildComposeInput(SHEET, LAST_MESSAGES));
+  });
+});

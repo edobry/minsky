@@ -1,0 +1,155 @@
+/**
+ * Visible-chat evidence for `principal.compose` (mt#7031).
+ *
+ * A visible message is a transcript record of type `assistant` whose content
+ * block has type `text`. Reasoning, tool calls, tool results, summaries and
+ * quoted user text are not evidence.
+ */
+
+export type LastMessageRole = "user" | "assistant";
+
+export interface LastMessageEntry {
+  /** 1-based position among parsed entries, oldest first. */
+  position: number;
+  role: LastMessageRole;
+  text: string;
+  /** Original header line, including an optional timestamp. */
+  header: string;
+}
+
+const HEADER = /^(?:\[([^\]]+)\]\s*)?(Person|User|Eugene|Assistant)\s*:\s*(.*)$/i;
+
+function roleOf(label: string): LastMessageRole {
+  return label.toLowerCase() === "assistant" ? "assistant" : "user";
+}
+
+/** Split `lastMessages` into mixed user and assistant records. */
+export function parseLastMessages(lastMessages: string): LastMessageEntry[] {
+  const lines = lastMessages.replace(/\r\n/g, "\n").split("\n");
+  const entries: LastMessageEntry[] = [];
+  let current: { role: LastMessageRole; header: string; parts: string[] } | undefined;
+
+  const flush = () => {
+    if (!current) return;
+    entries.push({
+      position: entries.length + 1,
+      role: current.role,
+      text: current.parts.join("\n").trim(),
+      header: current.header,
+    });
+    current = undefined;
+  };
+
+  for (const line of lines) {
+    const match = HEADER.exec(line);
+    if (match) {
+      flush();
+      current = {
+        role: roleOf(match[2] ?? ""),
+        header: line.slice(0, line.length - (match[3] ?? "").length),
+        parts: [match[3] ?? ""],
+      };
+      continue;
+    }
+    if (current) current.parts.push(line);
+  }
+  flush();
+  return entries;
+}
+
+function contentBlocks(line: unknown): unknown[] {
+  if (line === null || typeof line !== "object") return [];
+  const record = line as { type?: unknown; message?: unknown; content?: unknown };
+  if (record.type !== "assistant") return [];
+  const message = record.message;
+  if (message !== null && typeof message === "object") {
+    const content = (message as { content?: unknown }).content;
+    if (typeof content === "string") return [{ type: "text", text: content }];
+    if (Array.isArray(content)) return content;
+  }
+  if (typeof record.content === "string") return [{ type: "text", text: record.content }];
+  if (Array.isArray(record.content)) return record.content;
+  return [];
+}
+
+/** Visible assistant text blocks from raw transcript lines, in file order. */
+export function visibleAssistantTexts(lines: readonly unknown[]): string[] {
+  const texts: string[] = [];
+  for (const line of lines) {
+    for (const block of contentBlocks(line)) {
+      if (block === null || typeof block !== "object") continue;
+      const typed = block as { type?: unknown; text?: unknown };
+      if (typed.type === "text" && typeof typed.text === "string" && typed.text.length > 0) {
+        texts.push(typed.text);
+      }
+    }
+  }
+  return texts;
+}
+
+export type VisibleChatEvidence =
+  | { status: "checked"; texts: readonly string[] }
+  | { status: "unavailable"; reason: string };
+
+export interface LastMessagesCheck {
+  evidence: "checked" | "unavailable";
+  withheldAssistantPositions: number[];
+}
+
+export interface VerifiedLastMessages {
+  /** Text given to the writer: unmatched assistant entries removed. */
+  forWriter: string;
+  check: LastMessagesCheck;
+}
+
+function renderEntry(entry: LastMessageEntry): string {
+  return `${entry.header}${entry.text}`;
+}
+
+/**
+ * Keep user entries and assistant entries whose text equals a remaining visible
+ * block. Matching is exact after trim, never a substring. Each visible block
+ * certifies at most one supplied entry.
+ */
+export function verifyLastMessages(
+  lastMessages: string,
+  evidence: VisibleChatEvidence
+): VerifiedLastMessages {
+  const entries = parseLastMessages(lastMessages);
+  if (entries.length === 0) {
+    return {
+      forWriter: lastMessages,
+      check: { evidence: evidence.status, withheldAssistantPositions: [] },
+    };
+  }
+
+  const remaining = evidence.status === "checked" ? evidence.texts.map((text) => text.trim()) : [];
+  const withheld: number[] = [];
+  const kept: LastMessageEntry[] = [];
+
+  for (const entry of entries) {
+    if (entry.role !== "assistant") {
+      kept.push(entry);
+      continue;
+    }
+    if (evidence.status !== "checked") {
+      withheld.push(entry.position);
+      continue;
+    }
+    const needle = entry.text.trim();
+    const at = remaining.findIndex((text) => text === needle);
+    if (at === -1) {
+      withheld.push(entry.position);
+      continue;
+    }
+    remaining.splice(at, 1);
+    kept.push(entry);
+  }
+
+  const forWriter =
+    kept.length === 0 ? "(no verified last messages)" : kept.map(renderEntry).join("\n");
+  return {
+    forWriter,
+    check: { evidence: evidence.status, withheldAssistantPositions: withheld },
+  };
+}

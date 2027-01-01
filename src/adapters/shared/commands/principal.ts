@@ -40,6 +40,8 @@ import {
   type TelegramTopicDb,
 } from "@minsky/domain/notify/principal-channel";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { trySqlDatabase } from "./resolve-sql-database";
+import { createStoredVisibleChatReader } from "@minsky/domain/principal/visible-transcript";
 import {
   COMPOSE_TIMEOUT_MS,
   composeMessage,
@@ -110,7 +112,9 @@ const principalComposeParams = {
   },
   conversationId: {
     schema: z.string().optional(),
-    description: "Id of the chat the message is for. Only written to the log.",
+    description:
+      "Id of the chat the message is for. Used to check assistant lines in lastMessages " +
+      "against visible transcript text, and written to the log.",
     required: false,
   },
   json: CommonParameters.json,
@@ -275,6 +279,7 @@ export function registerPrincipalCommands(
     category: CommandCategory.PRINCIPAL,
     parameters: principalComposeParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
+      const db = await trySqlDatabase(ctx?.container, "principal.compose");
       const result = await composeMessage(
         {
           sheet: sheetOf(params),
@@ -282,7 +287,10 @@ export function registerPrincipalCommands(
           ...(params.conversationId === undefined ? {} : { conversationId: params.conversationId }),
           ...(ctx?.callSignal ? { signal: ctx.callSignal } : {}),
         },
-        composeDeps
+        {
+          ...composeDeps,
+          ...(db ? { readVisibleChat: createStoredVisibleChatReader(db) } : {}),
+        }
       );
       const human = !params.json && ctx?.format !== "json";
 
@@ -297,6 +305,7 @@ export function registerPrincipalCommands(
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
           model: result.model,
+          ...(result.lastMessagesCheck ? { lastMessagesCheck: result.lastMessagesCheck } : {}),
         };
       }
 
@@ -314,6 +323,7 @@ export function registerPrincipalCommands(
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,
         model: result.model,
+        ...(result.lastMessagesCheck ? { lastMessagesCheck: result.lastMessagesCheck } : {}),
         error,
       };
     },

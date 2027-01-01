@@ -8566,7 +8566,7 @@
             },
             {
               "flags": ["--conversation-id"],
-              "description": "Id of the chat the message is for. Only written to the log.",
+              "description": "Id of the chat the message is for. Used to check assistant lines in lastMessages against visible transcript text, and written to the log.",
               "takesValue": true
             },
             {
