@@ -137,7 +137,7 @@ describe("the targets init declares", () => {
         claudeMdGenerated: false,
         sources: { rules: true, skills: false, agents: true, hooks: true },
       })
-    ).toEqual([CLAUDE_RULES, "claude-agents", "claude-hooks"]);
+    ).toEqual([CLAUDE_RULES, "claude-agents", "claude-hooks", "cursor-hooks"]);
   });
 
   test("Codex declares its native instructions and skills only for installed sources", () => {
