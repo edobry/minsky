@@ -19,6 +19,7 @@ import {
 import {
   createRealPrincipalChannelDeps,
   notifyPrincipal,
+  resolvePrincipalChannel,
   type PrincipalChannelDeps,
 } from "../../../packages/domain/src/notify/principal-channel";
 
@@ -79,6 +80,80 @@ const NEVER_CONNECTED = new Set([
   "EHOSTUNREACH",
 ]);
 
+type PersonalCheck = {
+  chatId: string | undefined;
+  owner: CodexSource["owner"];
+  read: CodexSource["read"];
+  snapshot: CodexSource["personalSnapshot"];
+  proof: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
+  now: () => number;
+};
+
+function personalCheck(
+  outbox: NoticeOutbox,
+  source: CodexSource,
+  key: string,
+  now: () => number
+): PersonalCheck {
+  return {
+    chatId: source.personalChatId,
+    proof: outbox.codex.deliveryCheck(key),
+    owner: () => source.owner(),
+    read: (index) => source.read(index),
+    snapshot: (indices) => source.personalSnapshot?.(indices) ?? null,
+    now,
+  };
+}
+
+// Capture the asynchronous reads, then reconcile the owner's signed snapshot
+// synchronously at the point of transport or final suppression.
+async function prepareCheck(permission: PersonalCheck) {
+  const { indices, current } = permission.proof();
+  const archives = await Promise.all(indices.map((index) => permission.read(index)));
+  const owner = await permission.owner();
+  const head = owner ? await permission.read() : null;
+  if (!head || owner !== (await permission.owner())) return () => false;
+  const last = await permission.read();
+  return () => {
+    const snapshot = permission.snapshot?.(indices);
+    return (
+      !!snapshot &&
+      snapshot.owner === owner &&
+      Bun.deepEquals(head, last) &&
+      Bun.deepEquals(last, snapshot.head) &&
+      Bun.deepEquals(archives, snapshot.archives ?? []) &&
+      current(owner, snapshot.head, archives, permission.now)
+    );
+  };
+}
+
+async function confirmSuppression(
+  outbox: NoticeOutbox,
+  key: string,
+  deps: PrincipalChannelDeps,
+  source: CodexSource,
+  now: () => number
+) {
+  const permission = personalCheck(outbox, source, key, now);
+  let confirm: () => boolean;
+  try {
+    const channel = await resolvePrincipalChannel(deps);
+    if (!channel.configured || channel.config.chatId !== permission.chatId) return;
+    confirm = await prepareCheck(permission);
+  } catch {
+    // intentional-swallow: unavailable private evidence leaves the notice pending.
+    return;
+  }
+  outbox.suppress(key, now, () => {
+    try {
+      return confirm();
+    } catch {
+      // intentional-swallow: a failed final snapshot cannot authorize suppression.
+      return false;
+    }
+  });
+}
+
 /**
  * Sends one notice and says whether it may be tried again. A timeout, a dropped connection or a
  * server error can follow a delivery, so those are not repeated.
@@ -86,14 +161,7 @@ const NEVER_CONNECTED = new Set([
 async function send(
   notice: StoredNotice,
   deps: PrincipalChannelDeps,
-  permission?: {
-    chatId: string | undefined;
-    owner: CodexSource["owner"];
-    read: CodexSource["read"];
-    snapshot: CodexSource["personalSnapshot"];
-    proof: ReturnType<NoticeOutbox["codex"]["deliveryCheck"]>;
-    now: () => number;
-  }
+  permission?: PersonalCheck
 ): Promise<{ result: "sent" | "unconfirmed" | "retry" | "deferred"; reason: string }> {
   let mayHaveArrived = false;
   let checkingCodex = false;
@@ -117,26 +185,8 @@ async function send(
             body.chat_id !== permission.chatId
           )
             throw new Error("Codex notice permission unavailable");
-          const { indices, current } = permission.proof();
-          const archives = await Promise.all(indices.map((index) => permission.read(index)));
-          const owner = await permission.owner();
-          const head = owner ? await permission.read() : null;
-          if (!head || owner !== (await permission.owner()))
-            throw new Error("Codex notice permission unavailable");
-          // The producer can advance during the second owner lookup. The owner
-          // can also change during that final read. Reconcile both in one
-          // synchronous host snapshot and do not yield again before transport.
-          const last = await permission.read();
-          const snapshot = permission.snapshot?.(indices);
-          if (
-            !snapshot ||
-            snapshot.owner !== owner ||
-            !Bun.deepEquals(head, last) ||
-            !Bun.deepEquals(last, snapshot.head) ||
-            !Bun.deepEquals(archives, snapshot.archives ?? []) ||
-            !current(owner, snapshot.head, archives, permission.now)
-          )
-            throw new Error("Codex notice permission unavailable");
+          const confirm = await prepareCheck(permission);
+          if (!confirm()) throw new Error("Codex notice permission unavailable");
         }
         checkingCodex = false;
         mayHaveArrived = true;
@@ -171,23 +221,17 @@ export async function sendNotices(
   const deferred: string[] = [];
   // The proofless search budget belongs to this tick, across every Claude send.
   const skipped: string[] = [];
+  const retire: string[] = [];
   for (;;) {
     if (codex && deferred.length < MAX_MESSAGES_PER_DAY) {
       const reason = await recordCodex(outbox, codex, now);
       failure ??= reason;
     }
-    const next = outbox.claim(now(), deferred, skipped);
+    const next = outbox.claim(now(), deferred, skipped, retire);
     if (next === null) break;
     const permission =
       next.kind === "codex-change" && codex
-        ? {
-            chatId: codex.personalChatId,
-            proof: outbox.codex.deliveryCheck(next.key),
-            owner: () => codex.owner(),
-            read: (index?: number) => codex.read(index),
-            snapshot: (indices: readonly number[]) => codex.personalSnapshot?.(indices) ?? null,
-            now,
-          }
+        ? personalCheck(outbox, codex, next.key, now)
         : undefined;
     const { result, reason } = await send(next, deps, permission);
     if (result === "deferred") {
@@ -201,6 +245,7 @@ export async function sendNotices(
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
   }
+  if (codex) for (const key of retire) await confirmSuppression(outbox, key, deps, codex, now);
   if (deferred.length) throw new Error("Conductor notice retry: send-failed");
   if (failure) throw new Error(`Conductor Codex notice unavailable: ${failure}`);
 }

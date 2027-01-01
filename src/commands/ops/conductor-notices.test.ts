@@ -203,6 +203,45 @@ function replacement(i: number): Observed {
   return { ...sample(at, 2), windows: [{ durationMinutes: WEEK_MINUTES, usedPercent, resetAt }] };
 }
 
+test("a raw scan on a reopened outbox cannot release a scheduled notice", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const ungranted = { ...source, allowsPersonal: () => false };
+  await sendNotices(box, deps, now, ungranted);
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(box, deps, now, ungranted);
+  expect(requests).toHaveLength(0);
+  using limited = Database.deserialize(db.serialize());
+  const capped = noticeOutbox(limited);
+  const day = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => notice(`daily/${i}`, false));
+  const judged = { judged: ["renewed" as const], incomplete: false };
+  capped.record({ notices: [], ...judged }, NOW);
+  capped.record({ notices: day, ...judged }, NOW);
+  const separate = channel(delivered);
+  await sendNotices(capped, separate.deps, now);
+  expect(separate.requests).toHaveLength(MAX_MESSAGES_PER_DAY);
+  const key = capped.codex.since(0)[0]?.change.key;
+  if (!key) throw new Error("Expected a scheduled request");
+  capped.settle(key, "sent");
+  expect(capped.codex.since(0)[0]?.personal).toBeNull();
+  await capped.codex.record({ ...source, now, maxPages: 3 });
+  expect(capped.claim(now())).toBeNull();
+  expect(capped.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
+  using copy = Database.deserialize(db.serialize());
+  const reopened = noticeOutbox(copy);
+  expect(await reopened.codex.record({ ...source, now, maxPages: 3 })).toMatchObject({
+    state: "current",
+    recorded: 0,
+  });
+  expect(reopened.claim(now())).toBeNull();
+  expect(reopened.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  await sendNotices(reopened, deps, now, source);
+  expect(requests).toHaveLength(1);
+  expect(reopened.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
+});
+
 test("a pending raw notice without its original pages does not block a later Claude notice", async () => {
   using db = new Database(":memory:");
   const initial = noticeOutbox(db);
@@ -243,6 +282,7 @@ class ClaimDatabase extends Database {
 
   override query<T, P extends SQLQueryBindings | SQLQueryBindings[]>(sql: string) {
     const query = super.query<T, P>(sql);
+    if (sql.includes("FROM kept pending")) this.cap.add(sql);
     if (!/FROM notice\b[\s\S]*LIMIT\b/i.test(sql)) return query;
     this.selections.add(sql);
     // Observe the real page handed to the proof check, including every miss.
@@ -471,6 +511,55 @@ test("a backlog with missing archives cannot monopolize this tick or the next", 
   missing = true;
   head = parseCodexPage({ ...head, records: [...records, sample(now() + MINUTE, 0)] });
   await record();
+  // After a day the missing page cannot be retired without its archives.
+  // A restart still has to reach the verifiable change beyond that page.
+  using expired = Database.deserialize(db.serialize());
+  const nextDay = now() + 24 * 60 * MINUTE + MINUTE;
+  const fresh = {
+    ...sample(nextDay, 1),
+    windows: [
+      { durationMinutes: WEEK_MINUTES, usedPercent: 1, resetAt: nextDay + WEEK_MINUTES * MINUTE },
+    ],
+  };
+  const saved = head;
+  head = parseCodexPage({ ...head, records: [...head.records, fresh] });
+  const agedChannel = channel(delivered);
+  const agedBox = noticeOutbox(expired);
+  await sendNotices(agedBox, agedChannel.deps, now, bound);
+  expect(agedChannel.requests).toHaveLength(0);
+  expect(agedBox.codex.since(0).at(-1)?.change.to).toBe(nextDay);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  checks = 0;
+  using restarted = Database.deserialize(expired.serialize());
+  const agedAgain = noticeOutbox(restarted);
+  await sendNotices(agedAgain, agedChannel.deps, now, bound);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  expect(agedAgain.codex.since(0).slice(0, count)).toEqual(pending);
+  expect(agedAgain.codex.since(0).at(-1)?.personal).toBe("sent");
+  expect(agedChannel.requests).toHaveLength(1);
+  checks = 0;
+  head = saved;
+  // Lack of proof for the first page cannot hide the funded notice beyond it.
+  using beforeCap = Database.deserialize(db.serialize());
+  const capped = noticeOutbox(beforeCap);
+  const cappedChannel = channel(delivered);
+  const day = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => notice(`prior/${i}`, false));
+  capped.record({ notices: [], judged: ["renewed"], incomplete: false }, NOW);
+  capped.record({ notices: day, judged: ["renewed"], incomplete: false }, NOW);
+  await sendNotices(capped, cappedChannel.deps, now);
+  expect(cappedChannel.requests).toHaveLength(MAX_MESSAGES_PER_DAY);
+  await sendNotices(capped, cappedChannel.deps, now, bound);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  expect(capped.codex.since(0).at(-1)?.personal).toBeNull();
+  checks = 0;
+  using capCopy = Database.deserialize(beforeCap.serialize());
+  const resumed = noticeOutbox(capCopy);
+  await sendNotices(resumed, cappedChannel.deps, now, bound);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  expect(resumed.codex.since(0).slice(0, count)).toEqual(pending);
+  expect(resumed.codex.since(0).at(-1)?.personal).toBe("over-cap");
+  expect(cappedChannel.requests).toHaveLength(MAX_MESSAGES_PER_DAY);
+  checks = 0;
   const later = { ...notice("quiet", false), triggeredAt: now() + 1 };
   box.record({ notices: [], judged: ["renewed"], incomplete: false }, now());
   box.record({ notices: [later], judged: ["renewed"], incomplete: false }, now() + 1);
@@ -550,6 +639,44 @@ test("an unavailable original archive defers only its Codex notice for the tick"
   });
   await record();
   expect(box.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
+  archive = null;
+  // A day later the head is current but the original evidence is still absent.
+  // The age limit can only close this notice once the original proof is readable.
+  using agedCopy = Database.deserialize(db.serialize());
+  const aged = noticeOutbox(agedCopy);
+  const agedChannel = channel(delivered);
+  const savedHead = head;
+  head = parseCodexPage({ ...head, records: [...head.records, replacement(24 * 60 + 25)] });
+  await sendNotices(aged, agedChannel.deps, now, bound);
+  expect(aged.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
+  archive = first;
+  await sendNotices(aged, agedChannel.deps, now, bound);
+  expect(aged.codex.since(0)).toMatchObject([{ requestId, personal: "too-old" }]);
+  expect(agedChannel.requests).toHaveLength(0);
+  archive = null;
+  head = savedHead;
+  // Reopen after recording but before delivery. Fill the budget with independent notices.
+  using copy = Database.deserialize(db.serialize());
+  const full = noticeOutbox(copy);
+  const capped = channel(delivered);
+  const earlier = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => ({
+    ...notice(`full-day/${i}`, false),
+    triggeredAt: at,
+  }));
+  const judged = { judged: ["renewed" as const], incomplete: false };
+  full.record({ notices: [], ...judged }, at);
+  full.record({ notices: earlier, ...judged }, at + 1);
+  const cappedNow = () => at + 2;
+  await sendNotices(full, capped.deps, cappedNow);
+  expect(capped.requests).toHaveLength(MAX_MESSAGES_PER_DAY);
+  await sendNotices(full, capped.deps, cappedNow, bound);
+  expect(full.codex.since(0)).toMatchObject([{ requestId, personal: null, lookupOnly: false }]);
+  archive = first;
+  await sendNotices(full, capped.deps, cappedNow, { ...bound, personalChatId: "other" });
+  expect(full.codex.since(0)).toMatchObject([{ requestId, personal: null }]);
+  await sendNotices(full, capped.deps, cappedNow, bound);
+  expect(full.codex.since(0)).toMatchObject([{ requestId, personal: "over-cap" }]);
+  expect(capped.requests).toHaveLength(MAX_MESSAGES_PER_DAY);
   archive = null;
   const later = { ...notice("next", false), triggeredAt: at + 1 };
   box.record({ notices: [], judged: ["renewed"], incomplete: false }, at);

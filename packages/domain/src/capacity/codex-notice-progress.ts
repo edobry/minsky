@@ -456,6 +456,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         ) {
           return (
             claimed !== null &&
+            claimed.scheduled &&
             claimed === verified &&
             owner === claimed.binding &&
             matchesNoticeHead(head, {
