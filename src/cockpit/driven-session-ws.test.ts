@@ -13,7 +13,7 @@
  */
 import { describe, test, expect, afterEach, afterAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- mt#3397: the host preflights its spawn cwd against the REAL filesystem, so a cwd fixture has to be a real directory — there is no fs to inject through the code path under test. A per-run mkdtemp dir keeps the "fixed mock path" race the rule guards against from applying. */
-import { mkdtempSync, rmSync } from "fs";
+import { appendFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync } from "fs";
 import { createServer } from "http";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -21,16 +21,23 @@ import type { Server } from "http";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import WebSocket from "ws";
+import {
+  allDrivenBlocks,
+  createInitialDrivenAccumulatorState,
+  foldDrivenSessionEvent,
+} from "./web/lib/driven-session-accumulator";
 import { createCockpitServer } from "./server";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
 import {
   DrivenSessionRegistry,
+  startDrivenSession,
   buildReconnectingDrivenSessionRecord,
   type ProcessLike,
   type SpawnFn,
 } from "./driven-session-host";
 import { buildAllowedHosts, COCKPIT_COOKIE_NAME } from "./auth";
-import type { orchestrateDrivenSessionResume } from "./driven-session-launch";
+import { orchestrateDrivenSessionResume } from "./driven-session-launch";
+import { codexAuth, loginClaims } from "@minsky/domain/capacity/sign-in-fixtures";
 
 const TEST_TOKEN = "test-driven-session-ws-token";
 const DRIVEN_SESSION_PATH = "/api/driven-session";
@@ -38,6 +45,9 @@ const DRIVEN_SESSION_PATH = "/api/driven-session";
 // cwd that actually exists or they'd all take the missing-cwd branch instead of
 // spawning the fake child.
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "driven-session-ws-"));
+const OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
+const AUTH_STATUS = "authentication/status";
+const PROMPT_RESULT = "minsky_acp_prompt_result";
 const UNRECOVERABLE_EVENT_TYPE = "minsky_unrecoverable";
 
 // ---------------------------------------------------------------------------
@@ -106,7 +116,8 @@ const notFoundResume: typeof orchestrateDrivenSessionResume = async () => ({
 async function startTestServer(
   registry: DrivenSessionRegistry,
   spawnFn: SpawnFn,
-  orchestrateResume: typeof orchestrateDrivenSessionResume = notFoundResume
+  orchestrateResume: typeof orchestrateDrivenSessionResume = notFoundResume,
+  codexSessionsRoot?: string
 ): Promise<TestServer> {
   const app = createCockpitServer({
     overrideToken: TEST_TOKEN,
@@ -123,6 +134,7 @@ async function startTestServer(
     allowedHosts: buildAllowedHosts(),
     registry,
     orchestrateResume,
+    codexSessionsRoot,
   });
 
   const close = () =>
@@ -200,6 +212,86 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     }
   });
 
+  test("Codex delivers two separate replies over the socket and releases the composer after each", async () => {
+    const registry = new DrivenSessionRegistry();
+    const proc = new FakeClaudeProcess();
+    const methods: string[] = [];
+    const spawnFn: SpawnFn = () => proc;
+    proc.stdin.on("data", (chunk: Buffer) => {
+      const { id, method, params } = JSON.parse(chunk.toString());
+      methods.push(method);
+      const reply = (result: unknown) => proc.emitLine({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {} });
+      else if (method === AUTH_STATUS) reply({ type: "gateway", name: "minsky-openai" });
+      else if (method === "session/new") reply({ sessionId: "codex-socket" });
+      else if (method === "session/prompt") {
+        for (const text of ["reply ", params.prompt[0].text]) {
+          proc.emitLine({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text },
+              },
+            },
+          });
+        }
+        reply({ stopReason: "end_turn" });
+      }
+    });
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      harnessKind: "codex",
+      authMode: "api-key",
+      mcpConfig: null,
+      spawnFn,
+      registry,
+      getOpenAiApiKey: () => "fixture",
+      env: { HOME: SCRATCH_CWD },
+    });
+    const server = await startTestServer(registry, spawnFn);
+    closeList.push(server.close);
+    const ws = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    socketList.push(ws);
+    const messages = collectMessages(ws);
+    await waitUntil(() => messages.some((m) => m.type === "minsky_acp_session_new"));
+    let state = createInitialDrivenAccumulatorState();
+    for (const text of ["one", "two"]) {
+      const offset = messages.length;
+      ws.send(JSON.stringify({ text }));
+      await waitUntil(() => messages.slice(offset).some((m) => m.type === PROMPT_RESULT));
+      const turn = messages.slice(offset);
+      expect(turn[0]?.type).toBe(OPERATOR_INPUT_EVENT_TYPE);
+      for (const frame of turn) {
+        state = foldDrivenSessionEvent(state, frame);
+        if (frame.type === OPERATOR_INPUT_EVENT_TYPE)
+          expect(state.interactionState).toBe("streaming");
+      }
+      expect(state.interactionState).toBe("awaiting-input");
+      expect(state.resultSummary?.subtype).toBe("end_turn");
+      expect(state.blocks.at(-1)?.content).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: `reply ${text}` }],
+      });
+    }
+    expect(state.blocks).toHaveLength(4);
+    const reopen = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    socketList.push(reopen);
+    const replay = collectMessages(reopen);
+    await waitUntil(() => replay.filter((m) => m.type === PROMPT_RESULT).length === 2);
+    const restored = replay.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
+    expect(restored.blocks.map((b) => b.content)).toEqual(state.blocks.map((b) => b.content));
+    expect(restored.interactionState).toBe("awaiting-input");
+    expect(methods.filter((m) => m === AUTH_STATUS)).toHaveLength(3);
+    proc.exit(0);
+  });
+
   test("acceptance test 1: spawn, observe init+assistant over WS, send input, observe next turn", async () => {
     const registry = new DrivenSessionRegistry();
     const { spawnFn, procs } = makeFakeSpawnFn();
@@ -250,7 +342,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     // the child never echoes stdin, so this frame is the host's, and without it
     // the view would show the reply with nothing that prompted it.
     await waitUntil(() => messages.length >= 3);
-    expect(messages[2]?.type).toBe("minsky_operator_input");
+    expect(messages[2]?.type).toBe(OPERATOR_INPUT_EVENT_TYPE);
     expect(messages[2]?.text).toBe("continue please");
 
     // Next turn streams in live.
@@ -397,9 +489,386 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
     expect(record?.status).toBe("unrecoverable");
   });
 
+  test("a retryable resume failure shows its reason and the next connection tries again", async () => {
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const saved = buildReconnectingDrivenSessionRecord({
+      localId: "saved-codex",
+      harnessSessionId: "prior",
+      harnessKind: "codex",
+      transportId: "acp",
+      cwd: SCRATCH_CWD,
+      permissionMode: "default",
+      taskId: null,
+      minskySessionId: null,
+      status: "reconnecting",
+      unrecoverableReason: null,
+      driverGeneration: 2,
+      startedAt: "2026-01-01T00:00:00Z",
+    });
+    registry.register(saved);
+    let attempts = 0;
+    const s = await startTestServer(registry, spawnFn, async () => ({
+      outcome: "unrecoverable",
+      reason: `attempt ${++attempts}`,
+      retryable: true,
+    }));
+    closeList.push(s.close);
+    for (const reason of ["attempt 1", "attempt 2"]) {
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/saved-codex/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      // Was minsky_unrecoverable, which the view labels "not resumable".
+      await waitUntil(() => messages.length > 0);
+      // A page sends what was typed while it reconnected as soon as the socket opens.
+      ws.send(JSON.stringify({ text: "typed meanwhile" }));
+      ws.send("plain text");
+      ws.send(JSON.stringify({ text: "  " }));
+      await waitUntil(() => messages.length > 2);
+      expect(messages.splice(1)).toEqual([
+        { type: "minsky_input_refused", text: "typed meanwhile" },
+        { type: "minsky_input_refused", text: "plain text" },
+      ]);
+      expect(messages).toEqual([{ type: "minsky_error", message: reason, sessionId: "prior" }]);
+      const state = messages.reduce(foldDrivenSessionEvent, createInitialDrivenAccumulatorState());
+      expect([state.runStatus, state.harnessSessionId]).toEqual(["crashed", "prior"]);
+      expect(registry.get("saved-codex")).toBe(saved);
+      expect(saved.status).toBe("reconnecting");
+    }
+  });
+
+  test("a Codex drive stopped by a sign-in change resumes when it is reopened", async () => {
+    const registry = new DrivenSessionRegistry();
+    const home = mkdtempSync(join(SCRATCH_CWD, "reopen-"));
+    const id = "019ad561-e8e7-7000-8ca8-7bd5262872cc";
+    const auth = codexAuth();
+    const signIn = (value: unknown) =>
+      writeFileSync(join(home, "auth.json"), JSON.stringify(value), { mode: 0o600 });
+    signIn(auth);
+    const sessions = join(home, "sessions", "2026", "12", "28");
+    mkdirSync(sessions, { recursive: true });
+    const owner = { account_scoped: true, creator_account_id: auth.tokens.account_id };
+    const rollout = join(sessions, `rollout-2026-12-28T10-00-00-${id}.jsonl`);
+    const save = (timestamp: string, type: string, payload: unknown) =>
+      appendFileSync(rollout, `${JSON.stringify({ timestamp, type, payload })}\n`);
+    const saveQuestion = (timestamp: string, text: string) =>
+      save(timestamp, "response_item", {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text }],
+      });
+    save("2026-12-28T10:00:00Z", "session_meta", { id, source: "cli", ...owner });
+    saveQuestion("2026-12-28T10:00:01Z", "before the resume");
+    const children: { proc: FakeClaudeProcess; methods: string[]; prompts: string[] }[] = [];
+    const spawnFn: SpawnFn = () => {
+      const child = {
+        proc: new FakeClaudeProcess(),
+        methods: [] as string[],
+        prompts: [] as string[],
+      };
+      children.push(child);
+      child.proc.stdin.on("data", (chunk: Buffer) => {
+        for (const line of chunk.toString().split("\n").filter(Boolean)) {
+          const { id: rpc, method, params } = JSON.parse(line);
+          child.methods.push(method);
+          if (method === "session/prompt") child.prompts.push(params.prompt[0].text);
+          const results: Record<string, unknown> = {
+            initialize: { protocolVersion: 1 },
+            [AUTH_STATUS]: { type: "chat-gpt", email: loginClaims().email },
+            "session/new": { sessionId: id },
+            "session/resume": {},
+            "session/prompt": { stopReason: "end_turn" },
+          };
+          child.proc.emitLine({ jsonrpc: "2.0", id: rpc, result: results[method] });
+        }
+      });
+      return child.proc;
+    };
+    const env = { HOME: home, CODEX_HOME: home };
+    const saved: { status: string; generation: number }[] = [];
+    const onStateChange = (r: { status: string; driverGeneration: number }) =>
+      saved.push({ status: r.status, generation: r.driverGeneration });
+    const { record } = startDrivenSession({
+      cwd: SCRATCH_CWD,
+      harnessKind: "codex",
+      mcpConfig: null,
+      spawnFn,
+      registry,
+      env,
+      onStateChange,
+    });
+    const resume: typeof orchestrateDrivenSessionResume = (localId, deps) =>
+      orchestrateDrivenSessionResume(localId, {
+        ...deps,
+        // The row can lag behind the record in memory: writes are not awaited.
+        getDb: async () => ({}) as never,
+        getPersisted: async () => ({
+          ...record,
+          harnessSessionId: id,
+          startedAt: new Date(record.startedAt),
+          updatedAt: new Date(record.startedAt),
+          status: "running",
+          pid: null,
+          pidCmdline: null,
+          model: null,
+        }),
+        withResumeLock: async (_db, _id, run) => ({ acquired: true, result: await run() }),
+        spawnFn,
+        env,
+        onStateChange,
+      });
+    const server = await startTestServer(registry, spawnFn, resume, join(home, "sessions"));
+    closeList.push(server.close);
+    const open = () => {
+      const ws = new WebSocket(server.wsUrl(`/api/driven-session/${record.localId}/ws`), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      let code: number | undefined;
+      ws.on("close", (value) => {
+        code = value;
+      });
+      return { ws, messages: collectMessages(ws), closeCode: () => code };
+    };
+    const live = open();
+    await waitUntil(() => live.messages.some((m) => m.type === "minsky_acp_session_new"));
+    signIn({ ...auth, auth_mode: "apikey" });
+    live.ws.send(JSON.stringify({ text: "blocked" }));
+    await waitUntil(() => live.messages.some((m) => m.type === "minsky_error"));
+    // The adapter ends cleanly once its input closes. That must not read as a normal exit.
+    children[0]?.proc.exit(0);
+    expect(record.status).toBe("crashed");
+
+    const refused = open();
+    await waitUntil(() => refused.messages.at(-1)?.type === "minsky_error");
+    expect(refused.messages.some((m) => m.type === "minsky_operator_input")).toBe(true);
+    expect(registry.get(record.localId)).toBe(record);
+
+    signIn(auth);
+    const reopened = open();
+    await waitUntil(() => reopened.messages.some((m) => m.type === "minsky_acp_session_resumed"));
+    // Every other view is told to redial: the one from before the crash, and the one that was
+    // shown the failed attempt.
+    await waitUntil(() => live.closeCode() !== undefined && refused.closeCode() !== undefined);
+    expect([live.closeCode(), refused.closeCode()]).toEqual([4001, 4001]);
+    expect(registry.get(record.localId)?.driverGeneration).toBe(record.driverGeneration + 1);
+    expect(children.at(-1)?.methods).toContain("session/resume");
+    // The blocked message never reached Codex, so nothing was interrupted.
+    reopened.ws.send(JSON.stringify({ text: "again" }));
+    await waitUntil(() => (children.at(-1)?.prompts.length ?? 0) > 0);
+    expect(children.at(-1)?.prompts).toEqual(["again"]);
+    expect(children.flatMap((child) => child.prompts)).toEqual(["again"]);
+    expect(saved.at(-1)).toEqual({ status: "spawned", generation: 1 });
+    // Codex has saved the turn since the resume too. A view that opens now shows it once.
+    saveQuestion(new Date().toISOString(), "again");
+    const reload = open();
+    await waitUntil(() => reload.messages.some((m) => m.type === "minsky_history"));
+    await waitUntil(() => reload.messages.some((m) => m.type === PROMPT_RESULT));
+    expect(reload.messages[0]).toEqual({ type: "minsky_driver", generation: 1 });
+    const state = reload.messages.reduce(
+      foldDrivenSessionEvent,
+      createInitialDrivenAccumulatorState()
+    );
+    expect([state.runStatus, state.interactionState]).toEqual(["running", "awaiting-input"]);
+    const shown = allDrivenBlocks(state).map((block) => JSON.stringify(block.content));
+    expect(shown).toEqual([
+      expect.stringContaining("before the resume"),
+      expect.stringContaining("again"),
+    ]);
+    for (const child of children) child.proc.exit(0);
+  });
+
+  test("a crashed Codex drive that cannot be resumed now still shows what happened", async () => {
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const record = {
+      ...buildReconnectingDrivenSessionRecord({
+        localId: "elsewhere",
+        harnessSessionId: "prior",
+        harnessKind: "codex",
+        transportId: "acp",
+        cwd: SCRATCH_CWD,
+        permissionMode: "default",
+        taskId: null,
+        minskySessionId: null,
+        status: "reconnecting",
+        unrecoverableReason: null,
+        driverGeneration: 0,
+        startedAt: "2026-01-01T00:00:00Z",
+      }),
+      status: "crashed" as const,
+      needsHistoryReplay: false,
+    };
+    const payload = { type: "minsky_error", message: "Sign-in changed" };
+    record.eventLog.push({ seq: 0, receivedAt: "2026-01-01T00:00:01Z", payload });
+    registry.register(record);
+    const failures: (typeof orchestrateDrivenSessionResume)[] = [
+      async () => ({ outcome: "locked" }),
+      async () => {
+        throw new Error("database gone");
+      },
+    ];
+    for (const resume of failures) {
+      const s = await startTestServer(registry, spawnFn, resume);
+      closeList.push(s.close);
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/elsewhere/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      await waitUntil(() => messages.length > 0);
+      expect(messages).toEqual([payload]);
+    }
+  });
+
+  test("views that open during a resume wait for the same one", async () => {
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const gate = Promise.withResolvers<void>();
+    let resumes = 0;
+    const s = await startTestServer(registry, spawnFn, async (localId) => {
+      resumes++;
+      await gate.promise;
+      const { record } = startDrivenSession({ cwd: SCRATCH_CWD, localId, spawnFn, registry });
+      return { outcome: "resumed", record };
+    });
+    closeList.push(s.close);
+    const outcomes = [1, 2].map(() => {
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/shared/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      return waitForWsOutcome(ws);
+    });
+    await waitUntil(() => resumes > 0);
+    await Bun.sleep(50);
+    gate.resolve();
+    expect(await Promise.all(outcomes)).toEqual(["opened", "opened"]);
+    expect(resumes).toBe(1);
+  });
+
+  test("a resume that throws refuses the socket instead of leaving it open", async () => {
+    const { spawnFn } = makeFakeSpawnFn();
+    const s = await startTestServer(new DrivenSessionRegistry(), spawnFn, async () => {
+      throw new Error("database gone");
+    });
+    closeList.push(s.close);
+    const ws = new WebSocket(s.wsUrl("/api/driven-session/any/ws"), {
+      headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    socketList.push(ws);
+    expect(await waitForWsOutcome(ws)).toBe("refused");
+  });
+
   // mt#3397 — the host now emits a REAL minsky_unrecoverable event when a spawn
   // races a workspace deletion, so the replayed log can already contain one.
   // The synthetic frame must not double it up.
+  test("reopening a saved Codex drive sends its real rollout as history after verified resume", async () => {
+    const root = join(SCRATCH_CWD, "codex-replay");
+    const dir = join(root, "2026", "12", "22");
+    mkdirSync(dir, { recursive: true });
+    const id = "019ad561-e8e7-7000-8ca8-7bd5262872cc";
+    const timestamp = "2026-12-22T11:00:00Z";
+    const lines = [
+      { timestamp, type: "session_meta", payload: { id, source: "cli" } },
+      {
+        timestamp,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Saved question" }],
+        },
+      },
+      {
+        timestamp,
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          content: [{ type: "output_text", text: "Saved response" }],
+        },
+      },
+    ];
+    writeFileSync(
+      join(dir, `rollout-2026-12-22T11-00-00-${id}.jsonl`),
+      `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`
+    );
+    const registry = new DrivenSessionRegistry();
+    const { spawnFn } = makeFakeSpawnFn();
+    const restored = buildReconnectingDrivenSessionRecord({
+      localId: "restore-codex",
+      harnessSessionId: id,
+      harnessKind: "codex",
+      transportId: "acp",
+      authMode: "subscription",
+      cwd: root,
+      permissionMode: "default",
+      taskId: null,
+      minskySessionId: null,
+      status: "reconnecting",
+      unrecoverableReason: null,
+      driverGeneration: 1,
+      startedAt: timestamp,
+    });
+    const gates: ReturnType<typeof Promise.withResolvers<boolean>>[] = [];
+    const record = {
+      ...restored,
+      status: "running" as const,
+      needsHistoryReplay: true,
+      transport: Object.assign(Object.create(restored.transport), {
+        readyForReplay: () => {
+          const gate = Promise.withResolvers<boolean>();
+          gates.push(gate);
+          return gate.promise;
+        },
+      }),
+    };
+    const s = await startTestServer(
+      registry,
+      spawnFn,
+      async () => ({ outcome: "resumed", record }),
+      root
+    );
+    closeList.push(s.close);
+    async function connect() {
+      const prior = gates.length;
+      const ws = new WebSocket(s.wsUrl("/api/driven-session/restore-codex/ws"), {
+        headers: { Authorization: `Bearer ${TEST_TOKEN}` },
+      });
+      socketList.push(ws);
+      const messages = collectMessages(ws);
+      expect(await waitForWsOutcome(ws)).toBe("opened");
+      await waitUntil(() => gates.length > prior);
+      const gate = gates[prior];
+      if (!gate) throw Error("missing resume gate");
+      return { ws, messages, gate };
+    }
+    const failed = await connect();
+    failed.gate.resolve(false);
+    const closed = await connect();
+    closed.ws.close();
+    await waitUntil(() => closed.ws.readyState === WebSocket.CLOSED);
+    closed.gate.resolve(true);
+    const pending = await connect();
+    const { messages, gate } = await connect();
+    const hasHistory = (m: Record<string, unknown>) => m.type === "minsky_history";
+    expect(messages.some(hasHistory)).toBe(false);
+    gate.resolve(true);
+    await waitUntil(() => messages.some((m) => m.type === "minsky_history"));
+    const history = messages.find((m) => m.type === "minsky_history");
+    expect(failed.messages.some(hasHistory)).toBe(false);
+    expect(pending.messages.some(hasHistory)).toBe(false);
+    expect(closed.messages.some(hasHistory)).toBe(false);
+    pending.gate.resolve(false);
+    expect(history?.blocks).toHaveLength(2);
+    expect(JSON.stringify(history)).toContain("Saved question");
+    expect(JSON.stringify(history)).toContain("Saved response");
+  });
+
   test("does not duplicate the unrecoverable frame when the replayed log already carries one", async () => {
     const registry = new DrivenSessionRegistry();
     const reason = "deleted cwd — the workspace directory /tmp/gone no longer exists";

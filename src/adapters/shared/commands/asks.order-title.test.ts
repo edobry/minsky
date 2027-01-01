@@ -37,6 +37,9 @@ describe("asks order-title warning", () => {
       kind: "direction.decide",
       title: "Pick the logo",
       question: "Which logo should the site use?",
+      whyOperator: "The site logo is the owner's brand choice.",
+      whyNow: "The site is ready to publish once the logo is chosen.",
+      whyNotCovered: 'The request was "publish the new site" and says nothing about the logo.',
       options: [
         { label: "The first", value: "a" },
         { label: "The second", value: "b" },

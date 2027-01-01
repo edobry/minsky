@@ -33,10 +33,11 @@ import {
   number,
   readOpen,
   readThreads,
+  type PageBudget,
   type RequestGraph,
 } from "../reviewer-queue/github";
-import { makeRow } from "../reviewer-queue/rows";
-import { createHistoryGate, createQueueListGate } from "./reviewer-history";
+import { earlierDeliveriesReason, makeRow } from "../reviewer-queue/rows";
+import { createHistoryGate, createQueueListGate, deadline } from "./reviewer-history";
 
 const selector = z.object({ project: z.string().min(1).max(256).optional() }).strict();
 const rowSelector = selector.extend({
@@ -123,26 +124,41 @@ async function repositories(
   return { repos: Array.from(unique.values()), partial };
 }
 
-// Eight per-request repository reads at the tracked list cadence cap one open page at
-// 1,920 list queries/hour, even when many projects are configured. Never queue later
-// pages in the background. Selecting a project addresses it directly.
+// One query for each of eight repositories plus eight further pages shared between them
+// cap one open page at 3,840 list queries/hour at the tracked list cadence, under GitHub's
+// 5,000 points at one point per query. Never queue later pages in the background.
+// Selecting a project addresses it directly.
 const repositoryLimit = 8;
+const furtherPageLimit = 8;
+// Counted from the start of the read. A slow further page must not use up the 15-second
+// window of the whole list, nor the first half of it that the pass details need.
+const furtherPageMs = 5_000;
 
 export async function readQueue(
   input: z.infer<typeof selector>,
   scope: ProjectScope | undefined,
   sources: QueueSources,
   nowMs = Date.now(),
-  optional?: OptionalRead
+  optional?: OptionalRead,
+  start = deadline
 ) {
   const { repos, partial } = await repositories(input.project, scope, sources);
+  const limit = start(furtherPageMs);
+  const budget: PageBudget = {
+    furtherPages: furtherPageLimit,
+    elapsed: limit.elapsed.then(() => {
+      budget.furtherPages = 0;
+      return null;
+    }),
+  };
   const pages = await Promise.allSettled(
     repos.slice(0, repositoryLimit).map(async (repo) => {
       const request = await sources.github(repo);
       if (!request) throw new QueueUnavailable("GitHub unavailable");
-      return readOpen(repo, request);
+      return readOpen(repo, request, budget);
     })
   );
+  limit.clear();
   const available = pages.flatMap((page) => (page.status === "fulfilled" ? [page.value] : []));
   if (!available.length) throw new QueueUnavailable("Queue unavailable");
   const unavailable = new Set<string>();
@@ -157,7 +173,6 @@ export async function readQueue(
   const keys = pulls.flatMap((item) => {
     const record = records.get(headKey(item));
     if (!record) unavailable.add(batch.unavailable ? "activity query" : "activity records");
-    if (record?.since) unavailable.add("earlier deliveries");
     if (!item.complete) unavailable.add("bot reviews");
     if (!item.single || !record?.iteration) return [];
     const { owner, repo, pr, sha } = item;
@@ -166,6 +181,9 @@ export async function readQueue(
   const passes = await passEvidence(keys, sources.loadPasses, "github", optional);
   if (passes.unavailable) unavailable.add("pass evidence");
   const rows = pulls.map((item) => makeRow(item, records, passes.records, defaultRepo, nowMs));
+  if (rows.some((row) => row.reason === earlierDeliveriesReason)) {
+    unavailable.add("earlier deliveries");
+  }
   rows.sort(
     (a, b) => a.rank - b.rank || b.quietMs - a.quietMs || a.changesetId.localeCompare(b.changesetId)
   );

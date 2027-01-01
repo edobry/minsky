@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
-import { eslintArgs } from "../src/utils/eslint-args";
+import { eslintCommand } from "../src/utils/eslint-args";
 import { machineLintPlaces, runInLintPlace } from "../src/utils/machine-slots";
 
 const { result, waitedForPlaceMs, ranWithoutPlace, priorityUnavailable } = await runInLintPlace(
   machineLintPlaces(),
   () =>
-    Bun.spawn(["bunx", "--no-install", "eslint", ...eslintArgs(process.cwd(), Bun.argv.slice(2))], {
+    Bun.spawn(eslintCommand(process.cwd(), { scriptArgs: Bun.argv.slice(2) }), {
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

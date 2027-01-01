@@ -279,31 +279,31 @@ describe("executeCommand enforces its timeout (mt#3418)", () => {
     return probe.exitCode === 0;
   };
 
-  // AT1 — the defect itself. The child cannot be stopped by SIGTERM, so the
-  // budget is only real if something escalates.
-  it("kills a SIGTERM-ignoring child with SIGKILL, and rejects", async () => {
-    const marker = "minsky-exec-mt3418-at1";
-    let caught: unknown;
-    // Monotonic, per `scripts/spawn-with-watchdog.ts`: `Date.now()` can step
-    // backwards (NTP, a manual clock change) and would misreport the very
-    // duration this test exists to bound.
+  const newProcessMarker = () => `minsky-exec-${crypto.randomUUID()}`;
+
+  it("gives concurrent timeout fixtures distinct literal process markers", () => {
+    const marker = newProcessMarker();
+    expect(marker).toMatch(/^minsky-exec-[a-f0-9-]+$/);
+    expect(newProcessMarker()).not.toBe(marker);
+  });
+
+  const checkTimeout = async (marker: string) => {
     const startedAt = performance.now();
+    const result = executeCommand(ignoresSigterm(marker), { timeout: 200, killGraceMs: 300 });
+    // The shell starts before executeCommand returns. Observe it now and assert after reaping it.
+    const running = anyProcessMatching(marker);
+    let caught: unknown;
     try {
-      await executeCommand(ignoresSigterm(marker), { timeout: 200, killGraceMs: 300 });
+      await result;
     } catch (error) {
       caught = error;
     }
     const elapsedMs = performance.now() - startedAt;
 
+    expect(running).not.toBe(false);
     expect(caught).toBeDefined();
 
-    // These three are what fail before the fix, measured against the
-    // unmodified helper with this exact child: it rejected at 5627ms — 28x its
-    // 200ms budget — and classified as `exit`, i.e. the command's own non-zero
-    // status. Not merely a lost timeout: a failure attributed to a command that
-    // did not fail. (The sibling shape, a `bun` child ignoring SIGTERM,
-    // RESOLVED successfully with empty stdout at 6016ms instead. Same defect,
-    // and which misreport you get depends on the child.)
+    // Without escalation an ignoring child could run to completion past its budget (mt#3418).
     const failure = classifyExecFailure(caught);
     expect(failure.kind).toBe("timeout");
     // "we tried to kill it and it did not die", not merely "we killed it".
@@ -318,6 +318,27 @@ describe("executeCommand enforces its timeout (mt#3418)", () => {
     // `null` means pgrep could not answer — asserted as "not still running"
     // rather than skipped silently, so the two outcomes stay distinguishable.
     expect(anyProcessMatching(marker)).not.toBe(true);
+  };
+
+  it("kills a SIGTERM-ignoring child with SIGKILL, and rejects", async () => {
+    const marker = newProcessMarker();
+    const peerMarker = newProcessMarker();
+    // The peer carries the same command as $0 but waits for EOF instead of busy-looping.
+    const peer = Bun.spawn(["sh", "-c", "read -r line || :", ignoresSigterm(peerMarker)], {
+      stdin: "pipe",
+      timeout: 5_000,
+    });
+    try {
+      const alive = anyProcessMatching(peerMarker);
+      await checkTimeout(marker);
+      if (alive !== null) {
+        expect(alive).toBe(true);
+        expect(anyProcessMatching(peerMarker)).toBe(true);
+      }
+    } finally {
+      peer.stdin.end();
+      await peer.exited;
+    }
   });
 
   // AT2 — the ordinary case must still be handled at stage one. If this ever

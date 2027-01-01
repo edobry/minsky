@@ -78,6 +78,6 @@ with `Buffer.indexOf(0)` — a single memchr-class O(n) pass.
 - `feedback_json_tool_writes_interpret_unicode_escapes` —
   user-level memory describing the JSON-tool-write gotcha that this
   guard mechanically enforces.
-- CLAUDE.md `§Ensure ASCII Code Symbols` — adjacent discipline (no
+- `.minsky/rules/ensure-ascii-code-symbols.mdc` — adjacent discipline (no
   non-ASCII identifiers); same family of "what the tool layer does to
   your content."

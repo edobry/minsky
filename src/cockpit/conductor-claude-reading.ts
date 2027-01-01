@@ -126,6 +126,7 @@ export const CONDUCTOR_CLAUDE_READING_PATH = "/api/conductor/claude-reading";
 
 export const CONDUCTOR_CODEX_READING_PATH = "/api/conductor/codex-reading";
 /** The pace plan and forecast (mt#6285); `conductor-pace.ts` serves it under this same rule. */
+export const GROK_READING_PATH = "/api/conductor/grok-reading";
 export const ANTIGRAVITY_READING_PATH = "/api/conductor/antigravity-reading";
 export const CONDUCTOR_PACE_PATH = "/api/conductor/pace";
 export const CONDUCTOR_PRIORITIES_PATH = "/api/conductor/area-priorities";
@@ -133,6 +134,7 @@ type ConductorPath =
   | typeof CONDUCTOR_PRIORITIES_PATH
   | typeof CONDUCTOR_CLAUDE_READING_PATH
   | typeof CONDUCTOR_CODEX_READING_PATH
+  | typeof GROK_READING_PATH
   | typeof ANTIGRAVITY_READING_PATH
   | typeof CONDUCTOR_PACE_PATH;
 

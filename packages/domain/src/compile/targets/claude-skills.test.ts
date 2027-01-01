@@ -10,6 +10,7 @@ import { parseFrontMatter } from "../../text/front-matter";
 
 /** Shared across the skip tests so the fixture error text cannot drift between them. */
 const IMPORT_FAILURE_MESSAGE = "module not found: boom";
+const DISABLE_MODEL_INVOCATION_KEY = "disable-model-invocation";
 import type { MinskyCompileFsDeps } from "../types";
 import type { SkillDefinition } from "../../definitions/types";
 import {
@@ -451,7 +452,7 @@ describe("claudeSkillsTarget.compile (markdown source — mt#2279)", () => {
     if (out === undefined) throw new Error("expected output to be written");
     // userInvocable defaults to true; disableModelInvocation defaults to false (omitted from output)
     expect(out).toContain("user-invocable: true");
-    expect(out).not.toContain("disable-model-invocation");
+    expect(out).not.toContain(DISABLE_MODEL_INVOCATION_KEY);
   });
 
   it("normalizes a scalar `tags` frontmatter value into an array", async () => {
@@ -506,5 +507,199 @@ describe("claude-skills reference files (mt#5923)", () => {
 
   it("lists the file, so --check sees it go stale", async () => {
     expect(await target.listOutputFiles({}, WORKSPACE, fs())).toContain(OUTPUT);
+  });
+});
+
+describe("skill compiler round-trip and folder identity (mt#1908)", () => {
+  it("preserves arbitrary top-level and nested frontmatter fields from Markdown sources", async () => {
+    const vendoredMd = `---
+name: vercel-composition-patterns
+description: React composition patterns that scale.
+license: MIT
+version: "3.0.7"
+argument-hint: "[craft|shape]"
+preamble-tier: 3
+interactive: true
+triggers:
+  - design plan review
+  - review ux plan
+metadata:
+  author: vercel
+  version: "1.0.0"
+  keywords:
+    - Tailwind v4
+    - shadcn/ui
+---
+
+# React Composition Patterns
+
+Body content here.
+`;
+    const fakeFs = makeFakeFs({ [mdSourcePath("composition-patterns")]: vendoredMd });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.definitionsSkipped).toEqual([]);
+    const outPath = result.filesWritten[0];
+    if (outPath === undefined) throw new Error("expected filesWritten[0] to be defined");
+    const out = await fakeFs.readFile(outPath, "utf-8");
+    const lines = out.split("\n");
+    expect(lines[0]).toBe("---");
+    expect(lines[1]).toBe(COMPILE_GENERATED_BANNER);
+
+    const parsed = parseFrontMatter(out, outPath);
+    expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["description"]).toBe("React composition patterns that scale.");
+    expect(parsed.data["user-invocable"]).toBe(true);
+    expect(parsed.data["license"]).toBe("MIT");
+    expect(parsed.data["version"]).toBe("3.0.7");
+    expect(parsed.data["argument-hint"]).toBe("[craft|shape]");
+    expect(parsed.data["preamble-tier"]).toBe(3);
+    expect(parsed.data["interactive"]).toBe(true);
+    expect(parsed.data["triggers"]).toEqual(["design plan review", "review ux plan"]);
+    expect(parsed.data["metadata"]).toEqual({
+      author: "vercel",
+      version: "1.0.0",
+      keywords: ["Tailwind v4", "shadcn/ui"],
+    });
+  });
+
+  it("keeps the source folder name when folder and frontmatter name differ, alongside references", async () => {
+    const aliasedMd = `---
+name: vercel-composition-patterns
+description: React composition patterns that scale.
+license: MIT
+---
+
+# Composition Patterns
+`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("composition-patterns")]: aliasedMd,
+      [`${WORKSPACE}/.minsky/skills/composition-patterns/references/rules.md`]: "# Rules\n",
+    });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    const expectedSkill = `${WORKSPACE}/.claude/skills/composition-patterns/SKILL.md`;
+    const expectedRef = `${WORKSPACE}/.claude/skills/composition-patterns/references/rules.md`;
+    const renamedSkill = `${WORKSPACE}/.claude/skills/vercel-composition-patterns/SKILL.md`;
+
+    expect(result.filesWritten).toEqual([expectedSkill, expectedRef]);
+    expect(await target.listOutputFiles({}, WORKSPACE, fakeFs)).toEqual([
+      expectedSkill,
+      expectedRef,
+    ]);
+    await expect(fakeFs.readFile(renamedSkill, "utf-8")).rejects.toThrow("ENOENT");
+
+    const written = await fakeFs.readFile(expectedSkill, "utf-8");
+    const parsed = parseFrontMatter(written, expectedSkill);
+    expect(parsed.data["name"]).toBe("vercel-composition-patterns");
+    expect(parsed.data["license"]).toBe("MIT");
+  });
+
+  it("keeps the source folder name for TypeScript skills whose name differs from folder", async () => {
+    const aliasedSkill: SkillDefinition = {
+      ...sampleSkill,
+      name: "upstream-name",
+    };
+    const fakeFs = makeSkillFs("local-folder");
+    const importStub = makeImportStub({ [skillSourcePath("local-folder")]: aliasedSkill });
+    const target = makeClaudeSkillsTarget(importStub);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.filesWritten).toEqual([`${WORKSPACE}/.claude/skills/local-folder/SKILL.md`]);
+    const written = await fakeFs.readFile(
+      `${WORKSPACE}/.claude/skills/local-folder/SKILL.md`,
+      "utf-8"
+    );
+    expect(parseFrontMatter(written, "local-folder").data["name"]).toBe("upstream-name");
+  });
+
+  it("preserves explicit false/empty core Markdown header fields while keeping omitted defaults omitted", async () => {
+    const explicitCoreMd = `---
+name: explicit-core
+description: Preserves explicit default-equivalent core keys.
+disable-model-invocation: false
+tags: []
+allowed-tools: []
+---
+
+# Explicit Core
+`;
+    const fakeFs = makeFakeFs({ [mdSourcePath("explicit-core")]: explicitCoreMd });
+    const target = makeClaudeSkillsTarget(neverImport);
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+    const outPath = result.filesWritten[0];
+    if (outPath === undefined) throw new Error("expected filesWritten[0] to be defined");
+    const parsed = parseFrontMatter(await fakeFs.readFile(outPath, "utf-8"), outPath);
+
+    expect(parsed.data[DISABLE_MODEL_INVOCATION_KEY]).toBe(false);
+    expect(parsed.data["tags"]).toEqual([]);
+    expect(parsed.data["allowed-tools"]).toEqual([]);
+  });
+
+  it("preserves extraFrontmatter in buildSkillMd without letting it overwrite core keys", () => {
+    const md = buildSkillMd({
+      ...sampleSkill,
+      extraFrontmatter: {
+        license: "Apache-2.0",
+        name: "hijacked-name",
+        "user-invocable": false,
+      },
+    });
+    const parsed = parseFrontMatter(md, "buildSkillMd");
+    expect(parsed.data["name"]).toBe("my-skill");
+    expect(parsed.data["user-invocable"]).toBe(true);
+    expect(parsed.data["license"]).toBe("Apache-2.0");
+  });
+});
+
+describe("claude-skills vendored budget classification (mt#4514)", () => {
+  const longDescription = "x".repeat(450);
+
+  it("classifies a .minsky/skills/<name>/ skill with _VENDORED.md as vendored (not over owned cap)", async () => {
+    const reports: string[] = [];
+    const vendoredMd = `---\nname: impeccable\ndescription: ${longDescription}\n---\n\n# Impeccable\n`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("impeccable")]: vendoredMd,
+      [`${WORKSPACE}/.minsky/skills/impeccable/_VENDORED.md`]: "# Vendored\n",
+    });
+    const target = makeClaudeSkillsTarget(
+      neverImport,
+      () => {},
+      (msg) => reports.push(msg)
+    );
+
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.definitionsIncluded).toEqual(["impeccable"]);
+    expect(
+      reports.some(
+        (line) => line.includes("vendored over cap") && line.includes("impeccable (450)")
+      )
+    ).toBe(true);
+    expect(reports.some((line) => line.includes("OVER CAP (400)"))).toBe(false);
+    expect(reports.some((line) => line.includes("EXCEEDS SKILL LISTING BUDGET"))).toBe(false);
+  });
+
+  it("still gates an owned .minsky/skills/<name>/ skill without _VENDORED.md at the 400-char cap", async () => {
+    const reports: string[] = [];
+    const ownedMd = `---\nname: owned-long\ndescription: ${longDescription}\n---\n\n# Owned\n`;
+    const fakeFs = makeFakeFs({
+      [mdSourcePath("owned-long")]: ownedMd,
+    });
+    const target = makeClaudeSkillsTarget(
+      neverImport,
+      () => {},
+      (msg) => reports.push(msg)
+    );
+
+    await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(reports.some((line) => line.includes("OVER CAP (400): owned-long"))).toBe(true);
+    expect(reports.some((line) => line.includes("EXCEEDS SKILL LISTING BUDGET"))).toBe(true);
   });
 });

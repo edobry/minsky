@@ -8,6 +8,9 @@ import { resolveClaudeJsonPath } from "./claude-code-paths";
 import {
   DEFAULT_LOCAL_DAEMON_MCP_URL,
   MINSKY_ENTRY_NAME,
+  isDisabled,
+  isPlainObject,
+  startsLocalDaemonShim,
   type RegistrationOutcome,
   type ServerEntry,
 } from "./registration-entry";
@@ -75,12 +78,31 @@ export abstract class McpServersJsonRegistrar implements ClientRegistrar {
 /**
  * Registrar for the Cursor editor MCP client.
  * Produces `.cursor/mcp.json` content and path.
+ *
+ * Cursor and Grok Build both read this file. The entry uses the same
+ * local-daemon shim as Claude Code (ADR-038) so setup does not spawn a
+ * full MCP server in every chat.
  */
 export class CursorRegistrar extends McpServersJsonRegistrar {
   readonly name = "cursor";
 
   configPath(projectRoot: string): string {
     return path.join(projectRoot, ".cursor", "mcp.json");
+  }
+
+  override generateConfig(_transport: string, _port?: number, _host?: string): string {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [MINSKY_ENTRY_NAME]: {
+            command: "minsky",
+            args: ["mcp", "shim", "--url", DEFAULT_LOCAL_DAEMON_MCP_URL],
+          },
+        },
+      },
+      undefined,
+      2
+    );
   }
 }
 
@@ -195,11 +217,9 @@ export class ClaudeCodeRegistrar extends McpServersJsonRegistrar {
    * project (`.minsky/config.yaml`'s `mcp` section), which has no bearing on
    * a shim entry that talks to the machine-wide daemon over HTTP regardless.
    *
-   * Scoped to `ClaudeCodeRegistrar` only — the other seven registrars still
-   * emit the stdio-spawn form via the inherited `generateConfig()` /
-   * TOML-generator methods. Whether cursor/windsurf/etc. should also move to
-   * shim form is a separate decision nobody has made; flipping them here
-   * would be exactly that decision, made as a side effect.
+   * CursorRegistrar now emits the same shim form (mt#6884). The remaining
+   * registrars still emit the stdio-spawn form via the inherited
+   * `generateConfig()` / TOML-generator methods.
    */
   override generateConfig(_transport: string, _port?: number, _host?: string): string {
     return JSON.stringify(
@@ -413,6 +433,96 @@ function editSettings(
   return editJsonSettings(existing, rootKey, desired, overwrite);
 }
 
+interface PlannedRegistration {
+  generated: string;
+  filePath: string;
+  existing: string | undefined;
+  edit: SettingsEdit | undefined;
+  result: RegistrationResult;
+  usesLocalDaemonShim: boolean;
+}
+
+function configUsesLocalDaemonShim(configFormat: "json" | "toml", text: string): boolean {
+  if (configFormat !== "json") return false;
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const parsed = JSON.parse(body) as Record<string, unknown>;
+  const servers = parsed["mcpServers"] ?? parsed["servers"];
+  if (!isPlainObject(servers)) return false;
+  return Object.values(servers).some((value) => !isDisabled(value) && startsLocalDaemonShim(value));
+}
+
+async function planClientRegistration(
+  projectRoot: string,
+  mcpConfig: { transport: string; port?: number; host?: string },
+  client: string,
+  fileSystem: FsLike,
+  overwrite: boolean
+): Promise<PlannedRegistration> {
+  const registrar = getRegistrar(client);
+  const generated = registrar.generateConfig(mcpConfig.transport, mcpConfig.port, mcpConfig.host);
+  const filePath = registrar.configPath(projectRoot);
+  const result = (outcome: RegistrationOutcome, name: string, detail: string) => ({
+    outcome,
+    name,
+    filePath,
+    message: `MCP registration (${client}, ${filePath}): ${detail}`,
+  });
+
+  if (!(await fileSystem.exists(filePath))) {
+    return {
+      generated,
+      filePath,
+      existing: undefined,
+      edit: undefined,
+      result: result("added", MINSKY_ENTRY_NAME, `added the "${MINSKY_ENTRY_NAME}" entry.`),
+      usesLocalDaemonShim: configUsesLocalDaemonShim(registrar.configFormat, generated),
+    };
+  }
+
+  const existing = await fileSystem.readFile(filePath, "utf-8");
+  let edit: SettingsEdit;
+  try {
+    edit = editSettings(registrar, existing, generated, overwrite);
+  } catch (error) {
+    if (!(error instanceof UnsafeSettingsError)) throw error;
+    throw new Error(
+      `Did not register Minsky with ${client}: ${filePath} cannot be edited safely because ` +
+        `${error.message}. The file was not changed. Add this to it by hand:\n\n${generated}`,
+      { cause: error }
+    );
+  }
+  const resulting = edit.text ?? existing;
+  return {
+    generated,
+    filePath,
+    existing,
+    edit,
+    result: result(edit.plan.outcome, edit.plan.name, edit.plan.detail),
+    usesLocalDaemonShim: configUsesLocalDaemonShim(registrar.configFormat, resulting),
+  };
+}
+
+/**
+ * Read-only registration decision. Setup uses this to skip daemon startup when
+ * the client config will keep a foreign `minsky` entry.
+ */
+export async function previewClientRegistration(
+  projectRoot: string,
+  mcpConfig: { transport: string; port?: number; host?: string },
+  client = "cursor",
+  fileSystem: FsLike = createRealFs(),
+  overwrite = false
+): Promise<RegistrationResult & { usesLocalDaemonShim: boolean }> {
+  const planned = await planClientRegistration(
+    projectRoot,
+    mcpConfig,
+    client,
+    fileSystem,
+    overwrite
+  );
+  return { ...planned.result, usesLocalDaemonShim: planned.usesLocalDaemonShim };
+}
+
 /**
  * Orchestrates registering Minsky as an MCP server with the given client.
  *
@@ -428,35 +538,19 @@ export async function registerWithClient(
   fileSystem: FsLike = createRealFs(),
   overwrite = false
 ): Promise<RegistrationResult> {
-  const registrar = getRegistrar(client);
-  const generated = registrar.generateConfig(mcpConfig.transport, mcpConfig.port, mcpConfig.host);
-  const filePath = registrar.configPath(projectRoot);
-  const result = (outcome: RegistrationOutcome, name: string, detail: string) => ({
-    outcome,
-    name,
-    filePath,
-    message: `MCP registration (${client}, ${filePath}): ${detail}`,
-  });
-
-  if (!(await fileSystem.exists(filePath))) {
-    await createFileIfNotExists(filePath, generated, false, fileSystem);
-    return result("added", MINSKY_ENTRY_NAME, `added the "${MINSKY_ENTRY_NAME}" entry.`);
+  const planned = await planClientRegistration(
+    projectRoot,
+    mcpConfig,
+    client,
+    fileSystem,
+    overwrite
+  );
+  if (planned.existing === undefined) {
+    await createFileIfNotExists(planned.filePath, planned.generated, false, fileSystem);
+    return planned.result;
   }
-
-  const existing = await fileSystem.readFile(filePath, "utf-8");
-  let edit: SettingsEdit;
-  try {
-    edit = editSettings(registrar, existing, generated, overwrite);
-  } catch (error) {
-    if (!(error instanceof UnsafeSettingsError)) throw error;
-    throw new Error(
-      `Did not register Minsky with ${client}: ${filePath} cannot be edited safely because ` +
-        `${error.message}. The file was not changed. Add this to it by hand:\n\n${generated}`,
-      { cause: error }
-    );
+  if (planned.edit?.text !== undefined && planned.edit.text !== planned.existing) {
+    await fileSystem.writeFile(planned.filePath, planned.edit.text);
   }
-  if (edit.text !== undefined && edit.text !== existing) {
-    await fileSystem.writeFile(filePath, edit.text);
-  }
-  return result(edit.plan.outcome, edit.plan.name, edit.plan.detail);
+  return planned.result;
 }

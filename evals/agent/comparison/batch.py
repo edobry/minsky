@@ -5,6 +5,11 @@ session at a time, the record of each read before the next starts.
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P \\
         --short-source .../base-v3.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
 
+`--situation N`, repeatable, plans those situations alone (default the first six): the rows, the cost lines
+and the count command follow. `--all-behaviours` plans every behaviour of behaviours.json (without hooks, all but the one about a hook), `--per-arm N` sets
+the sessions per behaviour and guide (default 6; what does not divide between the wordings is drawn once for
+both arms), and `--no-hooks` runs them without any hook, as a run of its own with its own manifest. A folder holds one plan, so a run is continued with the same names.
+
 THE ORDER (`plan`). Six situations, two arms, six sessions per arm: 72. Within a situation the arms
 alternate, the first one drawn; each arm of a situation gets wording 1 three times and wording 2 three
 times, in a drawn order; and the situations take turns, each round in a drawn order. The same seed gives the
@@ -61,7 +66,9 @@ from pathlib import Path
 from agent import client
 from agent.comparison import count, rescore, run, scorers, situations
 
-NUMBERS = (3, 13, 14, 15, 19, 23)
+NUMBERS = count.PLAN  # the plan without a flag, and the one the go or stop is built for
+# Every behaviour of the table, the six first, so that a subset keeps one order whatever order it was given in.
+ALL = NUMBERS + tuple(sorted(b['situation'] for b in situations.BEHAVIOURS if b['situation'] not in NUMBERS))
 PER_ARM = count.PER_ARM
 STATE = 'batch.json'
 STOPPED = 2
@@ -80,13 +87,15 @@ class Stop(Exception):
 
 def plan(seed, numbers=NUMBERS, per_arm=PER_ARM, arms=run.ARMS, wordings=run.WORDINGS):
     """The planned sessions in their order, each `dict(slot, situation, arm, wording)`."""
-    if per_arm % len(wordings):
-        raise ValueError(f'{per_arm} sessions per arm cannot hold {len(wordings)} wordings equally often')
     rng = random.Random(f'comparison-batch:{seed}')
     per = {}
     for number in numbers:
         first = rng.randrange(len(arms))
-        words = {arm: rng.sample(list(wordings) * (per_arm // len(wordings)), per_arm) for arm in arms}
+        # What does not divide is drawn once for both arms, so that each session has a twin of its wording.
+        held = list(wordings) * (per_arm // len(wordings))
+        if per_arm % len(wordings):
+            held += rng.sample(list(wordings), per_arm % len(wordings))
+        words = {arm: rng.sample(held, per_arm) for arm in arms}
         order = [arms[(first + i) % len(arms)] for i in range(per_arm * len(arms))]
         per[number] = [(arm, words[arm].pop()) for arm in order]
     rows = []
@@ -94,6 +103,19 @@ def plan(seed, numbers=NUMBERS, per_arm=PER_ARM, arms=run.ARMS, wordings=run.WOR
         for number in rng.sample(list(numbers), len(numbers)):
             rows.append((number, *per[number][turn]))
     return [dict(slot=i + 1, situation=n, arm=arm, wording=w) for i, (n, arm, w) in enumerate(rows)]
+
+
+def planned(every, some, hooks):
+    """The situations of a plan, in the order of ALL whatever the order given. EVERY behaviour of a run without
+    hooks leaves out the one whose situation is a hook."""
+    if every:
+        return tuple(n for n in ALL if hooks or not situations.SITUATIONS[n].failing_check)
+    return tuple(n for n in ALL if n in (some or NUMBERS))
+
+
+def screening(numbers, per_arm, hooks):
+    """Whether the plan is another than the one the go or stop was built for: the six, 6 per arm, hooks on."""
+    return sorted(numbers) != sorted(NUMBERS) or per_arm != PER_ARM or not hooks
 
 
 def planned_cost(rows, per_session):
@@ -110,9 +132,14 @@ def counting(numbers=NUMBERS):
     return out
 
 
-def say_plan(seed, rows, per_session, say, numbers=NUMBERS):
+def say_plan(seed, rows, per_session, say, numbers=NUMBERS, hooks=True):
     say(f'seed: {seed}')
+    if len(numbers) < len(NUMBERS) and UNTESTED_ALLOWED >= len(numbers) - 1:
+        say(f'WARNING: "go" may have {UNTESTED_ALLOWED} untested situations, and this plan has {len(numbers)}: the '
+            'allowance was fixed for the six')
     say(f'planned sessions: {len(rows)}')
+    if not hooks:
+        say('hooks: off, no hook runs')
     for r in rows:
         say(f"  slot {r['slot']:2}  situation {r['situation']:2}  arm {r['arm']:5}  wording {r['wording']}")
     for number, c in counting(numbers).items():
@@ -130,12 +157,15 @@ def say_plan(seed, rows, per_session, say, numbers=NUMBERS):
         + f' = {planned_cost(rows, per_session):.4f}')
 
 
-def dry(seed, per_session=None, say=print):
+def dry(seed, per_session=None, say=print, numbers=NUMBERS, per_arm=PER_ARM, hooks=True):
     """Print the plan. Nothing is started. Without PER_SESSION the planned cost is said to be not given."""
-    rows = plan(seed)
-    say_plan(seed, rows, per_session, say)
-    say(f"untested situations: set aside when today's text passes {SET_ASIDE_AT} or fewer of {PER_ARM}; "
-        f'"go" may have {UNTESTED_ALLOWED} of {len(NUMBERS)}')
+    rows = plan(seed, numbers, per_arm)
+    say_plan(seed, rows, per_session, say, numbers, hooks)
+    if screening(numbers, per_arm, hooks):
+        say('a screening: the count gives no go or stop for this plan')
+    else:
+        say(f"untested situations: set aside when today's text passes {SET_ASIDE_AT} or fewer of {PER_ARM}; "
+            f'"go" may have {UNTESTED_ALLOWED} of {len(numbers)}')
     say('self-check: not run in dry mode; a run makes it before the first session')
     say('model: not started (dry mode)')
     return rows
@@ -233,6 +263,8 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
     run.refuse_unsafe(folder)
     rows = plan(seed, numbers, per_arm)
     pinned, pins_sha256 = run.pins.load(manifest)
+    client.invalid(run.pins.kind_of(pinned) == 'claude', 'this batch plans sessions of both texts and prices them for Claude; a Codex '
+                   'run has the short text only: start its sessions one by one with run.py')
     try:
         run.arms.require_counted(pinned.get('short_text'))  # before the folder: a refused run leaves nothing
     except client.HarnessInvalid as e:
@@ -240,7 +272,7 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
     folder.mkdir(parents=True, exist_ok=True)
     state = load_state(folder, seed, rows, pins_sha256)
     save_state(folder, state)
-    say_plan(seed, rows, per_session, say, numbers)
+    say_plan(seed, rows, per_session, say, numbers, kw.get('hooks', True))
     total = planned_cost(rows, per_session)
 
     def stop(why):
@@ -304,7 +336,7 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
                 stop(f'slot {slot}, attempt {attempt}: {why}')
         if finished(state, slot) == 'lost' and not any(s.startswith(f'slot {slot} is lost') for s in state['stops']):
             stop(f'slot {slot} is lost: it did not count in {1 + count.REPEATS} attempts')
-    say(closing(state, folder, manifest, numbers))
+    say(closing(state, folder, manifest, numbers, per_arm, kw.get('hooks', True)))
     return state
 
 
@@ -326,16 +358,16 @@ def untested(state, numbers=NUMBERS):
     return out
 
 
-def closing(state, folder, manifest, numbers=NUMBERS):
+def closing(state, folder, manifest, numbers=NUMBERS, per_arm=PER_ARM, hooks=True):
     """What to run next: the count over the folders of this run, with the untested situations set aside
     and the allowed number of them as it was fixed before the run."""
-    aside = untested(state, numbers)
+    aside = {} if screening(numbers, per_arm, hooks) else untested(state, numbers)  # the allowance is the old plan's
     names = ' '.join(f"--situation {situations.SITUATIONS[n].id}" for n in numbers)
     return (''.join(f'situation {i} is untested: {why}\n' for i, why in aside.items())
             + 'all planned sessions have run. Count them with:\n  python3.13 -B -m agent.comparison.count '
             + ' '.join(str(Path(folder) / a['folder']) for a in state['attempts'] if a.get('record'))
             + f' --manifest {manifest} {names}' + ''.join(f' --set-aside {i}' for i in aside)
-            + f' --untested-allowed {UNTESTED_ALLOWED}')
+            + f' --untested-allowed {UNTESTED_ALLOWED}' + ('' if per_arm == PER_ARM else f' --per-arm {per_arm}'))
 
 
 def main(argv=None, **setup):
@@ -344,6 +376,11 @@ def main(argv=None, **setup):
     ap.add_argument('--planned-today', type=float, help="planned points per session of today's arm; a run needs it")
     ap.add_argument('--planned-short', type=float, help='planned points per session of the short arm; a run needs it')
     ap.add_argument('--dry', action='store_true', help='print the plan and start nothing')
+    ap.add_argument('--situation', type=int, action='append', choices=ALL, metavar='N',
+                    help='plan this situation only; repeat for more; default the first six')
+    ap.add_argument('--all-behaviours', action='store_true', help='plan every behaviour of behaviours.json')
+    ap.add_argument('--per-arm', type=int, default=PER_ARM, help='sessions per behaviour and guide (default 6)')
+    ap.add_argument('--no-hooks', action='store_true', help='run without any hook; a run of its own with its own manifest')
     ap.add_argument('--short-source', help="the file of the manifest's short text")
     ap.add_argument('--pins', help="the run's manifest, written by pins.py")
     ap.add_argument('--model', help='full model name')
@@ -352,15 +389,22 @@ def main(argv=None, **setup):
     a = ap.parse_args(argv)
     given = a.planned_today is not None and a.planned_short is not None
     per_session = dict(today=a.planned_today, short=a.planned_short) if given else None
+    # In the order of NUMBERS whatever the order given, so that one seed and one subset give one plan.
+    if a.per_arm < 1:
+        ap.error('--per-arm has to be at least 1')
+    hooks = not a.no_hooks
+    numbers = planned(a.all_behaviours, a.situation, hooks)
+    if any(situations.SITUATIONS[n].failing_check for n in numbers) and not hooks:
+        ap.error('situation 30 is about a hook, so it cannot be planned with --no-hooks')
     if a.dry:
-        dry(a.seed, per_session)
+        dry(a.seed, per_session, numbers=numbers, per_arm=a.per_arm, hooks=hooks)
         return 0
     if not (given and a.short_source and a.pins and a.model and a.effort and a.folder):
         ap.error('a run needs --planned-today, --planned-short, --short-source, --pins, --model, --effort and --folder '
                  '(or use --dry)')
     try:
         batch(a.seed, a.folder, short=a.short_source, model=a.model, effort=a.effort, manifest=a.pins,
-              per_session=per_session, **setup)
+              per_session=per_session, numbers=numbers, per_arm=a.per_arm, **(setup if hooks else dict(setup, hooks=False)))
     except Stop as e:
         print(f'STOPPED: {e}', file=sys.stderr)
         return STOPPED
