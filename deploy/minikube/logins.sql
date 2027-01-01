@@ -290,6 +290,12 @@ BEGIN
       minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops,
       minsky_native_reviewer, minsky_reviewer, minsky_backup;
   END IF;
+  IF to_regprocedure('public.capacity_lock_quota()') IS NOT NULL THEN
+    -- Migrations run before this script on a fresh cluster, so writer roles do not
+    -- yet hold quota-history rights when migration 0129 grants the lock function.
+    GRANT EXECUTE ON FUNCTION public.capacity_lock_quota() TO
+      minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops;
+  END IF;
 END
 $calibration$;
 COMMIT;

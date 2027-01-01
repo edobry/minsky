@@ -44,6 +44,14 @@ const runtime = [
   "minsky_backup",
   "minsky_clients",
 ];
+const writers = ["minsky_cli", "minsky_mcp", "minsky_cockpit", "minsky_native_ops"] as const;
+const calibrationWriters = [
+  "public.capacity_store_calibration(jsonb)",
+  "public.capacity_store_projection(jsonb,text)",
+  "public.capacity_advance_cutoff(bigint)",
+  "public.capacity_reserve_promotion(bigint,bigint)",
+  "public.capacity_confirm_promotion(bigint,text)",
+] as const;
 
 // No configurable target. Verify the exact owned server, even on the loopback port.
 async function verify(sql: postgres.Sql, id: string) {
@@ -133,6 +141,17 @@ async function assertPrivate(sql: postgres.Sql) {
       oid, 'public.capacity_calibration', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
     order by rolname`;
   expect(readers.map((row) => row.rolname)).toEqual([]);
+  for (const role of writers) {
+    const [lock] =
+      await sql`select has_function_privilege(${role}, 'public.capacity_lock_quota()', 'EXECUTE') as ok`;
+    expect(lock?.ok).toBe(true);
+  }
+  for (const role of runtime) {
+    for (const routine of calibrationWriters) {
+      const [row] = await sql`select has_function_privilege(${role}, ${routine}, 'EXECUTE') as ok`;
+      expect(row?.ok).toBe(false);
+    }
+  }
   const [row] =
     await sql`select count(*)::int as n from public.capacity_calibration where singleton`;
   expect(row?.n).toBe(1);
@@ -245,6 +264,85 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   expect(await token()).toEqual(updated.token);
   await sql`delete from public.capacity_quota_history`;
   expect(await token()).toEqual({ ...first, quotaRevision: 3 });
+
+  await sql`set local role minsky_native_ops`;
+  expect(
+    await createPostgresHistoryStore(drizzle(sql)).appendQuota([
+      { ...observation, usedPercent: 11 },
+    ])
+  ).toBe(0);
+  await sql`reset role`;
+
+  const twin = connect(port, "minsky");
+  try {
+    const other = createPostgresCalibration(twin);
+    const tok = await token();
+    expect(await publishProjection(db, { token: tok, projection })).toBe("unchanged");
+    expect(await publishProjection(other, { token: tok, projection })).toBe("unchanged");
+    const fresh = connect(port, "minsky");
+    try {
+      const delayed = {
+        read: db.read,
+        async commit(decide: Parameters<typeof db.commit>[0]) {
+          expect(
+            await createPostgresHistoryStore(drizzle(fresh)).appendQuota([
+              { ...observation, receivedAt: cutoff - 250 },
+            ])
+          ).toBe(0);
+          return db.commit(decide);
+        },
+      };
+      expect(await publishCalibration(delayed, cutoff)).toBe("stale");
+    } finally {
+      await fresh.end({ timeout: 5 });
+    }
+  } finally {
+    await twin.end({ timeout: 5 });
+  }
+
+  await sql`update public.capacity_calibration set reserved_at_boot = '1970-01-01'::timestamptz where singleton`;
+  const afterRestore = await db.read(async (view) => view);
+  expect(afterRestore.promotion.status).toBe("pending");
+  expect(await publishCalibration(db, cutoff)).toBe("unavailable");
+
+  const [promo] =
+    await sql`select promotion_revision::int as n from public.capacity_calibration where singleton`;
+  await sql`select public.capacity_reserve_promotion(${promo?.n ?? 0}, 0)`;
+  await sql`select public.capacity_confirm_promotion(
+    (select promotion_revision from public.capacity_calibration where singleton),
+    ${projection.checksum})`;
+  expect(
+    await publishProjection(db, {
+      token: await token(),
+      projection: { ...projection, checksum: "f".repeat(64) },
+    })
+  ).toBe("unavailable");
+
+  const [before] = await sql`select latest from public.capacity_calibration where singleton`;
+  const bogus = JSON.stringify({
+    token: await token(),
+    aggregate: {
+      reportVersion: 1,
+      rows: 0,
+      promotional: { status: "applied", isolated: 0 },
+      bursts: {
+        policyVersion: "burst-v1",
+        activation: false,
+        silent: true,
+        cutoffMs: cutoff,
+        groups: [],
+      },
+      cutoffMs: cutoff,
+      fromMs: cutoff - 31_536_000_000,
+      criteria: "provisional",
+      groups: [],
+    },
+  });
+  await sql.unsafe("begin");
+  await sql.unsafe("select public.capacity_store_calibration($1::jsonb)", [bogus]);
+  await sql.unsafe("rollback");
+  const [after] = await sql`select latest from public.capacity_calibration where singleton`;
+  expect(after?.latest).toEqual(before?.latest);
 }
 
 if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1") {

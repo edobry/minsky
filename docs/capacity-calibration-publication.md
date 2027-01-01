@@ -2,7 +2,11 @@
 
 The domain contract pairs each report with the quota rows and promotion exclusions
 that produced it. The Mac still owns the hourly job, its evidence and its private
-report. These are requirements for a future PostgreSQL adapter.
+report until the parent cutover task finishes its checked handoff. PostgreSQL
+implements the same boundary in `createPostgresCalibration` and migration
+`0129_fancy_bedlam`; those database functions model scheduler cutoff advance and
+promotion reserve or confirm, not the Mac-only mark retention that must still
+precede sampling on the private history owner.
 
 ## Establish the inputs
 
