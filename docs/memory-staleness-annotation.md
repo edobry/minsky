@@ -362,6 +362,25 @@ the annotation already fired.
 }
 ```
 
+### Choosing which results to open
+
+By default, MCP `memory_search` returns the full `record` shown above. Leave
+`modelView` off when you need every body. For discovery, a client that offers the
+option can send `modelView: true`. The order, scores, metadata and warnings stay
+intact. The first record stays complete. A later record can have
+`contentOmitted: true` in place of `content`. An omitted body differs from an
+empty string.
+
+Before relying on an omitted record, call `memory_get` with its `id`. Compare the
+returned `id` and `updatedAt` with the search hit. Read the new warnings even
+when both fields match. A tracked task can change without an edit to the memory.
+If the lookup fails or either field differs, repeat the search without `modelView`
+and reassess the current result.
+
+Hits with freshness annotations or tracked tasks retain their bodies. History
+requests, degraded searches and unfamiliar response shapes stay complete.
+A large first result can exceed 8 KiB on its own.
+
 ### `memory_get`'s shape is ADDITIVE
 
 The domain method returns `MemoryReadResult` — `{ record, staleness? }`, the same `staleness`
