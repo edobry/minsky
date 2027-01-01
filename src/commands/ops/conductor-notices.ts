@@ -169,12 +169,14 @@ export async function sendNotices(
   // Verification belongs to this connection and expires across a channel await.
   let failure: string | undefined;
   const deferred: string[] = [];
+  // The proofless search budget belongs to this tick, across every Claude send.
+  const skipped: string[] = [];
   for (;;) {
     if (codex && deferred.length < MAX_MESSAGES_PER_DAY) {
       const reason = await recordCodex(outbox, codex, now);
       failure ??= reason;
     }
-    const next = outbox.claim(now(), deferred);
+    const next = outbox.claim(now(), deferred, skipped);
     if (next === null) break;
     const permission =
       next.kind === "codex-change" && codex

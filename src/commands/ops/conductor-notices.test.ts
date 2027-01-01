@@ -239,18 +239,141 @@ test("a pending raw notice without its original pages does not block a later Cla
 class ClaimDatabase extends Database {
   readonly selections = new Set<string>();
 
+  readonly candidates: string[] = [];
+
   override query<T, P extends SQLQueryBindings | SQLQueryBindings[]>(sql: string) {
-    if (/FROM notice\b[\s\S]*LIMIT 1/i.test(sql)) this.selections.add(sql);
-    return super.query<T, P>(sql);
+    const query = super.query<T, P>(sql);
+    if (!/FROM notice\b[\s\S]*LIMIT\b/i.test(sql)) return query;
+    this.selections.add(sql);
+    // Observe the real page handed to the proof check, including every miss.
+    const rows = this.candidates;
+    return new Proxy(query, {
+      get(target, name) {
+        const method = Reflect.get(target, name, target);
+        if (typeof method !== "function") return method;
+        return (...args: unknown[]) => {
+          const result = Reflect.apply(method, target, args);
+          if (name === "all" && Array.isArray(result)) {
+            for (const row of result) if (row.kind === "codex-change") rows.push(row.key);
+          }
+          return result;
+        };
+      },
+    });
   }
 
-  selectionPlans() {
-    return Array.from(this.selections).flatMap((sql) => {
+  readonly cleanup = new Set<string>();
+
+  override run<P extends SQLQueryBindings[]>(sql: string, ...bindings: P[]) {
+    if (/^DELETE FROM notice .*true_until|^UPDATE notice .*'too-old'.*triggered_at/.test(sql))
+      this.cleanup.add(sql);
+    return super.run(sql, ...bindings);
+  }
+
+  selectionPlans(statements = this.selections) {
+    return Array.from(statements).flatMap((sql) => {
       const plan = super.query<{ detail: string }, null[]>(`EXPLAIN QUERY PLAN ${sql}`);
       return plan.all(...Array<null>(plan.paramsCount).fill(null)).map((row) => row.detail);
     });
   }
 }
+
+test("a scheduled tick bounds proofless candidates and resumes after the page on restart", async () => {
+  async function exercise(count: number, newer = true) {
+    using db = new ClaimDatabase(":memory:");
+    const box = noticeOutbox(db);
+    const { records, source, now } = privateHistory();
+    const { deps, requests } = channel(delivered);
+    await sendNotices(box, deps, now, source);
+    // Raw recordings have no archived page proof. Half have also aged out.
+    db.run(
+      `INSERT INTO notice(key, kind, text, ring, triggered_at, decided_at)
+       SELECT 'old/' || key, 'codex-change', 'old', 0, CASE WHEN key % 2 THEN 1 ELSE ?2 END, ?2
+       FROM json_each(?1)`,
+      [JSON.stringify(Array(count).fill(null)), NOW]
+    );
+    const judged = { judged: ["renewed" as const], incomplete: false };
+    box.record({ notices: [], ...judged }, NOW);
+    if (newer) records.push(sample(NOW + MINUTE, 1));
+    const later = notice("independent", false);
+    box.record({ notices: [later], ...judged }, now() + 1);
+    await sendNotices(box, deps, () => now() + 2, source);
+    expect(requests.map((r) => r.text)).toEqual([later.text]);
+    expect(db.candidates).toEqual(
+      Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => `old/${i}`)
+    );
+    expect(box.since(0).filter((row) => row.text === "old" && row.outcome === null)).toHaveLength(
+      count
+    );
+    expect(box.codex.since(0)).toMatchObject(newer ? [{ requestId, personal: null }] : []);
+    // Cleanup must not walk every old raw row before selecting that page.
+    const plans = db.selectionPlans(db.cleanup);
+    expect(plans.some((line) => /SEARCH notice .*true_until[<]/.test(line))).toBe(true);
+    expect(plans.some((line) => /SEARCH notice .*<expr>=/.test(line))).toBe(true);
+    using copy = Database.deserialize(db.serialize());
+    const reopened = noticeOutbox(copy);
+    await sendNotices(reopened, deps, () => now() + 3, source);
+    return reopened.codex.since(0)[0]?.personal;
+  }
+
+  expect(await exercise(MAX_MESSAGES_PER_DAY)).toBe("sent");
+  expect(await exercise(6000)).toBeNull();
+  expect(await exercise(6000, false)).toBeUndefined();
+});
+
+test("a proven change ahead of raw changes cannot spend the search budget twice", async () => {
+  using db = new ClaimDatabase(":memory:");
+  const box = noticeOutbox(db);
+  const { records, now, source } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  await sendNotices(box, deps, now, source);
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(box, deps, now, { ...source, allowsPersonal: () => false });
+  db.run(
+    `INSERT INTO notice(key, kind, text, ring, triggered_at, decided_at)
+     SELECT 'newer/' || key, 'codex-change', 'raw', 0, ?2, ?2 FROM json_each(?1)`,
+    [JSON.stringify(Array(MAX_MESSAGES_PER_DAY * 2).fill(null)), now() + 1]
+  );
+  const later = notice("quiet-after-grant", false);
+  box.record({ notices: [], judged: ["renewed"], incomplete: false }, now());
+  box.record({ notices: [later], judged: ["renewed"], incomplete: false }, now() + 2);
+  await sendNotices(box, deps, () => now() + 3, source);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]?.text).toContain("available reset count changed");
+  expect(requests[1]?.text).toBe(later.text);
+  expect(db.candidates.filter((key) => key.startsWith("newer/"))).toEqual(
+    Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) => `newer/${i}`)
+  );
+});
+
+test("a full day suppresses only proven Codex notices and still sends capacity back", async () => {
+  using db = new ClaimDatabase(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  await sendNotices(box, deps, now, source);
+  const earlier = Array.from({ length: MAX_MESSAGES_PER_DAY }, (_, i) =>
+    notice(`counted/${i}`, false)
+  );
+  const judged = { judged: ["renewed" as const, "capacity-back" as const], incomplete: false };
+  box.record({ notices: [], ...judged }, NOW);
+  box.record({ notices: earlier, ...judged }, NOW);
+  await sendNotices(box, deps, now, source);
+  expect(requests).toHaveLength(MAX_MESSAGES_PER_DAY);
+  db.run(
+    `INSERT INTO notice(key, kind, text, ring, triggered_at, decided_at)
+     SELECT 'legacy/' || key, 'codex-change', 'old', 0, ?2, ?2 FROM json_each(?1)`,
+    [JSON.stringify(Array(6000).fill(null)), NOW]
+  );
+  const back = { ...notice("back", false), kind: "capacity-back" as const };
+  box.record({ notices: [back], ...judged }, NOW);
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(box, deps, now, source);
+  expect(requests.at(-1)?.text).toBe(back.text);
+  expect(db.candidates).toEqual([]);
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "over-cap" }]);
+  expect(box.since(0).filter((row) => row.outcome === null)).toHaveLength(6000);
+});
 
 test("a backlog with missing archives cannot monopolize this tick or the next", async () => {
   using db = new ClaimDatabase(":memory:");

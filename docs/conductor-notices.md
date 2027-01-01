@@ -78,13 +78,14 @@ of each archived page used for the comparison and of the part of the current pag
 read. The sender rechecks them against the original request even after a restart. Missing
 or changed evidence leaves the notice pending, as does a different destination. The
 installed reader supplies no such grant or confirmation. Older notices without this proof
-stay pending. The scheduled sender skips them when selecting or suppressing notices, so
-later eligible messages can still go out. If evidence for a selected message disappears
-before sending, Ops defers that message for the rest of this run and continues with the
-others. After six failed Codex checks in a run, matching the daily message limit, it
-checks only Claude messages for the rest of that run. The next run starts after the last
-deferred change and circles back to older pending changes. Failed checks use no delivery
-slots. A channel failure still stops the run.
+stay pending. The scheduled sender looks at up to six Codex candidates at a time.
+Each missing record, expired candidate or failed delivery check reduces the search
+budget for the rest of the run. After six such cases, Ops continues with Claude notices.
+A later run resumes after the last unresolved change and circles back to earlier rows,
+even after a restart. Older records can therefore delay another Codex notice.
+
+If evidence disappears before sending, Ops defers the message for this run. A failed
+check uses no delivery slot. A channel failure still stops the run.
 
 The coordinator also needs a separate protected delivery route and its own receipt. A saved
 ID proves neither delivery nor permission to resume work.
