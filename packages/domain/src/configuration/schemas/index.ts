@@ -44,6 +44,7 @@ import {
 } from "./knowledge-reconciliation";
 import { supabaseConfigSchema, type SupabaseConfig } from "./supabase";
 import { transcriptArchiveConfigSchema, type TranscriptArchiveConfig } from "./transcript-archive";
+import { transcriptCaptureConfigSchema, type TranscriptCaptureConfig } from "./transcript-capture";
 import { railwayConfigSchema, type RailwayConfig } from "./railway";
 import { tailscaleConfigSchema, type TailscaleConfig } from "./tailscale";
 import { reviewerConfigSchema, type ReviewerConfig } from "./reviewer";
@@ -148,6 +149,7 @@ export const configurationSchema = z.object({
 
   // Transcript raw-archive settings (ADR-025 / mt#2680 — private Storage bucket)
   transcriptArchive: transcriptArchiveConfigSchema,
+  transcriptCapture: transcriptCaptureConfigSchema,
 
   // Railway API token for Pulumi IaC management (mt#2124 / mt#2138)
   railway: railwayConfigSchema,
@@ -242,6 +244,7 @@ export type {
   KnowledgeReconciliationConfig,
   SupabaseConfig,
   TranscriptArchiveConfig,
+  TranscriptCaptureConfig,
   RailwayConfig,
   TailscaleConfig,
   ClaudeCloudConfig,
@@ -279,6 +282,7 @@ export {
   knowledgeReconciliationSchema,
   supabaseConfigSchema,
   transcriptArchiveConfigSchema,
+  transcriptCaptureConfigSchema,
   railwayConfigSchema,
   tailscaleConfigSchema,
   claudeCloudConfigSchema,

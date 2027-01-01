@@ -14,6 +14,8 @@ import { registerSessionCommandsWithMcp } from "./shared-command-integration";
 
 export const FIXTURE_KEY = "tskey-auth-INVENTED-realserver123";
 export const ANSWER_PREFIX = "answer:";
+/** As the first argument: the server runs older code than the checkout, as for a while after a merge. */
+export const STALE = "stale";
 const TAG = "tag:cloud-worker";
 const TOOL = "session_tailnet_key";
 
@@ -36,6 +38,8 @@ async function main() {
             },
           }),
     now: () => 0,
+    // A runner has no Tailscale client either.
+    relayHosts: async () => [],
   });
   // A runner has no developer setup, and the server would refuse the call there.
   sharedCommandRegistry.registerCommand({ ...command, requiresSetup: false });
@@ -44,7 +48,16 @@ async function main() {
     version: "1.0.0",
     transportType: "stdio",
     projectContext: { repositoryPath: "/mock/test-repo" },
+    // A stale server ends its process soon after a call. Here the answer has to be printed first.
+    exit: () => {},
   });
+  if (process.argv[2] === STALE) {
+    const stalenessDetector = {
+      isCurrentlyStale: () => true,
+      getStaleWarning: () => "loaded from commit abc12345 but the workspace is now at def67890",
+    };
+    Object.assign(server, { stalenessDetector });
+  }
   registerSessionCommandsWithMcp(new CommandMapper(server));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connectTransport(serverTransport);

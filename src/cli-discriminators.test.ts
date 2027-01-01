@@ -28,9 +28,11 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  isPrimeInvocation,
   needsSharedCommands,
   registrationCommand,
   isHostedMcpServer,
+  commandLineServesStdio,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
@@ -42,6 +44,8 @@ const command = (...segments: string[]) =>
 describe("loading shared CLI commands", () => {
   // The completion manifest lists the public tree independently of this invocation.
   // A request for a shared command does not also construct the direct command groups.
+  // Updating expectation per mt#7171: `prime` is registered directly in src/cli.ts
+  // (offline hook command, not in the shared MCP command registry).
   const direct = new Set([
     "behaviors",
     "cockpit",
@@ -53,6 +57,7 @@ describe("loading shared CLI commands", () => {
     "lint",
     "mcp",
     "ops",
+    "prime",
     "setup",
   ]);
   interface ListedCommand {
@@ -662,5 +667,35 @@ describe("resolveMcpTransport — the single source (mt#4322)", () => {
     expect(isHostedMcpServer({ http: true, hasLocalWorkspace: true })).toBe(false);
     expect(isHostedMcpServer({ localDaemon: true })).toBe(false);
     expect(isHostedMcpServer({ http: true, localDaemon: true })).toBe(false);
+  });
+});
+
+describe("commandLineServesStdio", () => {
+  test.each([
+    [["mcp", "start"], true],
+    [["--any-flag", "mcp", "start", "--repo", "/made-up"], true],
+    [["mcp", "start", "--http", "--port", "3000"], false],
+    [["mcp", "start", "--local-daemon"], false],
+    [["mcp", "start", "--with-inspector"], false],
+    [["mcp", "start", "--help"], false],
+    [["mcp", "status"], false],
+    [["cockpit", "start"], false],
+  ])("%j: %p", (args, expected) => {
+    expect(commandLineServesStdio(["bun", "cli.ts", ...args])).toBe(expected);
+  });
+});
+
+describe("isPrimeInvocation and needsSharedCommands for prime (mt#7171)", () => {
+  test("matches top-level minsky prime and rejects subcommands or other commands", () => {
+    expect(isPrimeInvocation(command("prime"))).toBe(true);
+    expect(isPrimeInvocation(command("compile"))).toBe(false);
+    expect(isPrimeInvocation(command("tasks", "prime"))).toBe(false);
+  });
+
+  test("needsSharedCommands skips shared registration for explicit prime invocation", () => {
+    expect(needsSharedCommands("prime")).toBe(false);
+    expect(needsSharedCommands("compile")).toBe(false);
+    expect(needsSharedCommands("tasks")).toBe(true);
+    expect(needsSharedCommands(undefined)).toBe(true);
   });
 });

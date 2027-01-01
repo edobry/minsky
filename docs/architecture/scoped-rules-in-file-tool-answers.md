@@ -112,6 +112,8 @@ restart is needed. Remove it to turn delivery back on.
 - A condensing is seen while the Claude Code process still holds that conversation. If the
   process ends before a file tool is called again, the hour stands in.
 - A client without the hook (Codex, a chat started in another project) has the hour only.
+  Antigravity's own file tools bring the rules through a hook of their own, with a memory of their
+  own ([antigravity.md](antigravity.md)).
 - The five long rules arrive as a pointer only.
 
 ## Trial

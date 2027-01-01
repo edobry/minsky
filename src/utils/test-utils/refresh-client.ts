@@ -6,6 +6,27 @@ const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
 const AUTH = { authMethod: "claude.ai", apiProvider: "firstParty" };
 const SIGNED_IN = JSON.stringify({ loggedIn: true, ...AUTH, email: PRIVATE });
 
+/** The client's own config file: `account` is signed in and its usage was read `ageMs` ago. */
+export function usageCache(account: string, ageMs: number): string {
+  return JSON.stringify({
+    oauthAccount: { accountUuid: account },
+    cachedUsageUtilization: {
+      accountUuid: account,
+      fetchedAtMs: Date.now() - ageMs,
+      utilization: {
+        limits: [
+          {
+            kind: "weekly_all",
+            percent: 24,
+            scope_key: null,
+            resets_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
+          },
+        ],
+      },
+    },
+  });
+}
+
 /**
  * One copyable executable for the refresh tests, including the code for every mode.
  * The real gate has already admitted this process. Answer plain status in place. A tier,
@@ -67,10 +88,15 @@ const otherClientWrites = (at) => {
 if (argv[0] === "auth") {
   // "self-update": the install re-points its link at a newer program during the sign-in check.
   if (mode === "self-update") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
+  // "auth-hang": the sign-in check gives no answer in time. "auth-text": one that is no JSON.
+  if (mode === "auth-hang") await Bun.sleep(30000);
+  if (mode === "auth-text") { console.log("${PRIVATE} rendered text"); process.exit(0); }
   if (mode === "interactive") otherClientWrites(Date.now());
   // Newer than the cache the check started from, but from before the check.
   if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
-  console.log(JSON.stringify({ loggedIn: mode !== "signout", ...${JSON.stringify(AUTH)}, planTier, email: "${PRIVATE}" }));
+  console.log(JSON.stringify({ loggedIn: !mode.startsWith("signout"), ...${JSON.stringify(AUTH)}, planTier, email: "${PRIVATE}" }));
+  // "signout-hang": the answer is complete, but the client does not exit.
+  if (mode === "signout-hang") await Bun.sleep(30000);
   // "switch": another account signs in between "auth status" and "/usage".
   if (mode === "switch") {
     const path = h + "/.claude.json";

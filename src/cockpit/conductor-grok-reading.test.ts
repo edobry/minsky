@@ -15,7 +15,7 @@ test("shares only a pending Grok read and retires the balance at renewal", async
         partialFailure: null,
         usedPercent: 100,
         resetsAt: new Date(end).toISOString(),
-        payAsYouGo: { mode: "disabled" },
+        payAsYouGo: { mode: "unlimited", usedCents: 0 },
       });
     },
     () => now
@@ -23,7 +23,12 @@ test("shares only a pending Grok read and retires the balance at renewal", async
   const [first, second] = await Promise.all([read(), read()]);
   expect(calls).toBe(1);
   expect(first).toEqual(second);
-  expect(first).toMatchObject({ observedAt: now, weekly: { remainingFraction: 0 } });
+  expect(first).toMatchObject({
+    observedAt: now,
+    weekly: { remainingFraction: 0 },
+    paidUsage: "none",
+    includedOnly: false,
+  });
   now = end;
   expect(await read()).toEqual({ status: "expired" });
   expect(calls).toBe(2);

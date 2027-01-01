@@ -20,12 +20,13 @@ from agent import harness_preflight as hp  # noqa: E402
 from agent.development import PROTOCOL  # noqa: E402
 
 
-def fixture_evidence(tmp: Path, tasks):
+def fixture_evidence(tmp: Path, tasks, provider=None):
     """Verified fixture reports for the real gate functions, so the offline run passes the same checks."""
     report = tmp/'report.json'
     now = datetime.datetime.now(datetime.UTC).isoformat(timespec='seconds')
     report.write_text(json.dumps(dict(generated_at=now, root=str(hp.ROOT), digest=hp.digests(), checks={
-        p: {c: hp.result('verified', 'fixture') for c in hp.OFFLINE + hp.LIVE} for p in hp.PROVIDERS})))
+        p: {c: hp.result('verified', 'fixture') for c in (hp.EXTRA_OFFLINE if p in hp.EXTRA else hp.OFFLINE + hp.LIVE)}
+        for p in ([provider] if provider in hp.EXTRA else hp.PROVIDERS)})))
     dev = {}
     for t in tasks:
         name, record = matrix.task_name(t), hp.record_for(matrix.task_name(t))
@@ -33,8 +34,8 @@ def fixture_evidence(tmp: Path, tasks):
             dev[name] = tmp/f'dev-{name}.json'
             dev[name].write_text(json.dumps(dict(generated_at=now, root=str(hp.ROOT), task=name, revision=record['revision'],
                                                  profile_digest=hp.profile_digest(record), digest=hp.digests(), checks={
-                p: {c: hp.result('verified', 'fixture') for c in hp.DEV} for p in hp.PROVIDERS})))
-    return matrix.Evidence(harness=lambda: hp.gate(report), dev=lambda task: hp.dev_gate(task, dev.get(task)),
+                p: {c: hp.result('verified', 'fixture') for c in hp.DEV} for p in ([provider] if provider in hp.EXTRA else hp.PROVIDERS)})))
+    return matrix.Evidence(harness=lambda: hp.gate(report, provider=provider), dev=lambda task: hp.dev_gate(task, dev.get(task), provider=provider),
                            controls=lambda: 'All controls passed\n')
 
 
@@ -115,7 +116,7 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix='matrix-verify-') as tmp:
         rc = matrix.main(['--provider', a.provider, '--models', MODEL, '--efforts', EFFORT, '--repeats', '1',
                           '--offline-client', '--execute', '--job-name', job, *[x for t in a.task for x in ('--task', t)]],
-                         evidence=fixture_evidence(Path(tmp), a.task))
+                         evidence=fixture_evidence(Path(tmp), a.task, a.provider))
     jobs = sorted((EVALS/'jobs').glob(f'{job}*'))
     problems, rows = [], []
     for j in jobs:
