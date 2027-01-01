@@ -212,6 +212,40 @@ describe("constant keys at environment reads", () => {
     expect(extractEnvNames(code.replace("process.env", "defaults"))).toEqual([]);
   });
 
+  test("built-in process imports keep direct and constant reads across local shadows", () => {
+    for (const binding of [
+      'import process from "node:process";',
+      'import * as process from "node:process";',
+      'import process from "process";',
+      'import * as process from "process";',
+      'import { default as process } from "node:process";',
+      'import process = require("node:process");',
+      'const process = require("node:process");',
+      'const process = require("process");',
+    ]) {
+      const code = `
+        ${binding}
+        const KEY = "APP_LABEL";
+        function local(process) { return process.env.OTHER_NAME; }
+        use(process.env.APP_MODE, process.env["APP_TEXT"], process.env[KEY]);
+      `;
+      expect(extractEnvNames(code)).toEqual(["APP_MODE", "APP_TEXT", "APP_LABEL"]);
+    }
+  });
+
+  test("an unrelated import named process does not supply the built-in environment", () => {
+    for (const binding of [
+      'import process from "./other";',
+      'import * as process from "./other";',
+      'import { other as process } from "node:process";',
+      'import process = require("./other");',
+      'const process = require("./other");',
+      'const require = () => other; const process = require("process");',
+    ]) {
+      expect(extractEnvNames(`${binding} process.env.APP_FAKE;`)).toEqual([]);
+    }
+  });
+
   test("a local process object, a write and an unused constant are not setting reads", () => {
     const code = `
       const KEY = "APP_LABEL";

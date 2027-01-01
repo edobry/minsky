@@ -1,15 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Check operator settings in each service against its DEPLOY.md. A missing
- * database setting once let a deployment follow the runbook and still fail.
- *
- * Cover literal and same-file constant reads, config helpers and named
- * registries (including nested tuples). Follow one injection pattern from a
- * constructor's process.env fallback through this.env to a local helper.
- * Dynamic names and constants imported from other files remain out of scope.
- *
- * Run bun scripts/check-service-env-docs.ts with --list for missing names or
- * --json for the service reports. The census test enforces the same policy.
+ * Check each service's operator settings against DEPLOY.md. Run with --list or --json.
+ * Resolve literal and same-file constant reads, config helpers and nested registries.
+ * Follow a constructor's process.env fallback through this.env to a local helper.
+ * Dynamic keys and imported constants remain out of scope.
  */
 
 import ts from "typescript";
@@ -51,7 +45,47 @@ function bind(file: ts.SourceFile) {
   const host = ts.createCompilerHost(options);
   host.getSourceFile = (name) => (name === file.fileName ? file : undefined);
   const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
-  return (node: ts.Node) => checker.getSymbolAtLocation(node)?.valueDeclaration;
+  return (node: ts.Node) => {
+    const symbol = checker.getSymbolAtLocation(node);
+    // Imports have an alias declaration, often without a valueDeclaration.
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) return symbol.declarations?.[0];
+    return symbol?.valueDeclaration;
+  };
+}
+
+function constantValue(binding: ts.Declaration | undefined) {
+  if (!binding || !ts.isVariableDeclaration(binding) || !binding.initializer) return;
+  if (ts.isVariableDeclarationList(binding.parent) && binding.parent.flags & ts.NodeFlags.Const)
+    return unwrap(binding.initializer);
+}
+
+function isProcessModule(node: ts.Node | undefined): boolean {
+  if (!node || !ts.isStringLiteral(node)) return false;
+  return node.text === "node:process" || node.text === "process";
+}
+
+function importsProcess(binding: ts.Declaration, resolve: ReturnType<typeof bind>): boolean {
+  if (ts.isImportEqualsDeclaration(binding)) {
+    const ref = binding.moduleReference;
+    if (binding.isTypeOnly || !ts.isExternalModuleReference(ref)) return false;
+    return isProcessModule(ref.expression);
+  }
+  const init = constantValue(binding);
+  if (init && ts.isCallExpression(init) && ts.isIdentifier(init.expression)) {
+    return (
+      init.expression.text === "require" &&
+      !resolve(init.expression) &&
+      init.arguments.length === 1 &&
+      isProcessModule(init.arguments[0])
+    );
+  }
+  if (
+    ts.isImportSpecifier(binding) &&
+    (binding.isTypeOnly || binding.propertyName?.text !== "default")
+  )
+    return false;
+  const entry = ts.findAncestor(binding, ts.isImportDeclaration);
+  return !!entry && !entry.importClause?.isTypeOnly && isProcessModule(entry.moduleSpecifier);
 }
 
 function isEnvField(node: ts.Expression): node is ts.PropertyAccessExpression {
@@ -90,7 +124,9 @@ function readSettings(code: string): SettingRead[] {
   function isEnv(node: ts.Expression): boolean {
     if (!ts.isPropertyAccessExpression(node) || node.name.text !== "env") return false;
     const base = node.expression;
-    return ts.isIdentifier(base) && base.text === "process" && !declaration(base);
+    if (!ts.isIdentifier(base) || base.text !== "process") return false;
+    const binding = declaration(base);
+    return !binding || importsProcess(binding, declaration);
   }
 
   function record(kind: Kind, name: string, node: ts.Node) {
@@ -162,37 +198,23 @@ function readSettings(code: string): SettingRead[] {
       const param = declaration(use.expression);
       if (!param || !params.has(param)) continue;
     }
-    const key = declaration(use.argumentExpression);
-    if (!key || !ts.isVariableDeclaration(key) || !key.initializer) continue;
-    if (!ts.isVariableDeclarationList(key.parent) || !(key.parent.flags & ts.NodeFlags.Const))
-      continue;
-    const value = unwrap(key.initializer);
-    if (ts.isStringLiteral(value)) record("direct", value.text, use);
+    const value = constantValue(declaration(use.argumentExpression));
+    if (value && ts.isStringLiteral(value)) record("direct", value.text, use);
   }
   return reads.sort((a, b) => a.line - b.line);
 }
 
-function namesOf(code: string, kind: Kind): string[] {
-  return readSettings(code)
-    .filter((r) => r.kind === kind)
-    .map((r) => r.name);
+function extractor(kind?: Kind) {
+  return (code: string) =>
+    readSettings(code)
+      .filter((read) => !kind || read.kind === kind)
+      .map((read) => read.name);
 }
 
-export function extractDirectReads(code: string): string[] {
-  return namesOf(code, "direct");
-}
-
-export function extractHelperReads(code: string): string[] {
-  return namesOf(code, "helper");
-}
-
-export function extractRegistryNames(code: string): string[] {
-  return namesOf(code, "registry");
-}
-
-export function extractEnvNames(code: string): string[] {
-  return readSettings(code).map((r) => r.name);
-}
+export const extractDirectReads = extractor("direct");
+export const extractHelperReads = extractor("helper");
+export const extractRegistryNames = extractor("registry");
+export const extractEnvNames = extractor();
 
 // Platform settings and test switches are never operator configuration.
 export const PLATFORM_INJECTED_PREFIXES = ["RAILWAY_"] as const;
