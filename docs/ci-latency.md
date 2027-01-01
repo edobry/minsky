@@ -95,38 +95,54 @@ every day. Compared with that baseline most limits are lower, because the queues
 first days left the range. Ten went up. The step times below are medians of 40 to 60
 sampled runs a day, unless they say otherwise.
 
+A limit is the highest daily p95 of its range here, plus the spread. Only four of the ten
+rose because a day was slower than before. The other six have the old peak and more spread:
+
+| Limit that went up                | Old (peak + spread) | New (peak + spread) |
+| --------------------------------- | ------------------: | ------------------: |
+| bundle-boot-smoke setup           |         48 (46 + 2) |         55 (51 + 4) |
+| Prevent Placeholder Tests running |           8 (7 + 1) |         13 (12 + 1) |
+| cold-start-migrate running        |           7 (7 + 0) |           9 (8 + 1) |
+| test-suites running               |       106 (86 + 20) |      116 (105 + 11) |
+| static-checks running             |      203 (179 + 24) |      233 (179 + 54) |
+| lint running                      |         86 (81 + 5) |       108 (81 + 27) |
+| static-checks setup               |         49 (47 + 2) |         50 (47 + 3) |
+| test-unit-part setup              |         40 (37 + 3) |         43 (37 + 6) |
+| build waiting                     |      571 (512 + 59) |      573 (512 + 61) |
+| build total                       |      578 (519 + 59) |      579 (519 + 60) |
+
 Limits that had been breached:
 
 - **`bundle-boot-smoke` setup, 48 to 55 s. Only partly explained.** The daily p95 was 46 to
   47 s on December 24 to 27 and 50 to 51 s on December 28 to 30. Downloading the
   dependency cache (about 600 MB) took 3.9 s on average on December 26 and 27 and 4.1 to
   4.8 s on the next three days, so it accounts for less than 1 s. Unpacking and
-  `bun install` took up to 2 s longer on single days, and no step stands out. Earlier, on December 24, the cache had
-  grown from 478 to 593 MB, which added 3 to 4 s to restoring it. Almost all of today's
-  cache is needed: one built from empty is 584 MB.
+  `bun install` took up to 2 s longer on single days, and no step stands out. Earlier, on
+  December 24, the cache had grown from 478 to 593 MB, which added 3 to 4 s to restoring
+  it. Almost all of today's cache is needed: one built from empty is 584 MB.
 - **Prevent Placeholder Tests running, 8 to 13 s.** The log-only coverage step runs the
   tests that a pull request adds. On December 30 it took 10 to 13 s on one pull request, up
   to 9 s on a few others and hardly any time on most. One pull request with slow tests and
   many pushes can breach this limit.
-- **`cold-start-migrate` running, 7 to 9 s.** One second more on one day. Times are whole
-  seconds, and all three days of the old baseline read 7.
+- **`cold-start-migrate` running, 7 to 9 s.** One second is a single day that read 8. The
+  other is spread: all three days of the old baseline read 7, and four later days read 6.
 
 Limits that had not been breached by December 30:
 
-- **`static-checks` running, 203 to 233 s. The job became slower.** Its daily p95 was 53 to
-  63 s on December 18 to 22 and 104 to 117 s since December 24. Two steps account for most
-  of it: the Minikube manifest check went from 1 to 14 s on December 23, and the type check
-  of the native compile, new on December 24, takes 23 s. The limit is loose: it adds the
-  spread between the two levels to the 179 s of December 17.
+- **`static-checks` running, 203 to 233 s. The job became slower, and the limit is loose.**
+  Its daily p95 was 53 to 63 s on December 18 to 22 and 104 to 117 s since December 24. Two
+  steps account for most of it: the Minikube manifest check went from 1 to 14 s on
+  December 23, and the type check of the native compile, new on December 24, takes 23 s.
+  The peak of 179 s is from December 17. The gap between the two levels is the spread.
 - **`test-suites` running, 106 to 116 s. The job became slower.** Its daily p95 rose from
   62 s on December 22 to 105 s on December 30. The hook and Cockpit tests went from 29 to
   49 s while their number grew from about 11,300 to 14,900. The PostgreSQL operations test
   (11 s, since December 26) and the parity tests (6 s, since December 30) are new.
-- **`lint` running, 86 to 108 s.** Runs that find no cached Prettier or ESLint results take
-  68 to 177 s in those two steps, which otherwise take about 25 s. On December 30 that was
-  9 of 158 runs, just enough to set the p95.
-- **Four others, by 1 to 3 s:** setup of `static-checks` and `test-unit-part`, waiting and
-  total of `build`. Their causes were not looked up.
+- **`lint` running, 86 to 108 s. The limit is loose.** The job became faster: its daily p95
+  was 57 to 62 s on December 17 to 23 and 19 to 35 s on December 25 to 29. That gap is the
+  spread; the peak of 81 s on December 24 is the old one. The p95 of 71 s on December 30
+  comes from 9 of 158 runs that found no cached Prettier or ESLint results.
+- **Four others, by 1 to 3 s:** only the spread grew.
 
 December 31 is outside the range and tests the limits. Against the p95s that the scheduled
 check measured for it, one limit is breached: Prevent Placeholder Tests running, 30 s
