@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 /**
  * Run bun run cockpit:build, then bun scripts/verify-home-overview.ts.
+ * Each run prints a fresh private directory with one full PNG per scene and width.
  * Set CHROME_PATH to a Chromium binary if no cached headless shell is available.
  * A private profile and CDP interception keep this off the operator's Cockpit.
  * Only the built web files and invented reads are served. No listener for app traffic.
  */
+import { captureHome } from "./lib/home-overview-screens";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -245,6 +247,7 @@ function validate(view: Geometry, scene: Scenario, mobile: boolean) {
 
 const destinations: Partial<Record<Scenario, { to: string; title?: string }>> = {
   busy: { to: `/ask/${askId}`, title: reviewTitle },
+  long: { to: `/agents/${staleId}`, title: staleTitle },
   stale: { to: `/agents/${staleId}`, title: staleTitle },
   grouped: { to: "/asks?asks_f_kind=stuck.unblock" },
   project: { to: "/asks" },
@@ -255,7 +258,11 @@ async function activate(ws: WebSocket, scene: Scenario, mobile: boolean) {
   const dest = destinations[scene];
   if (!dest) return;
   const selector =
-    scene === "project" ? 'main [data-testid="needs-you-elsewhere"]' : `main a[href="${dest.to}"]`;
+    scene === "project"
+      ? 'main [data-testid="needs-you-elsewhere"]'
+      : scene === "long"
+        ? `main [aria-label="Needs you"] a[href="${dest.to}"]`
+        : `main a[href="${dest.to}"]`;
   const element = `document.querySelector(${JSON.stringify(selector)})`;
   check(
     await read(ws, `${element}?.getAttribute('href')===${JSON.stringify(dest.to)}`),
@@ -305,7 +312,13 @@ async function activate(ws: WebSocket, scene: Scenario, mobile: boolean) {
     );
 }
 
-async function inspect(cdpUrl: string, scene: Scenario, width: number, height: number) {
+async function inspect(
+  cdpUrl: string,
+  scene: Scenario,
+  width: number,
+  height: number,
+  folder: string
+) {
   const tab = await openTab({ cdpUrl, url: "about:blank" });
   const ws = tab.ws,
     mobile = width < 700;
@@ -338,6 +351,7 @@ async function inspect(cdpUrl: string, scene: Scenario, width: number, height: n
     await until(ws, ready, "complete Home");
     await settled(ws);
     validate(await read<Geometry>(ws, measure), scene, mobile);
+    await captureHome(ws, folder, scene, width, height, settled);
     await activate(ws, scene, mobile);
   } finally {
     try {
@@ -351,6 +365,8 @@ async function inspect(cdpUrl: string, scene: Scenario, width: number, height: n
 async function verify() {
   const binary = await browserPath();
   check(await Bun.file(join(dist, "index.html")).exists(), "Run bun run cockpit:build first");
+  const folder = await mkdtemp(join(tmpdir(), "home-screens-"));
+  console.log("Full screens", folder);
   const profile = await mkdtemp(join(tmpdir(), "verify-home-"));
   try {
     const browser = Bun.spawn(
@@ -379,7 +395,7 @@ async function verify() {
       for (const scene of cases)
         for (const [width, height] of sizes) {
           console.log("Checking", scene, width, height);
-          await inspect(`http://127.0.0.1:${port}`, scene, width, height);
+          await inspect(`http://127.0.0.1:${port}`, scene, width, height, folder);
         }
     } finally {
       clearTimeout(guard);

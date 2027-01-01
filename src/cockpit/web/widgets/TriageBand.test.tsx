@@ -167,6 +167,33 @@ describe("TriageBand component", () => {
     expect(screen.getAllByText("mt#42")).toHaveLength(2);
   });
 
+  test("offers workspace inspection for explicit evidence without changing the answer mode", async () => {
+    const base = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+      parentSessionId: "parent-only",
+    };
+    stubAsks([
+      ask({ ...base, id: "here" }),
+      ask({
+        ...base,
+        id: "inspect",
+        contextRefs: [
+          { kind: "session", ref: "check-12", description: "Compare the two logs" },
+          { kind: "session", ref: "check-12" },
+        ],
+      }),
+    ]);
+    renderBand();
+    const target = await screen.findByRole("link", { name: /Inspect workspace/ });
+    expect(target.getAttribute("href")).toBe("/agents/check-12");
+    expect(target.parentElement?.querySelector('a[href="/ask/inspect"]')).not.toBeNull();
+    expect(target.parentElement?.querySelector('a[href="/ask/here"]')).toBeNull();
+    expect(target.parentElement?.closest("a")).toBeNull();
+    expect(screen.getAllByText("Write a reply")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
+  });
+
   test("shows both the age and the remaining time or missed deadline", async () => {
     const time = Date.now();
     stubAsks([

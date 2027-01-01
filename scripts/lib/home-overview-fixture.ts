@@ -41,6 +41,8 @@ function sampleAsk(i: number, scene: Scenario) {
     deadline: ago(i % 3 ? -36 : 3),
     parentTaskId: `mt#${910001 + i}`,
     parentSessionId: i === 0 ? staleId : undefined,
+    contextRefs:
+      i === 0 ? [{ kind: "session", ref: staleId, description: "Check the missing labels" }] : [],
     projectId: scene === "project" ? other.id : primary.id,
     requestor: "sample",
     question: "Invented example",

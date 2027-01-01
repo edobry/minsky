@@ -31,6 +31,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
 import { projectLabelById, shouldShowProjectIndicator, useProject } from "../lib/project-context";
+import { entityToPath } from "../lib/entity-codec";
 import { answerModeFor } from "../lib/ask-groups";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 import { filterParamKey } from "../lib/useListControls";
@@ -166,6 +167,35 @@ function decisionAction(ask: AskItem) {
     case "words":
       return { icon: MessageSquareText, label: "Write a reply" };
   }
+}
+
+// A workspace cited as evidence is a place to investigate. Parentage alone
+// says where a question came from, not that it needs work there.
+function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
+  const refs = new Set<string>();
+  if (Array.isArray(ask.contextRefs)) {
+    for (const item of ask.contextRefs) {
+      if (item?.kind === "session" && typeof item.ref === "string" && item.ref.trim())
+        refs.add(item.ref.trim());
+    }
+  }
+  const answer = <TriageRow ask={ask} linkedWork={linkedWork} />;
+  if (!refs.size) return answer;
+  return (
+    <div>
+      {answer}
+      {[...refs].map((id, index) => (
+        <Link
+          key={id}
+          to={entityToPath("session", id)}
+          className="flex min-h-11 items-center gap-2 px-3 text-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Inspect workspace{refs.size > 1 ? ` ${index + 1}` : ""}
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </Link>
+      ))}
+    </div>
+  );
 }
 
 function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
@@ -324,7 +354,7 @@ export function TriageBand({ linkedWork }: { linkedWork?: LinkedWork } = {}) {
 
       {flood
         ? groupByKind(ranked).map((g) => <FloodRow key={g.kind} group={g} />)
-        : ranked.map((ask) => <TriageRow key={ask.id} ask={ask} linkedWork={linkedWork} />)}
+        : ranked.map((ask) => <Decision key={ask.id} ask={ask} linkedWork={linkedWork} />)}
     </div>
   );
 }

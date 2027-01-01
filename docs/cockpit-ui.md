@@ -185,7 +185,8 @@ happy-dom (no layout engine — every measurement reads 0).
 **Needs you** lists pending Asks. Open a request to answer it. Its action,
 priority, age and deadline help you decide where to start. If a request names
 a workspace shown on Home, its activity appears inside the request. Tapping
-that card still opens the Ask. Above ten requests, open a group to see its
+that card still opens the Ask. If the Ask cites a workspace as evidence,
+use **Inspect workspace** to check it separately. Above ten requests, open a group to see its
 filtered list. With a project selected, the link to pending Asks elsewhere
 clears the filter.
 
