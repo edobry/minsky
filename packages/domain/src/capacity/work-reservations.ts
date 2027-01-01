@@ -306,8 +306,18 @@ function terms(proposal: AdmissionProposal) {
     ...w,
     headroomPoints: null,
     headroomAfterPoints: null,
+    // An unset target protects pending exempt use without fixing headroom into the offer terms.
+    ...(w.paceTargetPointsPerHour === null ? { allocation: undefined } : {}),
   }));
   return { ...proposal, windows };
+}
+
+/** Apply the scheduler's expiry step for previews that share the same clock. */
+export function refreshOfferedReservations(
+  queue: WorkQueue,
+  prior: readonly Reservation[]
+): readonly Reservation[] {
+  return refresh(queue, prior);
 }
 
 function stillEligible(use: Reservation, queue: WorkQueue, uses: readonly Reservation[]): boolean {

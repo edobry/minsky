@@ -34,7 +34,12 @@ import {
   type JournalIdentity,
   type JournalSnapshot,
 } from "./work-admission-journal";
-import { reservationEligibility, type Schedule, type WorkQueue } from "./work-reservations";
+import {
+  refreshOfferedReservations,
+  reservationEligibility,
+  type Schedule,
+  type WorkQueue,
+} from "./work-reservations";
 
 export interface NativePosition extends UseCensus {
   readonly windowId: string;
@@ -693,14 +698,16 @@ function projection(
       .map((r) => r.route)
   );
   const proof = interval.setting?.evidence;
+  const evidenceEntries = proof
+    ? [proof, ...(Array.isArray(proof.exceptions) ? proof.exceptions : [])]
+    : [];
   const supported =
     !proof ||
-    (Array.isArray(proof.exceptions) &&
-      [proof, ...proof.exceptions].every(
-        (entry) =>
-          Array.isArray(entry.dependsOn) &&
-          entry.dependsOn.every((name: FleetRoute["route"]) => verifiedProviders.has(name))
-      ));
+    evidenceEntries.every(
+      (entry) =>
+        Array.isArray(entry.dependsOn) &&
+        entry.dependsOn.every((name: FleetRoute["route"]) => verifiedProviders.has(name))
+    );
   const applied = missing.length || !supported ? null : interval.setting;
   const allPaused = work.queue.pace === "paused" || paused.size === work.routes.length;
   const setting =
@@ -724,8 +731,22 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     funding: fundWindow({ asOf: input.asOf, guide, commitments: null, exempt: null }),
   }));
   if (!work) return { native, queue: null, advisoryJobs: [], fleet: null };
+  const scheduleQueue: WorkQueue = {
+    ...work.queue,
+    offerExpiresAt: Math.min(work.queue.offerExpiresAt, input.authority?.validUntil ?? input.asOf),
+    input: { ...work.queue.input, assessedAt: input.asOf },
+  };
+  const refreshedUses = refreshOfferedReservations(scheduleQueue, work.journal.state.uses);
+  const scheduledWork = {
+    ...work,
+    journal: { ...work.journal, state: { ...work.journal.state, uses: refreshedUses } },
+  };
+  const scheduledInput = { ...input, work: scheduledWork };
   const prices = new Map<string, CheckedRoute>();
   let expires = Infinity;
+  for (const use of refreshedUses) {
+    if (use.status === "offered") expires = Math.min(expires, use.expiresAt);
+  }
   const resources = work.queue.input.resources.map((resource): AdmissionResource => {
     const route = unique(work.routes, (r) => r.resourceId === resource.resourceId);
     const windows: AdmissionWindow[] = [];
@@ -734,7 +755,7 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     let usable = Boolean(covered);
     if (route && covered)
       for (const window of resource.windows) {
-        const result = joinWindow(input, resource, window, route);
+        const result = joinWindow(scheduledInput, resource, window, route);
         if (!result) continue;
         windows.push(result.admission);
         priced.push(result.funding);
@@ -771,13 +792,12 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     return { ...resource, windows, windowCoverage: complete ? resource.windowCoverage : "partial" };
   });
   const queue = {
-    ...work.queue,
-    offerExpiresAt: Math.min(work.queue.offerExpiresAt, input.authority?.validUntil ?? input.asOf),
-    input: { ...work.queue.input, resources },
+    ...scheduleQueue,
+    input: { ...scheduleQueue.input, resources },
   };
   // The scheduler still needs the original jobs when rechecking its own reservation.
-  const { jobs: advisoryJobs } = reservationEligibility(queue, work.journal.state.uses);
+  const { jobs: advisoryJobs } = reservationEligibility(queue, refreshedUses);
   const preview = { ...queue, input: { ...queue.input, jobs: advisoryJobs } };
-  const fleet = projection(input, { ...work, queue: preview }, prices, expires);
+  const fleet = projection(scheduledInput, { ...scheduledWork, queue: preview }, prices, expires);
   return { native, queue, advisoryJobs, fleet };
 }

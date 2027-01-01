@@ -734,6 +734,31 @@ test("a provider stop reserves the cost through a late start report until declin
   }
 });
 
+test("an offer expired at the preview clock does not pin the feasible ceiling at zero", () => {
+  const data = matched();
+  const { work } = data;
+  const prior = selectWorkAdmission(work.queue.input);
+  if (prior.kind !== "propose") throw new Error("Expected a funded proposal");
+  const requirement = work.queue.requirements[0];
+  const stale = {
+    useId: "stale-offer",
+    issuer: identity,
+    evidenceId,
+    requirement,
+    proposal: prior.proposal,
+    offeredAt: now - 5_000,
+    expiresAt: now,
+    status: "offered" as const,
+    history: [],
+  };
+  const journal = { revision: data.authority!.revision, state: { uses: [stale], last: null } };
+  const snapshot = fleetSnapshot({ ...data, asOf: now, work: { ...work, journal } });
+  if (!snapshot.fleet) throw new Error("Expected fleet projection");
+  const ceiling = projectFleet(priceFleet(snapshot.fleet).input)?.fleetPace.outlook[0]
+    ?.feasibleCeiling;
+  expect(ceiling?.value ?? null).not.toBe(0);
+});
+
 test("a held native guide, ambiguous scope or conflicting owner cannot authorize a job", () => {
   const input = sample();
   const { work, guides } = input;
