@@ -23,16 +23,37 @@ export const PACKAGING_REMINDER =
   "its link. No second numbered list (options, steps) in that message; options are lettered or " +
   "plain lines under their question.";
 
+/** Only a blocking wait that finished its last check can give this instruction. */
+export const PENDING_PRESENTATION =
+  "Check by ID. Show only the same question still open on the original receipt " +
+  "with unchanged owner, route and scope. On change or doubt, do not prompt. " +
+  "Use ordinary prose and its live link within repeat limits. " +
+  "No second input form. Keep and renew the original wait.";
+
+const SETTLED_WAIT_REMINDER =
+  "Follow the wait result. Do not present, repeat or refile this question.";
+
 /** The chat sentences go only with a question that is open and the operator's to answer. */
-export function packagingReminderFor(ask: {
-  kind: string;
-  state: AskState;
-  routingTarget?: string;
-}): string {
+export function packagingReminderFor(
+  ask: {
+    kind: string;
+    state: AskState;
+    routingTarget?: string;
+  },
+  wait?: { status: string; notFinished?: string }
+): string {
+  if (wait?.notFinished !== undefined) {
+    return (
+      "The wait ended before the current state could be checked. Keep the receipt and follow " +
+      "the restart instructions. Do not ask for another answer."
+    );
+  }
+  if (wait && wait.status !== "pending") return SETTLED_WAIT_REMINDER;
   const forTheChat =
     ask.kind !== "coordination.notify" &&
     ask.state !== "responded" &&
     !isTerminal(ask.state) &&
     (!ask.routingTarget || ask.routingTarget === "operator");
-  return forTheChat ? PACKAGING_REMINDER : PACKAGING_FORM_REMINDER;
+  if (!forTheChat) return PACKAGING_FORM_REMINDER;
+  return wait ? `${PENDING_PRESENTATION}\n${PACKAGING_REMINDER}` : PACKAGING_REMINDER;
 }

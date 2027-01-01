@@ -70,6 +70,7 @@ export const TARGET_OUTPUT_PATHS: Readonly<Record<string, readonly string[]>> = 
   "claude-rules": [".claude/rules/"],
   "claude-agents": [".claude/agents/"],
   "claude-hooks": [".claude/hooks/"],
+  "cursor-hooks": [".cursor/hooks.json", ".cursor/hooks/", ".cursor/hooks.withheld.md"],
   "codex-hooks": [".codex/hooks/", ".codex/hooks.json", ".codex/hooks.withheld.md"],
   "codex-agents": [".codex/agents/"],
   "antigravity-rules": [".agents/rules/"],
@@ -116,7 +117,10 @@ export function declaredTargetsForInit(
     }
     if (sources.skills) wanted.add("claude-skills");
     if (sources.agents) wanted.add("claude-agents");
-    if (sources.hooks) wanted.add("claude-hooks");
+    if (sources.hooks) {
+      wanted.add("claude-hooks");
+      wanted.add("cursor-hooks");
+    }
   }
   if (client === "codex") {
     if (sources.skills) wanted.add("codex-skills");
@@ -125,6 +129,7 @@ export function declaredTargetsForInit(
   if (sources.rules && (client === "cursor" || choice.ruleFormat === "cursor")) {
     wanted.add("cursor-rules-ts");
   }
+  if (sources.hooks && client === "cursor") wanted.add("cursor-hooks");
   return mergeDeclaredTargets(existing, [...wanted]);
 }
 

@@ -27,26 +27,21 @@
  * src/mcp/shim/client.ts) is what makes this an END-TO-END proof of the
  * shim binary rather than a restatement of the unit tests.
  *
- * Cases:
- *   1. active:        CLAUDE_CODE_SESSION_ID set to a UUID -> tools/call
- *                      arrives at the daemon with _meta["io.minsky/agent_id"]
- *                      === com.anthropic.claude-code:conv:<uuid> (AT1, minus
- *                      the "not the launcher's pid" discriminator, which
- *                      case 2 supplies structurally: the env var is the ONLY
- *                      source, so its absence necessarily produces no stamp
- *                      at all rather than some ambient fallback identity).
- *   2. hookless:       env var absent -> tools/call forwarded with NO
- *                      _meta["io.minsky/agent_id"] key at all (AT3).
- *   3. already-set:    an inbound tools/call already carrying agent_id in
- *                      _meta passes through UNCHANGED (AT2).
- *   4. cold-start:     daemon stopped mid-conversation, restarted on the
- *                      SAME port; a tools/call issued during the down
- *                      window succeeds once the daemon returns, with the
- *                      client never observing an error (the spec's
- *                      BLOCKING-added acceptance test / mt#3811's gap).
+ * Cases
+ *   1. The active request carries the same conversation ID in agent_id and
+ *      baggage. A live harness mapping takes precedence over the UUID in
+ *      CLAUDE_CODE_SESSION_ID.
+ *   2. The hookless request has no environment ID or live mapping. It carries
+ *      only _meta["io.minsky/process_agent_id"] = unknown:hash:<16 lowercase hex>.
+ *      A conversation ID or baggage would fail this check.
+ *   3. An existing _meta["io.minsky/agent_id"] passes through unchanged.
+ *   4. A request sent during a daemon restart succeeds when the daemon
+ *      returns on the same port.
+ *   5. A live mapping wins over a stale environment ID. The verifier skips
+ *      this case if it cannot find a harness ancestor with a mapping.
  *
- * Requires no external env vars, credentials, or network — fully hermetic.
- * Exit 0 = all cases pass; non-zero = failure, JSON summary on stdout.
+ * The verifier uses a loopback daemon. Its JSON report identifies skips.
+ * Exit 0 means every case that ran passed.
  *
  * Usage: bun scripts/verify-mcp-shim-e2e.ts
  */
@@ -54,6 +49,8 @@
 import { sleep } from "@minsky/shared/sleep";
 import { spawn, type ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import { createInterface } from "readline";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -69,6 +66,34 @@ const EXPECTED_AGENT_ID = `com.anthropic.claude-code:conv:${TEST_UUID}`;
 const EXPECTED_BAGGAGE = `${GEN_AI_CONVERSATION_ID_KEY}=${TEST_UUID}`;
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const CLI_ENTRY = join(SCRIPT_DIR, "cli-entry.ts");
+const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";
+const PROCESS_ONLY_ID = /^unknown:hash:[0-9a-f]{16}$/;
+
+/**
+ * Hookless tools/call must carry only the Layer-1 process key. A missing,
+ * malformed, declared, baggage, or extra field is a failure (mt#7232).
+ */
+export function assertHooklessProcessOnlyMeta(receivedMeta: unknown): string | null {
+  if (receivedMeta === null || receivedMeta === undefined) {
+    return "missing _meta: expected exactly io.minsky/process_agent_id";
+  }
+  if (typeof receivedMeta !== "object" || Array.isArray(receivedMeta)) {
+    return `malformed _meta: expected an object, got ${JSON.stringify(receivedMeta)}`;
+  }
+
+  const meta = receivedMeta as Record<string, unknown>;
+  const keys = Object.keys(meta);
+  if (keys.length !== 1 || keys[0] !== PROCESS_AGENT_ID_META_KEY) {
+    return `expected exactly {${PROCESS_AGENT_ID_META_KEY}}, got: ${JSON.stringify(meta)}`;
+  }
+
+  const processId = meta[PROCESS_AGENT_ID_META_KEY];
+  if (typeof processId !== "string" || !PROCESS_ONLY_ID.test(processId)) {
+    return `expected ${PROCESS_AGENT_ID_META_KEY} to be unknown:hash:<16 lowercase hex>, got: ${JSON.stringify(processId)}`;
+  }
+
+  return null;
+}
 
 interface JsonRpcLine {
   jsonrpc?: string;
@@ -85,13 +110,21 @@ interface CaseResult {
   detail: string;
 }
 
+interface MockFixture {
+  isolatedHome: string;
+  receivedAuthorization: boolean;
+}
+
 /**
  * Minimal mock MCP HTTP daemon matching src/mcp/server.ts's Streamable-HTTP
  * session contract closely enough to exercise the shim's real wire
  * behavior: initialize mints a session id; any other request with an
  * unknown/missing session id gets 404 -32001; tools/call echoes _meta back.
  */
-function startMockDaemon(port: number): {
+function startMockDaemon(
+  port: number,
+  fixture: MockFixture
+): {
   server: ReturnType<typeof Bun.serve>;
   sessionIds: Set<string>;
 } {
@@ -100,6 +133,11 @@ function startMockDaemon(port: number): {
     port,
     hostname: "127.0.0.1",
     async fetch(req) {
+      // Record only presence, never the header value, across the entire exchange.
+      if (req.headers.has("authorization")) {
+        fixture.receivedAuthorization = true;
+        return new Response("Unexpected authorization on mock request", { status: 403 });
+      }
       const url = new URL(req.url);
       if (url.pathname !== "/mcp") return new Response("not found", { status: 404 });
 
@@ -158,9 +196,37 @@ interface ShimHandle {
   waitForId(id: number, timeoutMs: number): Promise<JsonRpcLine | null>;
 }
 
-function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): ShimHandle {
-  const child = spawn("bun", [CLI_ENTRY, "mcp", "shim", "--url", daemonUrl], {
-    env: { ...process.env, ...env },
+export function shimChildArgs(daemonUrl: string, isolatedHome: string): string[] {
+  // Each Bun process reads dotenv independently, even with a private HOME.
+  // An explicit path takes precedence over both the inherited override and
+  // the default token in the real home, which the live mapping case uses.
+  return [
+    "--no-env-file",
+    CLI_ENTRY,
+    "mcp",
+    "shim",
+    "--url",
+    daemonUrl,
+    "--token-file",
+    join(isolatedHome, "absent-token"),
+  ];
+}
+
+function spawnShim(
+  fixture: MockFixture,
+  daemonUrl: string,
+  env: Record<string, string | undefined>
+): ShimHandle {
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...process.env, ...env })) {
+    if (value !== undefined) childEnv[key] = value;
+  }
+  if (env["CLAUDE_CODE_SESSION_ID"] === undefined && "CLAUDE_CODE_SESSION_ID" in env) {
+    delete childEnv["CLAUDE_CODE_SESSION_ID"];
+  }
+  delete childEnv["MINSKY_LOCAL_MCP_TOKEN_PATH"];
+  const child = spawn("bun", shimChildArgs(daemonUrl, fixture.isolatedHome), {
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -212,14 +278,17 @@ async function findFreePort(): Promise<number> {
   return port;
 }
 
-async function runIdentityCase(opts: {
-  name: string;
-  env: Record<string, string | undefined>;
-  assert: (toolsCallResponse: JsonRpcLine) => string | null;
-}): Promise<CaseResult> {
+async function runIdentityCase(
+  fixture: MockFixture,
+  opts: {
+    name: string;
+    env: Record<string, string | undefined>;
+    assert: (toolsCallResponse: JsonRpcLine) => string | null;
+  }
+): Promise<CaseResult> {
   const port = await findFreePort();
-  const { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, opts.env);
+  const { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, opts.env);
 
   try {
     shim.write({
@@ -268,10 +337,15 @@ async function runIdentityCase(opts: {
  * this assertion is unaffected — a caller-declared id is preserved regardless of
  * where the conversation grain came from.
  */
-async function runAlreadySetCase(expectedBaggage: string): Promise<CaseResult> {
+async function runAlreadySetCase(
+  fixture: MockFixture,
+  expectedBaggage: string
+): Promise<CaseResult> {
   const port = await findFreePort();
-  const { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, { CLAUDE_CODE_SESSION_ID: TEST_UUID });
+  const { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, {
+    CLAUDE_CODE_SESSION_ID: TEST_UUID,
+  });
   const preDeclaredAgentId = "minsky.native-subagent:task:mt#1@parent";
 
   try {
@@ -323,10 +397,12 @@ async function runAlreadySetCase(expectedBaggage: string): Promise<CaseResult> {
   }
 }
 
-async function runColdStartCase(): Promise<CaseResult> {
+async function runColdStartCase(fixture: MockFixture): Promise<CaseResult> {
   const port = await findFreePort();
-  let { server } = startMockDaemon(port);
-  const shim = spawnShim(`http://127.0.0.1:${port}/mcp`, { CLAUDE_CODE_SESSION_ID: TEST_UUID });
+  let { server } = startMockDaemon(port, fixture);
+  const shim = spawnShim(fixture, `http://127.0.0.1:${port}/mcp`, {
+    CLAUDE_CODE_SESSION_ID: TEST_UUID,
+  });
 
   try {
     shim.write({
@@ -362,7 +438,7 @@ async function runColdStartCase(): Promise<CaseResult> {
     // retrying, then bring the daemon back on the SAME port — a fresh
     // process (fresh session table), matching a real daemon restart.
     await sleep(800);
-    ({ server } = startMockDaemon(port));
+    ({ server } = startMockDaemon(port, fixture));
 
     const toolResp = await shim.waitForId(2, 15000);
     if (!toolResp) {
@@ -418,7 +494,7 @@ async function runColdStartCase(): Promise<CaseResult> {
  * CI, a bare shell, a container. The condition is reported rather than swallowed,
  * so a skip can never be mistaken for a pass.
  */
-async function runLiveMappingCase(): Promise<CaseResult> {
+async function runLiveMappingCase(fixture: MockFixture): Promise<CaseResult> {
   const name = "live mapping BEATS a stale spawn-time env value (mt#4440 AT1)";
 
   const harnessPid = resolveHarnessPid();
@@ -450,7 +526,7 @@ async function runLiveMappingCase(): Promise<CaseResult> {
   const expectedLiveAgentId = `com.anthropic.claude-code:conv:${liveConversationId}`;
   const staleAgentId = `com.anthropic.claude-code:conv:${staleUuid}`;
 
-  const result = await runIdentityCase({
+  const result = await runIdentityCase(fixture, {
     name,
     env: { CLAUDE_CODE_SESSION_ID: staleUuid },
     assert: (toolResp) => {
@@ -484,7 +560,8 @@ async function runLiveMappingCase(): Promise<CaseResult> {
   };
 }
 
-async function main(): Promise<void> {
+async function runCases(fixture: MockFixture): Promise<CaseResult[]> {
+  const { isolatedHome } = fixture;
   const results: CaseResult[] = [];
 
   // mt#4440: the env var is no longer the only source. The shim now prefers the
@@ -510,7 +587,7 @@ async function main(): Promise<void> {
     : "no live mapping — env is the only source";
 
   results.push(
-    await runIdentityCase({
+    await runIdentityCase(fixture, {
       name: `active: the live conv-scoped agent_id crosses the HTTP wire (AT1) [${ambientNote}]`,
       env: { CLAUDE_CODE_SESSION_ID: TEST_UUID },
       assert: (toolResp) => {
@@ -531,34 +608,51 @@ async function main(): Promise<void> {
     })
   );
 
-  if (ambientLiveId) {
-    // A hookless environment is one with NO identity source at all. Where a live
-    // mapping exists it is a real source, so the condition cannot be simulated
-    // by unsetting the env var — the shim correctly stamps the mapped id, and
-    // asserting "no _meta" here would be asserting the defect. Reported as a
-    // skip rather than quietly dropped.
-    results.push({
-      name: "hookless: absent env forwards tools/call without _meta agent_id key (AT3)",
-      pass: true,
-      detail: `SKIP: cannot simulate hookless — a live mapping exists for harness pid ${ambientHarnessPid}, which is itself a valid identity source`,
-    });
-  } else {
-    results.push(
-      await runIdentityCase({
-        name: "hookless: absent env forwards tools/call without _meta agent_id key (AT3)",
-        env: { CLAUDE_CODE_SESSION_ID: undefined },
-        assert: (toolResp) => {
-          const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
-            ?.receivedMeta;
-          return receivedMeta ? `unexpected _meta present: ${JSON.stringify(receivedMeta)}` : null;
-        },
-      })
-    );
-  }
+  // Isolated HOME keeps a live mapping on this machine from becoming an
+  // identity source. The case always runs; a skip here would hide the wire.
+  const hookless = await runIdentityCase(fixture, {
+    name: "hookless: isolated home forwards tools/call with process identity only (AT3)",
+    env: {
+      HOME: isolatedHome,
+      XDG_STATE_HOME: join(isolatedHome, ".local", "state"),
+      CLAUDE_CODE_SESSION_ID: undefined,
+    },
+    assert: (toolResp) => {
+      const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
+        ?.receivedMeta;
+      return assertHooklessProcessOnlyMeta(receivedMeta);
+    },
+  });
+  results.push({
+    ...hookless,
+    detail:
+      hookless.detail === "ok"
+        ? `ok: isolated HOME ${isolatedHome}; process identity only`
+        : hookless.detail,
+  });
 
-  results.push(await runAlreadySetCase(expectedActiveBaggage));
-  results.push(await runColdStartCase());
-  results.push(await runLiveMappingCase());
+  results.push(await runAlreadySetCase(fixture, expectedActiveBaggage));
+  results.push(await runColdStartCase(fixture));
+  results.push(await runLiveMappingCase(fixture));
+  return results;
+}
+
+async function main(): Promise<void> {
+  const isolatedHome = mkdtempSync(join(tmpdir(), "minsky-shim-hookless-"));
+  const fixture: MockFixture = { isolatedHome, receivedAuthorization: false };
+  let results: CaseResult[];
+  try {
+    results = await runCases(fixture);
+    if (fixture.receivedAuthorization) {
+      results.push({
+        name: "mock daemon isolation",
+        pass: false,
+        detail: "A shim request carried an unexpected authorization header",
+      });
+    }
+  } finally {
+    rmSync(isolatedHome, { recursive: true, force: true });
+  }
 
   const pass = results.every((r) => r.pass);
   process.stdout.write(
@@ -567,4 +661,6 @@ async function main(): Promise<void> {
   process.exit(pass ? 0 : 1);
 }
 
-await main();
+if (import.meta.main) {
+  await main();
+}

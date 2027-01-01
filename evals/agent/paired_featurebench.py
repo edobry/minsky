@@ -173,13 +173,14 @@ class Case:
 
 
 @contextmanager
-def open_case(*, manifest: Path, case_id: str, root: Path, exact_prompt: bool = False):
+def open_case(*, manifest: Path, case_id: str, root: Path, exact_prompt: bool = False,
+              loader=load_case, admit=runtime.admit):
     require(root.is_dir() and not root.is_symlink() and not any(root.iterdir()) and
             not root.stat().st_mode & 0o077 and
             not root.resolve().is_relative_to(Path(__file__).resolve().parents[2]),
             "expected empty private root outside repository")
-    artifact = load_case(manifest, case_id)
-    runtime.admit(artifact)
+    artifact = loader(manifest, case_id)
+    admit(artifact)
     workspace = root.resolve() / "w"
     try:
         populate(workspace, artifact)

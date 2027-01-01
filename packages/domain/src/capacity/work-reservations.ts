@@ -254,9 +254,13 @@ function withCharges(
   return { ...window, committedPoints, exemptDemand: { ...demand, uses } };
 }
 
-function compare(queue: WorkQueue, uses: readonly Reservation[], self?: Reservation): Decision {
-  if (queue.pace !== "positive")
-    return { kind: "hold", reason: queue.pace === "paused" ? "paused" : "unknown" };
+/** Apply the same job and slot checks to the private preview and the scheduling transaction.
+ * The caller reconciles the costs separately, once per window. */
+export function reservationEligibility(
+  queue: WorkQueue,
+  uses: readonly Reservation[],
+  self?: Reservation
+) {
   const active = uses.filter(occupiesReservation);
   const unavailable = new Set(active.flatMap((r) => (r === self ? [] : r.requirement.slots)));
   const assigned = new Set(
@@ -280,6 +284,13 @@ function compare(queue: WorkQueue, uses: readonly Reservation[], self?: Reservat
     const models = self ? job.models.filter((m) => m === self.proposal.modelId) : job.models;
     return { ...job, ready, models };
   });
+  return { active, jobs };
+}
+
+function compare(queue: WorkQueue, uses: readonly Reservation[], self?: Reservation): Decision {
+  if (queue.pace !== "positive")
+    return { kind: "hold", reason: queue.pace === "paused" ? "paused" : "unknown" };
+  const { active, jobs } = reservationEligibility(queue, uses, self);
   const resources = queue.input.resources
     .filter((resource) => !self || resource.resourceId === self.proposal.resourceId)
     .map((resource) => ({
@@ -295,8 +306,18 @@ function terms(proposal: AdmissionProposal) {
     ...w,
     headroomPoints: null,
     headroomAfterPoints: null,
+    // An unset target protects pending exempt use without fixing headroom into the offer terms.
+    ...(w.paceTargetPointsPerHour === null ? { allocation: undefined } : {}),
   }));
   return { ...proposal, windows };
+}
+
+/** Apply the scheduler's expiry step for previews that share the same clock. */
+export function refreshOfferedReservations(
+  queue: WorkQueue,
+  prior: readonly Reservation[]
+): readonly Reservation[] {
+  return refresh(queue, prior);
 }
 
 function stillEligible(use: Reservation, queue: WorkQueue, uses: readonly Reservation[]): boolean {

@@ -69,9 +69,9 @@ export function isApproveShapedToken(value: unknown): boolean {
 //   - its state is "responded" or "closed": an ask in any other state cannot
 //     carry a valid answer, and a cancelled or expired one may still hold a
 //     stale approving response (mt#3007)
-//   - `response.responder` is "operator". Minsky sets that name from how the
-//     answer came in (`asks-respond.ts`, mt#2898): an answer over MCP or from an
-//     agent's shell never gets it, so an agent cannot approve its own ask
+//   - `response.responder` is "operator". An agent can record a verified
+//     operator reply from chat. A receipt saying the question was not shown
+//     cannot establish approval, even with a matching answer.
 //   - the response value is a structured approval
 // ---------------------------------------------------------------------------
 
@@ -88,7 +88,11 @@ export interface AskRow {
   id?: unknown;
   kind?: unknown;
   state?: unknown;
-  response?: { responder?: unknown; payload?: unknown } | null;
+  response?: {
+    responder?: unknown;
+    payload?: unknown;
+    inChat?: { questionShownBefore?: unknown } | null;
+  } | null;
 }
 
 /**
@@ -152,6 +156,12 @@ export function evaluateAskRows(rows: AskRow[], askId: string): AskVerificationR
     return {
       verdict: "not-approved",
       detail: `ask ${askId} responder is "${String(responder ?? "absent")}", not operator`,
+    };
+  }
+  if (ask.response?.inChat?.questionShownBefore === false) {
+    return {
+      verdict: "not-approved",
+      detail: `ask ${askId} question was not shown before the chat reply`,
     };
   }
   if (!isApprovingPayload(ask.response?.payload)) {

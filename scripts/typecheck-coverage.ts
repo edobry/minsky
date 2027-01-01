@@ -72,6 +72,12 @@ export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
       "tsconfig.hooks.json checks the sources.",
   },
   {
+    prefix: ".cursor/hooks/",
+    reason:
+      "Excluded by design: generated copy of packages/domain/src/compile/grok-hook-adapter.ts. " +
+      "packages/domain typecheck covers the source.",
+  },
+  {
     prefix: "tests/fixtures/",
     reason:
       "Deliberately-malformed sample inputs (e.g. a NUL-byte source file) used AS TEST DATA. " +
