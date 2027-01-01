@@ -356,6 +356,8 @@ export class DaemonClient {
   private recovery?: Promise<boolean>;
   /** Latest caller deadline participating in the in-flight recovery attempt. */
   private recoveryDeadline = 0;
+  /** In-flight handshake POST whose silence bound may grow as new waiters join. */
+  private handshakeSilence: SilenceLimit | null = null;
   private nextHandshakeAt = 0;
   private closed = false;
   private protocolVersion: string | null = null;
@@ -454,6 +456,7 @@ export class DaemonClient {
     deadline: number,
     handshake?: Connection
   ): AsyncGenerator<JsonRpcMessage> {
+    const useRecoveryDeadline = handshake !== undefined;
     let retried = false;
     for (;;) {
       if (this.closed) throw new DaemonRequestError("shim is closing", "session-lost");
@@ -470,16 +473,17 @@ export class DaemonClient {
         continue;
       }
       try {
-        yield* this.postOnce(msg, connection, handshake ? deadline : undefined);
+        yield* this.postOnce(msg, connection, useRecoveryDeadline);
         return;
       } catch (err) {
         if (err instanceof ConnectionRefusedError) {
-          const remaining = deadline - Date.now();
+          const budget = useRecoveryDeadline ? this.recoveryDeadline : deadline;
+          const remaining = budget - Date.now();
           if (remaining > 0) {
             this.log(`[shim] daemon unreachable, retrying: ${err.message}`);
             await this.sleep(Math.min(this.retryIntervalMs, remaining));
             // Keep the final attempt at the deadline, but a delayed timer can wake later.
-            if (Date.now() <= deadline) continue;
+            if (Date.now() <= budget) continue;
           }
           throw new DaemonRequestError(
             `daemon unreachable after ${this.retryWindowMs}ms retry window: ${err.message}`,
@@ -507,17 +511,23 @@ export class DaemonClient {
   }
 
   private async waitForRecovery(deadline: number): Promise<boolean> {
+    const previous = this.recoveryDeadline;
     this.recoveryDeadline = Math.max(this.recoveryDeadline, deadline);
+    if (this.recoveryDeadline > previous && this.handshakeSilence) {
+      const remaining = this.recoveryDeadline - Date.now();
+      if (remaining > 0) {
+        this.handshakeSilence.restart(Math.min(this.requestTimeoutMs, remaining));
+      }
+    }
     if (!this.recovery) {
       this.recovery = this.reinitialize().finally(() => {
         this.recovery = undefined;
         this.recoveryDeadline = 0;
+        this.handshakeSilence = null;
       });
-      return this.recovery;
     }
 
-    // An earlier call can receive its rejection later. Bound its own wait
-    // without cancelling the handshake that other callers still need.
+    // Every waiter, including the owner, keeps its own retry budget.
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
     const limit = startSilenceLimit(remaining);
@@ -533,15 +543,16 @@ export class DaemonClient {
 
   /** Publish a replacement only after its own matching reply and notification. */
   private async reinitialize(): Promise<boolean> {
-    const deadline = this.recoveryDeadline;
-    if (!this.lastInitializeRequest || Date.now() >= deadline) return false;
+    if (!this.lastInitializeRequest || Date.now() >= this.recoveryDeadline) return false;
     // A retiring daemon is still listening while it flushes the final replies.
     // All waiters share this delay, and it consumes the original retry budget.
-    if (this.nextHandshakeAt >= deadline) return false;
+    if (this.nextHandshakeAt >= this.recoveryDeadline) return false;
     const delay = this.nextHandshakeAt - Date.now();
     if (delay > 0) {
       await this.sleep(delay);
-      if (this.closed || Date.now() < this.nextHandshakeAt || Date.now() >= deadline) return false;
+      if (this.closed || Date.now() < this.nextHandshakeAt || Date.now() >= this.recoveryDeadline) {
+        return false;
+      }
     }
     this.log("[shim] daemon session lost (likely restart); re-initializing");
     const candidate: Connection = { id: null };
@@ -558,12 +569,12 @@ export class DaemonClient {
       }
       if (!accepted || !candidate.id || this.closed) return false;
       if (this.lastInitializedNotification) {
-        const messages = this.postOnce(this.lastInitializedNotification, candidate, deadline);
+        const messages = this.postOnce(this.lastInitializedNotification, candidate, true);
         for await (const message of messages) {
           if (message.error) return false;
         }
       }
-      if (this.closed || Date.now() >= deadline) return false;
+      if (this.closed || Date.now() >= this.recoveryDeadline) return false;
       this.connection = candidate;
       this.log("[shim] re-initialize succeeded; retrying original request");
       return true;
@@ -576,14 +587,18 @@ export class DaemonClient {
   private async *postOnce(
     msg: JsonRpcMessage,
     connection: Connection,
-    deadline?: number
+    recoveryHandshake = false
   ): AsyncGenerator<JsonRpcMessage> {
-    const remaining = deadline === undefined ? this.requestTimeoutMs : deadline - Date.now();
+    const remaining = recoveryHandshake
+      ? this.recoveryDeadline - Date.now()
+      : this.requestTimeoutMs;
     if (remaining <= 0) throw new DaemonRequestError("recovery expired", "session-lost");
     const silence = startSilenceLimit(Math.min(this.requestTimeoutMs, remaining));
+    if (recoveryHandshake) this.handshakeSilence = silence;
     try {
-      yield* this.exchange(msg, silence, connection, deadline !== undefined);
+      yield* this.exchange(msg, silence, connection, recoveryHandshake);
     } finally {
+      if (this.handshakeSilence === silence) this.handshakeSilence = null;
       silence.stop();
     }
   }

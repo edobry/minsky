@@ -778,9 +778,9 @@ subsystem that surfaced them:
 2. **A single in-flight POST carries an explicit 600 s bound** (`REQUEST_TIMEOUT_MS`),
    sized above the measured 150–315 s `session_commit` band so it cannot kill a working
    call. The bound is explicit, not an undocumented runtime default. The timeout is
-   classified ahead of the connection-refused classifier, which retries only refusals
-   and explicit unknown-session rejections and would otherwise report an
-   accepted-then-unanswered request as "daemon unreachable" — the opposite diagnosis.
+   classified first so timeouts keep the `timeout` kind. Only refused connections
+   are retried as unreachable. Unknown-session rejections are handled separately on
+   the stale-transport path without treating every network throw as retryable.
 
 **Consequence for future work on this topology:** anything that adds a server-initiated
 MCP request (`roots/list`, `sampling/createMessage`, a future protocol addition) is
