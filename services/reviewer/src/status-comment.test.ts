@@ -4,9 +4,11 @@ import {
   buildInProgressBody,
   buildCompletedBody,
   buildErrorBody,
+  buildThrownFailure,
   buildSkippedBody,
   buildResolvedBody,
 } from "./status-comment";
+import { UnavailableDiffError } from "./diff-reconstruction";
 import type { ReviewResult } from "./review-worker";
 
 const MARKER = "<!-- minsky-reviewer-status -->";
@@ -177,5 +179,19 @@ describe("status-comment body builders", () => {
   test("buildResolvedBody shows nothing-to-resolve when both zero", () => {
     const body = buildResolvedBody({ threadsResolved: 0, reviewsDismissed: 0 });
     expect(body).toContain("nothing to resolve");
+  });
+
+  test("buildThrownFailure routes UnavailableDiffError through buildSkippedBody with no /review footer (mt#4955)", () => {
+    const sizeFailure = buildThrownFailure(new UnavailableDiffError("over cap", "b".repeat(40)));
+    expect(sizeFailure.detail).toBe(UnavailableDiffError.advice);
+    expect(sizeFailure.body).toContain("Review skipped —");
+    expect(sizeFailure.body).toContain(UnavailableDiffError.advice);
+    expect(sizeFailure.body).not.toContain("- `/review` — request a fresh review");
+    expect(sizeFailure.body).not.toContain("Review failed");
+
+    // Control: ordinary failure still renders as Review failed with the retry footer.
+    const ordinary = buildThrownFailure(new Error("boom"));
+    expect(ordinary.body).toContain("Review failed");
+    expect(ordinary.body).toContain("- `/review` — request a fresh review");
   });
 });
