@@ -128,12 +128,12 @@ minsky init
 minsky setup
 ```
 
-For Claude Code and Cursor, `minsky setup` writes a shim entry that talks to the
+For Claude Code, Cursor, and Grok Build, `minsky setup` writes a shim entry that talks to the
 shared local MCP daemon at `http://127.0.0.1:48765/mcp`. Setup tries to start that
 daemon if it is not already running, and warns if it cannot. Check it with
 `minsky mcp status`, or start it with `minsky mcp start --http --local-daemon`.
-`minsky mcp register --client cursor` writes the same Cursor shim and does not
-start the daemon; start it yourself before opening a chat. See
+`minsky mcp register --client cursor` and `minsky mcp register --client grok` write the same
+shim and do not start the daemon; start it yourself before opening a chat. See
 [The local shared MCP daemon](docs/local-mcp-daemon.md).
 
 #### What to commit
@@ -186,6 +186,23 @@ the declared guide and leaves the file intact. To keep managing it yourself,
 remove `agents.md` from the list. To let Minsky generate it, move your guide
 aside, keep the instructions you need in the rule sources, and run `minsky setup`
 again. Minsky does not insert a block into a guide you wrote.
+
+### Setting up Grok Build or Cursor
+
+Grok Build and Cursor agents read generated rules from `.cursor/rules/` and skills from
+`.claude/skills/` or `.agents/skills/` when those outputs are declared. The source of both is
+`.minsky/rules/` and `.minsky/skills/`. After a fresh clone, run `minsky setup` so those
+outputs exist, then `minsky compile` after you edit a source.
+
+MCP for both clients is the project file `.cursor/mcp.json`. Cursor uses
+`minsky setup --client cursor` or `minsky mcp register --client cursor`. Grok Build uses
+`minsky setup --client grok` or `minsky mcp register --client grok`. The attach path, folder trust, and desktop approval are in
+[The local shared MCP daemon](docs/local-mcp-daemon.md). A nested workspace may be untrusted:
+project rules and MCP load only from a trusted folder.
+
+Memory lives in the Minsky DB. Search it with `memory_search`; do not look under
+`~/.claude/projects/.../memory/`. Agent instructions are in [AGENTS.md](AGENTS.md) as well as
+[CLAUDE.md](CLAUDE.md).
 
 `minsky setup` owns the database connection so most projects need zero database
 thought. It resolves `persistence.postgres.connectionString` through the config
