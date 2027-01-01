@@ -112,6 +112,14 @@ function chatWith(...lines: Line[]): TypedAnswerDeps & { reads: number; slept: n
   return deps;
 }
 
+/** A positive authorization needs the question before the operator's yes. */
+function replyToQuestion(ask: Ask, words: string) {
+  return chatWith(
+    secondsAfter(ask, 30, chatSaid(`${ask.title}. ${ask.question}`, 0)),
+    secondsAfter(ask, 60, fromApp(words, 0))
+  );
+}
+
 const answer = (repo: FakeAskRepository, ask: Ask, deps: TypedAnswerDeps, over = {}) =>
   respondWithTypedWords(
     repo,
@@ -157,12 +165,10 @@ describe("a yes the operator typed in a chat", () => {
 
   test("after it is accepted, the merge check approves and the asking chat's wait gets it", async () => {
     const { repo, ask, wait } = await waitingAsk(APPROVAL);
-    const { ask: closed } = await answer(
-      repo,
-      ask,
-      chatWith(secondsAfter(ask, 60, fromApp(WORDS, 0))),
-      { recordedBy: OTHER_CHAT }
-    );
+    const { ask: closed } = await answer(repo, ask, replyToQuestion(ask, WORDS), {
+      recordedBy: OTHER_CHAT,
+    });
+    expect(closed.response?.inChat?.questionShownBefore).toBe(true);
     expect(evaluateAskRows([closed], closed.id).verdict).toBe("approved");
     expect((await waitForBlockingAsk(ask.id, WAITER, wait)).status).toBe("ready");
     const claimed = await waitForBlockingAsk(ask.id, WAITER, { ...wait, claim: true });
@@ -460,7 +466,7 @@ describe("a yes the operator typed in a chat", () => {
 
   test("a yes on an approval without options opens the merge check and the wait", async () => {
     const { repo, ask, wait } = await waitingAsk(APPROVAL, false);
-    const deps = chatWith(secondsAfter(ask, 60, fromApp("Yes.", 0)));
+    const deps = replyToQuestion(ask, "Yes.");
     const { ask: closed } = await answer(repo, ask, deps, { quote: "Yes.", option: undefined });
     expect(closed.response).toMatchObject({ responder: OPERATOR, payload: { approved: true } });
     expect(evaluateAskRows([closed], closed.id).verdict).toBe("approved");
@@ -605,6 +611,12 @@ describe("a yes the operator typed in a chat", () => {
     );
     expect(unnamed.ask.response?.inChat?.questionShownBefore).toBe(false);
     expect(unnamed.notice).toContain("question not shown just before");
+    expect(evaluateAskRows([unnamed.ask], unnamed.ask.id).verdict).toBe("not-approved");
+    const receipt = await waitForBlockingAsk(unnamed.ask.id, WAITER, {
+      ...unshown.wait,
+      claim: true,
+    });
+    expect(receipt).toMatchObject({ status: "answered", approved: false });
   });
 
   test("an ask that is already closed is refused as before", async () => {

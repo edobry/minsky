@@ -2,6 +2,8 @@ import { fableUsable, isAged, readingIssue, type PlanRow } from "./conductor";
 
 export const WEEK = 10080;
 export const FIVE_HOURS = 300;
+// The timestamp sets horizontal position only. Keep each window in the same row across columns.
+export const windowOrder = [WEEK, FIVE_HOURS] as const;
 // The same near-limit boundary as capacity/claude-refresh. That collector imports host code.
 export const NEAR_EMPTY = 100 - 95;
 const shared = "all";
@@ -25,6 +27,19 @@ export const localDateTime = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   ...clockOptions,
 });
+
+const rateNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const oneJob = rateNumber.format(1);
+
+// The chart and the provider rows must distinguish a small contribution from zero.
+export function formatJobRate(value: number) {
+  return value > 0 && value < 0.01 ? `<${rateNumber.format(0.01)}` : rateNumber.format(value);
+}
+
+export function perHour(value: number) {
+  const count = formatJobRate(value);
+  return `${count} ${count === oneJob ? "job/h" : "jobs/h"}`;
+}
 
 export function percent(left: number) {
   if (left > 0 && left < 0.01) return "<0.01%";

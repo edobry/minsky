@@ -116,7 +116,7 @@ interface PaletteAction {
   label: string;
   description: string;
   /** Rendered shortcut hint — how the operator learns to skip the palette. */
-  hint: string;
+  hint?: string;
   run: () => void;
 }
 
@@ -489,8 +489,15 @@ export function CommandPalette() {
         hint: NEW_CONVERSATION_HINT,
         run: newConversation.start,
       },
+      {
+        type: "action",
+        id: "new-conversation-codex",
+        label: "New conversation with Codex",
+        description: "Use your ChatGPT subscription",
+        run: newConversation.startCodex,
+      },
     ],
-    [newConversation.start]
+    [newConversation.start, newConversation.startCodex]
   );
 
   const handleAction = useCallback((action: PaletteAction) => {
@@ -528,9 +535,11 @@ export function CommandPalette() {
                   <span className="ml-2 truncate text-xs text-muted-foreground">
                     {action.description}
                   </span>
-                  <kbd className="ml-auto flex-shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                    {action.hint}
-                  </kbd>
+                  {action.hint && (
+                    <kbd className="ml-auto flex-shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      {action.hint}
+                    </kbd>
+                  )}
                 </CommandItem>
               ))}
             </CommandGroup>

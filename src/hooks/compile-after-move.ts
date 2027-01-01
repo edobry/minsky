@@ -168,6 +168,13 @@ export function afterMerge(deps: AfterMergeDeps): AfterMergeResult {
   return { compile: result, installFailed };
 }
 
+/**
+ * Said only when every generated file is current. `bun install` ends without an error also when the
+ * compile in its `prepare` script failed or left a source out, so whoever needs to know looks for
+ * this sentence (`.minsky/hooks/session-start.ts`).
+ */
+export const GENERATED_FILES_CURRENT = "Minsky: generated files are up to date.";
+
 /** The exit code for a compile result, after saying what happened. */
 export function reportCompile(
   result: CompileResult | undefined,
@@ -189,7 +196,7 @@ export function reportCompile(
     return 0;
   }
   if (result.ok) {
-    print("Minsky: generated files are up to date.");
+    print(GENERATED_FILES_CURRENT);
     return 0;
   }
   const inCi = Boolean(env.CI) && env.CI !== "false" && env.CI !== "0";

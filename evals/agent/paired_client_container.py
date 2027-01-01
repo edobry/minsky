@@ -72,13 +72,15 @@ def verify_processes(rows, ev):
     require({r["Uid"] for r in seen.values()} == {main["Uid"]} and not left, "worker processes")
 
 
-def run_native(docker, plan, prompt, process, root, ev, seconds, begun):
+def run_native(docker, plan, prompt, process, root, ev, seconds, begun, *, before_native=None):
     """The client itself, for `seconds` at most. `process` launches it, with the prompt as the last argument of the
     command. `begun` is when the trial's setup began."""
     watcher = sp.Popen([*docker.command, *plan.watch()], env=docker.env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
     try:
         with docker.deadline(SETUP, watcher):
             require(watcher.stdout.readline() == b"ready\n", "the process watcher did not start")
+        if before_native is not None:
+            before_native()  # Waiting for permission counts against setup, never the measured client time.
         started = time.monotonic()
         require(started - begun <= SETUP, "the setup took too long, so the client was not started")
         with process([*docker.command, *plan.client(), "--", prompt], root, docker.env, stdin=sp.DEVNULL, stdout=sp.PIPE,
@@ -123,7 +125,8 @@ def start(docker, plan, job, trusted, files, empty, case):
     return skip
 
 
-def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, arm, settings, process, evidence, make_docker=Docker):
+def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, arm, settings, process, evidence,
+        make_docker=Docker, before_native=None, on_trial=None):
     """One trial. Raises Invalid with the reason, or leaves the client's change in `workspace`."""
     case, trusted, claude, full = settings.case, settings.trusted, provider == "claude", arm == "minsky"
     require(exact_task and not dev, "a contained run uses the frozen prompt and offers no ./dev helper")
@@ -144,6 +147,8 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
     for image in (plan.trusted_image, plan.agent_image):
         require(docker("image", "inspect", "-f", "{{.Id}}", image, check=False).decode().strip() == image,
                 f"an image of {settings.key} is not in Docker: {image}")
+    if on_trial is not None:
+        on_trial(trial, None)
     begun = time.monotonic()
     try:
         skip = start(docker, plan, job, trusted, files, empty, case)
@@ -151,7 +156,8 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
         with trusted_side(docker, plan.serve(), root / "trusted.stderr", limits.trusted) as (receive, send):
             message = receive(SETUP)
             if message.get("ready"):
-                result = run_native(docker, plan, prompt, process, root, evidence, limits.agent, begun)
+                result = run_native(docker, plan, prompt, process, root, evidence, limits.agent, begun,
+                                    before_native=before_native)
                 sessions = [] if claude else list(tree.unpack(docker.read(*plan.export_sessions(), limit=SESSIONS_LIMIT)).values())
                 (root / "sessions.jsonl").write_bytes(b"".join(data for data, _ in sessions))
                 after = tree.unpack(docker.read(*plan.export_tree(skip), limit=tree.LIMIT))
@@ -164,10 +170,14 @@ def run(*, workspace, root, prompt, dev, exact_task, provider, model, effort, ar
         # Names, contents and modes: the tree was read separately here and on the trusted side.
         require(evidence["handed_over"] == message["changed"], "the handed-over change is not the verified one")
     finally:
+        evidence["removed"] = False
         try:
             evidence["removed"] = docker.remove(trial)
         except (Invalid, OSError, sp.SubprocessError):
             evidence["removed"] = False
+        finally:
+            if on_trial is not None:
+                on_trial(trial, evidence["removed"] is True)
         # Always the final word: with something left behind, no further trial may start.
         require(evidence["removed"], "containers or volumes left behind")
     # Only now, with every check passed and nothing left running. The file that only tests a hook stays behind, like the

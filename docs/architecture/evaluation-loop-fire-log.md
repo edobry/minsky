@@ -60,6 +60,7 @@ interface FireLogEntry {
   // deliberately NOT read as "decided": records written before the field
   // existed carry no evidence either way. See §guardOutcome below.
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  freshnessReason?: FreshnessReason; // Optional closed code on commit denials only.
   durationMs: number; // per-fire cost, not cumulative
   // Set ONLY when the guard crossed its DECLARED timeoutMs and
   // FINISHED ANYWAY. Carries the budget it crossed; `durationMs` is the cost.
@@ -72,6 +73,15 @@ interface FireLogEntry {
   sessionId?: string;
 }
 ```
+
+A denial by `check-branch-fresh` on `PreToolUse` for `mcp__minsky__session_commit` may
+carry `freshnessReason`. This code names the first observed obstacle to accepting the local
+integration. The existing `guardOutcome` still describes the evaluation itself. The writer
+accepts only the fixed codes in `.minsky/hooks/fire-log.ts`, never a command, path, commit
+subject or error string. The reader discards an unrecognized or misplaced code and keeps
+the valid decision in the counts. Historical records require no update. A failed write can
+leave no record, and has no effect on the result returned to the client. See
+[Finding the first reason](hooks/branch-freshness-guard.md#finding-the-first-reason-after-a-shortened-refusal).
 
 ## Override classification
 
@@ -550,6 +560,19 @@ jq -r 'select(.decision == "deny") | .guardName' ~/.local/state/minsky/fire-log.
 `guard-health-log.jsonl` and the `.minsky/*-calibration.jsonl` logs. Not handled yet:
 the file grows unbounded with usage, and whether rotation, size-based truncation, or a
 periodic archival sweep is needed is undecided.
+
+**MCP recovery evidence.** The MCP guard health summary counts a clean decision
+only after its terminating newline. It ignores an unfinished final line. If
+the file ends before its size at open or a single record exceeds 1 MiB before
+its newline, MCP discards recovery evidence for **every guard** in that read.
+The failure history still counts. In this append-only log an oversized record
+also invalidates later reads, even after new valid decisions arrive.
+
+A null `lastCleanRunAt` can mean either that the guard has no recorded clean
+decision or that MCP could not read the evidence. Check for the
+`guard_health_tracker: failed to read fire-log (non-fatal)` debug event and
+its reason before interpreting the streak. This limit applies to the MCP
+reader only. It does not stop the hooks or change what they append.
 
 **Privacy.** Records carry tool names (`toolName`), guard identifiers
 (`guardName`), and session ids (`sessionId`) — no file contents, no user prompt

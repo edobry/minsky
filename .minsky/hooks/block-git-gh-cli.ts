@@ -751,7 +751,10 @@ export const ghDenials: DenialRule[] = [
       return args.some((a) => /\/branches\/[^/]+\/protection/.test(a));
     },
     reason:
-      "Use `mcp__minsky__forge_branch_protection_get` or `mcp__minsky__forge_branch_protection_set` instead of `gh api .../branches/.../protection`. The Minsky tools route through the configured ForgeBackend (mt#1957). Note: the operator-facing `scripts/set-branch-protection.ts` remains the canonical audit-logged write path.",
+      "Read with `mcp__minsky__forge_branch_protection_get`. If REST denies access, use the signed-in GitHub CLI with OWNER, REPO and BRANCH set to the requested values. For a subset of classic protection, run\n" +
+      'gh api graphql -f query=\'query($owner:String!,$repo:String!,$ref:String!){repository(owner:$owner,name:$repo){ref(qualifiedName: $ref){branchProtectionRule{pattern requiresStrictStatusChecks requiredStatusCheckContexts}}}}\' -f owner="$OWNER" -f repo="$REPO" -f ref="refs/heads/$BRANCH"\n' +
+      "A null result does not rule out protection. Check rulesets separately at GET /repos/{owner}/{repo}/rules/branches/{branch} with the branch URL-encoded. " +
+      "`scripts/set-branch-protection.ts` is a read-only audit. See `docs/pr-workflow.md` for check-only changes. Use `mcp__minsky__forge_branch_protection_set` only for authorized full replacements.",
   },
   {
     // Block `gh api .../commits/<sha>/check-runs` — use forge_check_runs_list.

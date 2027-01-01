@@ -1,3 +1,4 @@
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
 /**
  * Task Dispatch Command
  *
@@ -159,9 +160,16 @@ const tasksDispatchParams = {
       "like 'plus tests' or 'do NOT convert the render sites'.",
     required: false,
   },
-  intent: {
-    schema: z.enum(["read-only", "implementation"]).optional(),
+  principalHoldQuote: {
+    schema: z.string().optional(),
     description:
+      "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+    required: false,
+  },
+  intent: {
+    schema: z.enum(["read-only", "implementation", "parent-publishes"]).optional(),
+    description:
+      'Use "parent-publishes" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. ' +
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched " +
@@ -382,7 +390,8 @@ export function createTasksDispatchCommand(
    * pre-mt#3017 behavior — well before it could stall Step 5.
    */
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
-  startSession: DispatchSessionStarter = startDispatchSession
+  startSession: DispatchSessionStarter = startDispatchSession,
+  authorPathKind?: AuthorPathKind
 ) {
   const taskDeps = () => ({
     persistenceProvider: getPersistenceProvider(),
@@ -440,11 +449,16 @@ export function createTasksDispatchCommand(
       // Validated before the harness check (like the evidence gate above) so input-shape errors
       // are deterministic regardless of environment/harness capability.
       validateDispatchMode(p);
+      const { refuseUnauthorizedImplementationHold, generateSubagentPrompt, parseScopeFileList } =
+        await import("@minsky/domain/session/prompt-generation");
+      refuseUnauthorizedImplementationHold({
+        instructions: p.instructions,
+        intent: p.intent,
+        type: p.type,
+        principalHoldQuote: p.principalHoldQuote,
+      });
       const isExistingTaskMode = Boolean(p.taskId);
       const plan = explicitWorker(p) ? await planWorker(p, context?.interface) : undefined;
-      const { generateSubagentPrompt, parseScopeFileList } = await import(
-        "@minsky/domain/session/prompt-generation"
-      );
       // Validate before walking task status, creating a task, or starting a workspace.
       if (plan || !isExistingTaskMode) parseScopeFileList(p.scope, "/");
       // A process can identify the client without identifying a conversation.
@@ -713,13 +727,14 @@ export function createTasksDispatchCommand(
         scope,
         scopeNotes: p.scopeNotes,
         intent: p.intent,
+        principalHoldQuote: p.principalHoldQuote,
         model: p.model,
         directions,
         // mt#5413: the caller-resolved harness, not the daemon's environment —
         // without it the generator re-detects from `process.env`, reads
         // `standalone`, and embeds every skill body inline (~150 KB).
         harness,
-        ...(plan && { ...targetPrompt(plan), workspacePath: sessionDir }),
+        ...(plan && { ...targetPrompt(plan, p, authorPathKind), workspacePath: sessionDir }),
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the

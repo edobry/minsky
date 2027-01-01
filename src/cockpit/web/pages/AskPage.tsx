@@ -52,6 +52,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { CopyId } from "../components/CopyId";
 import { useTabs } from "../lib/tabs";
+import { refreshAskViews } from "../lib/ask-queries";
 import { EntityThreadPanel } from "../widgets/EntityThreadPanel";
 import {
   ResolveProposalCard,
@@ -116,8 +117,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
    * 503 — reached that path.
    */
   function settle() {
-    void queryClient.invalidateQueries({ queryKey: ["asks"] });
-    void queryClient.invalidateQueries({ queryKey: ["attention"] });
+    refreshAskViews(queryClient);
     closeTab(pathname, { navigateTo: "/asks" });
   }
 
@@ -138,8 +138,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
   function onFailure(error: Error): void {
     if (!mayHaveBeenRecorded(error)) return;
     setUnsettled(error);
-    void queryClient.invalidateQueries({ queryKey: ["asks"] });
-    void queryClient.invalidateQueries({ queryKey: ["attention"] });
+    refreshAskViews(queryClient);
   }
 
   /** The one way an answer leaves this page: Send and Confirm both come through

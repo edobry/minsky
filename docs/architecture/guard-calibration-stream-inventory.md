@@ -513,14 +513,16 @@ differently".
 
 `scripts/lib/evaluation-log-declarations.ts` is that missing surface.
 
-### Added since (4)
+### Added since (6)
 
-| Stream                     | Writer (guard)                | Family      |
-| -------------------------- | ----------------------------- | ----------- |
-| `own-work`                 | `turn-end-own-work-check`     | calibration |
-| `own-work-evaluations`     | `turn-end-own-work-check`     | evaluation  |
-| `unwaited-ask`             | `turn-end-unwaited-ask-check` | calibration |
-| `unwaited-ask-evaluations` | `turn-end-unwaited-ask-check` | evaluation  |
+| Stream                         | Writer (guard)                | Family      |
+| ------------------------------ | ----------------------------- | ----------- |
+| `own-work`                     | `turn-end-own-work-check`     | calibration |
+| `own-work-evaluations`         | `turn-end-own-work-check`     | evaluation  |
+| `unwaited-ask`                 | `turn-end-unwaited-ask-check` | calibration |
+| `unwaited-ask-evaluations`     | `turn-end-unwaited-ask-check` | evaluation  |
+| `handed-back-work`             | `handed-back-work-check`      | calibration |
+| `handed-back-work-evaluations` | `handed-back-work-check`      | evaluation  |
 
 ### What keeps this list correct
 

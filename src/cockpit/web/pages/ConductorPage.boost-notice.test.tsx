@@ -2,11 +2,12 @@
  * The Conductor page's line about a usage boost that Claude Code announces (mt#5799).
  * Every reading and notice is made up, and the clock is injected.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
-import { ConductorPage } from "./ConductorPage";
+// These assertions exercise the original detail tools at their new URL.
+import { ConductorDetails } from "./conductor-page.fixtures";
 import type { BoostNotice, ClaudeFetch } from "../lib/conductor-claude";
 import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 
@@ -49,11 +50,12 @@ const answering = (notice?: BoostNotice) => async (): Promise<ClaudeFetch> => ({
   ...(notice && { notice }),
 });
 
-function open(props: ComponentProps<typeof ConductorPage>) {
+function open(props: ComponentProps<typeof ConductorDetails>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ConductorPage
+      <ConductorDetails
+        loadGrok={null}
         loadAntigravity={null}
         loadCodex={null}
         loadPlan={null}
@@ -70,6 +72,10 @@ afterEach(() => {
   stopFakeClock();
   process.env.TZ = zoneBefore ?? "Etc/UTC";
 });
+
+// The last reader unmount queues its zero-delay query collection. Let it
+// finish on the real clock before the file-level timer check.
+afterAll(() => Bun.sleep(1));
 
 const gone = () => waitFor(() => expect(screen.queryByText(ANY_NOTICE)).toBeNull());
 

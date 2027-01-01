@@ -6,6 +6,12 @@
  */
 
 import type { CommandMapper } from "../../mcp/command-mapper";
+import type { DiscoveryScope } from "../../mcp/discovery-catalog";
+import {
+  isPublicReviewCommand,
+  publicReviewFailure,
+  readPublicReviewInput,
+} from "../../mcp/public-review-input";
 import type { ToolProgressReporter } from "../../mcp/server";
 import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilities";
 import {
@@ -35,7 +41,14 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
  * logger spy to verify.
  */
 export function buildSafeDebugContext(context: CommandExecutionContext): Record<string, unknown> {
-  const { container: _container, ...safeCtx } = context;
+  // The capability registry holds the caller's server. Keep it and the catalog callback
+  // on the live request only, outside the object passed to redaction and logging.
+  const {
+    container: _container,
+    callerCapabilities: _callerCapabilities,
+    getMcpCatalog: _catalog,
+    ...safeCtx
+  } = context;
   return redact(safeCtx) as Record<string, unknown>;
 }
 
@@ -293,6 +306,10 @@ function convertMcpArgsToParameters(
  * Configuration for MCP shared command registration
  */
 export interface McpSharedCommandConfig {
+  /** Optional trusted request filter for discovery. It cannot grant access at invocation. */
+  discoveryScope?: DiscoveryScope;
+  /** Command execution diagnostics, including failures and notification results. */
+  executionLog?: Pick<typeof log, "debug" | "error" | "warn">;
   /** Array of command categories to register */
   categories: CommandCategory[];
   /** Command-specific overrides */
@@ -365,6 +382,12 @@ export interface McpSharedCommandConfig {
    * error on the same (taskId, toolName) pair fires a `stuck.unblock` Ask.
    */
   strikeTracker?: StrikeTracker;
+  /**
+   * Return a tracker isolated to the current trusted caller, if one is bound.
+   * Public review packets have no task or workspace identity. Never send their
+   * successes or failures to the shared tracker, even under an "unknown" key.
+   */
+  publicReviewStrikes?: () => StrikeTracker | undefined;
   /**
    * Optional Ask repository for emitting `stuck.unblock` Asks on strike-2.
    * Failures are best-effort — they never block the command error path.
@@ -490,11 +513,13 @@ export function registerSharedCommandsWithMcp(
 
   // Register commands for each category
   const registry = config.registry ?? sharedCommandRegistry;
+  const executionLog = config.executionLog ?? log;
   config.categories.forEach((category) => {
     const commands = registry.getCommandsByCategory(category);
 
     commands.forEach((command) => {
       const overrides = config.commandOverrides?.[command.id];
+      const review = isPublicReviewCommand(command.id);
 
       // Skip hidden commands
       if (overrides?.hidden) {
@@ -627,16 +652,33 @@ export function registerSharedCommandsWithMcp(
           callSignal?: AbortSignal
         ) => {
           const startTime = Date.now();
-          log.debug(`[MCP] Starting command execution: ${command.id}`, { args: redact(args) });
-
+          // Never use a rejected extra selector as a task or workspace identity.
+          const attribution = review ? undefined : args;
+          let strikeTracker: StrikeTracker | undefined;
+          let validating = true;
           try {
+            // Capture once before the first await so a later call cannot redirect accounting.
+            strikeTracker = review ? config.publicReviewStrikes?.() : config.strikeTracker;
+            if (review) callSignal?.throwIfAborted();
+            // The shared handler can also be called without CommandMapper. Enforce
+            // the original packet here before redaction, defaults or coercion.
+            const packet = review
+              ? readPublicReviewInput(
+                  args,
+                  (key, value) => command.parameters[key]?.schema.parse(value) === value
+                )
+              : undefined;
+            executionLog.debug(
+              `[MCP] Starting command execution: ${command.id}`,
+              review ? {} : { args: redact(args) }
+            );
             // Create execution context for shared command.
             // MCP is a structured-data interface — always use JSON format so
             // commands' formatResult() returns structured data, not human-
             // readable text that discards the underlying payload.
             const context: CommandExecutionContext = {
               interface: "mcp",
-              debug: args?.debug === true || args?.debug === "true",
+              debug: !review && (args?.debug === true || args?.debug === "true"),
               format: "json",
               container: config.container,
               // mt#2677: threaded only when the calling client requested
@@ -652,16 +694,19 @@ export function registerSharedCommandsWithMcp(
               // CommandExecutionContext.
               callerCapabilities,
               callSignal,
+              getMcpCatalog: () => commandMapper.getDiscoveryCatalog(config.discoveryScope),
             };
             // Omit `container` from debug logs: it holds the full DI container,
             // which is expensive to walk and produces huge [Circular]-laden output.
             // buildSafeDebugContext is the pure core (mt#3629); this shell only
             // forwards its output to the injectable sink below.
-            const safeDebugContext = buildSafeDebugContext(context);
+            const safeDebugContext = review
+              ? { interface: context.interface, format: context.format }
+              : buildSafeDebugContext(context);
             const debugContextLog =
               config.debugContextLog ??
               ((message: string, meta: { context: Record<string, unknown> }) =>
-                log.debug(message, meta));
+                executionLog.debug(message, meta));
             debugContextLog(`[MCP] Created execution context: ${command.id}`, {
               context: safeDebugContext,
             });
@@ -682,8 +727,8 @@ export function registerSharedCommandsWithMcp(
             // view is uncapped.
             // A copy, because defaults are filled in below. The mapper has
             // already converted boolean text (mt#6139).
-            const filteredArgs: Record<string, unknown> = { ...(args ?? {}) };
-            const argDefaults = overrides?.argDefaults;
+            const filteredArgs: Record<string, unknown> = { ...(packet ?? args ?? {}) };
+            const argDefaults = review ? undefined : overrides?.argDefaults;
             if (argDefaults) {
               for (const [key, valueOrFn] of Object.entries(argDefaults)) {
                 if (filteredArgs[key] !== undefined) continue;
@@ -698,11 +743,15 @@ export function registerSharedCommandsWithMcp(
                 }
               }
             }
-            log.debug(`[MCP] Processing args: ${command.id}`, {
-              filteredArgs: redact(filteredArgs),
-            });
+            if (!review) {
+              executionLog.debug(`[MCP] Processing args: ${command.id}`, {
+                filteredArgs: redact(filteredArgs),
+              });
+            }
 
-            const parameters = { ...convertMcpArgsToParameters(filteredArgs, mcpParameters) };
+            const parameters: Record<string, unknown> = packet ?? {
+              ...convertMcpArgsToParameters(filteredArgs, mcpParameters),
+            };
             // A view changes the response alone. Keep it out of validation and execution
             // of the shared command, including the set of parameters it observes.
             const project =
@@ -722,12 +771,14 @@ export function registerSharedCommandsWithMcp(
             // also matched, and the check is immune to duplicate-zod-instance
             // identity issues (monorepo/pnpm dedupe).
             const jsonParamDef = command.parameters?.json;
-            if (jsonParamDef && isBooleanCompatibleSchema(jsonParamDef.schema)) {
+            if (!review && jsonParamDef && isBooleanCompatibleSchema(jsonParamDef.schema)) {
               parameters.json = true;
             }
-            log.debug(`[MCP] Converted parameters: ${command.id}`, {
-              parameters: redact(parameters),
-            });
+            if (!review) {
+              executionLog.debug(`[MCP] Converted parameters: ${command.id}`, {
+                parameters: redact(parameters),
+              });
+            }
 
             // Guard: verify the project is initialized before executing non-exempt commands
             if (command.requiresSetup !== false) {
@@ -741,29 +792,34 @@ export function registerSharedCommandsWithMcp(
             }
 
             // Execute the shared command (no timeout - debug actual hang)
-            log.debug(`[MCP] About to execute command: ${command.id}`);
-            log.debug(`[MCP] Parameters being passed:`, redact(parameters));
+            executionLog.debug(`[MCP] About to execute command: ${command.id}`);
+            if (!review) executionLog.debug(`[MCP] Parameters being passed:`, redact(parameters));
             // Re-use safeDebugContext (container already stripped, already
             // redacted) for the second log site.
             debugContextLog(`[MCP] Context being passed:`, { context: safeDebugContext });
 
+            if (review) callSignal?.throwIfAborted();
+            validating = false;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const result = await command.execute(parameters, context, validatedCtx as any);
+            if (review) callSignal?.throwIfAborted();
 
             const duration = Date.now() - startTime;
-            log.debug(`[MCP] Command completed: ${command.id}`, { duration });
+            executionLog.debug(`[MCP] Command completed: ${command.id}`, { duration });
 
             // 2-strikes success path: clear strikes for this (taskId, toolName) pair.
             // MCP commands signal errors exclusively by throwing — there is no { ok: false }
             // non-throw contract here, so a non-throwing return always means success.
-            if (config.strikeTracker) {
+            if (strikeTracker) {
               // When args.task is absent, key by sessionId so unrelated sessions
               // hitting the same tool don't share a strike counter. Falling back
               // to "_global" would collapse all task-less commands into one bucket,
               // causing false 2-strikes across sessions. (mt#1464 R2 fix)
-              const sessionId = typeof args?.session === "string" ? args.session : undefined;
-              const taskId = typeof args?.task === "string" ? args.task : (sessionId ?? "unknown");
-              config.strikeTracker.recordSuccess(taskId, command.id);
+              const sessionId =
+                typeof attribution?.session === "string" ? attribution.session : undefined;
+              const taskId =
+                typeof attribution?.task === "string" ? attribution.task : (sessionId ?? "unknown");
+              strikeTracker.recordSuccess(taskId, command.id);
             }
 
             // mt#4418: the ONE place every MCP result passes through, which is
@@ -776,7 +832,8 @@ export function registerSharedCommandsWithMcp(
             return (project ? project(wireResult, parameters) : wireResult) as
               | string
               | Record<string, unknown>;
-          } catch (error) {
+          } catch (caught) {
+            const error = review ? publicReviewFailure(caught, callSignal, validating) : caught;
             const duration = Date.now() - startTime;
 
             // CRITICAL: Check for undefined reference errors that could indicate missing imports
@@ -787,14 +844,14 @@ export function registerSharedCommandsWithMcp(
               errorMessage.includes("ReferenceError");
 
             if (isUndefinedReference) {
-              log.error(`🚨 CRITICAL: Possible missing import detected in ${command.id}`, {
+              executionLog.error(`🚨 CRITICAL: Possible missing import detected in ${command.id}`, {
                 error: errorMessage,
                 duration,
                 suggestion: "Check for missing imports in the command implementation",
               });
             }
 
-            log.error(`[MCP] Command failed: ${command.id}`, {
+            executionLog.error(`[MCP] Command failed: ${command.id}`, {
               error: errorMessage,
               duration,
               isUndefinedReference,
@@ -802,15 +859,17 @@ export function registerSharedCommandsWithMcp(
 
             // 2-strikes error path (mt#1464): record the strike.
             // On strike-2, emit a stuck.unblock Ask — best-effort, never blocks the throw.
-            if (config.strikeTracker) {
+            if (strikeTracker) {
               // When args.task is absent, key by sessionId so unrelated sessions
               // hitting the same tool don't share a strike counter. Falling back
               // to "_global" would collapse all task-less commands into one bucket,
               // causing false 2-strikes across sessions. (mt#1464 R2 fix)
-              const sessionId = typeof args?.session === "string" ? args.session : undefined;
-              const taskId = typeof args?.task === "string" ? args.task : (sessionId ?? "unknown");
+              const sessionId =
+                typeof attribution?.session === "string" ? attribution.session : undefined;
+              const taskId =
+                typeof attribution?.task === "string" ? attribution.task : (sessionId ?? "unknown");
               const errorSig = normalizeErrorSignature(error);
-              const strikeResult = config.strikeTracker.recordError(
+              const strikeResult = strikeTracker.recordError(
                 { taskId, toolName: command.id, errorSignature: errorSig },
                 error
               );
@@ -818,12 +877,16 @@ export function registerSharedCommandsWithMcp(
               if (strikeResult.count === 2 && config.askRepository) {
                 emitStuckUnblockAsk({
                   askRepository: config.askRepository,
-                  taskId: typeof args?.task === "string" ? args.task : undefined,
+                  taskId: typeof attribution?.task === "string" ? attribution.task : undefined,
                   sessionId,
                   toolName: command.id,
                   attempts: strikeResult.attempts,
                 }).catch((emitErr) => {
-                  log.warn(`[2-strikes] Failed to emit stuck.unblock Ask: ${emitErr}`);
+                  executionLog.warn(
+                    review
+                      ? "[2-strikes] Public review notification failed"
+                      : `[2-strikes] Failed to emit stuck.unblock Ask: ${emitErr}`
+                  );
                 });
               }
             }

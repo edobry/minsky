@@ -110,6 +110,24 @@ test("inspect the precise source, join, full SHA and timing and restore keyboard
   expect(screen.getByText("p8")).toBeDefined();
 });
 
+test("the latest visible record opens its exact evidence without promoting timing to a verdict", async () => {
+  const rows = historyRows([timing, { ...post, at: until }], [], [], from, until);
+  const calls: string[] = [];
+  show(async (path) => {
+    calls.push(path);
+    return Response.json(payload(rows));
+  });
+  const recent = await screen.findByRole("button", {
+    name: /Latest record.*org\/first#7.*Timing only/,
+  });
+  expect(recent.textContent).not.toContain("Approved");
+  fireEvent.click(recent);
+  const panel = screen.getByRole("region", { name: "Record for org/first#7" });
+  expect(panel.textContent).toContain("Record IDt7");
+  expect(document.activeElement).toBe(panel);
+  expect(calls).toHaveLength(1);
+});
+
 test("timing-only evidence names the matched post as outside the period", async () => {
   const rows = historyRows([timing, { ...post, at: until }], [], [], from, until);
   show(async () => Response.json(payload(rows)));
@@ -125,6 +143,7 @@ test("timing-only evidence names the matched post as outside the period", async 
   expect(record.textContent).toContain("OutcomeTiming only");
   expect(record.textContent).toContain("Verdict from post outside this periodApproved");
   expect(record.textContent).toContain("JoinMatched");
+  expect(record.textContent).toContain("Estimated USD at API list prices$0.00");
 });
 
 test("repository validation stops a malformed search and allows an owner and repo", async () => {
@@ -574,4 +593,31 @@ test("an old backend cannot silently discard an active branch filter", async () 
   fireEvent.click(screen.getByRole("button", search));
   await screen.findByText(/does not support these filters/);
   expect(screen.queryByRole("button", otherButton)).toBeNull();
+});
+
+test("keep model and lens filters distinct from timing labels and show applied filters when collapsed", async () => {
+  const calls: Array<Parameters<HistoryRequest>[1]> = [];
+  show(async (_path, params) => {
+    calls.push(params);
+    return Response.json(enriched);
+  });
+  const more = await screen.findByRole("button", { name: "Model filters" });
+  expect(more.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(more);
+  expect(more.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.change(screen.getByRole("textbox", { name: "Observed model" }), {
+    target: { value: "A" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Timing model" }), {
+    target: { value: "One" },
+  });
+  fireEvent.click(screen.getByRole("button", search));
+  await waitFor(() => expect(calls.at(-1)?.observedModel).toBe("A"));
+  expect(calls.at(-1)?.model).toBe("One");
+  fireEvent.click(more);
+  expect(screen.getByText(/Applied.*Observed model A.*Timing model One/)).toBeDefined();
+  expect(screen.getAllByText(/Finding outcomes aren’t recorded here yet/)).toHaveLength(1);
+  expect(screen.queryByText(/quality score|false positive rate|fix rate/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(screen.queryByText(/Applied.*Observed model/)).toBeNull();
 });

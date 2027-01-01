@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { clock } from "@minsky/shared/test-support/fake-clock";
 import { TimeoutError, withTimeout } from "./with-timeout";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
+import {
+  createLogger,
+  currentLogger,
+  log,
+  LogMode,
+  withReviewLogger,
+  type LogContext,
+} from "./logger";
 
 describe("withTimeout", () => {
   test("returns the inner promise's resolved value when it completes before the timeout", async () => {
@@ -125,4 +133,84 @@ describe("withTimeout", () => {
     expect(err.message).toContain("provider.openai.create");
     expect(err.message).toContain("12345");
   });
+});
+
+test("a late tool timeout still belongs to the first attempt after a replay finishes", async () => {
+  const original = currentLogger();
+  const rows: LogContext[] = [];
+  const root = createLogger(LogMode.STRUCTURED, "debug", (_level, _message, fields) => {
+    rows.push(fields ?? {});
+  });
+  const delivery = "sweeper-1798107957395-4639";
+  let aborted = false;
+  clock.useFakeTimers();
+  try {
+    const pending = withReviewLogger(
+      delivery,
+      4639,
+      async () => {
+        try {
+          await withTimeout("tools.read_file", 10, (signal) => {
+            signal.addEventListener("abort", () => {
+              aborted = true;
+            });
+            return new Promise<never>(() => {});
+          });
+        } finally {
+          log.warn("first finished", { event: "finished" });
+        }
+      },
+      root,
+      () => "first"
+    );
+    const failed = expect(pending).rejects.toBeInstanceOf(TimeoutError);
+    await withReviewLogger(
+      delivery,
+      4639,
+      async () => {
+        await Promise.resolve();
+        log.info("replay", { event: "replay" });
+      },
+      root,
+      () => "second"
+    );
+    clock.advanceTimersByTime(10);
+    await failed;
+    expect(aborted).toBe(true);
+    expect(
+      rows.map((row) => [row.event, row.delivery_id, row.pr_number, row.review_attempt])
+    ).toEqual([
+      ["replay", delivery, 4639, "second"],
+      ["timeout", delivery, 4639, "first"],
+      ["finished", delivery, 4639, "first"],
+    ]);
+    expect(currentLogger()).toBe(original);
+  } finally {
+    clock.useRealTimers();
+  }
+});
+
+test("the timeout callback preserves its explicitly bound review identity", async () => {
+  const rows: LogContext[] = [];
+  const root = createLogger(LogMode.STRUCTURED, "debug", (_level, _message, fields) => {
+    rows.push(fields ?? {});
+  });
+  const binding = { delivery_id: "synthetic", pr_number: 42, review_attempt: "first" };
+  clock.useFakeTimers();
+  try {
+    const result = withTimeout(
+      "test.bound",
+      10,
+      () => new Promise<never>(() => {}),
+      root.child(binding)
+    );
+    const failed = expect(result).rejects.toBeInstanceOf(TimeoutError);
+    clock.advanceTimersByTime(10);
+    await failed;
+    expect(rows).toEqual([
+      expect.objectContaining({ ...binding, event: "timeout", op: "test.bound" }),
+    ]);
+  } finally {
+    clock.useRealTimers();
+  }
 });

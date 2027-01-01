@@ -4,10 +4,8 @@
  *
  * CLI: `minsky observability capacity recommend`. MCP: the `capacity.recommend` tool, `reads`.
  *
- * Reads the caller's own signed-in client state, so like `capacity.assess` it serves only a
- * caller whose local context this process can vouch for: the CLI, or MCP in a process serving
- * stdio and nothing else. Any process serving HTTP is refused before a probe or a read, so a
- * remote caller receives no balance. The command recommends only: it dispatches, schedules,
+ * Read the host's signed-in clients through a verified host route, as for
+ * `capacity.assess`. The command recommends only: it dispatches, schedules,
  * spends and switches nothing, and it records nothing but the private snapshot cache that
  * `capacity.assess` also refreshes.
  *
@@ -104,14 +102,14 @@ import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { localAccount } from "../../../commands/ops/codex-identity";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
 import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import { comparesReset, needsResetHistory } from "@minsky/domain/capacity/reset-coverage";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
 import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
-import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
-import { liveCodexClient, readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { liveCodexClient, readClaudeVersion, resolveHostReadTrust } from "./capacity";
 import { WAIT_NOT_SHORT_BELOW } from "@minsky/domain/capacity/capacity-wait";
 import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
@@ -183,8 +181,9 @@ export interface RecommendCommandDeps {
   readonly resetAdvice?: (
     account: string,
     windows: readonly KnownWindow[],
-    plan: string | null
-  ) => Promise<ResetDecision["outlook"] | undefined>;
+    plan: string | null,
+    credits: number | null
+  ) => Promise<ReturnType<typeof supervisorOutlook>>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -349,8 +348,7 @@ function untrusted(deps: RecommendCommandDeps) {
     reason: "untrusted-caller" as const,
     assessedAt: deps.now(),
     explanation:
-      "A recommendation reads the caller's own signed-in clients, so it is only served to a " +
-      "local CLI or a local stdio MCP caller; this caller is not one.",
+      "Reading host capacity requires local stdio MCP, the authenticated personal daemon or a local CLI.",
   };
 }
 
@@ -676,7 +674,7 @@ function assertKnownModels(wanted: readonly string[], codex: readonly string[] |
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
-  caller: ReturnType<typeof resolveCallerTrust>
+  caller: ReturnType<typeof resolveHostReadTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
   const codex = await codexCatalog(deps);
@@ -741,9 +739,33 @@ async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | u
     return undefined;
   try {
     if (windows.some((r) => r.planType && r.planType !== account.codexPlan)) return undefined;
-    const outlook = await deps.resetAdvice(snapshot.accountRef, windows, account.codexPlan);
+    const credits =
+      "availableResetCredits" in snapshot && typeof snapshot.availableResetCredits === "number"
+        ? snapshot.availableResetCredits
+        : null;
+    const outlook = await deps.resetAdvice(
+      snapshot.accountRef,
+      windows,
+      account.codexPlan,
+      credits
+    );
     const now = deps.now();
-    return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
+    if (
+      !outlook ||
+      !verified.matches(snapshot.accountRef) ||
+      !(outlook.asOf <= now && now < outlook.expiresAt)
+    )
+      return undefined;
+    const { currentPeriod, ...ordinary } = outlook;
+    if (
+      !currentPeriod ||
+      (currentPeriod.confirmedAt <= now &&
+        currentPeriod.observedAt <= now &&
+        now < currentPeriod.expiresAt &&
+        now < currentPeriod.resetAt)
+    )
+      return outlook;
+    return ordinary;
   } catch {
     // intentional-swallow: a local cache failure must neither expose paths nor veto ordinary work.
     return undefined;
@@ -991,15 +1013,18 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  */
 const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
-  resetAdvice: async (account, windows, plan) => {
+  resetAdvice: async (account, windows, plan, credits) => {
     if ((await localAccount()) !== account) return undefined;
-    const journal = await readPrivateReset("pace", parseResetJournal);
+    const first = await readPrivateReset("pace", parseResetJournal);
+    if (!first) return undefined;
+    const at = base.now();
+    const history = needsResetHistory(first, at)
+      ? await readLocalResetHistory(account, () => base.now())
+      : null;
+    const journal = comparesReset(first, at)
+      ? await readPrivateReset("pace", parseResetJournal)
+      : first;
     if (!journal) return undefined;
-    const recommendation = journal.decision.outlook.recommended;
-    const history =
-      recommendation === "elevated" || recommendation === "push"
-        ? await readLocalResetHistory(account, () => base.now())
-        : null;
     const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
     if ((await localAccount()) !== account) return undefined;
     const now = base.now();
@@ -1010,7 +1035,8 @@ const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
       now,
       currentResetOffer(notice, now),
       history,
-      plan
+      plan,
+      credits
     );
   },
   resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
@@ -1039,12 +1065,12 @@ export function registerCapacityRecommendCommand(
       "assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 " +
       "minutes old; with no cost estimate it ranks by the room left. Ranks by fit, " +
       "preference and renewal, not by percent alone. Advisory only; dispatches nothing. " +
-      "Local CLI or stdio MCP only.",
+      "Local CLI, stdio MCP or authenticated personal daemon.",
     requiresSetup: false,
     parameters: params,
     async execute(given, context) {
       const deps = buildDeps?.() ?? liveCommandDeps(baseDeps());
-      const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
+      const caller = resolveHostReadTrust(context.interface, deps.transports(), deps.env());
       return recommendFromLocal(given, deps, caller);
     },
   });

@@ -286,6 +286,12 @@ export class TsyringeContainer implements AppContainerInterface {
     return this;
   }
 
+  /** Only read registered values. Inspection must leave deferred recovery to ordinary get(). */
+  getResolved<K extends ServiceKey>(key: K): AppServices[K] | undefined {
+    if (!this.has(key) || this.deferredKeys.has(String(key))) return undefined;
+    return this.tsyringe.resolve<AppServices[K]>(key);
+  }
+
   get<K extends ServiceKey>(key: K): AppServices[K] {
     if (!this.tsyringe.isRegistered(key)) {
       throw new Error(

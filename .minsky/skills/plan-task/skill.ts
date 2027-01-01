@@ -35,6 +35,17 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 ### Step 2: Read and verify the spec
 
 1. Call \`mcp__minsky__tasks_spec_get\` to load the full task specification.
+   In Codex use this entire literal script in a separate exec call. Replace \`mt#N\`
+   with the actual ID. Omit the section filter, output directive and other statements.
+
+   \`\`\`js
+   text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N",page:1})).content[0].text)
+   \`\`\`
+
+   Increase the literal page number from 1 through \`page.total\`, one call at a time
+   in this conversation. Verify the same task, total and \`sha256\` and the digest
+   of the joined content. Restart at 1 after any missing or changed page. A summary
+   or grouped read cannot establish the record. Recheck the current revision before READY.
 2. Check that the spec is substantive. An empty or title-only spec is itself a blocking gap:
    surface it now.
 3. Do gate (e)'s check now, in the main checkout. Step 3 records the result and checks references

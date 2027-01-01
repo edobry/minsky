@@ -73,8 +73,13 @@ controller applies it too, but only to leave out generated files and to keep a r
   offline env, input by stdin tar, image pinned by digest/ID. The runner refuses to start an argv that deviates.
 - The candidate is applied, and protected files are put back, by one script. It runs in the grader's container with the
   image's own isolated Python, before any submitted code. It then checks the whole checkout: every file is the baseline
-  plus the submission, and every protected file has its reviewed content. If the script cannot confirm that, it leaves no
-  record and the job is a `hold`.
+  plus the submission, and every protected file has its reviewed content. The shell records the protection step's exit
+  code before starting either test phase. A nonzero exit stops both phases and puts the job on hold, even if the script
+  already printed a record. The host requires exactly one application record followed by one success marker before
+  the test checks. An extra record in either phase's output, duplicate fields, a malformed path list, or missing or
+  reordered evidence puts the job on hold. The pytest reporter checks captured stdout and stderr during collection and
+  test execution, including passing tests. It records only the presence of a submission marker. Only whole lines count
+  as markers. A mention inside a diagnostic is harmless.
 - The patch must do exactly what it says. Its own headers name each file, mode and full content id, and these must match
   the result over the whole submission. The comparison uses ids rather than patch text, because compressed content and
   shortened ids differ between git installations. It starts from the bytes on disk, because two of the images differ
@@ -110,9 +115,12 @@ controller applies it too, but only to leave out generated files and to keep a r
 ## Tests
     cd evals && python3 -m unittest agent.test_blind_submission
 
-This runs the real grading script on a small local repo without Docker. The tampering checks need a real pytest. If your
-Python has none, name the folders that hold pytest and its dependencies in `BLIND_TEST_PYTHONPATH`. Otherwise those
-tests are reported as skipped.
+This runs the real grading script on a small local repo without Docker. The capture regression requires pytest.
+If your Python has none, name the folders that hold pytest and its dependencies in `BLIND_TEST_PYTHONPATH`.
+The captured-output check runs real passing tests with terminal capture display disabled.
+
+Acceptance requires a separately authorized `paired_exercise --controls-only` replay on the final revision.
+Compare all six case verdicts with the table in PR #4232. The local tests alone cannot establish that result.
 
 `paired_exercise` checks the same rule on the real images. For each case it grades two candidates made outside the
 container, the way the controller makes them. The reference solution with extra files and tampered protected files must
@@ -121,6 +129,91 @@ pass. Unchanged code with the same tampering must fail. Both must list exactly t
 After the controls it runs four scripted clients in their containers (`paired_client/README.md`) and grades what they
 hand in. A case without reviewed container images is refused before any Docker call, with the reason. Add
 `--controls-only` to check the grader on such a case. That starts no client, and the evidence says `controls only`.
+
+## Supervising a paired exercise
+
+See [the parent guide](PAIRED_PARENT.md) for the independent observation sources,
+private channel, image checks and conditions for an offline rehearsal.
+
+A trusted local parent must supervise `agent.paired_exercise`. The parent obtains the
+study owner's permission, the exclusive host window and current production checks.
+It launches from the reviewed code in a clean environment with no credentials, using
+a private connected Unix stream socket pair. Pass only the child's end with
+`pass_fds=(child.fileno(),)`, then close that end in the parent. The parent must be
+able to refuse an individual step. No file, inherited environment value, previous
+approval or message from a study client can supply the next decision.
+
+Supply absolute `--evidence` (trusted offline copy), `--v2`, `--runs` (the shared
+lock directory), a fresh private `--out`, `--task`, `--owner` (current UUID),
+`--run-id` (fresh 32 lowercase hex digits) and `--supervisor-fd` (the child file
+descriptor). Record the planned scope, the clean commit and its evals tree, and
+compare the guarded code against the original reviewed revision. Keep the original
+checkout and evidence. A new exercise records its own revision.
+
+The driver holds `architecture-probes.lock` and then `hard51-tools.lock` through
+reconciliation. See [the wire format](paired_supervisor.py) for the complete set
+of fields. For each request, the parent must do the following.
+
+1. Verify the owner, locks, run, case, exact commit and evals tree, step order and
+   pinned inputs independently. Compute `pins` with `paired_image.digest` on the
+   list of the parsed plan, frozen controller record, SHA-256 of the exact descriptor
+   bytes, reviewed client pins (null for controls alone) and scope string. For an
+   image step check the private plan in `ownership.jsonl` against the approved
+   manifest, config, layer chain, disk estimate and protected inventory. The first
+   journal entry binds the run. The planned entry keeps a private list of three
+   items under `plan`. Its first item is the engine ID and protected image map, its
+   second is the exact loader identity and tag, and its last is the expected new
+   image row. Each row contains tags, repository digests, architecture, ordered
+   layer IDs and referring containers. Recompute `asset` with `paired_image.digest`
+   over that list. A plan larger than 4 MiB stops before import. Only the digest
+   and byte estimate travel over the socket.
+2. Start a fresh observation on the same host monotonic clock after this request.
+   Check backup and restore status, service responsiveness, owner and host
+   reservations, actual Docker disk space, guest memory and swap, Mac pressure
+   and paging. Check importer quiescence independently before recovery. Missing,
+   stale, conflicting or uncertain evidence must stop the next operation.
+3. Reply once within 30 seconds, echoing the exact challenge. Use only the documented
+   fields. Never send a prompt, submission, label, service diagnostic or login.
+   A refusal stops the run. Cleanup and handback each require a fresh decision.
+
+Cache verification and the disk helper require loader clearance. Loading requires
+at least the greater of 74.2 GiB and the latest tested restore size plus 22 GiB,
+growth, overhead and the full compressed and unpacked overlap. Growth and overhead
+each have a 1.5 GiB minimum. Later steps keep at least 50 GiB and the restore reserve
+plus growth. Guest memory must exceed production headroom plus 14 GiB for an arm,
+client setup or native client launch and 8 GiB otherwise. Require normal host pressure, flat paging counters
+and zero guest swap. The loader has no demonstrated memory cap. Increase margins
+or refuse the step whenever the measured host or the approved window requires it.
+
+The driver reads verified local layers only, using per-file cache control on macOS.
+It checks again after load, before measurements, preparation, reference runs and
+whole-submission patch construction and each control grade, then before each arm,
+client setup, native launch and independent grade. A `client` decision covers setup.
+Once the trusted side and process watcher are ready, a separate `native` decision
+must still be fresh at launch. Time spent waiting for that decision counts toward
+the setup limit. The client's measured time starts afterward. The guarded loader always keeps
+its source layers, including with `--keep-image`. It retires only the new exact
+tag after checking the full inventory, with no force or pruning.
+
+The unbuffered, nonblocking transfer and the wait for importer exit share a single
+1,800 second allowance. A timeout closes the input pipe and records uncertainty.
+The importer or engine may still be active. Keep the host reserved and reconcile
+the importer and protected inventory under both locks before any further action.
+The timeout never grants permission to kill a process or retire a tag.
+
+The private journal records `trial_started` before setup. In `trials`, a trial ID
+maps to null while cleanup is outstanding, true after verifying removal of its
+labelled containers and volumes (`trial_retired`), or false on failed verification
+(`trial_unverified`). Check both resource types independently under the locks.
+An interrupted or unverified trial stops new arms and automatic image retirement.
+Keep the host reserved for manual recovery even if the image inventory matches.
+
+Read `evidence.json` together with the private ownership journal. An interrupted
+write, an importer of uncertain status, a changed inventory or a missing handback
+requires the owner to reconcile actual state before further work. A verified
+retirement can precede a refused handback. Never assume an exception released
+the disk, repeat an import automatically, or use the separate replay command
+below to continue a refused exercise.
 
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \

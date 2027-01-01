@@ -30,6 +30,7 @@ import { spawn as nodeSpawn } from "child_process";
 import { log } from "@minsky/shared/logger";
 import { missingCwdReason, probeSpawnCwd } from "./claude-cwd-preflight";
 import { CLAUDE_BINARY, buildDrivenSessionArgs, buildResumeSessionArgs } from "./claude-argv";
+import { driveEnvironment } from "./drive-auth";
 import { readConfiguredAnthropicApiKey } from "@minsky/domain/credentials/anthropic-api-key";
 import { DEFAULT_TRANSPORT_ID } from "./driver-transport";
 import type {
@@ -217,9 +218,7 @@ export class MissingAnthropicApiKeyError extends Error {
 /**
  * Resolve the env object to spawn with, honouring `authMode` (mt#4935).
  *
- * `"subscription"` (the default, and the only value before this task) is a
- * no-op — returns `baseEnv` UNCHANGED, so the operator's own Claude Code
- * login is exactly as untouched as it always was.
+ * Subscription uses the local Claude login with environment billing overrides removed.
  *
  * `"api-key"` sets `ANTHROPIC_API_KEY` in the CHILD's env only, from the
  * configured `ai.providers.anthropic.apiKey` credential — never the parent
@@ -240,14 +239,16 @@ function resolveEnvForAuthMode(
   getAnthropicApiKey: () => string | null,
   context: string
 ): NodeJS.ProcessEnv | undefined {
-  if (authMode !== "api-key") return baseEnv;
+  const env = driveEnvironment(baseEnv);
+  if (authMode !== "api-key") return env;
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
 
   const apiKey = getAnthropicApiKey();
   if (!apiKey) {
     throw new MissingAnthropicApiKeyError(context);
   }
 
-  return { ...(baseEnv ?? process.env), ANTHROPIC_API_KEY: apiKey };
+  return { ...env, ANTHROPIC_API_KEY: apiKey };
 }
 
 // ---------------------------------------------------------------------------

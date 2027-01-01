@@ -35,6 +35,7 @@ import type { ClaudeHookInput } from "./types";
 import type { DispatchContext } from "./registry";
 import { GUARD_REGISTRY, getGuardsForEvent } from "./registry";
 import { hookChildEnv } from "./hook-child-env";
+import { REGISTRATIONS } from "./test-support/registered-hooks";
 
 /** Shared literal — the lifecycle event these fixtures all target. */
 const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit";
@@ -54,6 +55,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       "inject-prod-state",
       // mt#3997 — registered immediately before inject-dispatch-watchdog
       "inject-memory-capture",
+      // mt#7045 — a new injector, kept with its family.
+      "cloud-reconnect",
       "inject-dispatch-watchdog",
       // mt#3564 — registered immediately before memory-search. Not part of the
       // Phase 2a/2b legacy-settings.json migration this test otherwise pins
@@ -170,10 +173,11 @@ async function invokeHookCli(
   // assignable to Record<string, unknown>), and no caller passes extra keys — the
   // body only JSON-stringifies this onto the child's stdin. mt#2900.
   input: ClaudeHookInput,
-  env: Record<string, string> = {}
+  env: Record<string, string> = {},
+  args: string[] = []
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const hookPath = isAbsolute(hookFilename) ? hookFilename : join(import.meta.dir, hookFilename);
-  const proc = Bun.spawn(["bun", "run", hookPath], {
+  const proc = Bun.spawn(["bun", "run", hookPath, ...args], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -437,6 +441,53 @@ describe("Phase 2b parity: inject-dispatch-watchdog", () => {
 // ---------------------------------------------------------------------------
 
 describe("Phase 2b parity: memory-search", () => {
+  test("only the tracked argument identifies Claude on the prompt dispatcher", async () => {
+    const home = realpathSync(makeTmpDir("phase2b-client-"));
+    const hooks = join(home, ".claude", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    for (const dir of ["node_modules", "packages"]) {
+      symlinkSync(join(import.meta.dir, "../..", dir), join(home, dir), "dir");
+    }
+    for (const dep of ["types.ts", "cloud-join-message.ts"]) {
+      symlinkSync(join(import.meta.dir, dep), join(hooks, dep));
+    }
+    // Keep the real entry and local writer. Route only a made-up trivial prompt to
+    // this guard instead of invoking the other guards or any telemetry provider.
+    for (const file of ["dispatch-userpromptsubmit.ts", "memory-search.ts"]) {
+      writeFileSync(join(hooks, file), readFileSync(join(import.meta.dir, file)));
+    }
+    writeFileSync(
+      join(hooks, "dispatcher.ts"),
+      `import { run } from "./memory-search";
+       export async function runDispatcher(event, {readInputFn}) {
+         await run(await readInputFn(), ${JSON.stringify(makeCtx())}, {
+           emit: async () => {},
+           spawn: () => { throw new Error("unexpected lookup") }
+         });
+       }`
+    );
+    const registered = REGISTRATIONS.find(
+      (item) =>
+        item.event === USER_PROMPT_SUBMIT_EVENT && item.hook === "dispatch-userpromptsubmit.ts"
+    );
+    if (!registered) throw new Error("Missing prompt dispatcher");
+    const [file, ...args] = registered.command.split(" ");
+    expect(file?.replace("$CLAUDE_PROJECT_DIR", home)).toBe(join(hooks, registered.hook));
+    expect(args).toEqual(["--minsky-claude-entry"]);
+    const input = { ...makeInput({ prompt: "ok" }), client: "antigravity" };
+    const env = { HOME: home, MINSKY_STATE_DIR: home, MINSKY_CLIENT: "claude-code" };
+    for (const flags of [args, [], [...args, "extra"]]) {
+      const result = await invokeHookCli(join(hooks, registered.hook), input, env, flags);
+      expect(result.stdout.trim()).toBe("");
+    }
+    const log = readFileSync(join(home, "memory-search", "diagnostics.jsonl"), "utf8");
+    const labels = log
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).client);
+    expect(labels).toEqual(["claude-code", "unknown", "unknown"]);
+  });
+
   test("both silent on a trivial (affirmative) prompt", async () => {
     const { run, memoryLogPath } = await import("./memory-search");
     // macOS's temp path starts with /var, a symlink. Exercise a trusted physical path.

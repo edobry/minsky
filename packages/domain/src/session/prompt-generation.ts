@@ -20,6 +20,15 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { markPrompt } from "@minsky/shared/prompt-watermark";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { workerReadOnly } from "./worker-preparation";
+import {
+  PARENT_PUBLISHES,
+  publicationForPrompt,
+  renderScopedAuthor,
+  scopedRole,
+  type ParentPublication,
+  type AuthorPathKind,
+  creationsIn,
+} from "./parent-publication";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
 import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
@@ -27,6 +36,15 @@ import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 import type { DirectionLines } from "../tasks/direction-lines";
 import { parseFrontMatter } from "../text/front-matter";
+import {
+  authorizedImplementationHold,
+  refuseUnauthorizedImplementationHold,
+  renderAuthorizedHoldSection,
+  withheldImplementationStep,
+  type AuthorizedImplementationHold,
+} from "./implementation-hold";
+
+export { refuseUnauthorizedImplementationHold, withheldImplementationStep };
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -43,7 +61,7 @@ export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | 
  * dispatched for a bounded read-only lookup instead wrote code, committed,
  * and edited a shared PR after inheriting a full implementation context).
  */
-export type DispatchIntent = "read-only" | "implementation";
+export type DispatchIntent = "read-only" | "implementation" | typeof PARENT_PUBLISHES;
 
 /**
  * 1:1 mapping from prompt type to compiled agent name (file at
@@ -80,6 +98,8 @@ export interface SkillLoader {
 export interface GeneratePromptParams {
   /** Explicit preparation cannot attest the receiving client's tools or hook installation. */
   workerTarget?: "claude-code" | "codex" | "antigravity";
+  /** Only the operations checked for this role on an existing worker. */
+  workerTools?: { files: readonly string[]; shell: boolean };
   sessionDir: string;
   sessionId: string;
   taskId: string;
@@ -145,6 +165,15 @@ export interface GeneratePromptParams {
    */
   intent?: DispatchIntent;
   /**
+   * Principal-quoted authorization for an implementation hold that withholds
+   * commit, push, or pull-request steps (mt#6886). Absent, those holds are refused.
+   */
+  principalHoldQuote?: string;
+  /** Exact relative test paths for a scoped author. No other command is delegated. */
+  workerTestFiles?: string[];
+  workerNewFiles?: string[];
+  authorPathKind?: AuthorPathKind;
+  /**
    * Principal/caller-selected dispatch model id (mt#3043), e.g. "fable".
    * Validated against the dispatch-model registry by the CALLER (the
    * `tasks.dispatch` command) before it reaches here; this function only
@@ -164,6 +193,7 @@ export interface GeneratePromptParams {
 }
 
 export interface GeneratePromptResult {
+  publication?: ParentPublication;
   prompt: string;
   /** Harness the prompt was generated for. Always set. */
   harness: AgentHarness;
@@ -418,9 +448,12 @@ export const READ_ONLY_DECLARATION = "This dispatch is declared **read-only**";
 
 function renderCommonHeader(params: GeneratePromptParams): string {
   const displayId = normalizeTaskIdForDisplay(params.taskId);
+  const fileInstructions = params.workerTools
+    ? `Use only ${params.workerTools.files.join(", ")} for files on the checked connection. Pass the workspace ID and relative paths.`
+    : `Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.`;
   return `${SESSION_LINE_PREFIX} \`${params.sessionId}\`, checked out at ${params.sessionDir}.
 
-Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
+${fileInstructions}
 
 Task ${displayId}: ${params.type.charAt(0).toUpperCase() + params.type.slice(1)} work
 
@@ -538,15 +571,31 @@ function normalizeTaskIdForDisplay(taskId: string): string {
   return `${project}#${remainder}`;
 }
 
-function renderCommitInstructions(sessionId: string, taskId: string): string {
+function renderCommitInstructions(
+  sessionId: string,
+  taskId: string,
+  hold?: AuthorizedImplementationHold
+): string {
   const displayId = normalizeTaskIdForDisplay(taskId);
-  return `
+  const withholdCommit = hold?.steps.includes("commit") ?? false;
+  const withholdPush = hold?.steps.includes("push") ?? false;
+  const withholdPr = hold?.steps.includes("pull request") ?? false;
+  const sections: string[] = [];
+  if (!withholdCommit && !withholdPush) {
+    sections.push(`
 ## Committing Your Work
 
 When your changes are ready, commit using:
 - Tool: \`mcp__minsky__session_commit\`
-- Parameters: \`sessionId: "${sessionId}"\`, \`all: true\`
+- Parameters: \`sessionId: "${sessionId}"\`, \`all: true\``);
+  } else if (!withholdCommit && withholdPush) {
+    sections.push(`
+## Committing Your Work
 
+Commit locally. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`);
+  }
+  if (!withholdPr) {
+    sections.push(`
 ## Creating a Pull Request
 
 After committing, create a PR using:
@@ -555,7 +604,9 @@ After committing, create a PR using:
 
 When a result carries \`waitCommand\`, include it in your report.
 
-Do NOT merge the PR.`;
+Do NOT merge the PR.`);
+  }
+  return sections.join("\n");
 }
 
 /**
@@ -583,17 +634,33 @@ ${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES every session
 Execute the instructions above, then report your findings back. Do not continue past them into implementation work, even if the surrounding session context makes further work seem natural — a prior incident (mt#2865) traced a ~70-minute, ~197-tool-call scope violation to exactly that pattern (a bounded read-only dispatch that inherited an active implementation context and kept going). If your directive turns out to genuinely require a write, stop and report that back instead of working around the gate.`;
 }
 
-function renderToolingNote(): string {
+function renderToolingNote(
+  publicationRequired: boolean,
+  hold?: AuthorizedImplementationHold
+): string {
+  if (!publicationRequired) {
+    return `
+## Important
+
+Run requested tests through mcp__minsky__session_exec when your assignment permits them.`;
+  }
+  if (hold) {
+    return `
+## Important
+
+Run requested tests through mcp__minsky__session_exec when your assignment permits them. Follow the principal-authorized hold quoted above.`;
+  }
   return `
 ## Important
 
-Run requested tests through mcp__minsky__session_exec when your assignment permits them. Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request.`;
+Run requested tests through mcp__minsky__session_exec when your assignment permits them. Keep the generated commit, push, and pull-request steps. A parent limit may narrow checks; it may not withhold commit or pull-request steps unless the principal asked for that hold.`;
 }
 
 function renderSubagentOperatingEnvelope(
   sessionId: string,
   taskId: string,
-  readOnly: boolean
+  readOnly: boolean,
+  hold?: AuthorizedImplementationHold
 ): string {
   const displayId = normalizeTaskIdForDisplay(taskId);
   if (readOnly) {
@@ -614,17 +681,31 @@ You have a bounded tool-call budget per dispatch. Recent dispatches have cut off
 2. Exit early. Your final message is what the main agent reads, so it has to stand on its own.`;
   }
 
+  const withholdCommit = hold?.steps.includes("commit") ?? false;
+  const withholdPush = hold?.steps.includes("push") ?? false;
+  const publicationHeld = withholdCommit || withholdPush;
+  const checkpoint = withholdCommit
+    ? `**Checkpoint cadence.** Do not commit or push. Follow the principal-authorized hold quoted below.`
+    : withholdPush
+      ? `**Checkpoint cadence.** Commit locally after each new file ≥150 lines OR after 3 substantive edits. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`
+      : `**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.`;
+  const exitCommit = withholdCommit
+    ? `1. If code is modified, leave it uncommitted unless the hold quoted below allows a local commit without pushing`
+    : withholdPush
+      ? `1. If code is modified, commit locally with \`<type>(${displayId}): partial: <status>\`. Do not call \`session_commit\`: that tool also pushes.`
+      : `1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)`;
+
   return `
 ${ENVELOPE_HEADER}
 
 You have a bounded tool-call budget per dispatch. Recent dispatches have cut off between 24 and 65 tool uses — typically with substantial work done but uncommitted. To land softly:
 
-**Budget awareness.** Commit or hand off *before* you run out, not after. Don't save the checkpoint for the end.
+**Budget awareness.** ${publicationHeld ? "Hand off" : "Commit or hand off"} *before* you run out, not after. Don't save the checkpoint for the end.
 
-**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.
+${checkpoint}
 
 **Graceful exit.** When you sense pressure (output feels constrained, compaction warnings, budget near exhaustion), stop starting new work:
-1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)
+${exitCommit}
 2. Write a handoff note to \`.minsky/sessions/${sessionId}/handoff.md\` with four fields:
    - **Done:** what shipped this dispatch
    - **In progress:** partial work, with file paths and line ranges
@@ -714,13 +795,31 @@ function planSkillSection(
 function generateSinglePrompt(
   params: GeneratePromptParams,
   skillSection: string,
+  publication?: ParentPublication,
   batchScope?: string[],
   batchIndex?: number,
   totalBatches?: number
 ): string {
   const { type, scope, sessionId, taskId, omitOperatingEnvelope, intent } = params;
   const readOnlyIntent = params.workerTarget ? workerReadOnly(params) : intent === "read-only";
+  const hold = authorizedImplementationHold(params);
+  const publicationRequired =
+    !readOnlyIntent && type !== "review" && type !== "audit" && intent !== "parent-publishes";
   const effectiveScope = batchScope ?? scope;
+
+  if (publication && effectiveScope) {
+    const header = `${SESSION_LINE_PREFIX} \`${sessionId}\`, checked out at ${params.sessionDir}.\n\nTask ${normalizeTaskIdForDisplay(taskId)}`;
+    const batch = batchIndex ? `\n\n**Batch ${batchIndex} of ${totalBatches}**` : "";
+    return markPrompt(
+      renderScopedAuthor(params, publication, {
+        header,
+        batch,
+        scope: renderScopeSection(effectiveScope),
+        notes: params.scopeNotes ? renderScopeNotesSection(params.scopeNotes) : "",
+      }),
+      "session"
+    );
+  }
 
   const sections: string[] = [];
 
@@ -789,7 +888,7 @@ Report findings as structured output. Do NOT make any changes.`);
     if (!omitOperatingEnvelope) {
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
-    sections.push(renderToolingNote());
+    if (!params.workerTools || params.workerTools.shell) sections.push(renderToolingNote(false));
     return markPrompt(sections.join("\n"), "session");
   }
 
@@ -804,7 +903,7 @@ Verify the merged changes against the task spec. For each success criterion, che
     if (!omitOperatingEnvelope) {
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
-    sections.push(renderToolingNote());
+    if (!params.workerTools || params.workerTools.shell) sections.push(renderToolingNote(false));
     return markPrompt(sections.join("\n"), "session");
   }
 
@@ -815,7 +914,7 @@ Verify the merged changes against the task spec. For each success criterion, che
 After making changes, re-read each modified file end-to-end and verify: no stale comments, no dead exports, no orphan code.`);
   }
 
-  if (type === "cleanup") {
+  if (type === "cleanup" && !hold?.steps.includes("commit") && !hold?.steps.includes("push")) {
     sections.push(`
 ## Batching Guidance
 
@@ -823,33 +922,47 @@ For large scopes, commit after each batch of ~10 files rather than all at once.`
   }
 
   if (!omitOperatingEnvelope) {
-    sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, readOnlyIntent));
+    sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, readOnlyIntent, hold));
   }
 
-  if (
+  const intermediateBatch =
     !readOnlyIntent &&
     batchIndex !== undefined &&
     totalBatches !== undefined &&
-    batchIndex < totalBatches
-  ) {
+    batchIndex < totalBatches;
+  const withholdCommit = hold?.steps.includes("commit") ?? false;
+  const withholdPush = hold?.steps.includes("push") ?? false;
+
+  if (intermediateBatch && !withholdCommit && !withholdPush) {
     sections.push(`
 ## Intermediate Commit
 
 Commit this batch before proceeding to the next.
 - Tool: \`mcp__minsky__session_commit\`
 - Parameters: \`sessionId: "${sessionId}"\`, \`all: true\``);
+  } else if (intermediateBatch && !withholdCommit && withholdPush) {
+    sections.push(`
+## Intermediate Commit
+
+Commit this batch locally before proceeding to the next. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`);
   } else {
-    sections.push(renderSessionExecNote(taskId));
+    if (!params.workerTools || params.workerTools.shell)
+      sections.push(renderSessionExecNote(taskId));
     // mt#2865: a read-only-intent dispatch never gets commit/PR instructions
     // — those tools are structurally denied by the write-gate guard while
     // the declaration is live, so instructing the agent to use them would
     // just produce a guaranteed-to-fail retry loop.
     if (!readOnlyIntent) {
-      sections.push(renderCommitInstructions(sessionId, taskId));
+      sections.push(renderCommitInstructions(sessionId, taskId, hold));
     }
   }
 
-  sections.push(renderToolingNote());
+  if (hold) {
+    sections.push(renderAuthorizedHoldSection(hold));
+  }
+  if (!params.workerTools || params.workerTools.shell) {
+    sections.push(renderToolingNote(publicationRequired, hold));
+  }
   return markPrompt(sections.join("\n"), "session");
 }
 
@@ -862,11 +975,14 @@ function launchRole({ type, intent, workerTarget }: GeneratePromptParams): strin
 }
 
 export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePromptResult {
+  refuseUnauthorizedImplementationHold(params);
   const { type, scope } = params;
   const harness = params.harness ?? detectAgentHarness();
   const workspacePath = params.workspacePath ?? process.cwd();
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
-  const agentType = launchRole(params);
+  const publication = publicationForPrompt(params);
+  const agentType =
+    publication && params.workerTarget ? scopedRole(params.workerTarget) : launchRole(params);
 
   // Legacy dispatch signals the worker start here. A plan may never be launched.
   if (!params.workerTarget) {
@@ -876,14 +992,17 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   }
 
   const { nameSkills } = params;
-  const skillPlan = planSkillSection(
-    type,
-    harness,
-    workspacePath,
-    skillLoader,
-    nameSkills,
-    params.workerTarget !== undefined
-  );
+  // A scoped author cannot load the implementer role or its publication skills.
+  const skillPlan: SkillSectionPlan = publication
+    ? { rendered: "", skillsEmbedded: [] }
+    : planSkillSection(
+        type,
+        harness,
+        workspacePath,
+        skillLoader,
+        nameSkills,
+        params.workerTarget !== undefined
+      );
   const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
@@ -901,9 +1020,19 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
 
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
+      const files = publication?.files.slice(idx * BATCH_SIZE, (idx + 1) * BATCH_SIZE);
+      const create = publication && files && creationsIn(publication, files);
+      const part = publication &&
+        files && {
+          intent: publication.intent,
+          workerTestFiles: publication.workerTestFiles,
+          files,
+          ...(create && { workerNewFiles: create }),
+        };
       const prompt = generateSinglePrompt(
         resolvedParams,
         skillPlan.rendered,
+        part,
         chunk,
         batchIndex,
         totalBatches
@@ -913,6 +1042,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
       }
       return {
         prompt,
+        ...(part && { publication: part }),
         harness,
         agentType,
         skillsEmbedded: skillPlan.skillsEmbedded,
@@ -928,6 +1058,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
 
     return {
       prompt: firstBatchPrompt,
+      ...(publication && { publication: batches[0]?.publication }),
       harness,
       agentType,
       skillsEmbedded: skillPlan.skillsEmbedded,
@@ -938,10 +1069,11 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     };
   }
 
-  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered);
+  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered, publication);
 
   return {
     prompt,
+    ...(publication && { publication }),
     harness,
     agentType,
     skillsEmbedded: skillPlan.skillsEmbedded,

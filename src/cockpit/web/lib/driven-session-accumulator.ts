@@ -49,7 +49,24 @@
  *   separately via `resultSummary` for the status UI.
  * - `minsky_exit` / `minsky_error` — synthetic terminal frames from the host
  *   (see `driven-session-host.ts`'s `appendEvent` callers) — update
- *   `runStatus`/`errorMessage`, not rendered as blocks.
+ *   `runStatus`/`errorMessage`, not rendered as blocks. For an ACP drive they
+ *   also carry its conversation as `sessionId`.
+ * - `minsky_unrecoverable` — the terminal frame of a drive that cannot be resumed.
+ * - `minsky_history` — the saved turns from before this driver's event log.
+ * - `minsky_input_refused` — a message that reached the server when the drive had
+ *   no process. Shown as not sent, so that its text is not lost.
+ *
+ * Over ACP (Codex), which has none of the Claude Code frames above:
+ *
+ * - `sessionUpdate: "agent_message_chunk"` — text, joined by `messageId`.
+ * - `sessionUpdate: "tool_call"` / `"tool_call_update"` — a tool call, and its
+ *   result once the status is `completed` or `failed`. Other updates are ignored.
+ * - `minsky_acp_session_new` / `minsky_acp_session_resumed` — the conversation's id.
+ * - `minsky_acp_prompt_result` — the end of a reply: `stopReason`, `error` with the
+ *   reason when it failed, and `openTurns`, the messages that still wait for one.
+ *
+ * After a terminal frame no ACP frame changes the status or the composer. A new
+ * process starts from a fresh state (see `useDrivenSession`).
  * - Anything else — tolerated defensively (state passes through unchanged),
  *   mirroring the host's own "never throw on an unrecognized event" posture.
  *
@@ -60,6 +77,7 @@
  * @see packages/domain/src/transcripts/conversation-elements.ts — the shared per-turn content-block parser
  */
 import type { ContextElement, SessionContextSnapshotBlock } from "@minsky/domain/context/types";
+import { isTerminalSessionDriverStatus } from "./conversation-outcome";
 import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
 
 // ---------------------------------------------------------------------------
@@ -131,6 +149,8 @@ export interface DrivenAccumulatorState {
    * matching `assistant` event) or superseded (by the next `message_start`).
    */
   lastStreamedTurnId: string | null;
+  /** Internal — over ACP, no message waits for a reply. An update can still follow the last one. */
+  repliesEnded: boolean;
   /** Internal — monotonic counter for synthesizing stable, unique block ids. */
   turnSeq: number;
 }
@@ -142,6 +162,8 @@ export interface DrivenAccumulatorState {
 interface AccumulatingTextBlock {
   kind: "text";
   text: string;
+  /** ACP names the message a chunk belongs to. Claude Code opens a new block instead. */
+  messageId?: string;
 }
 interface AccumulatingThinkingBlock {
   kind: "thinking";
@@ -179,7 +201,9 @@ interface ActiveTurnAccumulator {
  * collide — history blocks carry a `:replay:` id namespace and live blocks a
  * `driven:turn:` one — so a turn can never appear in both halves.
  */
-export function allDrivenBlocks(state: DrivenAccumulatorState): SessionContextSnapshotBlock[] {
+export function allDrivenBlocks(
+  state: Pick<DrivenAccumulatorState, "historyBlocks" | "blocks">
+): SessionContextSnapshotBlock[] {
   if (state.historyBlocks.length === 0) return state.blocks;
   return [...state.historyBlocks, ...state.blocks];
 }
@@ -196,6 +220,7 @@ export function createInitialDrivenAccumulatorState(): DrivenAccumulatorState {
     errorMessage: null,
     activeTurn: null,
     lastStreamedTurnId: null,
+    repliesEnded: false,
     turnSeq: 0,
   };
 }
@@ -338,7 +363,11 @@ function foldStreamEvent(
         thinking: typeof cb["thinking"] === "string" ? cb["thinking"] : "",
       };
     } else {
-      block = { kind: "text", text: typeof cb["text"] === "string" ? cb["text"] : "" };
+      block = {
+        kind: "text",
+        text: typeof cb["text"] === "string" ? cb["text"] : "",
+        messageId: typeof cb["messageId"] === "string" ? cb["messageId"] : undefined,
+      };
     }
     const contentBlocks = new Map(turn.contentBlocks);
     contentBlocks.set(index, block);
@@ -416,8 +445,127 @@ function foldStreamEvent(
 }
 
 // ---------------------------------------------------------------------------
+// ACP session/update handling (Codex)
+// ---------------------------------------------------------------------------
+
+type JsonObject = Record<string, unknown>;
+const isObject = (value: unknown): value is JsonObject =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const isText = (value: unknown): value is JsonObject & { text: string } =>
+  isObject(value) && value["type"] === "text" && typeof value["text"] === "string";
+
+/** Codex reports an error that follows a reply as one more text. Nothing would end that "reply". */
+const whileReplying = (state: DrivenAccumulatorState): DrivenSessionInteractionState =>
+  state.repliesEnded ? state.interactionState : "streaming";
+
+/** Whether a rendered block already holds the content item that `field` identifies. */
+function hasContent(state: DrivenAccumulatorState, field: string, id: string): boolean {
+  return state.blocks.some((block) => {
+    const content = isObject(block.content) ? block.content["content"] : undefined;
+    return Array.isArray(content) && content.some((item) => isObject(item) && item[field] === id);
+  });
+}
+
+/** Codex describes a file edit only by its diffs, without any other input. */
+function editedFiles(payload: JsonObject): unknown[] {
+  const content = Array.isArray(payload["content"]) ? payload["content"] : [];
+  return content.flatMap((item) =>
+    isObject(item) && item["type"] === "diff" && typeof item["path"] === "string"
+      ? [item["path"]]
+      : []
+  );
+}
+
+function toolOutput(payload: JsonObject): string {
+  const raw = payload["rawOutput"];
+  if (isObject(raw) && typeof raw["formatted_output"] === "string") return raw["formatted_output"];
+  const content = Array.isArray(payload["content"]) ? payload["content"] : [];
+  return content
+    .map((item) => (isObject(item) ? item["content"] : undefined))
+    .filter(isText)
+    .map((item) => item.text)
+    .join("\n");
+}
+
+/**
+ * ACP sends text chunks and tool calls without the surrounding model stream events. Fold them
+ * through the Claude Code shapes, so a reply, its tool calls and their results render the same way.
+ */
+function foldAcpUpdate(state: DrivenAccumulatorState, payload: JsonObject): DrivenAccumulatorState {
+  const kind = payload["sessionUpdate"];
+
+  if (kind === "agent_message_chunk") {
+    const content = payload["content"];
+    if (!isText(content)) return state;
+    const messageId = typeof payload["messageId"] === "string" ? payload["messageId"] : undefined;
+    const index = state.activeTurn?.order.at(-1);
+    const last = index === undefined ? undefined : state.activeTurn?.contentBlocks.get(index);
+    const frame =
+      last?.kind === "text" && last.messageId === messageId
+        ? { type: "content_block_delta", index, delta: { text: content.text } }
+        : { type: "content_block_start", content_block: { ...content, messageId } };
+    return { ...foldStreamEvent(state, frame), interactionState: whileReplying(state) };
+  }
+
+  const id = payload["toolCallId"];
+  if ((kind !== "tool_call" && kind !== "tool_call_update") || typeof id !== "string") return state;
+
+  let next = state;
+  if (kind === "tool_call" && !hasContent(state, "id", id)) {
+    const name = typeof payload["title"] === "string" ? payload["title"] : "Tool";
+    next = foldStreamEvent(next, {
+      type: "content_block_start",
+      content_block: { type: "tool_use", id, name },
+    });
+    const files = editedFiles(payload);
+    const input = isObject(payload["rawInput"])
+      ? payload["rawInput"]
+      : files.length > 0 && { files };
+    if (input)
+      next = foldStreamEvent(next, {
+        type: "content_block_delta",
+        index: next.activeTurn?.order.at(-1),
+        delta: { partial_json: JSON.stringify(input) },
+      });
+    next = { ...next, interactionState: whileReplying(state) };
+  }
+
+  const status = payload["status"];
+  if (status !== "completed" && status !== "failed") return next;
+  if (!hasContent(next, "id", id) || hasContent(next, "tool_use_id", id)) return next;
+  const turnSeq = next.turnSeq + 1;
+  const result = {
+    type: "tool_result",
+    tool_use_id: id,
+    content: toolOutput(payload),
+    is_error: status === "failed",
+  };
+  return {
+    ...next,
+    blocks: upsertBlock(next.blocks, {
+      id: `driven:turn:${turnSeq}`,
+      type: "user-prompt",
+      source: "observed",
+      content: { role: "user", content: [result] },
+      timestamp: new Date().toISOString(),
+      turnIndex: turnSeq,
+      rawJsonlType: "user",
+    }),
+    turnSeq,
+    // What follows the result is a new block below it. An update that arrives after the reply
+    // ended leaves the composer as it is.
+    activeTurn: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Top-level event folding
 // ---------------------------------------------------------------------------
+
+function conversationIdOf(payload: JsonObject, state: DrivenAccumulatorState): string | null {
+  const id = payload["sessionId"];
+  return typeof id === "string" && id.length > 0 ? id : state.harnessSessionId;
+}
 
 function reportedModelOf(value: unknown, previous: string | null): string | null {
   const readable =
@@ -435,6 +583,16 @@ export function foldDrivenSessionEvent(
   payload: Record<string, unknown>
 ): DrivenAccumulatorState {
   const type = payload["type"];
+
+  const update = typeof payload["sessionUpdate"] === "string";
+  const acp = update || (typeof type === "string" && type.startsWith("minsky_acp_"));
+  if (acp && isTerminalSessionDriverStatus(state.runStatus)) {
+    // An adapter can still send what it had buffered. Show it, but the drive has ended.
+    const { runStatus, interactionState, errorMessage } = state;
+    const late = foldDrivenSessionEvent({ ...state, runStatus: "running" }, payload);
+    return { ...late, runStatus, interactionState, errorMessage };
+  }
+  if (update) return foldAcpUpdate(state, payload);
 
   switch (type) {
     // mt#3453 — the conversation's on-disk history, sent once by the WS channel
@@ -557,10 +715,61 @@ export function foldDrivenSessionEvent(
         ...state,
         blocks: upsertBlock(state.blocks, block),
         turnSeq,
+        // The reason a previous turn failed belongs to that turn.
+        errorMessage: null,
+        // So does a block that a late update opened after it.
+        activeTurn: state.repliesEnded ? null : state.activeTurn,
+        repliesEnded: false,
         // The operator just handed the turn to the assistant — the composer
         // stays closed until the terminal `result` reopens it, same as any
         // other in-flight turn.
         interactionState: "streaming",
+      };
+    }
+
+    case "minsky_input_refused": {
+      const turnSeq = state.turnSeq + 1;
+      const text = `[Not sent] ${String(payload["text"] ?? "")}`;
+      const block: SessionContextSnapshotBlock = {
+        id: `driven:turn:${turnSeq}`,
+        type: "user-prompt",
+        source: "observed",
+        content: { role: "user", content: [{ type: "text", text }] },
+        timestamp: new Date().toISOString(),
+        turnIndex: turnSeq,
+        rawJsonlType: "user",
+      };
+      return { ...state, blocks: upsertBlock(state.blocks, block), turnSeq };
+    }
+
+    // Codex has no `system`/`init` frame. The transport names the conversation instead.
+    case "minsky_acp_session_new":
+    case "minsky_acp_session_resumed":
+      return {
+        ...state,
+        harnessSessionId: conversationIdOf(payload, state),
+        runStatus: state.runStatus === "connecting" ? "running" : state.runStatus,
+      };
+
+    case "minsky_acp_prompt_result": {
+      const reason = payload["stopReason"];
+      if (typeof reason !== "string") return state;
+      const error = payload["error"];
+      // The host counts the messages that still wait for a reply.
+      const open = typeof payload["openTurns"] === "number" && payload["openTurns"] > 0;
+      return {
+        ...state,
+        resultSummary: { subtype: reason, isError: reason === "refusal" || reason === "error" },
+        errorMessage:
+          typeof error === "string"
+            ? error
+            : reason === "refusal"
+              ? "The agent refused this message."
+              : null,
+        interactionState: open ? "streaming" : "awaiting-input",
+        repliesEnded: !open,
+        activeTurn: null,
+        lastStreamedTurnId: null,
       };
     }
 
@@ -580,6 +789,7 @@ export function foldDrivenSessionEvent(
       const status = payload["status"];
       return {
         ...state,
+        harnessSessionId: conversationIdOf(payload, state),
         runStatus: status === "crashed" ? "crashed" : "exited",
         errorMessage: typeof payload["error"] === "string" ? payload["error"] : state.errorMessage,
         interactionState: "exited",
@@ -589,6 +799,7 @@ export function foldDrivenSessionEvent(
     case "minsky_error": {
       return {
         ...state,
+        harnessSessionId: conversationIdOf(payload, state),
         runStatus: "crashed",
         errorMessage:
           typeof payload["message"] === "string" ? payload["message"] : "Driven session error",

@@ -28,6 +28,7 @@
  * are irrelevant here (only the description field is charged).
  */
 
+import { join } from "node:path";
 import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
 
 /** Target per-description length. A description is a routing key, not documentation. */
@@ -65,12 +66,41 @@ export const LISTING_TOTAL_TARGET_CHARS = 18_500;
  */
 export const SKILL_SOURCE_FILENAMES = ["SKILL.md", "skill.ts"] as const;
 
+/**
+ * Provenance marker placed beside a vendored skill's `SKILL.md` under
+ * `.minsky/skills/<name>/` (mt#4514). A skill directory carrying this marker
+ * compiles into `.claude/skills/` and `.agents/skills/` like any other source
+ * and counts toward {@link LISTING_TOTAL_TARGET_CHARS}, but its upstream-owned
+ * description is exempt from {@link DESCRIPTION_CAP_CHARS}.
+ */
+export const VENDORED_SKILL_MARKER = "_VENDORED.md";
+
+/**
+ * Single source of truth for skill ownership, shared by the `claude-skills`
+ * compile target and `scripts/skill-listing-budget.ts`.
+ *
+ * A skill is owned iff `.minsky/skills/<name>/` contains a canonical source file
+ * ({@link SKILL_SOURCE_FILENAMES}) and does NOT contain
+ * {@link VENDORED_SKILL_MARKER}.
+ */
+export async function isOwnedSkillSourceDir(
+  sourceDir: string,
+  exists: (path: string) => Promise<boolean>
+): Promise<boolean> {
+  const [sourceChecks, isVendored] = await Promise.all([
+    Promise.all(SKILL_SOURCE_FILENAMES.map((filename) => exists(join(sourceDir, filename)))),
+    exists(join(sourceDir, VENDORED_SKILL_MARKER)),
+  ]);
+  return sourceChecks.some(Boolean) && !isVendored;
+}
+
 export interface SkillListingEntry {
   name: string;
   descriptionChars: number;
   /**
-   * True when `.minsky/skills/<name>/` contains one of {@link SKILL_SOURCE_FILENAMES} —
-   * i.e. this repo owns the text and the cap is enforceable against it.
+   * True when `.minsky/skills/<name>/` contains one of {@link SKILL_SOURCE_FILENAMES}
+   * without {@link VENDORED_SKILL_MARKER} — i.e. this repo owns the text and the cap
+   * is enforceable against it.
    */
   owned: boolean;
 }

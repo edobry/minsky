@@ -1,0 +1,161 @@
+{"schema":2,"target":{"module":"agent.profile","fn":"patch_files"},"source":{"path":"agent/profile.py","sha256":"d168bc7cfbb26077c641f06a05d619f7c7f6b7fa7f96e9811c62667599815cb0"},"python":"3.13.18","inputs":"10 hand-picked, then 150 generated (fast-check, seed 416411056)","coverage":{"coveredFunctions":["patch_files"],"uncoveredLines":[],"unenteredFunctions":{"Profile.path":[205,206],"Profile.to_json":[208,208],"colocated_test":[246,250],"dev_memory_mb":[160,162],"host":[24,26],"load":[291,301],"py_compile_roots":[38,44],"record_path":[289,289],"repository":[219,222],"resolve":[263,287],"stale_field":[303,311],"synced":[259,261],"task_dev_memory_mb":[164,168],"task_memory_mb":[170,173],"under":[241,244]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],["src/new.ts"]]}}}
+{"args":["Subject: x\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/x b/y\n+new file mode\n--- /dev/nullx\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/x b/y\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\rdiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["a"],[]]}}}
+{"args":["diff --git a/x\ndiff --git a/y b/y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/docs/a b.md b/docs/a b.md\n--- a/docs/a b.md\n+++ b/docs/a b.md\n@@ -1 +1 @@\n-a\n+b\ndiff --git \"a/docs/\\303\\251.md\" \"b/docs/\\303\\251.md\"\n--- a\n+++ b\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],[]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\ntext"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["\ndiff --git a/x\u00a0 b/y\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/b/ b/b/c\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y","y","b/c","y"],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n\r"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","\u00e9/\u00fc.go"],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go"],[]]}}}
+{"args":["\rdiff --git a/b/ b/b/c\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],["y","y"]]}}}
+{"args":["text"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\nSubject: x\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts","b/c"],[]]}}}
+{"args":[" diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\ndiff --git a/b/ b/b/c\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["b/c","b/c"],[]]}}}
+{"args":["\n--- /dev/null+--- /dev/null\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["--- /dev/nulltextdiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[[],["src/a.ts"]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n\r+--- /dev/null\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\nSubject: x\ndiff --git a/x\u00a0 b/y\n+--- /dev/null\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["y","b/c"],[]]}}}
+{"args":["diff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["y","\u00e9/\u00fc.go"],[]]}}}
+{"args":["diff --git a/x\u00a0 b/y\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go"],[]]}}}
+{"args":["text+--- /dev/null\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","b/c"],[]]}}}
+{"args":["diff --git a/b/ b/b/c\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],[]]}}}
+{"args":["\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\u00a0 b/y\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\nSubject: x\n--- /dev/nullSubject: x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n\ndiff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","y"],[]]}}}
+{"args":["texttext diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\n diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","\u00e9/\u00fc.go"],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n diff --git a/x b/y\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n"],"outcome":{"ok":true,"value":{"t":[["y"],["y"]]}}}
+{"args":["diff --git a/x  b/y\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/x\u00a0 b/y\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/b/ b/b/c\ndiff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],["y"]]}}}
+{"args":["\r diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go"],[]]}}}
+{"args":["diff --git a/x  b/y\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\u00a0 b/y\ntext"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["text+--- /dev/null\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\ndiff --git a/b/ b/b/c\ndiff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],["y"]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\n\rdiff --git \"a/\\303\" \"b/\\303\"\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/x\u00a0 b/y\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["y","y"],["src/new.ts","src/new.ts"]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x\u00a0 b/y\ntext diff --git a/x b/y\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],["y","src/new.ts"]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/b/ b/b/c\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","b/c"],["y","src/new.ts"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/b/ b/b/c\n--- /dev/nullSubject: x\ndiff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[[],["b/c"]]}}}
+{"args":["diff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go"],[]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[["y"],["y"]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[[],["y","y","y"]]}}}
+{"args":["diff --git a/x\nSubject: x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\n diff --git a/x b/y\n diff --git a/x b/y\n\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n diff --git a/x b/y\ntext"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/x  b/y\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],["y","y"]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/x  b/y\ndiff --git \"a/\\303\" \"b/\\303\"\nSubject: x\nSubject: x\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["+--- /dev/null\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/b/ b/b/c\ndiff --git a/x b/y\n+new file mode 100644\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[["b/c","y"],["y"]]}}}
+{"args":[" diff --git a/x b/y\nSubject: x\n--- /dev/nulldiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/b/ b/b/c\n\rdiff --git a/x\u00a0 b/y\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["b/c","\u00e9/\u00fc.go"],["y"]]}}}
+{"args":["diff --git a/b/ b/b/c\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["b/c","\u00e9/\u00fc.go","\u00e9/\u00fc.go"],[]]}}}
+{"args":["+--- /dev/null\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["textdiff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/x  b/y\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],[]]}}}
+{"args":[" diff --git a/x b/y\ndiff --git a/b/ b/b/c\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["b/c","y"],["y"]]}}}
+{"args":["\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\n\r"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/b/ b/b/c\ndiff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],["y"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts","\u00e9/\u00fc.go"],["src/new.ts"]]}}}
+{"args":["diff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\ndiff --git a/x b/y\n+new file mode 100644\nSubject: x\ndiff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["y"],["y"]]}}}
+{"args":["diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],[]]}}}
+{"args":["diff --git a/x\n diff --git a/x b/y\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","y"],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\ntextdiff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[" diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n+new file mode 100644\n\r"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","y"],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\ndiff --git a/x b/y\n+new file mode 100644\n+--- /dev/null\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n+--- /dev/null\n"],"outcome":{"ok":true,"value":{"t":[["y","y"],[]]}}}
+{"args":["textdiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["text\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x  b/y\ndiff --git a/x b/y\nnew file mode 100644\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n\r"],"outcome":{"ok":true,"value":{"t":[["y"],["y","y"]]}}}
+{"args":["\r"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/b/ b/b/c\nSubject: x\n--- /dev/nulldiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[[],["b/c"]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\n diff --git a/x b/y\ndiff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/b/ b/b/c\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\n"],"outcome":{"ok":true,"value":{"t":[["b/c","src/a.ts"],["src/new.ts","y"]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\n--- /dev/null"],"outcome":{"ok":true,"value":{"t":[[],["src/new.ts"]]}}}
+{"args":["\rdiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\n\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/x\ndiff --git a/b/ b/b/c\n+--- /dev/null\ntextdiff --git a/x  b/y\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\n diff --git a/x b/y\n\r"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["y"],["src/new.ts"]]}}}
+{"args":["diff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\n--- /dev/nullSubject: x\ndiff --git a/x\ndiff --git a/b/ b/b/c\n"],"outcome":{"ok":true,"value":{"t":[["b/c"],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/b/ b/b/c\n+--- /dev/null\ndiff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["b/c","\u00e9/\u00fc.go"],["y"]]}}}
+{"args":[" diff --git a/x b/y\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["textdiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ntext\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\ndiff --git a/a b.ts b/a b.ts\n--- a/a b.ts\n+++ b/a b.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/\u00e9/\u00fc.go b/\u00e9/\u00fc.go\n--- a/\u00e9/\u00fc.go\n+++ b/\u00e9/\u00fc.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x  b/y\ndiff --git a/x b/y\n+new file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["\u00e9/\u00fc.go","y"],["y"]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\ndiff --git a/x b/y\n+new file mode 100644\ndiff --git a/x\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}
+{"args":["diff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[[],["y"]]}}}
+{"args":["diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/x b/y\nnew file mode 100644\n"],"outcome":{"ok":true,"value":{"t":[["src/a.ts"],["src/new.ts","y"]]}}}
+{"args":["diff --git a/x b/y\n--- /dev/null\n+++ b/y\ndiff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n"],"outcome":{"ok":true,"value":{"t":[["y"],["y"]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git a/x b/y\n+new file mode 100644\ndiff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n"],"outcome":{"ok":true,"value":{"t":[["y","src/a.ts"],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\ndiff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["\n\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["diff --git \"a/\\303\" \"b/\\303\"\n"],"outcome":{"ok":true,"value":{"t":[[],[]]}}}
+{"args":["Subject: x\ndiff --git a/x b/y\n+new file mode 100644\ndiff --git a/x  b/y\n+--- /dev/null\ndiff --git a/x\u00a0 b/y\n"],"outcome":{"ok":true,"value":{"t":[["y"],[]]}}}

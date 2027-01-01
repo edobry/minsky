@@ -6,7 +6,8 @@ import { CodexResetOutlook } from "./CodexResetOutlook";
 afterEach(cleanup);
 const now = Date.parse("2026-12-25T12:00:00Z");
 const hour = 3_600_000;
-const announcement = resetExample(now);
+// These cases exercise the explicit deadline. Older notices have a separate neutral-label test.
+const announcement = { ...resetExample(now), bound: "by" as const };
 const region = () => screen.getByRole("region", { name: "Codex reset" });
 
 test("separates extra room before the announcement from the pace actually in use", () => {
@@ -136,13 +137,21 @@ const lane = {
 } as const;
 test("shows the gap between measured Codex exhaustion and the announced deadline", () => {
   render(<CodexResetOutlook view={announcement} now={now} lane={lane} />);
-  expect(region().textContent).toContain("1h before the announced reset");
+  // A deadline permits an earlier refill. An exact appointment has different wording.
+  expect(region().textContent).toContain("May run out 1h before the reset deadline");
+  expect(region().textContent).not.toContain("Runs out 1h before");
+});
+test("distinguishes the scheduled instant from a deadline", () => {
+  render(<CodexResetOutlook view={{ ...announcement, bound: "at" }} now={now} lane={lane} />);
+  expect(region().textContent).toContain("May run out 1h before the scheduled reset");
+  expect(region().textContent).toContain("Scheduled for");
+  expect(region().textContent).not.toContain("deadline");
 });
 test("sufficient current room through the deadline is distinct from an observed refill", () => {
   render(
     <CodexResetOutlook view={announcement} now={now} lane={{ ...lane, until: now + 4 * hour }} />
   );
-  expect(region().textContent).toContain("Should last through the announced reset");
+  expect(region().textContent).toContain("Should last through the reset deadline");
   expect(region().textContent).toContain("Awaiting account confirmation");
 });
 test("a normal renewal before the announced reset cannot establish coverage beyond it", () => {
@@ -154,7 +163,7 @@ test("a normal renewal before the announced reset cannot establish coverage beyo
     />
   );
   expect(region().textContent).not.toContain("Should last through");
-  expect(region().textContent).not.toContain("runs out");
+  expect(region().textContent).not.toMatch(/runs out|May run out|Recheck the 5h limit/);
 });
 
 test("an uncertain notice keeps its explicit announced time without authorizing extra room", () => {
@@ -201,7 +210,7 @@ test("uncertain timing keeps both paces visible on older responses without inven
     expect(screen.getByText((_, el) => el?.textContent === label).closest("details")).toBeNull();
   }
   expect(region().textContent).not.toMatch(
-    /Instruction issued|min\/hour|before the announced reset|9% of/
+    /Instruction issued|min\/hour|before the announced reset|May run out|Recheck the 5h limit|9% of/
   );
 });
 test("shows the actual hourly instruction and issue time independently of the recommendation", () => {

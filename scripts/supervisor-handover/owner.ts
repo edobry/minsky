@@ -25,10 +25,13 @@ import {
   type Area,
 } from "@minsky/domain/watch/supervisor-register";
 
+import { enrollment, enrollmentHelp, firstAppointment } from "./enrollment";
+
 const target = { area: label, by: label };
 const mutation = { ...target, execute: z.boolean().optional() };
 const nomination = { ...mutation, to: label, app: APP };
 const request = z.discriminatedUnion("command", [
+  enrollment,
   z.strictObject({ command: z.literal("status") }),
   z.strictObject({ command: z.literal("check"), ...target }),
   z.strictObject({ command: z.literal("prepare"), ...nomination }),
@@ -37,7 +40,7 @@ const request = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("claim"), ...mutation }),
 ]);
 type Request = z.infer<typeof request>;
-type Change = Exclude<Request, { command: "status" | "check" }>;
+type Change = Exclude<Request, { command: "status" | "check" | "enroll" }>;
 
 function parse(args: string[]): Request {
   const { values, positionals, tokens } = parseArgs({
@@ -49,6 +52,8 @@ function parse(args: string[]): Request {
       app: { type: "string" },
       to: { type: "string" },
       note: { type: "string" },
+      direction: { type: "string" },
+      confirm: { type: "string" },
       execute: { type: "boolean" },
     },
   });
@@ -56,10 +61,11 @@ function parse(args: string[]): Request {
   const parsed = request.safeParse({ command, ...(area === undefined ? {} : { area }), ...values });
   const count = tokens.filter((token) => token.kind === "option").length;
   if (!parsed.success || positionals.length > 2 || count !== Object.keys(values).length) {
+    if (command === "enroll") throw new Error(enrollmentHelp);
     throw new Error(
       "Use status or check|prepare|cancel|release|claim AREA --by ID. " +
         "Prepare, cancel and release need --to ID --app claude|antigravity|codex. Release also needs --note FILE. " +
-        "Add --execute to apply a change."
+        "Add --execute to apply a change. For a first appointment use enroll --help."
     );
   }
   return parsed.data;
@@ -130,6 +136,7 @@ export async function runOwner(
   register: Register,
   nowMs: number = Date.now()
 ): Promise<string> {
+  if (args.length === 2 && args[0] === "enroll" && args[1] === "--help") return enrollmentHelp;
   const input = parse(args);
   const write = "execute" in input && input.execute;
   if (write) {
@@ -140,7 +147,13 @@ export async function runOwner(
   }
 
   try {
-    const all = readRegister(register.read());
+    const source = register.read();
+    const all = readRegister(source);
+    if (input.command === "enroll") {
+      const result = firstAppointment(input, source, all, nowMs);
+      if (write && result.updated !== undefined) register.replace(result.updated);
+      return result.summary;
+    }
     if (input.command === "status") {
       return Object.entries(all)
         .map(([name, area]) =>

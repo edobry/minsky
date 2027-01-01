@@ -1,4 +1,6 @@
-import type { ResetView } from "../lib/conductor-reset";
+import { useGrokPool, type GrokLoader } from "./conductor-grok";
+import type { PaceHistory } from "../lib/conductor-history";
+import type { ResetDay, ResetView } from "../lib/conductor-reset";
 import { ConductorOutlook, type Timings } from "./ConductorOutlook";
 import type { PlanReading } from "../lib/conductor-plan";
 import type { Refresh } from "../lib/conductor-claude";
@@ -7,7 +9,13 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
-import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
+import {
+  isAged,
+  provisionalHorizon,
+  type Alert,
+  type PlanRow,
+  type Snapshot,
+} from "../lib/conductor";
 import {
   localDateTime as stamp,
   clockOptions,
@@ -21,7 +29,9 @@ import {
 } from "../lib/conductor-allowance";
 import { cn } from "../lib/utils";
 
-type Groups = Array<AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[] }>;
+type Groups = Array<
+  AntigravityPlan["groups"][number] & { expired: ("weekly" | "fiveHour")[]; timing?: unknown }
+>;
 type Reading = { observedAt: number; groups: Groups };
 export type GroupLoader = (signal: AbortSignal) => Promise<Reading>;
 
@@ -48,6 +58,7 @@ const quotaResponse = z.object({
         models: z.enum(["Gemini", "Claude and GPT"]),
         expired: z.array(z.enum(["weekly", "fiveHour"])),
         availability: z.enum(["headroom", "exhausted", "unknown"]),
+        timing: z.unknown().optional(),
         weekly: windowSchema,
         fiveHour: windowSchema,
       })
@@ -92,7 +103,7 @@ function renewal(row: PlanRow, nowMs: number) {
   return today ? "Renews at " + clock.format(row.resetAt) : "Renews " + stamp.format(row.resetAt);
 }
 
-type Entry = { name: string; rows: PlanRow[]; pending?: boolean };
+type Entry = { name: string; rows: PlanRow[]; pending?: boolean; source?: "grok-cli" };
 type Balance = ReturnType<typeof allowance>;
 
 function Evidence({
@@ -321,6 +332,14 @@ function Provider({
                 <span className="inline-block first-letter:uppercase">{window}</span>
                 {warning && !group ? <br /> : " · "}
                 <span className="inline-block">{renewal(lead, nowMs)}</span>
+                {entry.source === "grok-cli" && lead.observedAt != null && (
+                  <p>
+                    Signed-in Grok CLI ·{" "}
+                    <time dateTime={new Date(lead.observedAt).toISOString()}>
+                      {stamp.format(lead.observedAt)}
+                    </time>
+                  </p>
+                )}
                 {incomplete && !stale && !empty && (
                   <p>{issue && issue !== "Not reported" ? issue : "Other limits unconfirmed"}</p>
                 )}
@@ -382,15 +401,22 @@ function Provider({
 }
 
 export function ConductorAllowance({
+  executive,
   snapshots,
   nowMs,
   load,
+  loadGrok,
   refreshMs,
   claudeLoading,
   codexLoading,
   claudeNotice,
   codexNotice,
+  claudeAlerts,
+  codexAlerts,
   resetOutlook,
+  resetDay,
+  refilledAt,
+  paceHistory,
   timings,
   plan,
   refresh,
@@ -398,19 +424,27 @@ export function ConductorAllowance({
 }: {
   snapshots: Snapshot[];
   resetOutlook?: ResetView;
+  resetDay?: ResetDay;
+  refilledAt?: number;
+  paceHistory?: PaceHistory;
+  executive?: boolean;
   timings?: Timings;
   plan?: PlanReading | null;
   refresh?: Refresh;
   last?: (Snapshot | null | undefined)[];
   nowMs: number;
   load?: GroupLoader | null;
+  loadGrok?: GrokLoader | null;
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
+  claudeAlerts?: Alert[];
+  codexAlerts?: Alert[];
   claudeLoading: boolean;
   codexLoading: boolean;
 }) {
   const active = useSyncExternalStore(onVisibility, visible, () => false);
+  const grok = useGrokPool(loadGrok, active, nowMs);
   // Keep a single query across consumers. Don't cancel and restart the provider read
   // during a Strict Mode remount. Stop periodic reads on failure until a new visit.
   const query = useQuery({
@@ -450,6 +484,7 @@ export function ConductorAllowance({
       rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
       notice: name === "Claude" ? claudeNotice : codexNotice,
+      alerts: name === "Claude" ? claudeAlerts : codexAlerts,
       stamped: name === "Claude" && !!current && !!claudeNotice,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
@@ -461,6 +496,10 @@ export function ConductorAllowance({
     const group = observed?.groups.find(
       (g) => g.models === (i === 0 ? "Gemini" : "Claude and GPT")
     );
+    const missed =
+      i === 0 && load && !query.isPending && !reading
+        ? "Antigravity didn’t update. It will try again when you return."
+        : null;
     return {
       name,
       rows:
@@ -469,22 +508,30 @@ export function ConductorAllowance({
               priorGroups ? { ...r, expiresAt: 0 } : r
             )
           : [],
+      groupTiming:
+        !priorGroups &&
+        group &&
+        observed?.groups.filter((g) => g.models === group.models).length === 1
+          ? group.timing
+          : undefined,
       eligible:
         group?.availability === "headroom" &&
         !!group.weekly?.resetsAt &&
         !!group.fiveHour?.resetsAt,
       pending: !!load && query.isPending,
-      notice:
-        i === 0 && load && !query.isPending && !reading
-          ? "Antigravity didn’t update. It will try again when you return."
-          : null,
+      notice: missed,
+      alerts: missed ? [{ label: "No update", detail: missed }] : [],
     };
   });
   return (
     <ConductorOutlook
-      pools={[...entries.map((pair) => pair.entry), ...groups]}
+      executive={executive}
+      pools={[...entries.map((pair) => pair.entry), ...groups, ...(grok ? [grok] : [])]}
       plan={plan}
       resetOutlook={resetOutlook}
+      resetDay={resetDay}
+      refilledAt={refilledAt}
+      paceHistory={paceHistory}
       timings={timings}
       now={nowMs}
       refresh={refresh}
@@ -536,6 +583,15 @@ export function ConductorAllowance({
                 </p>
               )}
             </div>
+            {grok && (
+              <div className="mt-3">
+                <Provider
+                  entry={{ ...grok, name: grok.plan ? `Grok Build · ${grok.plan}` : grok.name }}
+                  balance={allowance(grok.rows, nowMs)}
+                  nowMs={nowMs}
+                />
+              </div>
+            )}
           </details>
         </section>
       )}

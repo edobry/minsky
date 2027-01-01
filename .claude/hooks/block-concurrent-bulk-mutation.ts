@@ -260,27 +260,18 @@ export interface RunningProcess {
   pid: number;
   /** Elapsed run time as reported by `ps`, e.g. `03:16:33`. Absent if it could not be read. */
   elapsed: string | null;
-  /** The matched command line, truncated. */
-  command: string;
 }
 
-/**
- * Probes the process table for other live runs of a script.
- *
- * Injected rather than imported at the callsite so the decision can be tested against a supplied
- * process list, with no patching of a module the guard reaches itself (`testing-standards.mdc`
- * §Testable Design).
- */
+/** Inject a process list so guard tests never inspect the host. */
 export type ProcessProbe = (scriptName: string) => RunningProcess[];
 
-/** Cap on the command string retained per match, so the denial message stays bounded. */
-const MAX_COMMAND_CHARS = 120;
+/** Share the registry’s 5 s guard budget between the two sequential process probes. */
+const PROCESS_OPTIONS = { stdout: "pipe", stderr: "pipe", timeout: 5_000 / 2 } as const;
 
 export const defaultProcessProbe: ProcessProbe = (scriptName) => {
   try {
-    // `pgrep -f` matches against the full command line. It excludes itself, and at PreToolUse the
-    // command being guarded has not started, so anything returned here is genuinely another run.
-    const found = Bun.spawnSync(["pgrep", "-f", scriptName], { stdout: "pipe", stderr: "pipe" });
+    // `pgrep -f` returns only IDs. At PreToolUse the proposed command has yet to start.
+    const found = Bun.spawnSync(["pgrep", "-f", scriptName], PROCESS_OPTIONS);
     const pids = new TextDecoder()
       .decode(found.stdout)
       .split("\n")
@@ -288,29 +279,26 @@ export const defaultProcessProbe: ProcessProbe = (scriptName) => {
       .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
     if (pids.length === 0) return [];
 
-    const details = Bun.spawnSync(["ps", "-o", "pid=,etime=,command=", "-p", pids.join(",")], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    // Other processes can carry credentials. Never collect their arguments for a denial.
+    const details = Bun.spawnSync(
+      ["ps", "-o", "pid=,etime=", "-p", pids.join(",")],
+      PROCESS_OPTIONS
+    );
     return new TextDecoder()
       .decode(details.stdout)
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
-        const [pid, elapsed, ...rest] = line.split(/\s+/);
+        const [pid, elapsed] = line.split(/\s+/);
         return {
           pid: Number.parseInt(pid ?? "", 10),
           elapsed: elapsed ?? null,
-          command: rest.join(" ").slice(0, MAX_COMMAND_CHARS),
         };
       })
       .filter((entry) => Number.isInteger(entry.pid));
   } catch {
-    // Fail OPEN. This guard exists to catch a duplicate run, not to stand between the operator
-    // and their tooling: if the process table cannot be read, the command proceeds. The
-    // alternative — denying because a probe failed — would make an unreadable `ps` look
-    // identical to a real collision.
+    // intentional-swallow: An inaccessible process table cannot establish a collision.
     return [];
   }
 };
@@ -320,7 +308,7 @@ export function buildDenialReason(
   running: readonly RunningProcess[]
 ): string {
   const listed = running
-    .map((p) => `  PID ${p.pid}${p.elapsed ? ` (running ${p.elapsed})` : ""}: ${p.command}`)
+    .map((p) => `  PID ${p.pid}${p.elapsed ? ` (running ${p.elapsed})` : ""}`)
     .join("\n");
   return (
     `\`${invocation.scriptPath}\` is ALREADY RUNNING in another process — this call would make ` +
@@ -358,7 +346,11 @@ function recordBase(input: ToolHookInput, invocation: BulkMutationInvocation) {
   };
 }
 
-export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome | null {
+export function run(
+  input: ToolHookInput,
+  _ctx: DispatchContext,
+  probe: ProcessProbe = defaultProcessProbe
+): GuardOutcome | null {
   const toolInput = input.tool_input ?? {};
   const command = typeof toolInput["command"] === "string" ? (toolInput["command"] as string) : "";
   if (!command) return null;
@@ -388,7 +380,7 @@ export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome |
     };
   }
 
-  const { invocation, running } = decide(command, defaultProcessProbe);
+  const { invocation, running } = decide(command, probe);
   if (!invocation) return null;
 
   const base = { ...recordBase(input, invocation), concurrentCount: running.length };
