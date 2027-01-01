@@ -2,8 +2,10 @@
 
 The outside is replaced by shell scripts in a temporary PATH and by a temporary HOME, and the rest of
 the operator's environment is cleared, so nothing here reads the operator's own credentials or writes
-where an exported setting points. A stand-in for a client writes a line to `sessions` when a model
-session would have started, which is how a test shows that a bad login stops before the model does.
+where an exported setting points. The settings that `client` takes from the environment at import
+(HARBOR_DEV, HARBOR_EFFORT, HARBOR_CLIENT_TIMEOUT) are put back to its defaults for each test. A stand-in
+for a client writes a line to `sessions` when a model session would have started, which is how a test
+shows that a bad login stops before the model does.
 """
 import json, os, shutil, subprocess as sp, tempfile, unittest
 from pathlib import Path
@@ -30,7 +32,12 @@ class Sandbox(unittest.TestCase):
         self.home.mkdir()
         self.sessions = self.tmp/'sessions.log'
         self.env = dict(HOME=str(self.home), PATH=str(self.bin))
-        for patch in (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(client.RECORD, clear=True)):
+        # client read these three from the environment when it was imported, before anything here could clear it,
+        # so each is put back to client's default. The classes that start a trial set LEVEL and MODEL themselves.
+        settings = [mock.patch.object(client, name, value)
+                    for name, value in (('DEV', False), ('EFFORT', 'high'), ('TIMEOUT', 1100))]
+        for patch in (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(client.RECORD, clear=True),
+                      *settings):
             patch.start()
             self.addCleanup(patch.stop)
 
