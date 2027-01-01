@@ -313,13 +313,27 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
    * "session already exists" bug) is NOT caught by this `onConflictDoNothing`
    * target and still throws, preserving pre-mt#2967 behavior for that case.
    */
-  async addSession(record: SessionRecord): Promise<void> {
+  async addSession(
+    record: SessionRecord,
+    tryReserveShortId?: (candidate: string) => Promise<boolean>
+  ): Promise<void> {
     log.debug(`Adding session: ${record.sessionId}`);
     const MAX_RETRIES = 5;
     try {
       await withPgPoolRetry(async () => {
+        let busy: string | undefined;
         for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-          const shortId = await this.nextSessionShortId();
+          // A pending insert is invisible to MAX and can block even ON CONFLICT DO NOTHING.
+          // Only cloud reservations supply a transaction-scoped claim. Local callers still
+          // propose from the current live rows on every attempt.
+          const shortId: string = busy
+            ? nextShortId(SESSION_SHORT_ID_PREFIX, [busy], [])
+            : await this.nextSessionShortId();
+          if (tryReserveShortId && !(await tryReserveShortId(shortId))) {
+            busy = shortId;
+            continue;
+          }
+          busy = undefined;
           const rows = await this.db
             .insert(postgresSessions)
             .values({ ...toPostgresInsert(record), shortId })
