@@ -59,13 +59,20 @@ A nested workspace may be untrusted. Project rules and MCP load only from a trus
 Grant trust for the repository root, then confirm with `grok inspect`: `projectTrusted` should
 be true.
 
-The desktop host withholds a project server until the operator approves it. Approvals for this
-agent host live in `~/.grok/agent-host-daemon/mcp/mcp-approvals.json`. After approval, reload by
-touching `.cursor/mcp.json` or by opening a new chat. `grok mcp doctor minsky` checks the
-handshake. `grok inspect` may still attribute a server named `minsky` to `~/.claude.json` when
-that file already declares the same name; the project shim remains the Agents Window config.
+The desktop host withholds a project server until the operator approves the MCP connection
+([Agent security](https://docs.grok.com/build/agents-window/agent/security)). Open Customize in
+the sidebar, open MCPs, and switch `minsky` on if it is off or waiting
+([MCP integrations](https://docs.grok.com/build/agents-window/help/customization/mcp)). Check
+MCP Logs from the Output panel (`Cmd+Shift+U`) if the catalog stays empty. After approval,
+open a new chat. Do not treat editing `~/.grok/agent-host-daemon/mcp/mcp-approvals.json` as
+the normal setup path; that store is where this host records approvals.
 
-A later Grok Build desktop chat in this repository lists the Minsky tools after trust and
+`grok mcp doctor minsky` checks the CLI handshake. `grok inspect` may still attribute a server
+named `minsky` to `~/.claude.json` when that file already declares the same name. Neither
+command proves that a desktop chat loaded the project shim. Confirm attach in a fresh Agents
+Window chat: the tool listing should include Minsky task and session tools.
+
+A later Grok Build desktop chat in this repository listed those tools after trust and
 approval. An already-open chat that started before approval can keep an empty catalog until it
 reloads.
 
