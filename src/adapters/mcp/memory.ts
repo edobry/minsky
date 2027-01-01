@@ -124,9 +124,11 @@ export function registerMemoryTools(
     debug: true,
     commandOverrides: {
       "memory.search": {
+        // The connector lists the tool description but can omit parameter text.
+        description:
+          "Search memories. For contentOmitted in modelView, use memory_get. Check warnings. Match id and updatedAt or repeat without modelView. Returns hits with similarity scores. For a web `link`, call `refs_status`.",
         modelView: {
-          description:
-            "Discovery only. For contentOmitted, call memory_get by id before use. Match id and updatedAt or repeat search without modelView.",
+          description: "Discovery only. Read via memory_get by id and verify updatedAt.",
           project: memorySearchModelView,
         },
       },

@@ -117,6 +117,7 @@ export type EchoOmissionReason = "echoed-caller-input";
  * | `session.pr.create` | 12,063 | 6,297 | echoes the caller's PR `body` |
  * | `session.pr.checks` | 4,860 | 3,157 | full `checks[]`, every record with a URL |
  * | `session.commit` | 22,162 | 2,406 | already trimmed per-command by mt#4417; enrolled so the central bound also covers its `files[]` |
+ * | `memory.search` | 29,989 | 15,037 bytes | Eight matched default fixtures. Not enrolled. Long bodies in short arrays need opt-in discovery. |
  *
  * A new command does NOT inherit the bound. That is the cost of the contract,
  * and it is the right trade: the alternative is changing a surface nobody

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MemoryRecord, MemorySearchResult } from "@minsky/domain/memory/types";
 import { MCP_CATEGORY_ADAPTERS } from "../../commands/mcp/discovery-config.ts";
 import { CommandMapper } from "../../mcp/command-mapper.ts";
+import { CONNECTOR_CLIENT_NAME, listedSchema } from "../../mcp/connector-caller.ts";
 import type { MinskyMCPServer, ToolDefinition } from "../../mcp/server.ts";
 import { CommandCategory, createSharedCommandRegistry } from "../shared/command-registry.ts";
 import { registerMemoryCommands } from "../shared/commands/memory/index.ts";
@@ -84,10 +85,29 @@ function fixture(result: unknown = answer, recovery: unknown = next.record) {
       "modelView" in inputSchema.properties
   );
   expect(offered.map(({ name }) => name)).toEqual([SEARCH]);
-  return { search: search.handler, get: get.handler, calls, schema: search.inputSchema, registry };
+  return {
+    search: search.handler,
+    get: get.handler,
+    calls,
+    schema: search.inputSchema,
+    registry,
+    tool: search,
+  };
 }
 
 describe("memory.search discovery", () => {
+  test("both client listings explain how to recover a missing body", () => {
+    const { tool } = fixture();
+    for (const name of ["codex", CONNECTOR_CLIENT_NAME]) {
+      const schema = listedSchema(tool, { name });
+      expect(schema).toMatchObject({ properties: { modelView: { type: "boolean" } } });
+      const listing = JSON.stringify({ name, description: tool.description, schema });
+      expect(listing).toContain("contentOmitted");
+      expect(listing).toMatch(/memory_get.*id.*updatedAt.*without modelView/);
+      expect(listing).toContain("refs_status");
+    }
+  });
+
   test("advertises recovery on the MCP search alone and leaves the shared input alone", async () => {
     const { search, calls, schema, registry } = fixture();
     expect(registry.getCommand(SEARCH)?.parameters).not.toHaveProperty("modelView");
