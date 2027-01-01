@@ -1,4 +1,4 @@
-import { checkReviewInput, submission } from "./claude-agent-review";
+import { checkReviewInput, outsideReadyDuty, submission } from "./claude-agent-review";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { readAssignment, type ClaudeAssignment } from "./claude-agent-contract";
@@ -186,6 +186,7 @@ function confirm(
       row.commit !== row.remote ||
       row.remote !== row.prHead ||
       row.draft !== false ||
+      row.tools.some(outsideReadyDuty) ||
       !row.tools.includes("session_commit") ||
       !row.tools.includes("session_pr_create")
     )

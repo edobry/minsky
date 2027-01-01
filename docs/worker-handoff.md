@@ -19,7 +19,9 @@ For ordinary Claude Code reviews and audits, use the matching type and
 omitted intent, Claude project reviews and audits keep normal permissions.
 Other targets retain their read-only default for these roles. Follow
 [Deliver a Claude Code assignment from Codex](claude-agent-handoff.md) for
-Agent delivery and verification. Preserve explicit restrictions.
+Agent delivery and verification. Preserve explicit restrictions. That route
+uses a preparation once. Once reserved, it stays spent even if the child never
+starts. Reconcile the original attempt without replay.
 
 ## Choose the destination
 
@@ -392,12 +394,16 @@ standard input with `prepared`, `attemptId` and an ordered array `events`. Use i
 observed evidence. Checksums catch accidental mix-ups. They cannot authenticate a sender,
 an account, the truth of the observations or the parent's acceptance.
 
+The reuse guidance below applies only to receipt routes that allow another
+attempt. The [Claude Agent route](claude-agent-handoff.md) always excludes
+replay, including after a refusal before launch.
+
 Every event carries `state`, `preparationId` and `attemptId`. Events after a real launch also
 carry the same `launchId`.
 
 | State               | Evidence to supply                                                                                                                                                                                                                                                                                                   |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `busy` or `refused` | A single confirmed refusal before a worker started. Reconcile, then reuse the preparation with a fresh attempt id.                                                                                                                                                                                                   |
+| `busy` or `refused` | Reconcile a confirmed pre-launch refusal. Only a route that permits reuse can take a fresh attempt ID.                                                                                                                                                                                                               |
 | `started`           | Observed `client`, `provider`, `model`, `reasoningEffort` when pinned, `billingRoute`, `creditsDisabled` and `promptDigest` of the exact delivered text.                                                                                                                                                             |
 | `completed`         | `answerDigest`, `normalExit`, `streamVerified`, `tools` including attempted names, `files` written, `isolated`, `inheritedContext` and `hook` as `observed`, `absent` or `unknown`. For project work also supply `instructionsRead`, `memorySearch`, `memoryGet` and `readOnlyEnforced` from the independent checks. |
 | `accepted`          | After the parent has checked the answer, supply `answerDigest` of the exact answer accepted.                                                                                                                                                                                                                         |

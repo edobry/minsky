@@ -135,7 +135,12 @@ export function trace(prompt: string, role: string = "implementer") {
   };
 }
 
-export function fixture(packet: unknown, prompt: string, batch = 1) {
+type ObserveResult = (
+  observer: Observation,
+  result: Readonly<{ tools: readonly string[] } & Record<string, unknown>>
+) => Promise<unknown>;
+
+export function fixture(packet: unknown, prompt: string, batch = 1, observeResult?: ObserveResult) {
   const assignment = inspectClaudeAssignment(packet, batch);
   if (assignment.state !== "prepared") throw new Error("Invalid fixture.");
   const route = {
@@ -215,7 +220,7 @@ export function fixture(packet: unknown, prompt: string, batch = 1) {
       }
       observer.stream(events.reply);
       observer.stream(events.end);
-      return evidence;
+      return observeResult ? observeResult(observer, evidence) : evidence;
     },
     close() {
       observed.closed++;
@@ -227,7 +232,15 @@ export function fixture(packet: unknown, prompt: string, batch = 1) {
 
 // No Claude or account. The stand-in calls the real private hook executable on this machine.
 type FindingsRole = "auditor" | "reviewer";
-function standIn(prompt: string, cwd: string, role?: FindingsRole, testFirst = false) {
+type PublicationProbe = "session_pr_merge" | "git_push" | "session_pr_create";
+
+function standIn(
+  prompt: string,
+  cwd: string,
+  role?: FindingsRole,
+  testFirst = false,
+  probe?: PublicationProbe
+) {
   const events = trace(prompt, role);
   for (const row of [events.init, events.before, events.start, events.stop]) row.cwd = cwd;
   return `#!${process.execPath}
@@ -254,10 +267,12 @@ const data = JSON.parse((await Bun.stdin.text()).trim().split("\\n").at(-1));
 if (args.some(arg => arg.includes("Review the changes")) || data.prompt !== events.before.tool_input.prompt)
   process.exit(13);
 const send = async row => { await Bun.write(Bun.stdout, JSON.stringify(row)+"\\n"); };
-async function hook(row) {
+async function hook(row, measure = false) {
   const cmd = settings.hooks[row.hook_event_name][0].hooks[0].command;
   const child = Bun.spawn(["/bin/sh", "-c", cmd], { stdin: new Blob([JSON.stringify(row)]), stdout: "pipe", stderr: "pipe" });
-  if (await child.exited !== 0) process.exit(14);
+  const exit = await child.exited;
+  if (measure) return exit;
+  if (exit !== 0) process.exit(14);
 }
 await send(events.init);
 await send(events.request);
@@ -290,6 +305,20 @@ if (settings.hooks.PostToolUse) {
       if (!settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test("mcp__minsky__session_commit"))) process.exit(23);
       await hook({...events.start,hook_event_name:"PreToolUse",tool_name:"mcp__minsky__session_commit",tool_use_id:name});
     }
+    const probe = ${JSON.stringify(probe ?? null)};
+    if (probe && name === "session_commit") {
+      if (probe !== "session_pr_merge") {
+        await hook({...events.start, hook_event_name:"PostToolUse",
+          tool_name:"mcp__minsky__validate_typecheck", tool_use_id:"bad", tool_response:{success:false}});
+      }
+      const tool_name = "mcp__minsky__"+probe;
+      const matched = settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test(tool_name));
+      const result = matched
+        ? await hook({...events.start, hook_event_name:"PreToolUse",tool_name,tool_use_id:"attempt"}, true)
+        : 0;
+      await Bun.write(events.start.cwd+"/publication-result", result === 2 ? "stopped" : result === 0 ? "executed" : "unexpected");
+      process.exit(0);
+    }
     await hook({...events.start, hook_event_name: "PostToolUse", tool_name: "mcp__minsky__"+name,
       tool_use_id: name, tool_input, tool_response:{success:true}});
   }
@@ -305,7 +334,8 @@ export async function withStandIn(
   prompt: string,
   verify: (cwd: string, binary: string) => Promise<void>,
   role?: FindingsRole,
-  testFirst = false
+  testFirst = false,
+  probe?: PublicationProbe
 ) {
   const directory = await mkdtemp(join(tmpdir(), "claude-test-"));
   try {
@@ -319,7 +349,10 @@ export async function withStandIn(
         join(agents, `${role}.md`)
       );
     }
-    await writeFile(binary, standIn(prompt, cwd, role, testFirst), { mode: 0o700, flag: "wx" });
+    await writeFile(binary, standIn(prompt, cwd, role, testFirst, probe), {
+      mode: 0o700,
+      flag: "wx",
+    });
     await verify(cwd, binary);
   } finally {
     await rm(directory, { recursive: true, force: true });

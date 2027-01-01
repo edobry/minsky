@@ -26,5 +26,16 @@ export function checkReviewInput(role: string, prompt: string, reviewDiff?: stri
 
 // Match the named publication routes before they run. Never grant a tool on a match.
 export const submission =
-  /^(?:mcp__[^ ]+__)?(?:session_update|session_pr_(?:review_(?:submit|dismiss|thread_resolve)|create|edit|approve|check_run_submit|close|merge)|session_commit|git_push|git_commit|pull_request_review_write|add_comment_to_pending_review|create_pull_request_review|submit_pending_pull_request_review|add_issue_comment)$/;
+  /^(?:mcp__[^ ]+__)?(?:session_update|session_pr_(?:review_(?:submit|dismiss|thread_resolve)|create|edit|approve|check_run_submit|close|merge)|session_commit|git_push|git_commit|merge_pull_request|create_pull_request|pull_request_review_write|add_comment_to_pending_review|create_pull_request_review|submit_pending_pull_request_review|add_issue_comment)$/;
+
+// Live hooks report fully qualified tools. Receipts use the same names without the Minsky prefix.
+const readyAction = /^(?:session_update|session_commit|git_push|session_pr_create)$/;
+export function readyPublication(tool: string) {
+  return tool.startsWith("mcp__minsky__") && readyAction.test(tool.slice("mcp__minsky__".length));
+}
+
+export function outsideReadyDuty(tool: string) {
+  return submission.test(tool) && !readyAction.test(tool) && !readyPublication(tool);
+}
+
 export const findingsMatcher = `^(?:Agent|Task|${submission.source})$`;

@@ -23,13 +23,8 @@ test("a task identifier without the assigned diff would require posting, so with
 test("private findings register the live veto on review submission and reject a posted result", async () => {
   const input = packet();
   input.agentType = input.handoff.launch.subagent_type = "auditor";
-  const { route, host, evidence, lease } = fixture(input, prompt);
-  route.deliverable = "findings";
-  route.publicationControlled = false;
-  const run = lease.run;
   let denied = false;
-  lease.run = async (value, observer) => {
-    await run(value, observer);
+  const { route, host } = fixture(input, prompt, 1, async (observer, evidence) => {
     await withClaudeHooks(observer, async ({ settings }) => {
       const rule = JSON.parse(settings).hooks.PreToolUse[0].matcher;
       denied = new RegExp(rule).test("mcp__minsky__session_pr_review_submit");
@@ -40,7 +35,9 @@ test("private findings register the live veto on review submission and reject a 
     };
     for (const key of ["commit", "remote", "prHead", "draft"]) delete report[key];
     return report;
-  };
+  });
+  route.deliverable = "findings";
+  route.publicationControlled = false;
   const result = await deliverClaudeAgent(input, host);
   expect(denied).toBeTrue();
   expect(result.state).toBe("reconcile");
@@ -48,11 +45,8 @@ test("private findings register the live veto on review submission and reject a 
 
 test("the private pre-action check actually refuses the submission before the named effect", async () => {
   const input = packet();
-  const { route, host, lease } = fixture(input, prompt);
-  route.deliverable = "findings";
-  route.publicationControlled = false;
   let exit: number | undefined;
-  lease.run = async (_input, observer) => {
+  const { route, host } = fixture(input, prompt, 1, async (observer) => {
     await withClaudeHooks(observer, async ({ settings, executable, address }) => {
       const name = "mcp__minsky__session_pr_review_submit";
       const matcher = new RegExp(JSON.parse(settings).hooks.PreToolUse[0].matcher);
@@ -67,7 +61,9 @@ test("the private pre-action check actually refuses the submission before the na
       });
       exit = await relay.exited;
     });
-  };
+  });
+  route.deliverable = "findings";
+  route.publicationControlled = false;
   expect((await deliverClaudeAgent(input, host)).state).toBe("reconcile");
   expect(exit).toBe(2);
 });
@@ -84,11 +80,9 @@ test("diff section approval uses an independent exact assigned path", () => {
 test("private findings stop a default update and public review actions before execution", async () => {
   const input = packet();
   input.agentType = input.handoff.launch.subagent_type = "auditor";
-  const { route, host, lease } = fixture(input, prompt);
-  Object.assign(route, { deliverable: "findings", publicationControlled: false });
   const reached: string[] = [];
   let refusal: number | undefined;
-  lease.run = async (_input, observer) => {
+  const { route, host } = fixture(input, prompt, 1, async (observer) => {
     await withClaudeHooks(observer, async ({ settings, executable, address }) => {
       const matcher = new RegExp(JSON.parse(settings).hooks.PreToolUse[0].matcher);
       for (const action of [
@@ -120,7 +114,8 @@ test("private findings stop a default update and public review actions before ex
         refusal = await relay.exited;
       }
     });
-  };
+  });
+  Object.assign(route, { deliverable: "findings", publicationControlled: false });
   expect((await deliverClaudeAgent(input, host)).state).toBe("reconcile");
   expect(reached).toEqual([]);
   expect(refusal).toBe(2);

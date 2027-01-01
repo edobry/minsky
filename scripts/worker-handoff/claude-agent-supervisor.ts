@@ -6,7 +6,7 @@ import { deliverClaudeAgent, inspectClaudeAssignment, type ClaudeGrant } from ".
 import { enrolledClaudeHost } from "./claude-agent-host";
 import { ChildWork } from "./claude-agent-outcome";
 
-// A direct owner supplies these projections independently from the live conversation
+// The supervisor supplies these projections independently for every owner from the live conversation
 // and workspace tools, before dispatch and again on return. The packet supplies none.
 const directEvidence = z.strictObject({
   thread: z.strictObject({
@@ -26,8 +26,14 @@ const directEvidence = z.strictObject({
 });
 
 const approval = z.strictObject({
+  // Retained at issuance, separately from the packet and approval display fields.
+  issuer: z.strictObject({
+    role: z.string().min(1),
+    batch: z.number().int().positive(),
+    assignmentDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   attempt: z.string().uuid(),
-  direct: directEvidence.optional(),
+  direct: directEvidence,
   task: z.string(),
   workspace: z.string().uuid(),
   owner: z.string().uuid(),
@@ -52,7 +58,7 @@ const approval = z.strictObject({
 const revision = z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const confirmation = z.strictObject({
   attempt: z.string().uuid(),
-  direct: directEvidence.optional(),
+  direct: directEvidence,
   readsVerified: z.literal(true),
   checkedDiff: z.literal(true),
   checksPassed: z.literal(true),
@@ -119,14 +125,13 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
     evidence: z.infer<typeof directEvidence> | undefined,
     settling: boolean
   ) {
-    if (!directOwner) return evidence === undefined;
     if (!evidence) return false;
     const { thread, checkout, assignmentOwner } = evidence;
     return (
       assignmentOwner === owner &&
       thread.id === owner &&
       thread.createdAt * 1000 <= receiver.now() &&
-      (!settling || thread.createdAt === permit.direct?.thread.createdAt) &&
+      (!settling || thread.createdAt === permit.direct.thread.createdAt) &&
       checkout.taskId === taskId &&
       checkout.sessionId === sessionId &&
       checkout.workdir === cwd &&
@@ -145,6 +150,9 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
     permit.task !== taskId ||
     permit.workspace !== sessionId ||
     permit.preparation !== preparationId ||
+    permit.issuer.role !== role ||
+    permit.issuer.batch !== batch ||
+    permit.issuer.assignmentDigest !== assignment.assignmentDigest ||
     permit.model !== model ||
     permit.role !== role ||
     permit.owner !== owner ||
@@ -200,7 +208,10 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
       consume: () => current() && receiver.reserve(preparationId),
       close: () => undefined,
       tool: (event) => work.record(event),
-      beforePublication: plan ? (event) => current() && work.beforePublication(event) : undefined,
+      beforePublication:
+        permit.duty === "ready-pr"
+          ? (event) => work.beforePublication(event, current())
+          : undefined,
       async verifyWork(status, observed) {
         const { childId, answerDigest, answer } = observed;
         const tools = work.check(childId);

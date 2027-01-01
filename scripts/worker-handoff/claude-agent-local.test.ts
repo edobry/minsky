@@ -1,8 +1,10 @@
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import { expect, test } from "bun:test";
 import { prompt, session } from "./claude-agent-fixture";
 import { readRegister } from "@minsky/domain/watch/supervisor-register";
 import { accountBindingFor } from "@minsky/domain/capacity/promotions";
 import {
+  signedClaude,
   nativeBinding,
   originCandidate,
   activeHolder,
@@ -105,4 +107,113 @@ test("a known holder or successor never falls through to direct ownership", () =
   });
   expect(resolve({ rules: { ...row, log: [enrollment.replace(session, owner)] } })).toBeUndefined();
   expect(originCandidate({}, "unknown", now)).toBeUndefined();
+});
+
+function installation() {
+  const home = "/synthetic/home";
+  const file = `${home}/.local/share/claude/versions/2.1.99`;
+  const link = `${home}/.local/bin/claude`;
+  const mockFs = createMockFilesystem({ [file]: "synthetic", [link]: file });
+  // The shared in-memory filesystem models paths and file types. Supply Mac metadata independently.
+  const entry = { uid: 501n, mode: 0o700n, dev: 1n, ino: 42n, mtimeNs: 7n, ctimeNs: 7n };
+  const directory = { ...entry };
+  const host = {
+    platform: "darwin",
+    uid: 501,
+    resolve: (path: string) => (path === link ? (mockFs.files.get(link) ?? "") : path),
+    metadata(path: string) {
+      const stat = mockFs.statSync(path);
+      if (!stat) throw new Error("Missing synthetic file metadata.");
+      return { ...stat, ...(stat.isDirectory() ? directory : entry), size: BigInt(stat.size) };
+    },
+  };
+  return { home, file, link, mockFs, host, entry, directory };
+}
+
+test("verify the Claude Code developer and executable before any account probe", () => {
+  const { home, file, mockFs, link, host } = installation();
+  const events: string[] = [];
+  const deps = {
+    ...host,
+    verify(args: string[]) {
+      expect(args[0]).toBe("/usr/bin/codesign");
+      expect(args.at(-1)).toBe(file);
+      expect(args).toContain("--verify");
+      expect(args).toContain("--strict");
+      const requirement = args.find((arg) => arg.startsWith("-R="));
+      expect(requirement).toContain("anchor apple generic");
+      expect(requirement).toContain('identifier "com.anthropic.claude-code"');
+      expect(requirement).toContain('certificate leaf[subject.OU] = "Q6L2SF6YDW"');
+      expect(requirement).toContain("certificate 1[field.1.2.840.113635.100.6.2.6]");
+      expect(requirement).toContain("certificate leaf[field.1.2.840.113635.100.6.1.13]");
+      events.push("signature");
+      return true;
+    },
+    probe(path: string) {
+      events.push(path);
+      return "synthetic-account";
+    },
+  };
+  expect(signedClaude(home, { ...deps, platform: "linux" })).toBeUndefined();
+  expect(signedClaude(home, { ...deps, verify: () => false })).toBeUndefined();
+  expect(events).toEqual([]);
+  const installed = signedClaude(home, deps);
+  expect(installed?.binary).toBe(file);
+  expect(installed?.probe()).toBe("synthetic-account");
+  expect(events).toEqual(["signature", file]);
+  mockFs.files.set(link, "/elsewhere/claude");
+  expect(installed?.current()).toBe(false);
+  expect(installed?.probe()).toBeUndefined();
+  expect(signedClaude(home, deps)).toBeUndefined();
+  expect(events).toEqual(["signature", file]);
+});
+
+test("reject changes in place, a replacement at the same path or an unsafe install", () => {
+  const { home, file, mockFs, host, entry, directory } = installation();
+  let probes = 0;
+  const deps = {
+    ...host,
+    verify: () => true,
+    probe() {
+      probes++;
+      return "account";
+    },
+  };
+  expect(
+    signedClaude(home, {
+      ...deps,
+      verify() {
+        entry.mtimeNs++;
+        return true;
+      },
+    })
+  ).toBeUndefined();
+  const installed = signedClaude(home, deps);
+  expect(installed?.current()).toBe(true);
+  entry.ino++;
+  expect(installed?.current()).toBe(false);
+  expect(installed?.probe()).toBeUndefined();
+  expect(probes).toBe(0);
+  const swapped = signedClaude(home, {
+    ...deps,
+    probe() {
+      entry.ctimeNs++;
+      return "account";
+    },
+  });
+  expect(swapped?.probe()).toBeUndefined();
+  expect(swapped?.current()).toBe(false);
+  entry.mode = 0o777n;
+  expect(signedClaude(home, deps)).toBeUndefined();
+  entry.mode = 0o600n;
+  expect(signedClaude(home, deps)).toBeUndefined();
+  entry.mode = 0o700n;
+  directory.mode = 0o720n;
+  expect(signedClaude(home, deps)).toBeUndefined();
+  directory.mode = 0o700n;
+  entry.uid = 502n;
+  expect(signedClaude(home, deps)).toBeUndefined();
+  entry.uid = 501n;
+  mockFs.files.delete(file);
+  expect(signedClaude(home, deps)).toBeUndefined();
 });

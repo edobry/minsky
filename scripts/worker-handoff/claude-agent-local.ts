@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   closeSync,
   fsyncSync,
   lstatSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { readRegister, registerPath, type Area } from "@minsky/domain/watch/supervisor-register";
 import { textDigest } from "@minsky/domain/session/worker-receipt";
@@ -105,6 +106,107 @@ export function includedAccount(raw: unknown) {
   if (result.success) return textDigest(JSON.stringify(result.data));
 }
 
+interface InstallationChecks {
+  platform: string;
+  uid: number | undefined;
+  resolve(path: string): string;
+  metadata(
+    path: string
+  ): Pick<
+    BigIntStats,
+    "dev" | "ino" | "mode" | "uid" | "size" | "mtimeNs" | "ctimeNs" | "isFile" | "isDirectory"
+  >;
+  verify(args: string[]): boolean;
+  probe(binary: string): string | undefined;
+}
+
+// Claude Desktop shares the team ID. Require the CLI identifier and Developer ID chain too.
+const requirement = [
+  "anchor apple generic",
+  'identifier "com.anthropic.claude-code"',
+  'certificate leaf[subject.OU] = "Q6L2SF6YDW"',
+  "certificate 1[field.1.2.840.113635.100.6.2.6] exists",
+  "certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
+].join(" and ");
+
+function installedFile(home: string, checks: InstallationChecks) {
+  const { uid } = checks;
+  if (uid === undefined || !isAbsolute(home) || checks.resolve(home) !== home) return;
+  const owner = BigInt(uid);
+  const executable = join(home, ".local/bin/claude");
+  const versions = join(home, ".local/share/claude/versions");
+  const binary = checks.resolve(executable);
+  if (dirname(binary) !== versions) return;
+  for (const directory of [
+    home,
+    join(home, ".local"),
+    dirname(executable),
+    join(home, ".local/share"),
+    dirname(versions),
+    versions,
+  ]) {
+    const entry = checks.metadata(directory);
+    if (!entry.isDirectory() || entry.uid !== owner || (entry.mode & 0o022n) !== 0n) return;
+  }
+  const file = checks.metadata(binary);
+  if (!file.isFile() || file.uid !== owner) return;
+  if ((file.mode & 0o100n) === 0n || (file.mode & 0o022n) !== 0n) return;
+  const stamp = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
+  return { binary, stamp };
+}
+
+export function signedClaude(home: string, checks: InstallationChecks) {
+  if (checks.platform !== "darwin") return;
+  const read = () => {
+    try {
+      return installedFile(home, checks);
+    } catch {
+      // intentional-swallow: no installation evidence after a missing or unreadable path.
+      return;
+    }
+  };
+  const first = read();
+  if (!first) return;
+  const { binary, stamp } = first;
+  const current = () => {
+    const candidate = read();
+    return candidate?.binary === binary && candidate.stamp === stamp;
+  };
+  if (
+    !checks.verify([
+      "/usr/bin/codesign",
+      "--verify",
+      "--strict",
+      "--all-architectures",
+      `-R=${requirement}`,
+      binary,
+    ]) ||
+    !current()
+  )
+    return;
+  return {
+    binary,
+    current,
+    probe() {
+      if (!current()) return;
+      const answer = checks.probe(binary);
+      return current() ? answer : undefined;
+    },
+  };
+}
+
+function verifySignature(args: string[]) {
+  const result = Bun.spawnSync(args, {
+    cwd: "/",
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    timeout: 15000,
+  });
+  return result.success && result.exitCode === 0;
+}
+
 function login(binary: string) {
   if (Object.keys(process.env).some((name) => /^(ANTHROPIC_|CLAUDE_|CLAUDECODE$)/.test(name)))
     return;
@@ -187,10 +289,22 @@ export async function localReceiver(
   const base = join(home, ".local", "state", "minsky");
   const cwd = join(base, "sessions", workspace);
   if (process.cwd() !== cwd || realpathSync(cwd) !== cwd) return;
-  const executable = Bun.which("claude");
-  if (!executable) return;
-  const binary = realpathSync(executable);
-  if (binary.startsWith(`${base}/sessions/`) || !lstatSync(binary).isFile()) return;
+  const installation = signedClaude(home, {
+    platform: process.platform,
+    uid: process.getuid?.(),
+    resolve: (path) => realpathSync(path),
+    metadata: (path) => lstatSync(path, { bigint: true }),
+    verify: verifySignature,
+    probe: login,
+  });
+  if (!installation) {
+    terminal.report({
+      state: "unavailable",
+      reason: "Verify the signed macOS Claude Code native installation and its permissions.",
+    });
+    return;
+  }
+  const { binary } = installation;
   const holder = () =>
     originCandidate(
       readRegister(readFileSync(registerPath(home), "utf8")),
@@ -200,8 +314,9 @@ export async function localReceiver(
   const origin = holder();
   if (!origin) return;
   const account = await nativeAccount();
-  const before = login(binary);
-  if (!account || !before) return;
+  if (!account) return;
+  const before = installation.probe();
+  if (!before) return;
   const attempt = crypto.randomUUID();
   let reservation: ReturnType<typeof reserveOnce>;
   return {
@@ -216,13 +331,13 @@ export async function localReceiver(
         active.appointment !== origin.appointment ||
         process.cwd() !== cwd ||
         realpathSync(cwd) !== cwd ||
-        realpathSync(executable) !== binary ||
+        !installation.current() ||
         (reservation && !reservation.current())
       )
         return;
       return { ...active, account, binary, cwd };
     },
-    eligible: () => login(binary) === before,
+    eligible: () => installation.probe() === before,
     reserve(preparation) {
       if (reservation) return false;
       reservation = reserveOnce(base, preparation, attempt);

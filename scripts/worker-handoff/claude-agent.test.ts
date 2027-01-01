@@ -369,6 +369,21 @@ test("a successful parent process cannot prove a different checkout, unconfirmed
   }
 });
 
+test("a ready PR receipt cannot include a parent-only action", async () => {
+  for (const tool of [
+    "session_pr_merge",
+    "session_pr_approve",
+    "pull_request_review_write",
+    "mcp__github__merge_pull_request",
+    "mcp__other__session_commit",
+  ]) {
+    const original = packet();
+    const { host, evidence } = fixture(original, prompt);
+    evidence.tools.push(tool);
+    expect((await deliverClaudeAgent(original, host)).state).toBe("reconcile");
+  }
+});
+
 test("an ordinary reviewer cannot be granted the ready PR duty", async () => {
   const original = packet();
   original.agentType = "reviewer";

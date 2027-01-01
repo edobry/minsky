@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TestFirst, type ReproductionPlan } from "./claude-agent-reproduction";
-import { submission } from "./claude-agent-review";
+import { readyPublication, submission } from "./claude-agent-review";
 import type { Diagnostic } from "./claude-agent-evidence";
 
 const outcome = z.object({
@@ -73,27 +73,32 @@ export class ChildWork {
     return this.invalid ? undefined : this.testFirst?.proof();
   }
 
-  beforePublication(event: unknown) {
+  private veto(reason: string) {
+    this.invalid = true;
+    this.diagnose?.("tool", reason);
+    return false;
+  }
+
+  beforePublication(event: unknown, current = true) {
+    if (this.invalid) return false;
+    if (!current) return this.veto("owner-or-evidence-changed");
     const call = outcome
       .omit({ tool_response: true })
-      .extend({
-        hook_event_name: z.literal("PreToolUse"),
-      })
+      .extend({ hook_event_name: z.literal("PreToolUse") })
       .safeParse(event);
+    if (!call.success) return this.veto("missing-child-fields");
+    const row = call.data;
+    if (!readyPublication(row.tool_name)) return this.veto("publication-duty-mismatch");
     if (
-      call.success &&
-      !this.invalid &&
-      (localUpdate(call.data) || this.reproductionProof()) &&
-      submission.test(call.data.tool_name) &&
-      call.data.session_id === this.session &&
-      call.data.cwd === this.cwd &&
-      call.data.agent_type === this.role &&
-      this.sameChild(call.data.agent_id)
+      row.session_id !== this.session ||
+      row.cwd !== this.cwd ||
+      row.agent_type !== this.role ||
+      !this.sameChild(row.agent_id)
     )
-      return true;
-    this.invalid = true;
-    this.diagnose?.("tool", "unconfirmed-reproduction");
-    return false;
+      return this.veto("wrong-role-or-context");
+    if (this.testFirst && !localUpdate(row) && !this.reproductionProof())
+      return this.veto("unconfirmed-reproduction");
+    return true;
   }
 
   record(event: unknown) {
@@ -116,6 +121,10 @@ export class ChildWork {
     const row = parsed.data;
     if (row.session_id !== this.session || row.cwd !== this.cwd || row.agent_type !== this.role) {
       this.diagnose?.("tool", "wrong-role-or-context");
+      return;
+    }
+    if (submission.test(row.tool_name) && !readyPublication(row.tool_name)) {
+      this.diagnose?.("tool", "publication-duty-mismatch");
       return;
     }
     const exercise =

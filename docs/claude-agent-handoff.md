@@ -60,6 +60,17 @@ checkout can be older. Keep Claude Code, Bun and Minsky available through their
 normal installation. Do not copy a launcher, supply a shell snippet from a
 worker or change project permissions.
 
+The local command supports the macOS native Claude Code installation. Before
+reading the account it resolves `~/.local/bin/claude` to a regular executable
+in `~/.local/share/claude/versions` and checks the file and directories for
+ownership and unsafe write permissions. It uses `/usr/bin/codesign` to verify
+the Developer ID chain and [Anthropic's CLI identity](https://code.claude.com/docs/en/setup#allowlist-claude-code-in-macos-endpoint-security-software)
+(team `Q6L2SF6YDW`, identifier `com.anthropic.claude-code`). The account check
+and launch use that same canonical file. A missing installation, a changed
+target or a different file identity stops delivery. Do not relink the file or
+change permissions to continue a held attempt. An update after reservation
+requires reconciliation.
+
 ```sh
 bun --no-env-file /path/to/trusted/minsky/scripts/deliver-claude-agent.ts --help
 bun --no-env-file /path/to/trusted/minsky/scripts/deliver-claude-agent.ts
@@ -107,13 +118,14 @@ with illustrative roles and permissions. Keep the original packet unmodified.
 { original, batch: 1 }
 
 // approve
-{ attempt, owner, appointment, task, workspace, preparation,
+{ attempt, owner, appointment, task, workspace, preparation, direct,
+  issuer: { role, batch, assignmentDigest },
   role: "implementer", model: "claude-opus-5-6", duty: "ready-pr",
   permission: "default", authorizedUntil, weeklyUsed, reserve: 5,
   approved: true, capacity: true, creditsOff: true, publication: true }
 
 // verify
-{ attempt, readsVerified: true, checkedDiff: true, checksPassed: true,
+{ attempt, direct, readsVerified: true, checkedDiff: true, checksPassed: true,
   complete: true, commit, remote, prHead, draft: false }
 ```
 
@@ -137,6 +149,16 @@ failure demonstrated the assigned issue and the implementation fixed it.
 The pair leaves all required validation and publication checks in place.
 Omit both fields for assignments without this initial test.
 
+At issuance, the assigning supervisor retains the role, selected batch and
+ordered assignment digest from `inspectClaudeAssignment(original, batch)`.
+Use those three values together as `issuer` on the independent approval
+channel. The execution preview omits the digest. Keep that record apart
+from the incoming packet. If the original is unavailable, stop.
+
+Only the assigned worker's normal Minsky update, commit, push and ready PR
+creation may pass the publication check. The parent retains the review and
+merge. A failed check stops publication even without a test-first plan.
+
 Use the fresh attempt from the running command. Supply the original task ID,
 workspace UUID, preparation ID, Codex owner UUID and exact active appointment
 timestamp from the owner's register when the command reports `registered`. Use the approved full model and role,
@@ -147,8 +169,9 @@ verify the original task grant and the live billing and publication controls.
 The account must be the same in the enrollment and the usage cache.
 
 If the command reports `direct`, the current conversation has no appointment.
-Use `appointment: "direct"` and include the following additional field in both
-approval and verification. Take fresh readings at each step. The example uses
+In that case use `appointment: "direct"`. For both direct and registered
+owners, include the following `direct` field at approval and verification.
+Use the current task allocation and checkout each time. The example uses
 the field names returned by the tools, with `status` on the thread taken from
 `thread.status.type` and `createdAt` in Unix seconds.
 

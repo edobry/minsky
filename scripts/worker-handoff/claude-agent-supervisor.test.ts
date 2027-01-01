@@ -1,74 +1,10 @@
 import { expect, test } from "bun:test";
-import { runCommand } from "../deliver-claude-agent";
 import { inspectClaudeAssignment } from "./claude-agent";
-import { child, model, packet, prompt, session, withStandIn } from "./claude-agent-fixture";
-import { ChildWork } from "./claude-agent-outcome";
+import { runCommand } from "../deliver-claude-agent";
+import { attempt, now, owner, scenario } from "./claude-agent-supervisor-fixture";
+import { packet, prompt, session, withStandIn } from "./claude-agent-fixture";
 import { reserveOnce } from "./claude-agent-local";
-import { supervise, type LocalReceiver } from "./claude-agent-supervisor";
-
-const now = Date.parse("2026-12-29T19:00:00.000Z");
-const attempt = "b3e4af21-d001-4331-8079-8da5e529ab20";
-const owner = "b04e9a2e-d34f-45c9-ab5c-40220a982d47";
-const appointment = "2026-12-28T04:05:01.000Z";
-const head = "a".repeat(40);
-
-function scenario(cwd: string, binary: string, body = prompt) {
-  const original = packet(body);
-  const assignment = inspectClaudeAssignment(original);
-  if (assignment.state !== "prepared") throw new Error("Unexpected assignment");
-  const issued = {
-    attempt,
-    task: original.taskId,
-    workspace: original.sessionId,
-    owner,
-    appointment,
-    preparation: assignment.preparationId,
-    model,
-    role: "implementer",
-    duty: "ready-pr",
-    permission: "default",
-    authorizedUntil: now + 60000,
-    weeklyUsed: 3,
-    reserve: 5,
-    approved: true,
-    creditsOff: true,
-    capacity: true,
-    publication: true,
-  };
-  const status = { owner, appointment, cwd, binary, account: "bound-to-local-included-plan" };
-  const writes: string[] = [];
-  const output: unknown[] = [];
-  const receipts: string[] = [];
-  const envelope = {
-    attempt,
-    readsVerified: true,
-    checkedDiff: true,
-    checksPassed: true,
-    complete: true,
-    commit: head,
-    remote: head,
-    prHead: head,
-    draft: false,
-  };
-  const host: LocalReceiver = {
-    now: () => now,
-    attempt,
-    session,
-    inspect: () => ({ ...status }),
-    eligible: () => true,
-    reserve: (id) => {
-      if (writes.includes(id)) return false;
-      writes.push(id);
-      return true;
-    },
-    saveAnswer: (answer) => {
-      receipts.push(answer);
-    },
-    report: (row) => output.push(row),
-    confirm: async (phase) => (phase === "approve" ? issued : envelope),
-  };
-  return { original, issued, host, writes, output, status, receipts, envelope };
-}
+import { supervise } from "./claude-agent-supervisor";
 
 test("one supervisor command runs the enrolled parent, checks its real hooks and settles once", async () => {
   await withStandIn(prompt, async (cwd, binary) => {
@@ -81,6 +17,74 @@ test("one supervisor command runs the enrolled parent, checks its real hooks and
     expect(JSON.stringify(output)).not.toContain("Ready");
     expect((await supervise(original, host)).state).toBe("reconcile");
     expect(receipts).toHaveLength(1);
+  });
+});
+
+test("the ordinary hook stops parent actions and publication after failed checks before execution", async () => {
+  for (const probe of ["session_pr_merge", "git_push", "session_pr_create"] as const) {
+    await withStandIn(
+      prompt,
+      async (cwd, binary) => {
+        const { host, original, receipts } = scenario(cwd, binary);
+        const outcome = await supervise(original, host);
+        expect(await Bun.file(`${cwd}/publication-result`).text()).toBe("stopped");
+        expect(outcome.state).toBe("reconcile");
+        expect(receipts).toEqual([]);
+      },
+      undefined,
+      false,
+      probe
+    );
+  }
+}, 30_000);
+
+test("an echoed role or a replaced sibling cannot change the issuer's assignment", async () => {
+  await withStandIn(prompt, async (cwd, binary) => {
+    const tries: string[] = [];
+    for (const change of ["role", "sibling", "batch"] as const) {
+      const { host, issued, original } = scenario(cwd, binary);
+      host.reserve = () => {
+        tries.push(change);
+        return false;
+      };
+      if (change === "role") {
+        original.agentType = original.handoff.launch.subagent_type = issued.role = "cleaner";
+      }
+      const group = (prompts: string[]) => ({
+        ...packet(prompts[0]),
+        batches: prompts.map((body, i) => ({
+          prompt: body,
+          agentType: "implementer",
+          suggestedModel: original.suggestedModel,
+          harness: original.harness,
+          batchIndex: i + 1,
+          totalBatches: prompts.length,
+        })),
+        handoff: {
+          ...packet(prompts[0]).handoff,
+          batchIdentities: prompts.map((p) => packet(p).handoff.prepared),
+        },
+      });
+      const sibling = "Other assignment";
+      const source = group([prompt, sibling]);
+      const candidate =
+        change === "sibling" ? group([prompt, "Changed"]) : group([sibling, prompt]);
+      if (change !== "role") {
+        const held = inspectClaudeAssignment(change === "batch" ? candidate : source);
+        if (held.state !== "prepared") throw new Error("Missing issuer copy");
+        Object.assign(issued, {
+          issuer: { role: held.role, batch: held.batch, assignmentDigest: held.assignmentDigest },
+        });
+      }
+      const input = change === "role" ? original : candidate;
+      const batch = change === "batch" ? 2 : 1;
+      expect(inspectClaudeAssignment(input, batch)).toMatchObject({
+        state: "prepared",
+        preparationId: issued.preparation,
+      });
+      await supervise(input, host, batch);
+    }
+    expect(tries).toEqual([]);
   });
 });
 
@@ -171,37 +175,13 @@ test("a new holder cannot accept the original result after receipt", async () =>
   });
 });
 
-test("a separate denial or failed nested tool result survives later correct tools", () => {
-  const sample = {
-    hook_event_name: "PostToolUse",
-    session_id: session,
-    cwd: "/assigned",
-    agent_id: child,
-    agent_type: "implementer",
-    tool_use_id: "read",
-    tool_name: "mcp__minsky__session_read_file",
-    tool_response: { success: true },
-  };
-  for (const bad of [
-    { hook_event_name: "PermissionDenied" },
-    { hook_event_name: "PostToolUseFailure" },
-    { agent_id: "another" },
-    { agent_type: "reviewer" },
-    { session_id: "elsewhere" },
-    { cwd: "/other" },
-    { tool_response: { success: false } },
-    { tool_response: { isError: true } },
-    { tool_response: { result: { exitCode: 1 } } },
-    { tool_response: { content: [{ type: "text", text: '{"timedOut":true}' }] } },
-  ]) {
-    const work = new ChildWork(session, "/assigned", "implementer");
-    work.record({ ...sample, ...bad });
-    work.record({ ...sample, tool_use_id: "another" });
-    expect(work.check(child)).toBeUndefined();
-  }
-  const work = new ChildWork(session, "/assigned", "implementer");
-  work.record(sample);
-  expect(work.check(child)).toEqual(["session_read_file"]);
+test("registered status cannot settle a different checkout", async () => {
+  await withStandIn(prompt, async (cwd, binary) => {
+    const { original, host, envelope, writes } = scenario(cwd, binary);
+    envelope.direct.checkout.branch = "task/mt-4321";
+    expect((await supervise(original, host)).state).toBe("reconcile");
+    expect(writes).toHaveLength(1);
+  });
 });
 
 test("a preview reads the original only, execution uses the same packet and a fresh claim once", async () => {
@@ -226,6 +206,7 @@ test("a preview reads the original only, execution uses the same packet and a fr
     };
     expect(await runCommand([], terminal, open)).toBe(0);
     expect(opens).toBe(0);
+    expect(JSON.stringify(output)).not.toContain(issued.issuer.assignmentDigest);
     expect(output).toContainEqual(
       expect.objectContaining({ preview: true, execute: "--execute", started: false })
     );
@@ -254,47 +235,49 @@ test("unavailable receiver and unknown command never read approvals", async () =
   expect(stages).toEqual(["assignment"]);
 });
 
-test("a direct owner must corroborate live Codex and the exact current task on both sides", async () => {
-  await withStandIn(prompt, async (cwd, binary) => {
-    const { host, original, issued, envelope, status } = scenario(cwd, binary);
-    status.appointment = issued.appointment = "direct";
-    const direct = {
-      thread: { id: owner, kind: "codex", status: "active", createdAt: 1798199111 },
-      checkout: {
-        taskId: original.taskId,
-        sessionId: original.sessionId,
-        status: "CREATED",
-        branch: "task/mt-8887",
-        workdir: cwd,
-      },
-      assignmentOwner: owner,
-    };
-    for (const invalid of [
-      undefined,
-      { ...direct, assignmentOwner: session },
-      { ...direct, thread: { ...direct.thread, status: "idle" } },
-      { ...direct, thread: { ...direct.thread, id: session } },
-      ...[
-        { branch: "task/mt-4321" },
-        { workdir: "/other" },
-        { taskId: "mt#4456" },
-        { sessionId: session },
-        { status: "PR_OPEN" },
-      ].map((fields) => ({ ...direct, checkout: { ...direct.checkout, ...fields } })),
-    ]) {
-      host.confirm = async () => ({ ...issued, direct: invalid });
-      expect((await supervise(original, host)).state).toBe("unavailable");
-    }
-    host.confirm = async (phase) =>
-      phase === "approve"
-        ? { ...issued, direct }
-        : {
-            ...envelope,
-            direct: { ...direct, checkout: { ...direct.checkout, status: "PR_OPEN" } },
-          };
-    expect((await supervise(original, host)).state).toBe("completed");
+for (const origin of ["registered", "direct"]) {
+  test(`a ${origin} owner must corroborate live Codex and the exact task on both sides`, async () => {
+    await withStandIn(prompt, async (cwd, binary) => {
+      const { host, original, issued, envelope, status } = scenario(cwd, binary);
+      if (origin === "direct") status.appointment = issued.appointment = "direct";
+      const direct = {
+        thread: { id: owner, kind: "codex", status: "active", createdAt: 1798199111 },
+        checkout: {
+          taskId: original.taskId,
+          sessionId: original.sessionId,
+          status: "CREATED",
+          branch: "task/mt-8887",
+          workdir: cwd,
+        },
+        assignmentOwner: owner,
+      };
+      for (const invalid of [
+        undefined,
+        { ...direct, assignmentOwner: session },
+        { ...direct, thread: { ...direct.thread, status: "idle" } },
+        { ...direct, thread: { ...direct.thread, id: session } },
+        ...[
+          { branch: "task/mt-4321" },
+          { workdir: "/other" },
+          { taskId: "mt#4456" },
+          { sessionId: session },
+          { status: "PR_OPEN" },
+        ].map((fields) => ({ ...direct, checkout: { ...direct.checkout, ...fields } })),
+      ]) {
+        host.confirm = async () => ({ ...issued, direct: invalid });
+        expect((await supervise(original, host)).state).toBe("unavailable");
+      }
+      host.confirm = async (phase) =>
+        phase === "approve"
+          ? { ...issued, direct }
+          : {
+              ...envelope,
+              direct: { ...direct, checkout: { ...direct.checkout, status: "PR_OPEN" } },
+            };
+      expect((await supervise(original, host)).state).toBe("completed");
+    });
   });
-});
+}
 
 test("ordinary project findings use one approved private role with the exact existing instructions", async () => {
   for (const role of ["reviewer", "auditor"] as const) {
@@ -304,13 +287,14 @@ test("ordinary project findings use one approved private role with the exact exi
     await withStandIn(
       brief,
       async (cwd, binary) => {
-        const { original, issued, host, receipts, writes } = scenario(cwd, binary, brief);
+        const { original, issued, host, receipts, writes, envelope } = scenario(cwd, binary, brief);
         original.agentType = role;
         original.handoff.launch.subagent_type = role;
         host.confirm = async (phase) =>
           phase === "approve"
             ? {
                 ...issued,
+                issuer: { ...issued.issuer, role },
                 role,
                 duty: "findings",
                 publication: false,
@@ -319,6 +303,7 @@ test("ordinary project findings use one approved private role with the exact exi
               }
             : {
                 attempt,
+                direct: envelope.direct,
                 readsVerified: true,
                 checkedDiff: true,
                 checksPassed: true,

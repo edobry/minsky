@@ -39,7 +39,13 @@ export async function runCommand(
   }
   if (mode === "preview") {
     terminal.report({
-      ...assignment,
+      state: assignment.state,
+      taskId: assignment.taskId,
+      sessionId: assignment.sessionId,
+      role: assignment.role,
+      model: assignment.model,
+      preparationId: assignment.preparationId,
+      batch: assignment.batch,
       preview: true,
       started: false,
       execute: "--execute",
