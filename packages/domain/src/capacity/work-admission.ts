@@ -188,6 +188,8 @@ export interface AdmissionInput {
     readonly validUntil: number | null;
   };
   readonly assessedAt: number;
+  /** Final host clock. A proposal must still be valid after reading the snapshot. */
+  readonly checkedAt?: number;
   readonly jobs: readonly AdmissionJob[];
   readonly resources: readonly AdmissionResource[];
   readonly holds: readonly AdmissionHold[];
@@ -541,6 +543,10 @@ function pacingFor(
       facts.now < d.validUntil
   );
   const validUntil = work.binding.kind === "direct" ? (active?.validUntil ?? 0) : Infinity;
+  // An assignment can remain eligible on another program without carrying its pacing exemption.
+  if (resource.demand && work.app !== resource.demand.program) {
+    return { pacing: "paced" as const, validUntil };
+  }
   const period = window.period;
   const periods = facts.periods.filter((p) => p.pool === period?.pool);
   const [current] = periods;
@@ -762,6 +768,15 @@ function assessResource(
       });
     uses.push(result.use);
     validUntil = Math.min(validUntil, result.validUntil);
+  }
+
+  // Apply the return clock per candidate so another valid route can still be selected.
+  const { checkedAt } = input;
+  if (
+    checkedAt !== undefined &&
+    (!isTimestamp(checkedAt) || checkedAt < now || !(checkedAt < validUntil))
+  ) {
+    return held("evidence-expired");
   }
 
   return {

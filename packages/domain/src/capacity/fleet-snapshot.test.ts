@@ -283,7 +283,7 @@ test("a stale position, missing charges or a period change never releases money"
 const conversation = "aaaa1111-0000-4000-8000-000000000002";
 const chat = {
   area: "core",
-  app: "codex",
+  app: "claude",
   conversation,
   binding: { kind: "direct", reference: "active-help" },
 } as const;
@@ -296,14 +296,24 @@ const exemption = {
   review: { ...period, kind: "period", expiresAt: validUntil },
 } as const;
 
-function scoped(priority: "weight" | "exempt" | "expired" | "previous" | "other") {
+function scoped(
+  priority: "weight" | "exempt" | "expired" | "previous" | "other",
+  app: "codex" | "claude" = "claude"
+) {
+  // The positive fixture must match its Claude meter. A Codex assignment is a negative control.
+  const subjectChat = { ...chat, app };
+  const assignment = { ...task, app };
+  const rule =
+    app === "codex" ? { ...exemption, review: { kind: "until-superseded" as const } } : exemption;
   const work = sample().work;
   const policy: PriorityPolicy = {
     projectId,
     version: 2,
     excluded: [],
     groups: [{ areas: ["core"], unresolved: [] }],
-    chats: [priority === "weight" ? { ...chat, weight: 100 } : { ...chat, exemption }],
+    chats: [
+      priority === "weight" ? { ...subjectChat, weight: 100 } : { ...subjectChat, exemption: rule },
+    ],
   };
   const facts: PriorityEvidence = {
     projectId,
@@ -311,7 +321,7 @@ function scoped(priority: "weight" | "exempt" | "expired" | "previous" | "other"
     register: {
       core: {
         phase: "active",
-        app: "codex",
+        app,
         holder: "aaaa1111-0000-4000-8000-000000000003",
         since: new Date(now - 1000).toISOString(),
         log: [],
@@ -329,7 +339,7 @@ function scoped(priority: "weight" | "exempt" | "expired" | "previous" | "other"
     ],
     direct: [
       {
-        ...chat,
+        ...subjectChat,
         projectId,
         scope: task.scope,
         verifiedAt: now,
@@ -341,19 +351,21 @@ function scoped(priority: "weight" | "exempt" | "expired" | "previous" | "other"
       },
     ],
   };
+  const charges = [{ useId: "unmapped", reserved: 7, metered: 4, work: assignment }];
   const data = changeWindow({
+    charges,
     exemptions: [
-      { kind: "charge", useId: "unmapped", work: task },
+      { kind: "charge", useId: "unmapped", work: assignment },
       {
         kind: "additional",
         useId: "pending",
-        work: task,
+        work: assignment,
         points: { lower: 3, value: 6, upper: 9 },
       },
     ],
   });
   if (!data.work) throw new Error("Missing scoped work");
-  const jobs = work.queue.input.jobs.map((job) => ({ ...job, work: task }));
+  const jobs = work.queue.input.jobs.map((job) => ({ ...job, work: assignment }));
   return fleetSnapshot({
     ...data,
     work: {
@@ -362,6 +374,70 @@ function scoped(priority: "weight" | "exempt" | "expired" | "previous" | "other"
     },
   });
 }
+
+test("an until-superseded Codex exemption cannot debit a Claude window", () => {
+  const result = scoped("exempt", "codex");
+  expect(result.native[0]?.funding).toMatchObject({ committedPoints: 3, reason: "unknown-exempt" });
+  expect(result.queue?.input.resources[0]?.windowCoverage).toBe("partial");
+});
+
+test("an exempt charge must also agree with the issued assignment in the journal", () => {
+  const base = sample();
+  const { work } = base;
+  const confirmed = scoped("exempt").queue;
+  if (!confirmed) throw new Error("Missing assignment");
+  const issued = selectWorkAdmission(confirmed.input);
+  if (issued.kind !== "propose") throw new Error("Missing proposal");
+  const route = work.routes[0];
+  const useId = "assigned";
+  const position = {
+    ...route.windows[0],
+    charges: [{ useId, reserved: 4, metered: 0, work: task }],
+    exemptions: [{ kind: "charge" as const, useId, work: task }],
+  };
+  const journalCharge = { ...position, charges: [{ useId, reserved: 4, metered: 0 }] };
+  const input = { ...work.queue.input, priorities: confirmed.input.priorities };
+  const queue = { ...work.queue, input };
+  const read = (scope: string, source: NativePosition = position) => {
+    const routes = [{ ...route, windows: [source] }];
+    const use = {
+      useId,
+      issuer: identity,
+      evidenceId,
+      requirement: queue.requirements[0],
+      proposal: { ...issued.proposal, work: { ...task, scope } },
+      offeredAt: now - 1,
+      expiresAt: validUntil,
+      status: "accepted" as const,
+      history: [],
+    };
+    const journal = { revision: 3, state: { uses: [use], last: null } };
+    return fleetSnapshot({ ...base, work: { ...work, journal, routes, queue } });
+  };
+  expect(read(task.scope).queue?.input.resources[0]?.windowCoverage).toBe("complete");
+  expect(read(task.scope, journalCharge).queue?.input.resources[0]?.windowCoverage).toBe(
+    "complete"
+  );
+  expect(read("other", journalCharge).queue?.input.resources[0]?.windowCoverage).toBe("partial");
+  const disputed = read("other");
+  expect(disputed.native[0]?.funding).toMatchObject({
+    committedPoints: 4,
+    reason: "unknown-exempt",
+  });
+  expect(disputed.queue?.input.resources[0]?.windowCoverage).toBe("partial");
+});
+
+test("a Codex exemption does not lift the measured Claude target on a new offer", () => {
+  const confirmed = scoped("exempt", "codex").queue;
+  if (!confirmed) throw new Error("Missing queue");
+  const { priorities, jobs } = confirmed.input;
+  const input = sample().work.queue.input;
+  const resource = input.resources[0];
+  const pace = { targetPointsPerHour: 1, observedPointsPerHour: 1 };
+  const windows = [{ ...resource.windows[0], pace }];
+  const resources = [{ ...resource, windows }];
+  expect(selectWorkAdmission({ ...input, priorities, jobs, resources }).kind).toBe("hold");
+});
 
 test("one current scoped exemption charges the same balance for admission and ordinary work", () => {
   const result = scoped("exempt");
@@ -834,6 +910,43 @@ test("placement requires an identifiable ready job and respects the hold scope",
   expect(heldForecast([], "new", false).chart?.feasibleCeiling?.value).toBe(0);
 });
 
+test("an occupying job cannot escape a new binding window without a measured cost", () => {
+  const data = matched();
+  const { work } = data;
+  const prior = selectWorkAdmission(work.queue.input);
+  if (prior.kind !== "propose") throw new Error("Expected an outstanding job");
+  const windows = prior.proposal.windows.map((w) => ({
+    ...w,
+    allowance: { ...allowance, durationMinutes: 300 },
+    period: { ...period, pool: "short" },
+    windowId: "previous-short",
+  }));
+  const use = {
+    useId: "missing",
+    issuer: identity,
+    evidenceId,
+    requirement: work.queue.requirements[0],
+    proposal: { ...prior.proposal, windows },
+    offeredAt: now - 1,
+    expiresAt: validUntil,
+    status: "accepted" as const,
+    history: [],
+  };
+  const read = (modelId: string, models: AdmissionWindow["models"]) => {
+    const uses = [{ ...use, proposal: { ...use.proposal, modelId } }];
+    const journal = { revision: 3, state: { uses, last: null } };
+    const resource = work.queue.input.resources[0];
+    const changed = { ...resource, windows: [{ ...resource.windows[0], models }] };
+    const input = { ...work.queue.input, resources: [changed] };
+    const queue = { ...work.queue, input };
+    return fleetSnapshot({ ...data, work: { ...work, journal, queue } }).queue?.input.resources[0]
+      ?.windowCoverage;
+  };
+  expect(read(model, "all")).toBe("partial");
+  expect(read(model, [model])).toBe("partial");
+  expect(read("other-model", [model])).toBe("complete");
+});
+
 test("a pool change cannot hide the same outstanding native allowance", () => {
   const data = matched();
   const { work } = data;
@@ -1048,6 +1161,7 @@ function protectedCase(earliest: "direct" | "period" | "review" | "project") {
       windows: [
         {
           ...route.windows[0],
+          charges: [{ ...route.windows[0].charges[0], work: selected }],
           exemptions: [{ kind: "charge" as const, useId: "unmapped", work: selected }],
         },
       ],

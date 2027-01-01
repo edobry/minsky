@@ -255,7 +255,9 @@ function inputs(program: "claude" | "codex") {
       validUntil: expiresAt,
       application: "applied",
       observedOrdinaryPointsPerHour: claudeRoute ? 0.4 : 2,
-      charges: claudeRoute ? [] : [{ useId: "private-use-recorded", reserved: 4, metered: 2 }],
+      charges: claudeRoute
+        ? []
+        : [{ useId: "private-use-recorded", reserved: 4, metered: 2, work: assignment }],
       exemptions: claudeRoute
         ? []
         : [

@@ -258,6 +258,42 @@ test("a new protected Codex pause during assembly immediately withdraws the old 
   });
 });
 
+test("a proposal that expires during assembly cannot be offered from the earlier snapshot", async () => {
+  await using host = await matchedHost();
+  async function read(scope: { kind: "all" } | { kind: "provider"; id: string }, delay: number) {
+    let now = at;
+    const prepared = await prepareConductorFleet({
+      ...host,
+      now: () => now,
+      project: {
+        projectId,
+        readWork: async (p, t) => {
+          const { authority, work } = await host.project.readWork(p, t);
+          if (!work) throw new Error("Missing protected queue");
+          const holds = [{ holdId: "switch", scope, startsAt: at + 5, endsAt: null }];
+          const input = { ...work.queue.input, holds };
+          now = at + delay;
+          return { authority, work: { ...work, queue: { ...work.queue, input } } };
+        },
+      },
+    });
+    return prepared(at);
+  }
+  expect((await read({ kind: "all" }, 4)).admission).toMatchObject({
+    kind: "propose",
+    proposal: { validUntil: at + 5 },
+  });
+  for (const delay of [5, 6]) {
+    const held = await read({ kind: "all" }, delay);
+    expect(held.admission?.kind).not.toBe("propose");
+    expect(held.fleet).toBeNull();
+    const other = await read({ kind: "provider", id: "openai" }, delay);
+    expect(other.admission).toMatchObject({ kind: "propose", proposal: { provider: "anthropic" } });
+    if (!other.queue || !other.admission) throw new Error("Missing verified alternative");
+    expect(selectWorkAdmission(other.queue.input)).toEqual(other.admission);
+  }
+});
+
 test("an appointment that expired while reading cannot produce a current offer", async () => {
   await using host = await matchedHost();
   let now = at;

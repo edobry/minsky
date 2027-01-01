@@ -12,7 +12,7 @@ const work: WorkOffer = {
   eligibility: "eligible",
   scope: "bounded-build",
 };
-const charge: MeterCharge = { useId: "run", reserved: 5, metered: 2 };
+const charge: MeterCharge = { useId: "run", reserved: 5, metered: 2, work };
 const charged: ExemptUse = { kind: "charge", useId: "run", work };
 const future: ExemptUse = {
   kind: "additional",
@@ -23,6 +23,16 @@ const future: ExemptUse = {
 function ledger(charges: readonly MeterCharge[] | null, exemptions: readonly ExemptUse[] | null) {
   return reconcileUses({ resetAt, charges, exemptions }, (item) => item === work);
 }
+
+test("a matching use ID does not attest an exempt assignment", () => {
+  for (const entry of [
+    { useId: "run", reserved: 5, metered: 2 },
+    { ...charge, work: { ...work, scope: "different" } },
+    { ...charge, work: { ...work, binding: { ...work.binding, reference: "previous" } } },
+  ]) {
+    expect(ledger([entry], [charged])).toMatchObject({ committedPoints: 3, exempt: null });
+  }
+});
 
 test("the remaining reservation and additional exempt demand are charged once per use", () => {
   const read = ledger(

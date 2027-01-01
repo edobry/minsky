@@ -251,7 +251,7 @@ export async function prepareConductorFleet(host: FleetHost) {
         ? { ...resource, windowCoverage: "partial" as const }
         : resource;
     });
-    const input = { ...queue.input, resources };
+    const input = { ...queue.input, resources, checkedAt };
     // Advisory only. Scheduling still rechecks occupancy and authority at commit.
     const admission = queue.pace === "positive" ? selectWorkAdmission(input) : null;
     return {

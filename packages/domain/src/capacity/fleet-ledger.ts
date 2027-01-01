@@ -11,6 +11,8 @@ export interface MeterCharge {
   readonly useId: string;
   readonly reserved: number;
   readonly metered: number;
+  /** The assignment recorded with the charge, independently of an exemption claim. */
+  readonly work?: WorkOffer;
 }
 
 export type ExemptUse = { readonly useId: string; readonly work: WorkOffer } & (
@@ -62,8 +64,8 @@ function coveredCharges(charges: readonly MeterCharge[] | null) {
 
 function exemptUses(
   entries: readonly ExemptUse[] | null,
-  covered: ReadonlyMap<string, Covered>,
-  authorized: (work: WorkOffer) => boolean
+  account: NonNullable<ReturnType<typeof coveredCharges>>,
+  authorized: (work: WorkOffer, entry: ExemptUse) => boolean
 ) {
   const unique = distinct(entries);
   if (!unique) return null;
@@ -74,10 +76,10 @@ function exemptUses(
     upper = 0;
   for (const entry of unique.values()) {
     const { useId } = entry;
-    if (!authorized(entry.work)) return null;
-    const existing = covered.get(useId);
+    if (!authorized(entry.work, entry)) return null;
+    const existing = account.covered.get(useId);
     if (entry.kind === "charge") {
-      if (!existing) return null;
+      if (!existing || !isDeepStrictEqual(account.unique.get(useId)?.work, entry.work)) return null;
       uses.push(existing);
       if (existing.reflectedIn === "commitment") {
         included.set(useId, existing.points);
@@ -110,11 +112,11 @@ function exemptUses(
 /** Reconciliation is deliberately per allowance. A weekly debit never pays down a short one. */
 export function reconcileUses(
   { charges, exemptions, resetAt }: UseCensus,
-  authorized: (work: WorkOffer) => boolean
+  authorized: (work: WorkOffer, entry: ExemptUse) => boolean
 ) {
   const account = coveredCharges(charges);
   if (!account || !Number.isSafeInteger(resetAt) || resetAt <= 0) return null;
-  const demand = exemptUses(exemptions, account.covered, authorized);
+  const demand = exemptUses(exemptions, account, authorized);
   const commitments: Commitment[] = Array.from(
     account.unique.values(),
     ({ useId, reserved, metered }) => ({
@@ -192,7 +194,11 @@ export function reservationCoverage(
           : item.windowId === window.windowId
     );
     const [target] = windows;
-    if (!target) continue;
+    if (!target) {
+      // A newly binding limit has no measured reservation cost in the old proposal.
+      if (window.models === "all" || window.models.includes(proposal.modelId)) return "conflict";
+      continue;
+    }
     const record = charges.get(useId);
     if (
       seen.has(useId) ||

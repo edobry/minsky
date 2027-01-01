@@ -317,7 +317,36 @@ function joinWindow(
   const { until, expiresAt } = guide;
   if (until === null || expiresAt === null || window.evidenceExpiresAt === null) return null;
   let validThrough = position.validUntil;
-  const ledger = reconcileUses(position, (work) => {
+  const issuedById = new Map(input.work?.journal.state.uses.map((use) => [use.useId, use]));
+  // The journal may be the only independent record of an assignment. Never
+  // overwrite a conflicting charge or infer the assignment from an exemption.
+  const charges =
+    position.charges?.map((charge) => {
+      const work = issuedById.get(charge.useId)?.proposal.work;
+      return charge.work === undefined && work ? { ...charge, work } : charge;
+    }) ?? null;
+  const ledger = reconcileUses({ ...position, charges }, (work, entry) => {
+    if (work.app !== guide.window.program) return false;
+    const issued = issuedById.get(entry.useId);
+    if (issued) {
+      const { proposal } = issued;
+      if (
+        entry.kind !== "charge" ||
+        !equal(proposal.work, work) ||
+        proposal.provider !== resource.provider ||
+        proposal.accountRef !== resource.accountRef ||
+        proposal.subscriptionId !== resource.subscriptionId ||
+        proposal.planId !== resource.planId ||
+        proposal.funding !== resource.funding ||
+        proposal.modelId !== route.model ||
+        (proposal.program !== undefined && proposal.program !== guide.window.program) ||
+        !unique(
+          proposal.windows,
+          (w) => equal(w.period, window.period) && equal(w.allowance, window.allowance)
+        )
+      )
+        return false;
+    }
     const end = exemptionEnd(input, position, work);
     if (end === null) return false;
     validThrough = Math.min(validThrough, end);
