@@ -179,11 +179,40 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
         refs.add(item.ref.trim());
     }
   }
-  const answer = <TriageRow ask={ask} linkedWork={linkedWork} />;
-  if (!refs.size) return answer;
+  const parent = ask.parentSessionId?.trim();
+  const showParent = parent && !refs.has(parent);
+  const question = ask.question?.trim();
+  const instruction =
+    question === ask.title.trim() ? null : question || "Workspace requirement unknown";
+  // Keep the complete condition on Home. Only the request text is shown,
+  // never access-panel fields. A link alone cannot establish a requirement.
+  const expandedText = instruction && instruction.length > 180 ? instruction : null;
+  const answer = (
+    <TriageRow ask={ask} linkedWork={linkedWork} instruction={expandedText ? null : instruction} />
+  );
+  if (!refs.size && !showParent && !expandedText) return answer;
   return (
     <div>
       {answer}
+      {expandedText && (
+        <details className="group/instructions px-3 text-sm [overflow-wrap:anywhere]">
+          <summary className="min-h-11 cursor-pointer py-3 font-medium text-primary focus-visible:ring-2 focus-visible:ring-ring">
+            Read full instructions
+          </summary>
+          <p className="hidden whitespace-pre-wrap pb-2 group-open/instructions:block">
+            {expandedText}
+          </p>
+        </details>
+      )}
+      {showParent && (
+        <Link
+          to={entityToPath("session", parent)}
+          className="flex min-h-11 items-center gap-2 px-3 text-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          Open parent workspace
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </Link>
+      )}
       {[...refs].map((id, index) => (
         <Link
           key={id}
@@ -198,23 +227,15 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   );
 }
 
-// The Ask payload has no workspace-required flag. Let the requestor speak
-// for themselves. Never classify a link, answer mode or keyword as a requirement.
-// Keep sensitive panels and long instructions on the full request. Truncation
-// could remove the condition that changes whether a visit is necessary.
-function workspaceInstruction(ask: AskItem) {
-  const question = ask.question?.trim();
-  if (
-    answerModeFor(ask) !== "panel" &&
-    question &&
-    question !== ask.title.trim() &&
-    question.length <= 180
-  )
-    return question;
-  return "Workspace requirement unknown";
-}
-
-function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
+function TriageRow({
+  ask,
+  linkedWork,
+  instruction,
+}: {
+  ask: AskItem;
+  linkedWork?: LinkedWork;
+  instruction: string | null;
+}) {
   const deadline = formatDeadlineRemaining(ask.deadline);
   const { projects, selectedSlug } = useProject();
   const project = shouldShowProjectIndicator(projects, selectedSlug)
@@ -240,9 +261,11 @@ function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork 
               className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
             />
           </div>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-            {workspaceInstruction(ask)}
-          </p>
+          {instruction && (
+            <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+              {instruction}
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="font-medium text-foreground" title={ask.kind}>
               {label}

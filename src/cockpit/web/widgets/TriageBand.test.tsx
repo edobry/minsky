@@ -209,10 +209,33 @@ describe("TriageBand component", () => {
       "/ask/logs"
     );
     expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/color");
+    // Long instructions remain readable without leaving Home, even without a workspace ID.
+    const long = screen.getByText("A long conditional request. ".repeat(10).trim());
     expect(
-      screen.getByText("Workspace requirement unknown").closest("a")?.getAttribute("href")
-    ).toBe("/ask/long");
+      long.closest("details")?.parentElement?.querySelector('a[href="/ask/long"]')
+    ).not.toBeNull();
     expect(screen.queryByRole("link", { name: /Inspect workspace/ })).toBeNull();
+  });
+
+  test("keeps the full condition on Home and opens a parent without calling it required", async () => {
+    const common = { kind: "direction.decide" as const, createdAt: "2026-07-01T00:00:00Z" };
+    const required =
+      "Use the current packing list. ".repeat(8) + "Inspect the workspace before replying.";
+    const inline = "Answer here without opening anything else.";
+    stubAsks([
+      ask({ ...common, id: "packing", question: required, parentSessionId: "packing-12" }),
+      ask({ ...common, id: "inline", question: inline, title: inline }),
+    ]);
+    renderBand();
+    const target = await screen.findByRole("link", { name: "Open parent workspace" });
+    expect(target.getAttribute("href")).toBe("/agents/packing-12");
+    expect(target.parentElement?.querySelector('a[href="/ask/packing"]')).not.toBeNull();
+    const details = screen.getByText(required).closest("details");
+    expect(details?.closest("a")).toBeNull();
+    expect(details?.querySelector("summary")?.textContent).toBe("Read full instructions");
+    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/inline");
+    expect(screen.queryByText("Workspace requirement unknown")).toBeNull();
+    expect(screen.getAllByText("Write a reply")).toHaveLength(2);
   });
 
   test("offers workspace inspection for explicit evidence without changing the answer mode", async () => {

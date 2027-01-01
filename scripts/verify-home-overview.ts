@@ -350,6 +350,35 @@ async function inspect(
     await cdp(ws, "Page.navigate", { url: `${origin}/` });
     await until(ws, ready, "complete Home");
     await settled(ws);
+    if (scene === "long") {
+      const disclosure = "document.querySelector(\"main [aria-label='Needs you'] details\")";
+      check(
+        await read<boolean>(ws, `${disclosure}.querySelector("p").getClientRects().length === 0`),
+        "collapsed instructions occupy no space"
+      );
+      check(
+        await read<boolean>(
+          ws,
+          `(${disclosure}.querySelector("summary").click(), ${disclosure}.open)`
+        ),
+        "instructions open"
+      );
+      await settled(ws);
+      const open = await read<Geometry>(ws, measure);
+      check(
+        open.asks.includes("Compare the quantities in the parent workspace before replying."),
+        "complete final instruction"
+      );
+      validate(open, scene, mobile);
+      check(
+        !(await read<boolean>(
+          ws,
+          `(${disclosure}.querySelector("summary").click(), ${disclosure}.open)`
+        )),
+        "instructions close"
+      );
+      await settled(ws);
+    }
     validate(await read<Geometry>(ws, measure), scene, mobile);
     await captureHome(ws, folder, scene, width, height, settled);
     await activate(ws, scene, mobile);

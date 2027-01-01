@@ -40,7 +40,7 @@ function sampleAsk(i: number, scene: Scenario) {
     createdAt: ago(55 - i),
     deadline: ago(i % 3 ? -36 : 3),
     parentTaskId: `mt#${910001 + i}`,
-    parentSessionId: i === 0 ? staleId : undefined,
+    parentSessionId: i === 0 ? staleId : scene === "long" && i === 1 ? id(3, 1) : undefined,
     contextRefs:
       i === 0 ? [{ kind: "session", ref: staleId, description: "Check the missing labels" }] : [],
     projectId: scene === "project" ? other.id : primary.id,
@@ -48,7 +48,9 @@ function sampleAsk(i: number, scene: Scenario) {
     question:
       i !== 0
         ? i % 2 === 1
-          ? "Check the packing list in the workspace before approving."
+          ? scene === "long" && i === 1
+            ? "Check all rows against the latest packing list. If the labels use older names, use the matching greenhouse abbreviations in the inventory. Compare the quantities in the parent workspace before replying."
+            : "Check the packing list in the workspace before approving."
           : "Choose the order for the next batch here."
         : scene === "long"
           ? "Compare the labels in this workspace before replying."
