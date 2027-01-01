@@ -31,8 +31,12 @@ The test suite uses Bun's built-in test runner. `bunfig.toml` configures
 console output during runs. No explicit `--preload` flag is needed.
 
 ```bash
-# Broad suite: gated runner (pre-push uses this; do not use a bare bun test)
+# Pre-push gate: change-scoped selection, plus tests that look at whole folders.
+# Do not use a bare bun test for this suite.
 bun scripts/run-tests-gated.ts
+
+# Full main list, as CI does (still not integration, hooks, or reviewer suites)
+MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts
 
 # Narrow run on one file or a subdirectory that is not ./src itself
 bun test --preload ./tests/setup.ts --timeout=15000 <path>
@@ -43,7 +47,7 @@ bun run test:watch
 # Integration tests (requires database and external services)
 bun run test:integration
 
-# All tests including integration
+# Same gated runner as pre-push; not the integration suite
 bun run test:all
 
 # Coverage report
@@ -300,7 +304,7 @@ quality gates in order from fastest to slowest:
 5. **ESLint** — full lint with zero-error gate (~5–10s); console-usage rules
    (`custom/no-raw-console`) are enforced here, not as a standalone pass
 6. **Secret scanning** — gitleaks (~2–3s)
-7. **Fast tests only** — the full unit suite is not run in pre-commit; pre-push runs the gated suite
+7. **Fast tests only** — the full unit suite is not run in pre-commit; pre-push runs the change-scoped gated suite
 8. **ESLint rule tests** — tests for the custom lint rules
 9. **Compile staleness check** — runs `minsky compile --check` over every opted-in
    target (CLAUDE.md, AGENTS.md, `.claude/`, `.cursor/rules/`, `.codex/`). If an output
@@ -316,7 +320,7 @@ message file: `bun src/hooks/commit-msg.ts <path-to-message-file>` — e.g.
 `bun src/hooks/commit-msg.ts .git/COMMIT_EDITMSG` to re-check the most recent commit
 message.
 
-The **pre-push** hook runs the unit test suite again before pushing to the remote.
+The **pre-push** hook runs `bun scripts/run-tests-gated.ts` before pushing to the remote. That gate is change-scoped by default. `MINSKY_PREPUSH_FULL_SUITE=1` runs the full main list.
 
 If a hook fails, fix the reported issue and re-stage — the commit has not been
 created yet, so there is no need to amend.
