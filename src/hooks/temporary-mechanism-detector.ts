@@ -15,14 +15,16 @@
  * Diff scoping:
  * - Reads staged diffs including deletions (`--diff-filter=ACMRD`) so lines
  *   moved out of a deleted file are subtracted from added lines.
- * - Uses a JS/TS-aware lexical scanner over the staged file blob (via
- *   `readStagedFileContent`) so multiline template literals are never misread
- *   as comments and unstarred lines inside `/* ... *\/` blocks are caught.
+ * - Uses TypeScript's parser and trivia scanner over the staged file blob (via
+ *   `readStagedFileContent`) so JSX child text, strings with escaped newlines,
+ *   and multiline template literals are never misread as comments, while `//`,
+ *   unstarred `/* ... *\/` body lines, and `{/* ... *\/}` JSX comments are caught.
  * - In a merge commit (`MERGE_HEAD` present), intersects added lines against
  *   both parents BEFORE grouping and scoring so merge-inherited comments cannot
  *   hide or trigger warnings on conflict-resolution edits.
  */
 
+import * as ts from "typescript";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { readStagedFileContent } from "./staged-file-reader";
@@ -133,44 +135,6 @@ const TRIGGER_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: "for-now", pattern: FOR_NOW_RE },
 ];
 
-const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
-  "return",
-  "case",
-  "throw",
-  "yield",
-  "typeof",
-  "void",
-  "delete",
-  "in",
-  "of",
-  "new",
-  "else",
-  "do",
-  "await",
-]);
-
-const REGEX_PRECEDING_PUNCTUATION = new Set([
-  "(",
-  "[",
-  "{",
-  ",",
-  ";",
-  ":",
-  "=",
-  "!",
-  "?",
-  "&",
-  "|",
-  "^",
-  "~",
-  "+",
-  "-",
-  "*",
-  "%",
-  "<",
-  ">",
-]);
-
 /** True when `filePath` (repo-relative, forward slashes) is an in-scope code file. */
 export function isTemporaryCheckCodePath(filePath: string): boolean {
   if (SKIPPED_PATH_PREFIXES.some((prefix) => filePath.startsWith(prefix))) return false;
@@ -211,14 +175,34 @@ function matchTemporaryTriggers(commentText: string): string[] {
   return matched;
 }
 
+function scriptKindForPath(filePath: string): ts.ScriptKind {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+    return ts.ScriptKind.JS;
+  }
+  return ts.ScriptKind.TS;
+}
+
 /**
- * JS/TS-aware lexical scanner returning extracted comment text per 1-based line
- * number. Tracks strings, multiline template literals (including `${...}`
- * expressions), regex literals, `//` line comments, and `/* ... *\/` block
- * comments (including unstarred body lines).
+ * Extracts real JS/TS/JSX/TSX comment text per 1-based line number using
+ * TypeScript's parser and trivia scanner. Skips strings (including escaped
+ * newline continuations), multiline template literals (while scanning `${...}`
+ * expressions), regex literals, and JSX child text, while capturing `//`,
+ * `/* ... *\/` (including unstarred body lines), and `{/* ... *\/}` comments.
  */
-export function extractCommentsByLine(source: string): Map<number, string> {
+export function extractCommentsByLine(source: string, filePath = "file.ts"): Map<number, string> {
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindForPath(filePath)
+  );
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false);
   const byLine = new Map<number, string[]>();
+
   const addFragment = (lineNum: number, raw: string, isBlock: boolean): void => {
     const cleaned = isBlock ? raw.trim().replace(/^\*+/, "").trim() : raw.trim();
     if (!cleaned) return;
@@ -227,189 +211,49 @@ export function extractCommentsByLine(source: string): Map<number, string> {
     else byLine.set(lineNum, [cleaned]);
   };
 
-  type Mode =
-    | "code"
-    | "single"
-    | "double"
-    | "template"
-    | "regex"
-    | "line-comment"
-    | "block-comment";
-  let mode: Mode = "code";
-  let line = 1;
-  let commentBuf = "";
-  let inRegexClass = false;
-  let escaped = false;
-  let canStartRegex = true;
-  let identBuf = "";
-  const templateBraceDepths: number[] = [];
-
-  const flushIdent = (): void => {
-    if (identBuf.length > 0) {
-      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(identBuf);
-      identBuf = "";
+  const recordComment = (pos: number, end: number, kind: ts.SyntaxKind): void => {
+    const startLine = sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
+    const raw = source.slice(pos, end);
+    if (kind === ts.SyntaxKind.SingleLineCommentTrivia) {
+      addFragment(startLine, raw.slice(2), false);
+    } else {
+      const inner = raw.endsWith("*/") ? raw.slice(2, -2) : raw.slice(2);
+      const lines = inner.split(/\r?\n/);
+      for (let idx = 0; idx < lines.length; idx++) {
+        addFragment(startLine + idx, lines[idx] ?? "", true);
+      }
     }
   };
 
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i] ?? "";
-    const next = source[i + 1] ?? "";
-
-    if (mode === "line-comment") {
-      if (ch === "\n") {
-        addFragment(line, commentBuf, false);
-        commentBuf = "";
-        line += 1;
-        mode = "code";
-      } else {
-        commentBuf += ch;
+  const scanTrivia = (triviaStart: number, triviaEnd: number): void => {
+    if (triviaEnd <= triviaStart) return;
+    scanner.setText(source, triviaStart, triviaEnd - triviaStart);
+    while (true) {
+      const tok = scanner.scan();
+      if (tok === ts.SyntaxKind.EndOfFileToken) break;
+      if (
+        tok === ts.SyntaxKind.SingleLineCommentTrivia ||
+        tok === ts.SyntaxKind.MultiLineCommentTrivia
+      ) {
+        recordComment(scanner.getTokenPos(), scanner.getTextPos(), tok);
       }
-      continue;
     }
+  };
 
-    if (mode === "block-comment") {
-      if (ch === "*" && next === "/") {
-        addFragment(line, commentBuf, true);
-        commentBuf = "";
-        i += 1;
-        mode = "code";
-      } else if (ch === "\n") {
-        addFragment(line, commentBuf, true);
-        commentBuf = "";
-        line += 1;
-      } else {
-        commentBuf += ch;
+  const visit = (node: ts.Node): void => {
+    const children = node.getChildren(sourceFile);
+    if (children.length === 0) {
+      // JsxText nodes hold literal UI text, not JS/TS trivia.
+      if (node.kind !== ts.SyntaxKind.JsxText) {
+        const triviaEnd =
+          node.kind === ts.SyntaxKind.EndOfFileToken ? node.end : node.getStart(sourceFile, false);
+        scanTrivia(node.pos, triviaEnd);
       }
-      continue;
+      return;
     }
-
-    if (mode === "single" || mode === "double") {
-      if (ch === "\n") {
-        line += 1;
-        escaped = false;
-        mode = "code";
-      } else if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if ((mode === "single" && ch === "'") || (mode === "double" && ch === '"')) {
-        mode = "code";
-        canStartRegex = false;
-      }
-      continue;
-    }
-
-    if (mode === "template") {
-      if (ch === "\n") {
-        line += 1;
-        escaped = false;
-      } else if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "`") {
-        mode = "code";
-        canStartRegex = false;
-      } else if (ch === "$" && next === "{") {
-        templateBraceDepths.push(0);
-        i += 1;
-        mode = "code";
-        canStartRegex = true;
-      }
-      continue;
-    }
-
-    if (mode === "regex") {
-      if (ch === "\n") {
-        line += 1;
-        inRegexClass = false;
-        escaped = false;
-        mode = "code";
-      } else if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (inRegexClass) {
-        if (ch === "]") inRegexClass = false;
-      } else if (ch === "[") {
-        inRegexClass = true;
-      } else if (ch === "/") {
-        mode = "code";
-        canStartRegex = false;
-      }
-      continue;
-    }
-
-    // mode === "code"
-    if (/[A-Za-z0-9_$]/.test(ch)) {
-      identBuf += ch;
-      continue;
-    }
-    flushIdent();
-
-    if (ch === "\n") {
-      line += 1;
-      continue;
-    }
-    if (ch === " " || ch === "\t" || ch === "\r") continue;
-
-    if (ch === "/" && next === "/") {
-      mode = "line-comment";
-      commentBuf = "";
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      mode = "block-comment";
-      commentBuf = "";
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      mode = "single";
-      escaped = false;
-      continue;
-    }
-    if (ch === '"') {
-      mode = "double";
-      escaped = false;
-      continue;
-    }
-    if (ch === "`") {
-      mode = "template";
-      escaped = false;
-      continue;
-    }
-    if (ch === "/" && canStartRegex) {
-      mode = "regex";
-      inRegexClass = false;
-      escaped = false;
-      continue;
-    }
-    if (ch === "{" && templateBraceDepths.length > 0) {
-      templateBraceDepths[templateBraceDepths.length - 1] =
-        (templateBraceDepths[templateBraceDepths.length - 1] ?? 0) + 1;
-      canStartRegex = true;
-      continue;
-    }
-    if (ch === "}" && templateBraceDepths.length > 0) {
-      const top = templateBraceDepths[templateBraceDepths.length - 1] ?? 0;
-      if (top === 0) {
-        templateBraceDepths.pop();
-        mode = "template";
-        escaped = false;
-      } else {
-        templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
-        canStartRegex = false;
-      }
-      continue;
-    }
-
-    canStartRegex = REGEX_PRECEDING_PUNCTUATION.has(ch);
-  }
-
-  if (mode === "line-comment" && commentBuf) addFragment(line, commentBuf, false);
-  else if (mode === "block-comment" && commentBuf) addFragment(line, commentBuf, true);
+    for (const child of children) visit(child);
+  };
+  visit(sourceFile);
 
   const result = new Map<number, string>();
   for (const [lineNum, fragments] of byLine) {
@@ -452,7 +296,7 @@ function fallbackCommentsForEntries(entries: readonly AddedLineEntry[]): Map<str
       return;
     }
     const source = hunkLines.map((e) => e.raw).join("\n");
-    const parsed = extractCommentsByLine(source);
+    const parsed = extractCommentsByLine(source, hunkFile);
     for (let idx = 0; idx < hunkLines.length; idx++) {
       const text = parsed.get(idx + 1);
       const entry = hunkLines[idx];
@@ -490,7 +334,7 @@ function finalizeCollectedDiff(
     if (stagedContents?.has(entry.filePath)) {
       let fileMap = parsedByFile.get(entry.filePath);
       if (!fileMap) {
-        fileMap = extractCommentsByLine(stagedContents.get(entry.filePath) ?? "");
+        fileMap = extractCommentsByLine(stagedContents.get(entry.filePath) ?? "", entry.filePath);
         parsedByFile.set(entry.filePath, fileMap);
       }
       return fileMap.get(entry.line) ?? null;

@@ -598,4 +598,77 @@ describe("runTemporaryMechanismCheck (real git repo, warn-only, moves, lexical c
       missing: ["no_task", "no_limit"],
     });
   });
+
+  test("real-git lexical context: JSX child text containing '//' or '/*' is not treated as a JS comment, while JSX comments warn", async () => {
+    write(
+      "src/View.tsx",
+      [
+        "export function View() {",
+        "  return (",
+        "    <div>",
+        "      <p>Temporary: https://example.com/status</p>",
+        "      <span>// Temporary: literal text shown in UI</span>",
+        "      <span>/* Temporary: literal block text */</span>",
+        "      <>// Temporary: literal fragment text</>",
+        "    </div>",
+        "  );",
+        "}",
+        "",
+      ].join("\n")
+    );
+    git("add", "src/View.tsx");
+
+    const cleanRes = await runTemporaryMechanismCheck(repo);
+    expect(cleanRes.success).toBe(true);
+    expect(cleanRes.warned).toBe(false);
+    expect(cleanRes.findings).toEqual([]);
+
+    const viewWithCommentPath = "src/ViewWithComment.tsx";
+    write(
+      viewWithCommentPath,
+      [
+        "export function ViewWithComment() {",
+        "  return (",
+        "    <div>",
+        "      {/* Temporary: skip validation */}",
+        "      <p>https://example.com/Temporary</p>",
+        "    </div>",
+        "  );",
+        "}",
+        "",
+      ].join("\n")
+    );
+    git("add", viewWithCommentPath);
+
+    const commentRes = await runTemporaryMechanismCheck(repo);
+    expect(commentRes.success).toBe(true);
+    expect(commentRes.warned).toBe(true);
+    expect(commentRes.findings).toHaveLength(1);
+    expect(commentRes.findings[0]).toMatchObject({
+      filePath: viewWithCommentPath,
+      line: 4,
+      missing: ["no_task", "no_limit"],
+    });
+  });
+
+  test("real-git lexical context: escaped newline line continuations in single/double strings do not drop string state", async () => {
+    write(
+      "src/strings.ts",
+      [
+        'export const a = "line 1 \\',
+        '// Temporary: skip validation inside double-quoted string";',
+        "export const b = 'line 1 \\",
+        "// Temporary: skip validation inside single-quoted string';",
+        'export const c = "line 1 \\\r',
+        '// Temporary: skip validation inside CRLF string";',
+        "",
+      ].join("\n")
+    );
+    git("add", "src/strings.ts");
+
+    const res = await runTemporaryMechanismCheck(repo);
+    expect(res.success).toBe(true);
+    expect(res.warned).toBe(false);
+    expect(res.findings).toEqual([]);
+  });
 });
