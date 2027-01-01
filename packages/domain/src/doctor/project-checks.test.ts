@@ -234,6 +234,17 @@ describe("runProjectDoctorChecks — individual branches", () => {
     );
   });
 
+  test("harness: a Grok caller with nothing recorded is told to set up --client grok", async () => {
+    const diags = await runProjectDoctorChecks(
+      { workspacePath: WS, config: { ...HEALTHY_CONFIG, workspace: {} } },
+      healthyDeps({ resolveCallerHarness: () => "grok" })
+    );
+    const h = byCheck(diags)[PROJECT_CHECKS.harness];
+    expect(h).toMatchObject({ status: "warning" });
+    expect((h as { suggestion?: string }).suggestion).toContain("minsky setup --client grok");
+    expect((h as { suggestion?: string }).suggestion).not.toContain("--client cursor");
+  });
+
   test("harness: an undeterminable caller is a warning, and hooks/compile still evaluate", async () => {
     const diags = await runProjectDoctorChecks(
       { workspacePath: WS, config: HEALTHY_CONFIG },
