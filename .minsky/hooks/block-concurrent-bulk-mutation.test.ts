@@ -44,7 +44,6 @@ const oneRunning =
     {
       pid: OTHER_PID,
       elapsed: OTHER_ELAPSED,
-      command: `bun ${BACKFILL_SCRIPT} --execute`,
       ...proc,
     },
   ];
@@ -315,6 +314,16 @@ describe("buildDenialReason", () => {
     expect(reason).toContain(OTHER_ELAPSED);
   });
 
+  test("a denial gives the PID and duration without exposing the other process arguments", () => {
+    const other = { pid: OTHER_PID, elapsed: OTHER_ELAPSED, command: "writer --private-example" };
+    const reason = buildDenialReason(invocation, [other]);
+    expect(reason).toContain(BACKFILL_SCRIPT);
+    expect(reason).toContain(String(OTHER_PID));
+    expect(reason).toContain(OTHER_ELAPSED);
+    expect(reason).not.toContain(other.command);
+    expect(reason).not.toContain("--private-example");
+  });
+
   test("tells the reader not to infer the owner from a log filename", () => {
     // The originating incident got the owning task wrong exactly this way, so the remedy text
     // carries the correction rather than leaving it to be rediscovered.
@@ -369,9 +378,11 @@ describe("run — override is recorded, not silent (PR #2937 R1)", () => {
   });
 
   test("an overridden run does not consult the process table", () => {
-    // No probe injection is available through `run`, so this asserts the observable proxy: the
-    // record carries a null count rather than a probed number.
-    const outcome = withOverride(() => run(inputFor(`bun ${BACKFILL_SCRIPT} --execute`), ctx));
+    const outcome = withOverride(() =>
+      run(inputFor(`bun ${BACKFILL_SCRIPT} --execute`), ctx, () => {
+        throw new Error("an override must not inspect running processes");
+      })
+    );
     expect(outcome?.calibration?.["concurrentCount"]).toBeNull();
   });
 });

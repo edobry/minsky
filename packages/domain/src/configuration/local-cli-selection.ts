@@ -47,6 +47,8 @@ import {
 } from "../persistence/postgres-tls";
 
 export const LOCAL_CLI_ROLE = "minsky_cli";
+/** Marks a one-shot `mcp start` spawned by a CLI helper so it honors local CLI selection. */
+export const HONOR_LOCAL_CLI_SELECTION_ENV = "MINSKY_HONOR_LOCAL_CLI_SELECTION";
 /** The one login that may create or change tables (`deploy/minikube/logins.sql`). */
 export const LOCAL_MIGRATION_ROLE = "minsky_migrate";
 export const LOCAL_CLI_SELECTION_RELATIVE_PATH = ".local/state/minsky/local-cli.json";
@@ -154,6 +156,28 @@ export function isNativeServiceInvocation(argv: readonly string[]): boolean {
   const first = argv[i];
   const second = argv[i + 1];
   return first !== undefined && SERVICE_TOP_LEVEL.has(first) && second === "start";
+}
+
+/** Only the two stdio argument lists emitted by the one-shot CLI helpers opt in. */
+function isOneShotStdio(argv: readonly string[]): boolean {
+  if (argv[0] !== "mcp" || argv[1] !== "start") return false;
+  if (argv.length === 2) return true;
+  const repo = argv[3];
+  return argv.length === 4 && argv[2] === "--repo" && !!repo?.trim() && !repo.startsWith("-");
+}
+
+/** Consume the signal even on a hold, an absent selection or a different service start. */
+function takeOneShotSelection({ argv, env }: LocalCliSelectionDeps): boolean {
+  const marked = env[HONOR_LOCAL_CLI_SELECTION_ENV] === "1";
+  delete env[HONOR_LOCAL_CLI_SELECTION_ENV];
+  return marked && isOneShotStdio(argv);
+}
+
+/** Child env for `minsky mcp call` / `inspect` / `tools`, which spawn `mcp start`. */
+export function envForOneShotMcpStart(
+  env: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  return { ...env, [HONOR_LOCAL_CLI_SELECTION_ENV]: "1" };
 }
 
 function safeStat(deps: LocalCliSelectionDeps, path: string, label: string): LocalFileStat | null {
@@ -499,16 +523,21 @@ function readEnvironmentRoute(
 /**
  * Apply the selection (if any) to `deps.env`, before configuration is loaded.
  * Throws {@link LocalCliMaintenanceHoldError} or {@link LocalCliSelectionError}
- * before any database socket exists, and never mutates `deps.env` on failure.
+ * before any database socket exists. Only the transient child signal is removed on failure.
  * Idempotent within one process.
  */
 export function applyLocalCliSelection(
   deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
 ): LocalCliSelectionResult {
+  if (!takeOneShotSelection(deps) && isNativeServiceInvocation(deps.argv)) {
+    return { status: "bypassed" };
+  }
+  return applySelection(deps);
+}
+
+function applySelection(deps: LocalCliSelectionDeps): LocalCliSelectionResult {
   const selectionPath = selectionPathFor(deps.env);
   if (!selectionPath) return { status: "absent" };
-  // Classify first: a native service start must never fail on the selection's inspectability.
-  if (isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
   const present = safeStat(deps, selectionPath, "selection file");
   if (!present) return { status: "absent" };
 
@@ -586,7 +615,10 @@ export function declareDatabaseService(): void {
 export function applyLocalCliSelectionForProgram(
   deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
 ): LocalCliSelectionResult {
-  if (databaseService || isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  const oneShot = takeOneShotSelection(deps);
+  if (databaseService || (!oneShot && isNativeServiceInvocation(deps.argv))) {
+    return { status: "bypassed" };
+  }
   const selectionPath = selectionPathFor(deps.env);
   if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) {
     return { status: "absent" };
@@ -597,7 +629,7 @@ export function applyLocalCliSelectionForProgram(
   const complete =
     named.length > 0 && named.every((url) => databaseTarget(url, deps.env) === selected);
   if (complete && deps.env[POSTGRES_TLS_DIR_ENV]) return { status: "bypassed" };
-  return applyLocalCliSelection(deps);
+  return applySelection(deps);
 }
 
 /** One-line operator message for a thrown selection error, or `null` if unrelated. */
