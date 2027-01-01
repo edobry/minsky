@@ -25,13 +25,22 @@ function run(id: string, title: string, liveness: string, age: number | null) {
 interface Sample {
   agents?: unknown;
   cachedAt?: number;
+  queryClient?: QueryClient;
   events?: unknown;
   parent?: string;
   project?: boolean;
   broken?: "agents" | "activity";
 }
 
-function show({ agents = [], events = [], parent, project, broken, cachedAt }: Sample) {
+function show({
+  agents = [],
+  events = [],
+  parent,
+  project,
+  broken,
+  cachedAt,
+  queryClient,
+}: Sample) {
   if (project) localStorage.setItem(projectKey, PEEZOMBIE_PROJECT.slug);
   const requests: URL[] = [];
   const now = Date.now();
@@ -70,7 +79,7 @@ function show({ agents = [], events = [], parent, project, broken, cachedAt }: S
     throw Error("Unexpected route " + path);
   }) as typeof fetch;
   stubProjectsRoute();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (cachedAt !== undefined)
     client.setQueryData(
       ["agents", null],
@@ -118,6 +127,36 @@ describe("Home decisions and workspace activity", () => {
     expect(fleet().queryByText("Old importer")).toBeNull();
     expect(fleet().queryByText("Clock skew")).toBeNull();
   });
+  test("bounds every project activity read to the moving 90-minute window in a separate cache", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const windowStart = () => Date.now() - 90 * minute;
+    const before = windowStart();
+    const views = show({
+      project: true,
+      agents: [run("3", "Refresh list", "healthy", 1)],
+      queryClient: client,
+    });
+    const history = () => views.filter((u) => u.pathname === "/api/activity");
+    await waitFor(() => expect(history()).toHaveLength(1));
+    const after = windowStart();
+    // A refetch exercises the same query function used by the periodic poll.
+    await waitFor(() => expect(windowStart()).toBeGreaterThan(after));
+    const next = windowStart();
+    await client.refetchQueries({ queryKey: ["activity"], type: "active" });
+    const calls = history();
+    expect(calls).toHaveLength(2);
+    for (const u of calls) {
+      expect(u.searchParams.get("project")).toBe(PEEZOMBIE_PROJECT.slug);
+      expect(u.searchParams.get("limit")).toBe("100");
+    }
+    const start = (url: URL | undefined) => Date.parse(url?.searchParams.get("since") ?? "");
+    expect(start(calls[0])).toBeGreaterThanOrEqual(before);
+    expect(start(calls[0])).toBeLessThanOrEqual(after);
+    expect(start(calls[1])).toBeGreaterThanOrEqual(next);
+    expect(start(calls[1])).toBeLessThanOrEqual(windowStart());
+    expect(client.getQueryState(["activity", "all", true, PEEZOMBIE_PROJECT.slug])).toBeUndefined();
+  });
+
   test("uses one scoped feed, with only time marks tied to this workspace", async () => {
     const event = (id: string, age: number) => ({
       id: id + "-" + age,

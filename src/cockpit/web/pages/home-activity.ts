@@ -139,14 +139,16 @@ export function useHomeFleet() {
       ? null
       : fleetReading(agents.data, now);
   const history = useQuery({
-    // One bounded feed shared with Activity's all-events view. Absence from
-    // the latest 100 records doesn't establish that a workspace was inactive.
+    // The Activity page has no lower bound. Keep its cache separate, and
+    // calculate the rolling cutoff on each read without creating a new
+    // cache entry every poll. Silence in this sample does not establish inactivity.
     // Project scope also drops events without a matching task. Keep that
     // filter and identify the partial reading in the legend and on each track.
-    queryKey: ["activity", "all", true, selectedSlug],
+    queryKey: ["activity", "home", HISTORY_MINUTES, selectedSlug],
     queryFn: () =>
       apiFetchJson<{ events: SystemEvent[]; total: number; limit: number }>("/api/activity", {
         limit: "100",
+        since: new Date(Date.now() - HISTORY_MS).toISOString(),
         ...queryParam,
       }),
     enabled: Boolean(fleet?.rows.length),
