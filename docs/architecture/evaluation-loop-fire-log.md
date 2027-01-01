@@ -551,6 +551,19 @@ jq -r 'select(.decision == "deny") | .guardName' ~/.local/state/minsky/fire-log.
 the file grows unbounded with usage, and whether rotation, size-based truncation, or a
 periodic archival sweep is needed is undecided.
 
+**MCP recovery evidence.** The MCP guard health summary counts a clean decision
+only after its terminating newline. It ignores an unfinished final line. If
+the file ends before its size at open or a single record exceeds 1 MiB before
+its newline, MCP discards recovery evidence for **every guard** in that read.
+The failure history still counts. In this append-only log an oversized record
+also invalidates later reads, even after new valid decisions arrive.
+
+A null `lastCleanRunAt` can mean either that the guard has no recorded clean
+decision or that MCP could not read the evidence. Check for the
+`guard_health_tracker: failed to read fire-log (non-fatal)` debug event and
+its reason before interpreting the streak. This limit applies to the MCP
+reader only. It does not stop the hooks or change what they append.
+
 **Privacy.** Records carry tool names (`toolName`), guard identifiers
 (`guardName`), and session ids (`sessionId`) — no file contents, no user prompt
 text, no command arguments. The override fields (`overrideEnvVar`,
