@@ -1,5 +1,5 @@
 import { createWorkingMemory } from "./service";
-import type { Checkpoint, Evidence, Repository } from "./contract";
+import type { Brief, Checkpoint, Evidence, Repository } from "./contract";
 
 export const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 export const scope = {
@@ -57,6 +57,8 @@ export function fixture() {
     },
     lookups: 0,
     transactions: 0,
+    received: [] as Brief[],
+    accept: () => true,
     afterRead: () => {},
     afterCommit: () => {},
   };
@@ -80,6 +82,11 @@ export function fixture() {
     const run = createWorkingMemory({
       nowMs: () => state.now,
       current: () => state.permit,
+      deliver(brief) {
+        if (!state.accept()) return false;
+        state.received.push(brief);
+        return true;
+      },
       repository,
     });
     return run(input);

@@ -93,7 +93,8 @@ function decide(
   permit: Permission,
   head: Checkpoint | null,
   view: Evidence,
-  writtenAtMs: number
+  writtenAtMs: number,
+  deliver: Host["deliver"]
 ): Decision {
   const { scope, owner, operation } = permit;
   if (
@@ -124,7 +125,12 @@ function decide(
       !isDeepStrictEqual(head.references, content.references)
     )
       return withheld;
-    if (operation.action === "resume") return { result: output };
+    if (operation.action === "resume") {
+      // Resume never appends. Complete the private handoff under the read locks.
+      // A later commit failure may lose the receipt, never send the packet again.
+      if (deliver(output) !== true) return withheld;
+      return { result: { state: "resumed", revision } };
+    }
   }
   return {
     result: { state: operation.action === "transfer" ? "transferred" : "saved", revision },
@@ -161,6 +167,7 @@ export function createWorkingMemory(host: Host) {
         return valid;
       }
       if (!fresh()) return verify;
+      let offered = false;
       const result = await host.repository.run(
         structuredClone(permit),
         fresh,
@@ -179,7 +186,11 @@ export function createWorkingMemory(host: Host) {
           }
           const view = evidence.parse(await resolve());
           if (!fresh()) return withheld;
-          return decide(permit, head, view, now);
+          return decide(permit, head, view, now, (brief) => {
+            if (offered || !fresh()) return false;
+            offered = true;
+            return host.deliver(brief);
+          });
         }
       );
       return fresh() ? result : verify;

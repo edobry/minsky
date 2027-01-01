@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 /** Exercise the protected adapter on one marked disposable Postgres. No agent or API calls. */
 import assert from "node:assert/strict";
-import { TEXT_LIMIT } from "@minsky/domain/compact-note/after-compaction";
 import postgres from "postgres";
 import { whyDatabaseIsLive } from "@minsky/domain/persistence/live-database";
 import { createWorkingMemory } from "@minsky/domain/memory/working-memory/service";
 import { postgresRepository } from "@minsky/domain/memory/working-memory/postgres";
 import {
   checkpoint,
+  type Brief,
+  type Host,
   type Permission,
   type Result,
 } from "@minsky/domain/memory/working-memory/contract";
@@ -19,6 +20,7 @@ import {
   startThrowawayPostgres,
 } from "./lib/throwaway-postgres";
 
+import { checkBrief, senderFirst, withdrawalFirst } from "./lib/working-memory-withdrawal";
 import {
   PURPOSE,
   verifyImage,
@@ -138,16 +140,26 @@ function actor(
       };
     },
   });
-  const run = createWorkingMemory({
+  const received: Brief[] = [];
+  const host: Host = {
     repository,
     nowMs: () => control.now,
     current: () => permit,
-  });
-  return { run, control, permit, repository };
+    deliver(brief) {
+      received.push(brief);
+      return true;
+    },
+  };
+  return { run: createWorkingMemory(host), host, received, control, permit, repository };
 }
 
 // Use a second synthetic assignment so malformed fixtures cannot change the normal history.
-async function checkStorage(sql: postgres.Sql, first: unknown) {
+async function checkStorage(
+  sql: postgres.Sql,
+  writer: postgres.Sql,
+  observer: postgres.Sql,
+  first: unknown
+) {
   const subject = { ...scope, assignmentId: id(19) };
   const row = { ...checkpoint.parse(first), scope: subject };
   await sql`INSERT INTO fixture_appointments VALUES (
@@ -178,8 +190,12 @@ async function checkStorage(sql: postgres.Sql, first: unknown) {
   );
 
   const reacquired = { ...a, tenure: 3, appointmentRevision: 6 };
-  await sql`UPDATE fixture_appointments SET holder = ${sql.json(reacquired)}
-    WHERE project_id = ${subject.projectId} AND assignment_id = ${subject.assignmentId}`;
+  const stale = actor(sql, a, resume, subject);
+  const race = { reader: sql, writer, observer, scope: subject, successor: reacquired };
+  const timeoutMs = TIMEOUT_SECONDS * 1000;
+  await withdrawalFirst({ ...race, host: stale.host, timeoutMs });
+  assert.deepEqual(stale.received, []);
+  assert.equal(stale.control.reads, 0);
   const sameConversation = actor(sql, reacquired, resume, subject);
   assert.deepEqual(await sameConversation.run(resume), { state: "verify" });
   assert.equal(sameConversation.control.reads, 0);
@@ -191,7 +207,7 @@ async function checkStorage(sql: postgres.Sql, first: unknown) {
   const corrupt = actor(sql, reacquired, resume, subject);
   assert.deepEqual(await corrupt.run(resume), { state: "verify" });
   assert.equal(corrupt.control.reads, 0);
-  return { rejectedAppends: 2, withheld: 2 };
+  return { rejectedAppends: 2, withheld: 3 };
 }
 
 async function exercise(
@@ -200,17 +216,10 @@ async function exercise(
   connect: () => Promise<postgres.Sql>
 ) {
   const observed: Result["state"][] = [];
-  function check(value: Result, state: Result["state"], revision?: number) {
+  function check(value: Result, state: Result["state"], revision?: number, received?: Brief[]) {
     observed.push(value.state);
-    if (state === "resumed") {
-      assert.ok(value.state === state && value.revision === revision);
-      assert.deepEqual(value.facts, facts);
-      assert.deepEqual(value.position, position);
-      assert.match(value.warning, /[Rr]echeck permissions and running work/);
-      assert.ok(Buffer.byteLength(JSON.stringify(value), "utf8") <= TEXT_LIMIT);
-      return;
-    }
     assert.deepEqual(value, state === "verify" ? { state } : { state, revision });
+    if (state === "resumed") checkBrief(received, revision, facts, position);
   }
   stage = "competing writes";
   const attempts = await Promise.all([first, second].map((sql) => actor(sql, a, save).run(save)));
@@ -219,7 +228,8 @@ async function exercise(
 
   stage = "fresh connection";
   const third = await connect();
-  check(await actor(third, a, resume).run(resume), "resumed", 1);
+  const original = actor(third, a, resume);
+  check(await original.run(resume), "resumed", 1, original.received);
   stage = "expiry and source changes";
   const expired = actor(third, a, refresh);
   expired.control.now = 200;
@@ -270,13 +280,15 @@ async function exercise(
   check(await wrongPredecessor.run(transfer), "verify");
   assert.equal(wrongPredecessor.control.reads, 0);
   check(await actor(second, b, accept).run(transfer), "transferred", 2);
-  check(await actor(third, b, resume).run(resume), "resumed", 2);
   check(await actor(third, previous, resume).run(resume), "verify");
 
   stage = "retirement";
   const current = { ...b, appointmentRevision: 5 };
-  await first`UPDATE fixture_appointments SET holder = ${first.json(current)}
-    WHERE project_id = ${scope.projectId} AND assignment_id = ${scope.assignmentId}`;
+  const successor = actor(third, b, resume);
+  const race = { reader: third, writer: first, observer: second, scope, successor: current };
+  const timeoutMs = TIMEOUT_SECONDS * 1000;
+  const receipt = await senderFirst({ ...race, host: successor.host, timeoutMs });
+  check(receipt, "resumed", 2, successor.received);
   const retire = { action: "retire", expectedRevision: 2 } as const;
   check(await actor(second, b, retire).run(retire), "verify");
   const withdrawal = actor(second, current, retire);
@@ -293,9 +305,10 @@ async function exercise(
   );
   assert.equal(JSON.stringify(records).includes(marker), false);
   stage = "conflicting revisions and reacquisition";
-  const storage = await checkStorage(first, records[0]?.record);
+  const storage = await checkStorage(first, second, third, records[0]?.record);
   return {
     storage,
+    withdrawalOrders: 2,
     restored: observed.filter((s) => s === "resumed").length,
     withheld: observed.filter((s) => s === "verify").length,
     repeatedWrites: attempts.filter((r) => r.state === "saved").length - 1,
@@ -365,7 +378,7 @@ const command =
 const args = Bun.argv.slice(2);
 if (args.length === 0) {
   const plan =
-    "One cached linux/arm64 Postgres on loopback, 2 CPUs, 1 GiB and tmpfs. Check invented writes, recovery, transfer and retirement, then remove this fixture.";
+    "One cached linux/arm64 Postgres on loopback, 2 CPUs, 1 GiB and tmpfs. Check invented writes, recovery, transfer, competing withdrawals and retirement, then remove this fixture.";
   console.log(JSON.stringify({ mode: "preview", plan, image: IMAGE, command }));
 } else if (args.length === 3 && args[0] === "--execute" && args[1] === "--image-id" && args[2]) {
   try {

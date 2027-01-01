@@ -89,16 +89,19 @@ export const checkpoint = z.discriminatedUnion("state", [
 ]);
 export type Checkpoint = z.infer<typeof checkpoint>;
 
+/** Handed directly to the authenticated host while the sources are locked. */
+export interface Brief {
+  state: "resumed";
+  revision: number;
+  warning: string;
+  position: Evidence["position"];
+  facts: Evidence["facts"];
+}
+
+/** Only a receipt may leave the transaction. */
 export type Result =
   | { state: "verify" }
-  | { state: "saved" | "transferred" | "retired"; revision: number }
-  | {
-      state: "resumed";
-      revision: number;
-      warning: string;
-      position: Evidence["position"];
-      facts: Evidence["facts"];
-    };
+  | { state: "saved" | "transferred" | "retired" | "resumed"; revision: number };
 
 export interface Decision {
   result: Result;
@@ -122,5 +125,10 @@ export interface Repository {
 export interface Host {
   nowMs(): number;
   current(): unknown;
+  /**
+   * Synchronously hand the whole brief to this bound parent before unlocking.
+   * Return true only for completed delivery. Never queue work for a later recipient.
+   */
+  deliver(brief: Brief): boolean;
   repository: Repository;
 }

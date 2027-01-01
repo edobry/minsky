@@ -24,9 +24,10 @@ describe("assignment working memory", () => {
       if ("text" in fact) expect(JSON.stringify(rows)).not.toContain(fact.text);
     }
     expect(JSON.stringify(rows)).not.toContain("resists salt");
-    const result = await call(resume);
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 1 });
+    const result = state.received[0];
+    if (!result) throw new Error("missing checkpoint");
     expect(result.state).toBe("resumed");
-    if (result.state !== "resumed") throw new Error("missing checkpoint");
     expect(result.revision).toBe(1);
     expect(result.position).toEqual(position);
     expect(result.facts).toEqual(facts);
@@ -43,6 +44,45 @@ describe("assignment working memory", () => {
     state.permit.actor = "worker";
     expect(await call(save)).toEqual(unavailable);
     expect(state.transactions).toBe(0);
+  });
+
+  // mt#7231: a database withdrawal may commit before a cached permit changes.
+  test("a competing withdrawal on unlock can never precede a private handoff", async () => {
+    const { state, call } = fixture();
+    await call(save);
+    const events: string[] = [];
+    state.accept = () => {
+      events.push("handoff");
+      return true;
+    };
+    state.afterCommit = () => {
+      events.push("withdrawal");
+      state.evidence.visible = false;
+    };
+    const receipt = await call(resume);
+    expect(events).toEqual(["handoff", "withdrawal"]);
+    expect(receipt).toEqual({ state: "resumed", revision: 1 });
+    expect(state.received).toMatchObject([{ facts, position }]);
+    expect(await call(resume)).toEqual(unavailable);
+    expect(state.received).toHaveLength(1);
+  });
+
+  test("a withdrawal before the locked read defeats an unchanged permit", async () => {
+    const { state, call } = fixture();
+    await call(save);
+    const original = structuredClone(state.permit);
+    state.evidence.visible = false;
+    expect(await call(resume)).toEqual(unavailable);
+    expect(state.permit.generation).toBe(original.generation);
+    expect(state.received).toHaveLength(0);
+  });
+
+  test("refused delivery never returns the private facts to the caller", async () => {
+    const { state, call } = fixture();
+    await call(save);
+    state.accept = () => false;
+    expect(await call(resume)).toEqual(unavailable);
+    expect(state.received).toHaveLength(0);
   });
 
   test("a source change withholds every field", async () => {
@@ -75,7 +115,8 @@ describe("assignment working memory", () => {
       revision: 2,
     });
     expect(await call(transfer, { ...transfer, from: owner })).toEqual(unavailable);
-    expect(await call(resume)).toMatchObject({ state: "resumed", revision: 2, facts });
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 2 });
+    expect(state.received.at(-1)).toMatchObject({ revision: 2, facts });
     state.permit.owner = owner;
     state.evidence.owner = owner;
     expect(await call(resume)).toEqual(unavailable);
@@ -85,7 +126,8 @@ describe("assignment working memory", () => {
     expect(await call(resume)).toEqual(unavailable);
     const back = { action: "transfer", expectedRevision: 2 };
     expect(await call(back, { ...back, from: successor })).toMatchObject({ state: "transferred" });
-    expect(await call(resume)).toMatchObject({ state: "resumed", revision: 3, facts });
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 3 });
+    expect(state.received.at(-1)).toMatchObject({ revision: 3, facts });
     expect(rows.map((row) => row.owner.tenure)).toEqual([1, 2, 3]);
   });
 
@@ -158,7 +200,9 @@ describe("assignment working memory", () => {
       expect(await call(resume)).toEqual(unavailable);
     }
     state.evidence = original;
-    expect(await call(resume)).toMatchObject({ state: "resumed", facts });
+    expect(state.received).toHaveLength(0);
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 1 });
+    expect(state.received[0]?.facts).toEqual(facts);
   });
 
   // mt#7231: a host asserting complete still has to account for each category.
@@ -166,7 +210,7 @@ describe("assignment working memory", () => {
     ["constraint", "no-constraints"],
     ["decision", "no-decisions"],
     ["observed", "no-running-work"],
-  ])("missing %s evidence differs from a verified absence", async (kind, absence) => {
+  ] as const)("missing %s evidence differs from a verified absence", async (kind, absence) => {
     const { state, rows, call } = fixture();
     const rest = facts.filter((fact) => fact.kind !== kind);
     const marker = { kind: absence, id: id(40), version: 1 };
@@ -182,7 +226,8 @@ describe("assignment working memory", () => {
     }
     state.evidence.facts = [...rest, marker];
     expect(await call(save)).toEqual({ state: "saved", revision: 1 });
-    expect(await call(resume)).toMatchObject({ state: "resumed", facts: [...rest, marker] });
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 1 });
+    expect(state.received[0]?.facts).toEqual([...rest, marker]);
     state.evidence.facts = [...rest, { ...marker, version: 2 }];
     expect(await call(resume)).toEqual(unavailable);
   });
@@ -215,6 +260,8 @@ describe("assignment working memory", () => {
         state.permit.generation = id(90);
       };
       expect(await call(resume)).toEqual(unavailable);
+      // Late revocation suppresses the receipt. It cannot recall an earlier protected handoff.
+      expect(state.received).toHaveLength(stage === "afterRead" ? 0 : 1);
     }
     const { state, rows, call } = fixture();
     state.afterRead = () => {
@@ -273,8 +320,9 @@ describe("assignment working memory", () => {
   test("a full UTF-8 packet is accepted, a single extra byte withholds every field", async () => {
     const { state, rows, call } = fixture();
     await call(save);
-    const initial = await call(resume);
-    expect(initial.state).toBe("resumed");
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 1 });
+    const initial = state.received[0];
+    expect(initial?.state).toBe("resumed");
     const room = TEXT_LIMIT - Buffer.byteLength(JSON.stringify(initial), "utf8");
     const extra = "界".repeat(Math.floor(room / 3)) + "x".repeat(room % 3);
     const expanded = (suffix: string) =>
@@ -283,7 +331,8 @@ describe("assignment working memory", () => {
       );
     state.evidence.facts = expanded(extra);
     expect(await call({ action: "save", expectedRevision: 1 })).toMatchObject({ state: "saved" });
-    const full = await call(resume);
+    expect(await call(resume)).toEqual({ state: "resumed", revision: 2 });
+    const full = state.received.at(-1);
     expect(full).toMatchObject({ state: "resumed", facts: expanded(extra) });
     expect(Buffer.byteLength(JSON.stringify(full), "utf8")).toBe(TEXT_LIMIT);
     state.evidence.facts = expanded(`${extra}x`);
