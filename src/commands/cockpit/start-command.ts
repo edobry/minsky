@@ -77,6 +77,7 @@ import {
   resolveIncumbentDisposition,
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
+import { startAntigravityCapture } from "../../cockpit/antigravity-capture";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
 import { startTranscriptSaveDelayMeter } from "../../cockpit/transcript-save-delay";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
@@ -854,6 +855,8 @@ export function createStartCommand(): Command {
         new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL),
         { tails: chatTails }
       );
+      // Antigravity's chats, if `transcriptCapture.antigravity` is on.
+      const stopAntigravityCapture = startAntigravityCapture();
       // Embedding backfill (mt#4601): its OWN sweep, no longer Phase 2 of the
       // tick above. A ~45s job was queued behind a ~12-minute ingest inside a
       // daemon whose median lifetime is 13.4 minutes, and was skipped outright
@@ -958,6 +961,7 @@ export function createStartCommand(): Command {
         stopTranscriptWatcher();
         stopTranscriptSaveDelayMeter();
         stopTranscriptSweep();
+        stopAntigravityCapture();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
         stopConversationTitleSweeper();

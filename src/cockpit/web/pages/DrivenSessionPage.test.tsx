@@ -148,6 +148,40 @@ const MISSING_TAB = "missing drive (not found)";
 const HEALTHY_ID = "healthy";
 const HEALTHY_TAB = "Close healthy";
 
+describe("Codex drives", () => {
+  test("a crash keeps the conversation and shows why", () => {
+    renderPage("codex");
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "minsky_acp_session_new", sessionId: "codex-1" });
+      currentWs().simulateMessage({ type: "minsky_operator_input", text: "Saved question" });
+      currentWs().simulateMessage({ type: "minsky_error", message: "Sign-in changed" });
+    });
+    expect(screen.getByText("Saved question")).toBeDefined();
+    expect(screen.getByText("Sign-in changed")).toBeDefined();
+    expect(screen.queryByText(/It may not exist/)).toBeNull();
+  });
+
+  test("a failed reply shows its reason while the drive stays live", () => {
+    renderPage("codex");
+    const reason = "Codex could not finish this reply.";
+    act(() => {
+      currentWs().simulateOpen();
+      currentWs().simulateMessage({ type: "minsky_acp_session_new", sessionId: "codex-1" });
+      currentWs().simulateMessage({ type: "minsky_operator_input", text: "go" });
+      currentWs().simulateMessage({
+        type: "minsky_acp_prompt_result",
+        stopReason: "error",
+        error: reason,
+      });
+    });
+    expect(screen.getByText("Live")).toBeDefined();
+    expect(screen.getByText(reason)).toBeDefined();
+    act(() => currentWs().simulateMessage({ type: "minsky_operator_input", text: "again" }));
+    expect(screen.queryByText(reason)).toBeNull();
+  });
+});
+
 describe("Drive tabs", () => {
   test("a pre-init error followed by a driver swap leaves the tab available for the retry", () => {
     renderPage(HEALTHY_ID);

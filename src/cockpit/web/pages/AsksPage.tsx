@@ -38,6 +38,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { entityToPath } from "../lib/entity-codec";
+import { refreshAskViews } from "../lib/ask-queries";
 import { useMutation, useQuery, useQueryClient, useMutationState } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -49,6 +50,7 @@ import { ErrorState } from "../components/ErrorState";
 import { EntityRef } from "../components/EntityRef";
 import { Prose } from "../components/Prose";
 import { LinkifiedText } from "../components/LinkifiedText";
+import { AskReasons } from "../components/AskReasons";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { formatRequestor, formatRequestorOption } from "../lib/entity-labels";
@@ -143,8 +145,7 @@ function useInlineAskActions() {
    * then nothing at all, while the ask stayed open server-side.
    */
   const settle = () => {
-    void queryClient.invalidateQueries({ queryKey: ["asks"] });
-    void queryClient.invalidateQueries({ queryKey: ["attention"] });
+    refreshAskViews(queryClient);
   };
   /** When the server may have acted all the same, read the list again (mt#6051). */
   const onFailure = (error: Error) => {
@@ -395,6 +396,7 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
       <Prose entityIndex={entityIndex} className="text-muted-foreground">
         {ask.question}
       </Prose>
+      <AskReasons metadata={ask.metadata} index={entityIndex} />
       {ask.options && ask.options.length > 0 && (
         <ul className="mt-2 space-y-1">
           {ask.options.map((opt, i) => (
@@ -830,7 +832,7 @@ export function AsksPage() {
           )}
           {filteredAsks.length > 0 && !resolvedView && (
             <span className="ml-2 text-sm font-normal text-muted-foreground">
-              {filteredAsks.length} pending · {groups.length} decisions
+              {filteredAsks.length} pending
             </span>
           )}
           {standingTotal > 0 && (

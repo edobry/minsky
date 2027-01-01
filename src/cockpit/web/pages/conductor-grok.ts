@@ -10,7 +10,7 @@ const response = z.union([
     source: z.literal("grok-cli"),
     plan: z.enum(["Free", "Plus", "Premium", "Super", "Ultra", "Pro", "Pro+", "Teams"]),
     observedAt: z.int().positive().max(8_640_000_000_000_000),
-    includedOnly: z.boolean(),
+    paidUsage: z.enum(["off", "none", "unverified"]),
     weekly: z.object({
       remainingFraction: z.number().min(0).max(1),
       resetsAt: z.iso.datetime({ offset: true }),
@@ -82,7 +82,7 @@ export function useGrokPool(load: GrokLoader | null | undefined, active: boolean
       ? null
       : !current
         ? "Check grok login and grok usage --json in Grok Build 2.x."
-        : !current.includedOnly
+        : current.paidUsage === "unverified"
           ? "Check billing before assigning Grok work."
           : null;
   return {
@@ -90,8 +90,12 @@ export function useGrokPool(load: GrokLoader | null | undefined, active: boolean
     rows,
     plan: current?.plan,
     source: current?.source,
-    eligible: !!current?.includedOnly && rows.length > 0,
+    eligible: !!current && current.paidUsage !== "unverified" && rows.length > 0,
     pending: query.isPending,
     notice,
+    alerts:
+      notice && !expired
+        ? [{ label: current ? "Check billing" : "Check login", detail: notice }]
+        : [],
   };
 }

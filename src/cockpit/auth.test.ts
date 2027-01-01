@@ -466,6 +466,30 @@ describe("mutationAuthMiddleware", () => {
     }
   });
 
+  test("lets only a POST to the cloud workers' route through without a token", () => {
+    const middleware = mutationAuthMiddleware(TOKEN);
+    const passes = (method: string, path: string, headers: object = {}) => {
+      let nextCalled = false;
+      middleware({ method, path, headers } as any, makeFakeResponse() as any, () => {
+        nextCalled = true;
+      });
+      return nextCalled;
+    };
+
+    const route = "/api/cloud-worker/tools/tasks_get";
+
+    expect(passes("POST", route)).toBe(true);
+    expect(passes("DELETE", route)).toBe(false);
+    expect(passes("POST", "/api/cloud-worker/other")).toBe(false);
+    expect(passes("POST", "/api/memories/bulk/delete")).toBe(false);
+    expect(
+      passes("POST", route, {
+        origin: "https://elsewhere.example.invalid",
+        host: "127.0.0.1:3737",
+      })
+    ).toBe(false);
+  });
+
   test("rejects a mutation with no token or cookie with 401", () => {
     const middleware = mutationAuthMiddleware(TOKEN);
     const req = { method: "POST", headers: {} };
