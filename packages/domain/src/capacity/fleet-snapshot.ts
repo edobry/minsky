@@ -3,6 +3,7 @@ import { assessWork, policySchema, type WorkOffer } from "./chat-priorities";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
 import { fundWindow, priceRoute, type FundingInput, type PricedRouteInput } from "./fleet-evidence";
 import {
+  matchesReservationRoute,
   observedIntervals,
   reconcileAllocation,
   reconcileUses,
@@ -333,13 +334,7 @@ function joinWindow(
       if (
         entry.kind !== "charge" ||
         !equal(proposal.work, work) ||
-        proposal.provider !== resource.provider ||
-        proposal.accountRef !== resource.accountRef ||
-        proposal.subscriptionId !== resource.subscriptionId ||
-        proposal.planId !== resource.planId ||
-        proposal.funding !== resource.funding ||
-        proposal.modelId !== route.model ||
-        (proposal.program !== undefined && proposal.program !== guide.window.program) ||
+        !matchesReservationRoute(proposal, resource, guide.window.program) ||
         !unique(
           proposal.windows,
           (w) => equal(w.period, window.period) && equal(w.allowance, window.allowance)
@@ -364,7 +359,13 @@ function joinWindow(
     window.coveredUses?.some((use) => !ledger.coveredUses.some((entry) => equal(entry, use)))
   )
     return null;
-  const coverage = reservationCoverage(input.work.journal.state, resource, window, ledger);
+  const coverage = reservationCoverage(
+    input.work.journal.state,
+    resource,
+    window,
+    ledger,
+    guide.window.program
+  );
   if (coverage === "conflict") return null;
   const held = resolveReserves(window, asOf, guide.remaining);
   if (!held || held.commitments.some((c) => ledger.commitments.some((item) => item.id === c.id)))

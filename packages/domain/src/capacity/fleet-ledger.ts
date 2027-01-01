@@ -3,7 +3,7 @@ import type { WorkOffer } from "./chat-priorities";
 import type { priceRoute, Bounds, Commitment } from "./fleet-evidence";
 import type { FleetEvidence } from "./fleet-pace";
 import { HOUR_MS } from "./pace-measure";
-import type { AdmissionResource, AdmissionWindow } from "./work-admission";
+import type { AdmissionProposal, AdmissionResource, AdmissionWindow } from "./work-admission";
 import { occupiesReservation, type Schedule } from "./work-reservations";
 
 /** Native points in one signed period. A reservation includes the metered portion. */
@@ -157,6 +157,24 @@ export function reconcileAllocation(
   return { ...current, validUntil: Math.min(prior.validUntil, current.validUntil) };
 }
 
+/** A shared use ID is not evidence that this resource paid the reservation. */
+export function matchesReservationRoute(
+  proposal: AdmissionProposal,
+  resource: AdmissionResource,
+  program: NonNullable<AdmissionProposal["program"]>
+) {
+  return (
+    proposal.provider === resource.provider &&
+    proposal.accountRef === resource.accountRef &&
+    proposal.subscriptionId === resource.subscriptionId &&
+    proposal.planId === resource.planId &&
+    proposal.funding === resource.funding &&
+    proposal.resourceId === resource.resourceId &&
+    resource.models.includes(proposal.modelId) &&
+    (proposal.program === undefined || proposal.program === program)
+  );
+}
+
 /** An outstanding use can be split on the native meter. The reservation
  * journal accepts only one whole covered amount per operation, so split
  * charges can be reported but cannot justify a second offer. */
@@ -164,7 +182,8 @@ export function reservationCoverage(
   state: Schedule,
   resource: AdmissionResource,
   window: AdmissionWindow,
-  ledger: NonNullable<ReturnType<typeof reconcileUses>>
+  ledger: NonNullable<ReturnType<typeof reconcileUses>>,
+  program: NonNullable<AdmissionProposal["program"]>
 ) {
   const charges = new Map(ledger.commitments.map((item) => [item.id, item]));
   const seen = new Set<string>();
@@ -175,8 +194,10 @@ export function reservationCoverage(
       proposal.provider !== resource.provider ||
       proposal.accountRef !== resource.accountRef ||
       proposal.funding !== resource.funding
-    )
+    ) {
+      if (charges.has(useId) && occupiesReservation(use)) return "conflict";
       continue;
+    }
     if (!occupiesReservation(use)) {
       if (["returned", "expired", "withdrawn", "declined"].includes(status)) continue;
       return "conflict";
@@ -196,11 +217,13 @@ export function reservationCoverage(
     const [target] = windows;
     if (!target) {
       // A newly binding limit has no measured reservation cost in the old proposal.
-      if (window.models === "all" || window.models.includes(proposal.modelId)) return "conflict";
+      if (charges.has(useId) || window.models === "all" || window.models.includes(proposal.modelId))
+        return "conflict";
       continue;
     }
     const record = charges.get(useId);
     if (
+      !matchesReservationRoute(proposal, resource, program) ||
       seen.has(useId) ||
       !record ||
       windows.length !== 1 ||

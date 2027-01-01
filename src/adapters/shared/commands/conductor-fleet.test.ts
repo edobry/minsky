@@ -162,6 +162,64 @@ test("one protected read accounts for the Remote exception on Codex alone and pr
   expect(point?.effectivePace?.value).toBe(1);
 });
 
+test("a fully metered ordinary reservation must belong to the charged route", async () => {
+  await using host = await matchedHost();
+  const original = await (await prepareConductorFleet(host))(at);
+  if (!original.queue) throw new Error("Missing verified queue");
+  const { input, identity, evidenceId } = original.queue;
+  const requirement = original.queue.requirements[0];
+  const resources = input.resources.filter((r) => r.provider === "anthropic");
+  const decision = selectWorkAdmission({ ...input, resources });
+  if (decision.kind !== "propose" || !requirement) throw new Error("Missing ordinary work");
+  const { proposal } = decision;
+  expect(proposal.windows.map((w) => w.pacing)).toEqual(["paced", "paced"]);
+  const useId = "ordinary";
+  const coverage = async (change: Partial<typeof proposal>) => {
+    const readWork: ReadFleetWork = async (id, now) => {
+      const { authority, work } = await host.project.readWork(id, now);
+      if (!work) throw new Error("Missing work");
+      const routes = work.routes.map((route) => {
+        if (route.route !== "claude") return route;
+        const charges = [{ useId, reserved: 2, metered: 2 }];
+        return { ...route, windows: route.windows.map((w) => ({ ...w, charges })) };
+      });
+      const use = {
+        useId,
+        issuer: identity,
+        evidenceId,
+        requirement,
+        proposal: { ...proposal, ...change },
+        status: "started" as const,
+        history: [],
+        offeredAt: at - 1,
+        expiresAt,
+      };
+      const journal = { revision: 3, state: { uses: [use], last: null } };
+      return { authority, work: { ...work, routes, journal } };
+    };
+    const read = await prepareConductorFleet({ ...host, project: { projectId, readWork } });
+    const result = await read(at);
+    if (!result.queue || !result.fleet) throw new Error("Missing independent route");
+    const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+    expect(result.admission).toMatchObject({ kind: "propose", proposal: { provider: "openai" } });
+    expect(point?.sources.find((s) => s.route === "codex")?.availableRate?.value).toBe(0.5);
+    return [result.queue.input.resources[0]?.windowCoverage, point?.feasibleCeiling?.value ?? null];
+  };
+  expect(await coverage({})).toEqual(["complete", 1.375]);
+  for (const change of [
+    { subscriptionId: "other" },
+    { planId: "other" },
+    { resourceId: "other" },
+    { accountRef: "other" },
+    { provider: "other" },
+    { modelId: "other" },
+    { program: "codex" as const },
+    { funding: "openai-credits" as const },
+  ]) {
+    expect(await coverage(change)).toEqual(["partial", null]);
+  }
+});
+
 test("mixed-provider history requires complete aligned accounts without duplicate work", async () => {
   await using host = await matchedHost();
   async function measured(mode: "both" | "one" | "same-work" | "missing") {
