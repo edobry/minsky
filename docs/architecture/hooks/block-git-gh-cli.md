@@ -46,6 +46,27 @@ surface it names. When you ship an MCP tool covering a carved-out command, updat
 (which sets cwd itself); on `session_exec` it is both redundant and dangerous, since `-C` could
 point git outside the session root.
 
+## Reading branch protection
+
+Start with `forge_branch_protection_get`. If the configured identity cannot read classic
+protection, the tool leaves that identity in place. With a GitHub CLI account already signed
+in and able to read the repository, you can inspect the exact branch separately. For example,
+these reads target `edobry/minsky` and `main`.
+
+```sh
+(bp_ref='refs/heads/main' && gh api graphql -f query='query($ref:String!){repository(owner:"edobry",name:"minsky"){ref(qualifiedName:$ref){branchProtectionRule{pattern requiresStrictStatusChecks requiredStatusCheckContexts}}}}' -f ref="$bp_ref" )
+gh api --paginate /repos/edobry/minsky/rules/branches/main
+```
+
+The first read shows a subset of classic settings. Keep the ref in a variable so a name
+like `team/createPullRequest` stays separate from the query the hook inspects. A null
+result or missing field cannot establish that protection is off. The second read lists
+active rules from rulesets. URL-encode the short branch name there, including any slash
+(`feature/foo` becomes `feature%2Ffoo`).
+
+The hook still refuses direct classic REST calls to `/branches/{branch}/protection`.
+Neither read grants write access. Existing write controls still apply.
+
 ## Carve-outs
 
 ### Conflict-resolution `git add`
