@@ -144,7 +144,7 @@ const measure = `(() => {
  const walk=document.createTreeWalker(page,NodeFilter.SHOW_TEXT)
  for(let t=walk.nextNode();t;t=walk.nextNode()){
   const p=t.parentElement
-  if(!p||!t.textContent.trim()||p.closest('svg,script,style,.sr-only,[hidden],[aria-hidden="true"]')||getComputedStyle(p).visibility!=='visible')continue
+  if(!p||!t.textContent.trim()||p.closest('svg,script,style,.sr-only,[hidden]')||getComputedStyle(p).visibility!=='visible')continue
   const r=new Range()
   r.selectNodeContents(t)
   for(const a of r.getClientRects()){
@@ -199,7 +199,9 @@ function validate(view: Geometry, scene: Scenario, mobile: boolean) {
       "decision details"
     );
     check(
-      marks === 3 &&
+      agents.includes("Workspaces") &&
+        agents.includes("2 events · 4m ago") &&
+        marks === 3 &&
         alternatives.some((x) => x.includes("45 minutes ago") && x.includes("4 minutes ago")),
       "event timing"
     );
@@ -233,7 +235,7 @@ function validate(view: Geometry, scene: Scenario, mobile: boolean) {
       agents.includes("Activity unavailable") && marks === 0 && agents.includes("Time unknown"),
       "missing history"
     );
-  if (scene === "empty") check(agents.includes("No recent agent work"), "empty fleet");
+  if (scene === "empty") check(agents.includes("No recent workspace activity"), "empty fleet");
   if (scene === "grouped")
     check(
       decisions.filter((x) => x.to.startsWith("/asks?")).length === 3 && asks.includes("4 overdue"),

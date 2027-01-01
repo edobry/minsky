@@ -180,19 +180,49 @@ The geometry is verified in a real browser by
 `scripts/verify-peek-pane-layout.ts`, because none of it can be asserted under
 happy-dom (no layout engine — every measurement reads 0).
 
+## Home (`/`)
+
+**Needs you** lists pending Asks. Open a request to answer it. Its action,
+priority, age and deadline help you decide where to start. If a request names
+a workspace shown on Home, its activity appears inside the request. Tapping
+that card still opens the Ask. Above ten requests, open a group to see its
+filtered list. With a project selected, the link to pending Asks elsewhere
+clears the filter.
+
+**With agents** counts working, idle and recently stale workspaces. Open a
+row to inspect that workspace. **Stale** means the last signal is old.
+The work may still be running. Stale workspaces leave this overview after
+24 hours. Use **All agents** for the full list, including conversations,
+drives and groups of subagents.
+
+Read a track from 90 minutes ago on the left to now on the right. Each
+vertical mark is an event linked to that workspace. The text gives the
+number of matching events and the age of the latest one. The separate
+**Last seen** marker shows the workspace’s last signal. It can be newer
+than the last event or appear on a track with no events. Neither measures
+how much work is finished.
+
+Home samples the latest 100 events across the current view. Under a project
+filter the history is partial. Only events linked to a task in that project
+qualify, so an event linked only to the workspace drops out. **No matching
+events** means none in that sample. **Activity unavailable** means the
+feed could not be read.
+
+On phones the decisions come first. Main goals and service health below
+the overview can still need attention when the Ask queue is empty.
+
 ## Plant Board (`/plant`)
 
 A single whole-system view: all of Minsky on one board, laid out on the VSM
 five-organ skeleton in a process-engineering (P&ID) visual language. Reached via
-the **Plant** entry in the cockpit rail, or directly at `/plant`. (The home
-page is the triage radiator — needs-you band, fleet strip,
-substrate line — not a widget grid; navigation lives in the rail.
+the **Plant** entry in the cockpit rail, or directly at `/plant`.
+
 The `/agents` fleet table defaults to **needs-me-first** ordering:
 rows needing the operator — an open bound ask, or a non-terminal PR
 on a recently-active lane — rank above working/idle/done, with recency only
 within a band; the liveness dot and the needs-me badge are two independent
 status channels, and the absence of a badge is the calm state. An explicit
-`?ag_sort=` URL param still selects any other ordering.)
+`?ag_sort=` URL param still selects any other ordering.
 
 Its purpose is comprehension and observability-in-the-felt-sense: see the system's
 structure, watch it breathe, and build an intuitive model of its rhythms over time

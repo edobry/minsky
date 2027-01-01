@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetchJson } from "../lib/api-client";
 import { useProject } from "../lib/project-context";
@@ -127,7 +128,10 @@ export function useHomeFleet() {
   });
   // Subscribe to timestamps too. Identical data on a later poll still moves
   // the clock and may age work out of the window.
-  const now = agents.dataUpdatedAt;
+  // A newly mounted page can receive a fresh cache entry without a network
+  // request. Age it from the instant Home opened, then advance on each read.
+  const [openedAt] = useState(() => Date.now());
+  const now = Math.max(openedAt, agents.dataUpdatedAt);
   const fleet =
     agents.isError || agents.isPaused || agents.failureCount
       ? null

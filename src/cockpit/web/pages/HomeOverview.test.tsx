@@ -24,13 +24,14 @@ function run(id: string, title: string, liveness: string, age: number | null) {
 
 interface Sample {
   agents?: unknown;
+  cachedAt?: number;
   events?: unknown;
   parent?: string;
   project?: boolean;
   broken?: "agents" | "activity";
 }
 
-function show({ agents = [], events = [], parent, project, broken }: Sample) {
+function show({ agents = [], events = [], parent, project, broken, cachedAt }: Sample) {
   if (project) localStorage.setItem(projectKey, PEEZOMBIE_PROJECT.slug);
   const requests: URL[] = [];
   const now = Date.now();
@@ -70,6 +71,12 @@ function show({ agents = [], events = [], parent, project, broken }: Sample) {
   }) as typeof fetch;
   stubProjectsRoute();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (cachedAt !== undefined)
+    client.setQueryData(
+      ["agents", null],
+      { state: "ok", payload: { agents } },
+      { updatedAt: cachedAt }
+    );
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -195,14 +202,49 @@ describe("Home decisions and workspace activity", () => {
     expect(row.textContent).toContain("Time unknown");
     expect(row.querySelector("[data-event-mark]")).toBeNull();
   });
+  test("gives a visible count and latest event time independently of last seen", async () => {
+    const events = [31, 7].map((age) => ({
+      relatedSessionId: "4",
+      createdAt: new Date(Date.now() - age * minute).toISOString(),
+    }));
+    show({ agents: [run("4", "Clean inventory", "idle", 2)], events });
+    const row = await fleet().findByRole("link", { name: /Clean inventory/ });
+    await within(row).findByText("2 events · 7m ago", { selector: "span" });
+    expect(within(row).getByText("2m ago")).toBeDefined();
+  });
+
+  test("uses the remount clock even if the cached reading is still fresh", async () => {
+    const now = Date.now();
+    show({
+      cachedAt: now - 8_000,
+      agents: [
+        run("1", "Aged out", "stale", 1440.05),
+        run("2", "After cache write", "stale", 0.05),
+      ],
+    });
+    expect(fleet().queryByText("Aged out")).toBeNull();
+    expect(fleet().getByText("After cache write")).toBeDefined();
+  });
+
+  test("limits the empty message and counts to workspaces when drives are active", async () => {
+    show({ agents: [{ kind: "driven-session", liveness: "healthy", sessionId: "drive-1" }] });
+    const index = await fleet().findByLabelText("Fleet status — open agents");
+    expect(index.textContent).toContain("Workspaces");
+    expect(index.getAttribute("href")).toBe("/agents");
+    expect(fleet().getByText("No recent workspace activity")).toBeDefined();
+    expect(fleet().queryByText("No recent agent work")).toBeNull();
+  });
+
   test("distinguishes an empty fleet from lost readings", async () => {
     show({ agents: [] });
-    await fleet().findByText("No recent agent work");
+    // The empty state only covers workspaces, even with no other records.
+    await fleet().findByText("No recent workspace activity");
     expect(fleet().queryByText("Activity unavailable")).toBeNull();
   });
   test("does not report idle for an invalid fleet payload", async () => {
     show({ agents: null });
     await fleet().findByText("Agent status unavailable");
+    expect(fleet().queryByText("No recent workspace activity")).toBeNull();
     expect(fleet().queryByText("No recent agent work")).toBeNull();
   });
   test("reveals more work without losing stale rows or inventing progress", async () => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -42,50 +42,59 @@ function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
     : reading.loadingHistory
       ? "Loading activity"
       : "Activity unavailable";
+  const newest = points.length ? Math.min(...points.map((point) => point.age)) : null;
+  const timing = newest === null ? count : `${count} · ${newest ? `${newest}m ago` : "just now"}`;
   return (
-    <svg
-      className="h-6 w-full overflow-visible"
-      role="img"
-      aria-label={summary}
-      viewBox="0 0 100 24"
-      preserveAspectRatio="none"
-    >
-      <title>{summary}</title>
-      <path
-        d="M0 12H100 M0 3V21 M25 6V18 M50 3V21 M75 6V18 M100 3V21"
-        vectorEffect="non-scaling-stroke"
-        stroke="currentColor"
-        className="text-muted-foreground/35"
-        fill="none"
-      />
-      {points.map(({ x }, index) => (
-        <line
-          key={index}
-          data-event-mark=""
-          x1={x}
-          x2={x}
-          y1="4"
-          y2="20"
+    <span className="block min-w-0">
+      <svg
+        className="h-6 w-full overflow-visible"
+        role="img"
+        aria-label={summary}
+        viewBox="0 0 100 24"
+        preserveAspectRatio="none"
+      >
+        <title>{summary}</title>
+        <path
+          d="M0 12H100 M0 3V21 M25 6V18 M50 3V21 M75 6V18 M100 3V21"
           vectorEffect="non-scaling-stroke"
-          className="text-primary"
           stroke="currentColor"
-          strokeWidth="1.75"
+          className="text-muted-foreground/35"
+          fill="none"
         />
-      ))}
-      {last !== null && (
-        <line
-          x1={last}
-          x2={last}
-          y1="9"
-          y2="15"
-          className={work.state === "stale" ? "text-liveness-stale" : "text-foreground"}
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="4"
-          vectorEffect="non-scaling-stroke"
-        />
+        {points.map(({ x }, index) => (
+          <line
+            key={index}
+            data-event-mark=""
+            x1={x}
+            x2={x}
+            y1="4"
+            y2="20"
+            vectorEffect="non-scaling-stroke"
+            className="text-primary"
+            stroke="currentColor"
+            strokeWidth="1.75"
+          />
+        ))}
+        {last !== null && (
+          <line
+            x1={last}
+            x2={last}
+            y1="9"
+            y2="15"
+            className={work.state === "stale" ? "text-liveness-stale" : "text-foreground"}
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeWidth="4"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
+      </svg>
+      {events && (
+        <span aria-hidden="true" className="block text-xs tabular-nums text-muted-foreground">
+          {timing}
+        </span>
       )}
-    </svg>
+    </span>
   );
 }
 
@@ -151,23 +160,29 @@ function WorkspaceRow({ work, reading }: { work: Work; reading: HomeFleetReading
 
 function AgentIndex({ reading }: { reading: HomeFleetReading }) {
   const counts = reading.fleet?.counts;
+  const totalsId = useId();
   return (
     <Link
       to="/agents"
       aria-label="Fleet status — open agents"
+      aria-describedby={counts ? totalsId : undefined}
       className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {counts &&
-        (["working", "idle", "stale"] as const).map((state) => (
-          <span key={state} className="inline-flex items-baseline gap-1">
-            <span
-              className={`font-mono text-sm font-semibold tabular-nums ${counts[state] ? status[state].className : ""}`}
-            >
-              {counts[state]}
-            </span>{" "}
-            {state}
-          </span>
-        ))}
+      {counts && (
+        <span id={totalsId} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span>Workspaces</span>
+          {(["working", "idle", "stale"] as const).map((state) => (
+            <span key={state} className="inline-flex items-baseline gap-1">
+              <span
+                className={`font-mono text-sm font-semibold tabular-nums ${counts[state] ? status[state].className : ""}`}
+              >
+                {counts[state]}
+              </span>{" "}
+              {state}
+            </span>
+          ))}
+        </span>
+      )}
       <span className="ml-auto inline-flex items-center">
         All agents
         <ChevronRight aria-hidden="true" className="size-3.5" />
@@ -194,7 +209,7 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
       <>
         {index}
         <p className="py-3 text-sm text-muted-foreground">
-          {unknown ? "Agent details unavailable" : "No recent agent work"}
+          {unknown ? "Agent details unavailable" : "No recent workspace activity"}
         </p>
       </>
     );
