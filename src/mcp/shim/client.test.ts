@@ -524,12 +524,12 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     }
   });
 
-  test("later waiters do not extend an in-flight initialize timeout", async () => {
+  test("joining waiters do not restart the in-flight handshake timer", async () => {
     clock.useFakeTimers();
     try {
       const stalled = Promise.withResolvers<void>();
       const handshakeSignals: AbortSignal[] = [];
-      const { client, sent } = restarted(async (req, signal) => {
+      const { client } = restarted(async (req, signal) => {
         if (req.method === "initialize") {
           handshakeSignals.push(signal);
           await stalled.promise;
@@ -538,17 +538,47 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
         return jsonResponse({ id: req.id, result: "ok" });
       });
       await sendAll(client, INIT_REQUEST);
-      const first = sendAll(client, TOOL_CALL).catch((error: unknown) => error);
+      sendAll(client, TOOL_CALL).catch((error: unknown) => error);
       await pass(100, { stepMs: 100 });
       sendAll(client, { ...TOOL_CALL, id: 3 }).catch((error: unknown) => error);
-      await pass(400, { stepMs: 400 });
-      expect(handshakeSignals).toHaveLength(1);
+      await pass(99, { stepMs: 99 });
       const [firstHandshake] = handshakeSignals;
+      expect(firstHandshake?.aborted).toBe(false);
+      await pass(1, { stepMs: 1 });
       expect(firstHandshake?.aborted).toBe(true);
-      stalled.resolve();
-      await pass(200, { stepMs: 200 });
-      await first;
-      expect(sent.filter(([method]) => method === "initialize").length).toBeGreaterThan(1);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
+  test("a later waiter retries recovery after the first handshake times out", async () => {
+    clock.useFakeTimers();
+    try {
+      let attempt = 0;
+      const { client, sent } = restarted(async (req, signal) => {
+        if (req.method === "initialize") {
+          attempt += 1;
+          if (attempt === 1) {
+            return new Promise<Response>((_resolve, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          }
+          return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+        }
+        return jsonResponse({ id: req.id, result: "ok" });
+      });
+      await sendAll(client, INIT_REQUEST);
+      client.observeInbound({ jsonrpc: "2.0", method: INITIALIZED_METHOD });
+      const owner = sendAll(client, TOOL_CALL).catch((error: unknown) => error);
+      await pass(100, { stepMs: 100 });
+      const joiner = sendAll(client, { ...TOOL_CALL, id: 3 });
+      await pass(100, { stepMs: 100 });
+      await pass(100, { stepMs: 100 });
+      await pass(300, { stepMs: 300 });
+      expect(attempt).toBe(2);
+      expect(await joiner).toEqual([{ id: 3, result: "ok" }]);
+      await owner;
+      expect(sent.filter(([method]) => method === "initialize").length).toBeGreaterThanOrEqual(2);
       expect(clock.getTimerCount()).toBe(0);
     } finally {
       clock.useRealTimers();

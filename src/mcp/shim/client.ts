@@ -359,8 +359,6 @@ export class DaemonClient {
   private recoveryDeadline = 0;
   /** When true, the last recovery attempt failed for a reason that must not be retried. */
   private recoveryDefinitiveFailure = false;
-  /** In-flight handshake POST silence (never extended when later waiters join). */
-  private handshakeSilence: SilenceLimit | null = null;
   private nextHandshakeAt = 0;
   private closed = false;
   private protocolVersion: string | null = null;
@@ -523,7 +521,6 @@ export class DaemonClient {
           this.recovery = this.reinitialize().finally(() => {
             this.recovery = undefined;
             this.recoveryInFlight = false;
-            this.handshakeSilence = null;
           });
         }
         const remaining = deadline - Date.now();
@@ -627,11 +624,9 @@ export class DaemonClient {
       : this.requestTimeoutMs;
     if (remaining <= 0) throw new DaemonRequestError("recovery expired", "session-lost");
     const silence = startSilenceLimit(Math.min(this.requestTimeoutMs, remaining));
-    if (recoveryHandshake) this.handshakeSilence = silence;
     try {
       yield* this.exchange(msg, silence, connection, recoveryHandshake);
     } finally {
-      if (this.handshakeSilence === silence) this.handshakeSilence = null;
       silence.stop();
     }
   }
