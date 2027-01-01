@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { createGrokReader } from "./conductor-grok-reading";
 
-test("passes the CLI meter through the private reader without client diagnostics", async () => {
+test.each([
+  { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+  { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+  { usedCents: null, detail: "$1.00 limit, usage unknown" },
+])("preserves the CLI amount and caveat for $detail", async ({ usedCents, detail }) => {
   const now = Date.parse("2026-12-28T03:00:00Z");
-  const meter = { mode: "limited", usedCents: 0, limitCents: 100 };
+  const meter = { mode: "limited", usedCents, limitCents: 100 };
   const read = createGrokReader(
     async () =>
       JSON.stringify({
@@ -20,7 +24,9 @@ test("passes the CLI meter through the private reader without client diagnostics
   const result = await read();
   expect(result).toMatchObject({ payAsYouGo: meter, includedOnly: false, paidUsage: "unverified" });
   expect(result).toMatchObject({
-    billingNotice: expect.stringContaining("Grok CLI reports $0.00 of $1.00"),
+    billingNotice: expect.stringContaining(
+      `Grok CLI reports ${detail}. Usage & Billing may show a different total.`
+    ),
   });
   expect(JSON.stringify(result)).not.toContain("private");
 });

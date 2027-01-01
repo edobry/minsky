@@ -196,16 +196,20 @@ describe("Grok Build quota on capacity.plans", () => {
     expect(JSON.stringify(result)).not.toContain("private-marker");
   });
 
-  test("names the CLI source and cap even when the weekly allowance has room", async () => {
-    const meter = { mode: "limited", usedCents: 0, limitCents: 100 };
+  test.each([
+    { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+    { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+    { usedCents: null, detail: "$1.00 limit, usage unknown" },
+  ])("preserves the CLI amount and caveat for $detail", async ({ usedCents, detail }) => {
+    const meter = { mode: "limited", usedCents, limitCents: 100 };
     const result = await probe(false, false, meter).run();
     expect(result.programs[0]).toMatchObject({
       payAsYouGo: meter,
       paidUsage: "unverified",
       includedOnly: false,
     });
-    expect(result.message).toContain("Grok CLI reports $0.00 of $1.00");
-    expect(result.message).toContain("Usage & Billing");
+    expect(result.message).toContain(`Grok CLI reports ${detail}.`);
+    expect(result.message).toContain("Usage & Billing may show a different total.");
   });
 
   test("authorizes before querying and suppresses client diagnostics", async () => {
