@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { clock } from "@minsky/shared/test-support/fake-clock";
-import { verifyNativeShim } from "./native-distribution-smoke";
+import { readShimLine, verifyNativeShim } from "./native-distribution-smoke";
 
 // Exercise the same argv path as the Mac package. Read the request over stdio and
 // keep the pipe open after replying, as the real shim does. No port is opened.
@@ -51,6 +51,33 @@ describe("verifyNativeShim", () => {
       expect(clock.getTimerCount()).toBe(0);
     });
   }
+
+  test("a partial reply does not extend the original deadline", async () => {
+    const first = Promise.withResolvers<{ done: false; value: Uint8Array }>();
+    const readingAgain = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<never>();
+    let reads = 0;
+    const result = readShimLine({
+      read() {
+        if (++reads === 1) return first.promise;
+        readingAgain.resolve();
+        return stalled.promise;
+      },
+    }).then(
+      () => "accepted",
+      (error: unknown) => String(error)
+    );
+
+    clock.advanceTimersByTime(12_000);
+    first.resolve({ done: false, value: new TextEncoder().encode("{") });
+    // The next read proves the helper consumed the partial line and still needs a newline.
+    await readingAgain.promise;
+    clock.advanceTimersByTime(7_999);
+    expect(clock.getTimerCount()).toBe(1);
+    clock.advanceTimersByTime(1);
+    expect(clock.getTimerCount()).toBe(0);
+    expect(await result).toContain("native shim response timed out");
+  });
 
   test("still rejects a silent shim at the original deadline", async () => {
     const pending = probe("").then(
