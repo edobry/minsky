@@ -27,12 +27,10 @@ import {
  * The grandfather list MAY ONLY SHRINK.
  *
  * This ceiling is the mechanism: raising it is a visible, deliberate edit that a
- * reviewer sees, where growing a JSON list quietly is not. Lower it as mt#4990
- * documents vars; never raise it. If a new service legitimately needs a large
- * exemption, that is a decision worth arguing for in a PR, which is exactly what
- * having to edit this number forces.
+ * reviewer sees, where growing a JSON list quietly is not. Every legacy exemption
+ * has a runbook entry. The check covers the read patterns it can recognize.
  */
-const GRANDFATHER_CEILING = 37; // 2026-09-04, all `reviewer`. Burn-down: mt#4990.
+const GRANDFATHER_CEILING = 0;
 
 describe("extractors — the three read patterns", () => {
   test('pattern 1: process.env.X and process.env["X"]', () => {
