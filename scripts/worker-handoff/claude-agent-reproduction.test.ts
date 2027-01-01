@@ -54,18 +54,63 @@ const commit = {
 
 const ordinary = () => new ChildWork(session, cwd, role);
 
-test("ordinary publication needs a healthy child even without a reproduction plan", () => {
+const allowed = { liveChild: () => child, verify: async () => true };
+
+test("neither an empty history nor old proof admits an unknown or changed child", async () => {
+  for (const id of [undefined, "other"]) {
+    const work = ordinary();
+    let checked = false;
+    expect(
+      await work.beforePublication(commit, {
+        liveChild: () => id,
+        verify: async () => {
+          checked = true;
+          return true;
+        },
+      })
+    ).toBeFalse();
+    expect(checked).toBeFalse();
+  }
+  let id = child;
+  const work = ordinary();
+  expect(
+    await work.beforePublication(commit, {
+      liveChild: () => id,
+      verify: async () => {
+        id = "replacement";
+        return true;
+      },
+    })
+  ).toBeFalse();
+  expect(work.check(child)).toBeUndefined();
+});
+
+test("missing checks stop publication, and post events need the exact live preflight", async () => {
+  const work = ordinary();
+  expect(
+    await work.beforePublication(commit, { ...allowed, verify: async () => false })
+  ).toBeFalse();
+  expect(await work.beforePublication(commit, allowed)).toBeFalse();
+  for (const preflight of [false, true]) {
+    const missed = ordinary();
+    if (preflight) expect(await missed.beforePublication(commit, allowed)).toBeTrue();
+    missed.record({ ...commit, tool_use_id: "other", hook_event_name: "PostToolUse" });
+    expect(missed.check(child)).toBeUndefined();
+  }
+});
+
+test("ordinary publication needs a healthy child even without a reproduction plan", async () => {
   for (const action of ["session_update", "session_commit", "git_push", "session_pr_create"]) {
     const call = { ...commit, tool_name: `mcp__minsky__${action}` };
-    expect(ordinary().beforePublication(call)).toBeTrue();
+    expect(await ordinary().beforePublication(call, allowed)).toBeTrue();
     const failed = ordinary();
     failed.record({ ...before, tool_name: "mcp__minsky__validate_typecheck" });
-    expect(failed.beforePublication(call)).toBeFalse();
+    expect(await failed.beforePublication(call, allowed)).toBeFalse();
     expect(failed.check(child)).toBeUndefined();
   }
 });
 
-test("a publication veto names the actual cause and remains binding for the return", () => {
+test("a publication veto names the actual cause and remains binding for the return", async () => {
   const cases = [
     { change: { tool_name: "mcp__minsky__session_pr_merge" }, reason: "publication-duty-mismatch" },
     { change: { agent_type: "reviewer" }, reason: "wrong-role-or-context" },
@@ -85,16 +130,19 @@ test("a publication veto names the actual cause and remains binding for the retu
       example.planned ? plan : undefined
     );
     expect(
-      work.beforePublication({ ...commit, ...example.change }, example.current ?? true)
+      await work.beforePublication(
+        { ...commit, ...example.change },
+        { ...allowed, liveChild: () => (example.current === false ? undefined : child) }
+      )
     ).toBeFalse();
     expect(failures).toEqual([example.reason]);
-    expect(work.beforePublication(commit)).toBeFalse();
+    expect(await work.beforePublication(commit, allowed)).toBeFalse();
     expect(failures).toEqual([example.reason]);
     expect(work.check(child)).toBeUndefined();
   }
 });
 
-test("parent actions stay forbidden before and after a successful reproduction", () => {
+test("parent actions stay forbidden before and after a successful reproduction", async () => {
   for (const tool_name of [
     "mcp__minsky__session_pr_merge",
     "mcp__minsky__session_pr_approve",
@@ -112,7 +160,7 @@ test("parent actions stay forbidden before and after a successful reproduction",
           expect(work.reproductionProof()).toBeDefined();
         }
       }
-      expect(guarded.beforePublication({ ...commit, tool_name })).toBeFalse();
+      expect(await guarded.beforePublication({ ...commit, tool_name }, allowed)).toBeFalse();
       expect(guarded.check(child)).toBeUndefined();
       missed.record({ ...commit, tool_name, hook_event_name: "PostToolUse" });
       expect(missed.check(child)).toBeUndefined();
@@ -120,22 +168,24 @@ test("parent actions stay forbidden before and after a successful reproduction",
   }
 });
 
-test("a preassigned reproduction needs the same passing assertion before publication or return", () => {
+test("a preassigned reproduction needs the same passing assertion before publication or return", async () => {
   const work = expected();
   work.record(before);
   expect(work.check(child)).toBeUndefined();
   work.record(after);
   expect(work.check(child)).toEqual(["session_exec", "session_exec"]);
-  expect(work.beforePublication(commit)).toBe(true);
+  expect(await work.beforePublication(commit, allowed)).toBe(true);
   expect(work.reproductionProof()).toMatchObject({ failed: 1, passed: 2 });
   expect(JSON.stringify(work.reproductionProof())).not.toContain("scoped reads");
 });
 
-test("an attempted publication before the fix or a denied action stays unresolved", () => {
+test("an attempted publication before the fix or a denied action stays unresolved", async () => {
   for (const action of ["session_commit", "git_push", "session_pr_create"]) {
     const work = expected();
     work.record(before);
-    expect(work.beforePublication({ ...commit, tool_name: `mcp__minsky__${action}` })).toBe(false);
+    expect(
+      await work.beforePublication({ ...commit, tool_name: `mcp__minsky__${action}` }, allowed)
+    ).toBe(false);
     work.record(after);
     expect(work.check(child)).toBeUndefined();
   }
@@ -250,7 +300,7 @@ const update = {
   tool_use_id: "integrate",
 };
 
-test("a default update pushes and requires the confirmed test pair even if the preflight was lost", () => {
+test("a default update pushes and requires the confirmed test pair even if the preflight was lost", async () => {
   for (const flags of [{}, { noPush: false }, { noPush: "true" }, { dryRun: 1 }]) {
     const input = { sessionId: workspace, ...flags };
     const work = expected();
@@ -260,7 +310,7 @@ test("a default update pushes and requires the confirmed test pair even if the p
     expect(work.check(child)).toBeUndefined();
 
     const pending = expected();
-    expect(pending.beforePublication({ ...update, tool_input: input })).toBeFalse();
+    expect(await pending.beforePublication({ ...update, tool_input: input }, allowed)).toBeFalse();
     pending.record(before);
     pending.record(after);
     expect(pending.check(child)).toBeUndefined();
@@ -269,23 +319,23 @@ test("a default update pushes and requires the confirmed test pair even if the p
   verified.record(before);
   verified.record(after);
   expect(
-    verified.beforePublication({ ...update, tool_input: { sessionId: workspace } })
+    await verified.beforePublication({ ...update, tool_input: { sessionId: workspace } }, allowed)
   ).toBeTrue();
 });
 
-test("a preview or no-push integration may precede the required reproduction", () => {
+test("a preview or no-push integration may precede the required reproduction", async () => {
   for (const flags of [{ noPush: true }, { dryRun: true }]) {
     const work = expected();
     const call = { ...update, tool_input: { sessionId: workspace, ...flags } };
-    expect(work.beforePublication(call)).toBeTrue();
+    expect(await work.beforePublication(call, allowed)).toBeTrue();
     work.record({ ...call, hook_event_name: "PostToolUse" });
     work.record(before);
     work.record(after);
     expect(work.check(child)).toEqual(["session_update", "session_exec", "session_exec"]);
-    expect(work.beforePublication(commit)).toBeTrue();
+    expect(await work.beforePublication(commit, allowed)).toBeTrue();
 
     const refused = expected();
-    expect(refused.beforePublication({ ...call, cwd: "/other" })).toBeFalse();
-    expect(refused.beforePublication(call)).toBeFalse();
+    expect(await refused.beforePublication({ ...call, cwd: "/other" }, allowed)).toBeFalse();
+    expect(await refused.beforePublication(call, allowed)).toBeFalse();
   }
 });

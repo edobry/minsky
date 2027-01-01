@@ -1,8 +1,68 @@
+import { scenario } from "./claude-agent-supervisor-fixture";
+import { supervise } from "./claude-agent-supervisor";
 import { test, expect } from "bun:test";
 import { prepareIdentity } from "@minsky/domain/session/worker-receipt";
 import { deliverClaudeAgent } from "./claude-agent";
 import { enrolledClaudeHost } from "./claude-agent-host";
 import { fixture, model, packet, prompt, withStandIn } from "./claude-agent-fixture";
+
+test("the first publication needs a linked inference and independent passing checks", async () => {
+  for (const probe of ["unverified", "unlinked", "different"] as const) {
+    await withStandIn(
+      prompt,
+      async (cwd, binary) => {
+        const { host, original } = scenario(cwd, binary);
+        let requests = 0;
+        const result = await supervise(original, {
+          ...host,
+          async verifyPublication(request) {
+            requests++;
+            return probe === "unverified" ? undefined : host.verifyPublication(request);
+          },
+        });
+        expect(requests).toBe(probe === "unverified" ? 1 : 0);
+        expect(await Bun.file(`${cwd}/publication-result`).text()).toBe("stopped");
+        expect(result.state).toBe("reconcile");
+      },
+      undefined,
+      false,
+      probe
+    );
+  }
+}, 30_000);
+
+test("a confirmation cannot be reused for another action or another checkout", async () => {
+  for (const denial of ["replay", "changed", "unchecked"] as const) {
+    await withStandIn(prompt, async (cwd, binary) => {
+      const { host, original, receipts, issued } = scenario(cwd, binary);
+      const actions: string[] = [];
+      let first: string | undefined;
+      const result = await supervise(original, {
+        ...host,
+        async verifyPublication(request) {
+          actions.push(request.action);
+          first ??= request.challenge;
+          const direct = structuredClone(issued.direct);
+          if (denial === "changed") direct.checkout.status = "PR_OPEN";
+          return {
+            attempt: request.attempt,
+            challenge: first,
+            direct,
+            checkedDiff: true,
+            checksPassed: denial !== "unchecked",
+          };
+        },
+      });
+      expect(actions).toEqual(
+        denial === "replay"
+          ? ["mcp__minsky__session_commit", "mcp__minsky__session_pr_create"]
+          : ["mcp__minsky__session_commit"]
+      );
+      expect(result).toMatchObject({ state: "reconcile", reason: "missing-publication-checks" });
+      expect(receipts).toEqual([]);
+    });
+  }
+}, 30000);
 
 function preparation() {
   const taskId = "mt#4321";

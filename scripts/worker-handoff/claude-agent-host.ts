@@ -21,7 +21,7 @@ export interface Enrollment extends Omit<ClaudeLease, "run"> {
   observe?(record: unknown): void;
   /** Independently inspect the actual files, reads, checks and required publication on return. */
   tool?(event: unknown): void;
-  beforePublication?(event: unknown): boolean;
+  beforePublication?(event: unknown, liveChild: () => string | undefined): Promise<boolean>;
   verifyWork(
     status: Readonly<Exit>,
     result: { childId: string; answer: string; answerDigest: string }
@@ -79,7 +79,9 @@ export function enrolledClaudeHost(
             {
               ...observer,
               tool: host.tool?.bind(host),
-              beforePublication: host.beforePublication?.bind(host),
+              beforePublication: host.beforePublication
+                ? (event) => host.beforePublication?.(event, () => observer.liveChild?.()) ?? false
+                : undefined,
             },
             async ({ settings, address }) =>
               withProjectReads(dirname(address), profile, async (extra) => {

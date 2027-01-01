@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import type { Observation } from "./claude-agent-evidence";
 
 interface HookObserver extends Observation {
-  beforePublication?(event: unknown): boolean;
+  beforePublication?(event: unknown): boolean | Promise<boolean>;
 }
 
 interface Bridge {
@@ -16,24 +16,24 @@ interface Bridge {
 }
 
 // The per-process command sees Claude's hook input. No prompt, tool result or grant goes on disk.
-function receive(socket: Socket, decide: (event: unknown) => boolean) {
+function receive(socket: Socket, decide: (event: unknown) => boolean | Promise<boolean>) {
   let input = "";
   socket.setEncoding("utf8");
   socket.on("data", (chunk) => {
     input += chunk;
   });
-  socket.on("end", () => {
+  socket.on("end", async () => {
     let ok = false;
     try {
-      ok = decide(JSON.parse(input));
+      ok = await decide(JSON.parse(input));
     } catch {
       // intentional-swallow: untrusted hook data can contain the entire private assignment.
     }
-    socket.end(ok ? "continue" : "stop");
+    if (!socket.destroyed) socket.end(ok ? "continue" : "stop");
   });
 }
 
-function hookEvent(observer: HookObserver, event: unknown): boolean {
+function hookEvent(observer: HookObserver, event: unknown): boolean | Promise<boolean> {
   if (event === null || typeof event !== "object" || !("hook_event_name" in event)) return false;
   if (event.hook_event_name === "PreToolUse") {
     if (

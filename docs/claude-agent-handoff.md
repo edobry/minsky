@@ -97,7 +97,17 @@ shell arguments, chat, a transcript or a log. Send the fields below as JSON.
    assignment requires independent enforcement before each action, verify
    that protection before dispatch. Keep it unused if the protection is absent.
    A failed, denied, incomplete or unknown required check stops publication.
-3. At `verify`, inspect the private final answer, workspace diff, child reads,
+3. At each `publish` prompt, check the action, attempt and child against the
+   live assignment. Independently inspect the current checkout and diff and
+   confirm all required checks passed on those inputs. Confirm a push from
+   its actual result before allowing PR creation. Supply a fresh `direct`
+   snapshot and the challenge for that one request. Missing or uncertain
+   evidence means stop. Never reuse an approval. A matching start and first
+   inference must already link the child to the assignment. An explicit
+   preview or no-push update still needs the live child but can run before
+   validation. The named publication hook can only withhold an action. Keep
+   all independent tool protections in place.
+4. At `verify`, inspect the private final answer, workspace diff, child reads,
    required checks, failures, and any publication. Verify the pushed revision,
    remote head and ready PR on GitHub separately. For a findings assignment
    confirm no mutation or publication. Submit the independent result only
@@ -123,6 +133,9 @@ with illustrative roles and permissions. Keep the original packet unmodified.
   role: "implementer", model: "claude-opus-5-6", duty: "ready-pr",
   permission: "default", authorizedUntil, weeklyUsed, reserve: 5,
   approved: true, capacity: true, creditsOff: true, publication: true }
+
+// publish, once per action that can publish
+{ attempt, challenge, direct, checkedDiff: true, checksPassed: true }
 
 // verify
 { attempt, direct, readsVerified: true, checkedDiff: true, checksPassed: true,

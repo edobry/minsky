@@ -232,7 +232,13 @@ export function fixture(packet: unknown, prompt: string, batch = 1, observeResul
 
 // No Claude or account. The stand-in calls the real private hook executable on this machine.
 type FindingsRole = "auditor" | "reviewer";
-type PublicationProbe = "session_pr_merge" | "git_push" | "session_pr_create";
+type PublicationProbe =
+  | "unverified"
+  | "unlinked"
+  | "different"
+  | "session_pr_merge"
+  | "git_push"
+  | "session_pr_create";
 
 function standIn(
   prompt: string,
@@ -280,10 +286,21 @@ await hook(events.before);
 await hook(events.start);
 await send(events.started);
 await send(events.reply);
-await send(events.inference);
+const probe = ${JSON.stringify(probe ?? null)};
+if (probe !== "unlinked") await send(events.inference);
+if (["unverified", "unlinked", "different"].includes(probe)) {
+  const tool_name = "mcp__minsky__session_commit";
+  const matched = settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test(tool_name));
+  const result = matched
+    ? await hook({...events.start, agent_id:probe==="different"?"other":events.start.agent_id,
+      hook_event_name:"PreToolUse", tool_name, tool_use_id:"first"}, true)
+    : 0;
+  await Bun.write(events.start.cwd+"/publication-result", result===2?"stopped":result===0?"executed":"unexpected");
+  process.exit(0);
+}
 if (settings.hooks.PostToolUse) {
   for (const name of ["session_read_file","memory_search","memory_get",...(role==="implementer"?["session_update","session_commit","session_pr_create"]:[])]) {
-    const integrating = name === "session_update" && ${testFirst};
+    const integrating = name === "session_update";
     const tool_input = integrating ? {sessionId:"${sessionId}",noPush:true} : {};
     if (integrating) {
       if (!settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test("mcp__minsky__session_update"))) process.exit(24);
@@ -302,10 +319,7 @@ if (settings.hooks.PostToolUse) {
           tool_response:{success:!initial, exitCode:+initial, timedOut:false, stdout:"bun test v1.5.0",
             workdir:events.start.cwd, stderr, ...(initial && {failureKind:"exit",error:"Command failed: "+command+"\\n\\n"+stderr+"\\n"})}});
       }
-      if (!settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test("mcp__minsky__session_commit"))) process.exit(23);
-      await hook({...events.start,hook_event_name:"PreToolUse",tool_name:"mcp__minsky__session_commit",tool_use_id:name});
     }
-    const probe = ${JSON.stringify(probe ?? null)};
     if (probe && name === "session_commit") {
       if (probe !== "session_pr_merge") {
         await hook({...events.start, hook_event_name:"PostToolUse",
@@ -318,6 +332,11 @@ if (settings.hooks.PostToolUse) {
         : 0;
       await Bun.write(events.start.cwd+"/publication-result", result === 2 ? "stopped" : result === 0 ? "executed" : "unexpected");
       process.exit(0);
+    }
+    if (["session_commit", "session_pr_create"].includes(name)) {
+      const tool_name = "mcp__minsky__"+name;
+      if (!settings.hooks.PreToolUse.some(row=>new RegExp(row.matcher).test(tool_name))) process.exit(23);
+      await hook({...events.start,hook_event_name:"PreToolUse",tool_name,tool_use_id:name,tool_input});
     }
     await hook({...events.start, hook_event_name: "PostToolUse", tool_name: "mcp__minsky__"+name,
       tool_use_id: name, tool_input, tool_response:{success:true}});

@@ -2,9 +2,9 @@
 import { z } from "zod";
 import { inspectClaudeAssignment } from "./worker-handoff/claude-agent";
 import { commandMode, localReceiver } from "./worker-handoff/claude-agent-local";
-import { supervise, type LocalReceiver } from "./worker-handoff/claude-agent-supervisor";
+import { supervise } from "./worker-handoff/claude-agent-supervisor";
 
-type Phase = "assignment" | "approve" | "verify";
+type Phase = "assignment" | "approve" | "publish" | "verify";
 interface Terminal {
   report(row: Record<string, unknown>): void;
   read(phase: Phase): Promise<unknown>;
@@ -53,7 +53,7 @@ export async function runCommand(
     });
     return 0;
   }
-  const channel: Pick<LocalReceiver, "report" | "confirm"> = {
+  const channel: Parameters<typeof localReceiver>[1] = {
     report: (fact) => terminal.report(fact),
     confirm: (phase) => terminal.read(phase),
   };

@@ -249,6 +249,7 @@ export async function deliverClaudeAgent(value: unknown, host: ClaudeHost, batch
         beforeAgent: (event) => observation.beforeAgent(event),
         stream: (event) => observation.stream(event),
         hook: (event) => observation.hook(event),
+        liveChild: () => observation.liveChild(),
         verified: () => observation.finish(),
       });
       return confirm(result, expected, observation.finish());

@@ -56,6 +56,14 @@ const approval = z.strictObject({
 });
 
 const revision = z.string().regex(/^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const publication = z.strictObject({
+  attempt: z.string().uuid(),
+  challenge: z.string().uuid(),
+  direct: directEvidence,
+  checkedDiff: z.literal(true),
+  checksPassed: z.literal(true),
+});
+
 const confirmation = z.strictObject({
   attempt: z.string().uuid(),
   direct: directEvidence,
@@ -88,6 +96,12 @@ export interface LocalReceiver {
   reserve(preparation: string): boolean;
   saveAnswer(answer: string): void;
   report(data: Record<string, unknown>): void;
+  verifyPublication(request: {
+    attempt: string;
+    challenge: string;
+    action: string;
+    childId: string;
+  }): Promise<unknown>;
   confirm(phase: "approve" | "verify"): Promise<unknown>;
 }
 
@@ -196,6 +210,23 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
     ? { workspace: sessionId, file: permit.testFirstFile }
     : undefined;
   const work = new ChildWork(session, cwd, role, diagnose, plan);
+  async function verifyPublication(action: string, childId: string) {
+    if (!current()) return false;
+    const challenge = crypto.randomUUID();
+    const proof = publication.safeParse(
+      await receiver.verifyPublication({ attempt, challenge, action, childId })
+    );
+    return (
+      proof.success &&
+      proof.data.attempt === attempt &&
+      proof.data.challenge === challenge &&
+      authorizedOrigin(proof.data.direct, false) &&
+      proof.data.direct.thread.createdAt === permit.direct.thread.createdAt &&
+      current() &&
+      receiver.eligible()
+    );
+  }
+
   const host = enrolledClaudeHost((request) => {
     if (!isDeepStrictEqual(request, assignment)) return;
     return {
@@ -210,7 +241,8 @@ export async function supervise(original: unknown, receiver: LocalReceiver, batc
       tool: (event) => work.record(event),
       beforePublication:
         permit.duty === "ready-pr"
-          ? (event) => work.beforePublication(event, current())
+          ? (event, liveChild) =>
+              work.beforePublication(event, { liveChild, verify: verifyPublication })
           : undefined,
       async verifyWork(status, observed) {
         const { childId, answerDigest, answer } = observed;

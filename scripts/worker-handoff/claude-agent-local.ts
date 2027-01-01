@@ -283,7 +283,9 @@ export function reserveOnce(parent: string, preparation: string, attempt: string
 
 export async function localReceiver(
   workspace: string,
-  terminal: Pick<LocalReceiver, "confirm" | "report">
+  terminal: Pick<LocalReceiver, "report"> & {
+    confirm(phase: "approve" | "publish" | "verify"): Promise<unknown>;
+  }
 ): Promise<LocalReceiver | undefined> {
   const home = homedir();
   const base = join(home, ".local", "state", "minsky");
@@ -348,6 +350,12 @@ export async function localReceiver(
       reservation.save(answer);
     },
     report: terminal.report,
+    async verifyPublication(request) {
+      terminal.report({ publication: request });
+      const reply = await terminal.confirm("publish");
+      if ((await nativeAccount()) !== account) return;
+      return reply;
+    },
     async confirm(phase) {
       const reply = await terminal.confirm(phase);
       if ((await nativeAccount()) !== account) return;

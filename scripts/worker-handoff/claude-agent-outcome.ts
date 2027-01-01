@@ -56,6 +56,8 @@ function failed(value: unknown): boolean {
 /** Keep only linked tool names. A negative observation remains decisive across later successes. */
 export class ChildWork {
   private invalid = false;
+  private checking = false;
+  private pending?: { id: string; child: string; tool: string };
   private readonly testFirst?: TestFirst;
   private readonly calls = new Map<string, { child: string; tool: string }>();
 
@@ -79,9 +81,17 @@ export class ChildWork {
     return false;
   }
 
-  beforePublication(event: unknown, current = true) {
+  async beforePublication(
+    event: unknown,
+    guard: {
+      liveChild(): string | undefined;
+      verify(action: string, child: string): Promise<boolean>;
+    }
+  ) {
     if (this.invalid) return false;
-    if (!current) return this.veto("owner-or-evidence-changed");
+    if (this.checking || this.pending) return this.veto("overlapping-publication");
+    const child = guard.liveChild();
+    if (!child) return this.veto("owner-or-evidence-changed");
     const call = outcome
       .omit({ tool_response: true })
       .extend({ hook_event_name: z.literal("PreToolUse") })
@@ -93,12 +103,27 @@ export class ChildWork {
       row.session_id !== this.session ||
       row.cwd !== this.cwd ||
       row.agent_type !== this.role ||
+      child !== row.agent_id ||
       !this.sameChild(row.agent_id)
     )
       return this.veto("wrong-role-or-context");
-    if (this.testFirst && !localUpdate(row) && !this.reproductionProof())
-      return this.veto("unconfirmed-reproduction");
-    return true;
+    if (localUpdate(row)) return true;
+    if (this.testFirst && !this.reproductionProof()) return this.veto("unconfirmed-reproduction");
+    if (this.calls.has(row.tool_use_id)) return this.veto("duplicate-call");
+    this.checking = true;
+    try {
+      if ((await guard.verify(row.tool_name, child)) !== true)
+        return this.veto("missing-publication-checks");
+      if (this.invalid || child !== guard.liveChild())
+        return this.veto("owner-or-evidence-changed");
+      this.pending = { id: row.tool_use_id, child, tool: row.tool_name };
+      return true;
+    } catch {
+      // intentional-swallow: the private confirmation may contain sensitive input.
+      return this.veto("unavailable-publication-checks");
+    } finally {
+      this.checking = false;
+    }
   }
 
   record(event: unknown) {
@@ -126,6 +151,21 @@ export class ChildWork {
     if (submission.test(row.tool_name) && !readyPublication(row.tool_name)) {
       this.diagnose?.("tool", "publication-duty-mismatch");
       return;
+    }
+    if (this.checking) {
+      this.diagnose?.("tool", "work-changed-during-verification");
+      return;
+    }
+    if (this.pending || (submission.test(row.tool_name) && !localUpdate(row))) {
+      if (
+        this.pending?.id !== row.tool_use_id ||
+        this.pending.tool !== row.tool_name ||
+        this.pending.child !== row.agent_id
+      ) {
+        this.diagnose?.("tool", "missing-publication-preflight");
+        return;
+      }
+      this.pending = undefined;
     }
     const exercise =
       row.tool_name === "mcp__minsky__session_exec"
@@ -167,7 +207,13 @@ export class ChildWork {
   }
 
   check(child: string) {
-    if (this.invalid || !this.sameChild(child) || (this.testFirst && !this.testFirst.proof()))
+    if (
+      this.invalid ||
+      this.checking ||
+      this.pending ||
+      !this.sameChild(child) ||
+      (this.testFirst && !this.testFirst.proof())
+    )
       return;
     return [...this.calls.values()].map((entry) => entry.tool);
   }

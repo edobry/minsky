@@ -21,6 +21,7 @@ export interface Observation {
   beforeAgent(event: unknown): boolean;
   hook(event: unknown): void;
   tool?(event: unknown): void;
+  liveChild?(): string | undefined;
   verified?(): { childId: string; answer: string; answerDigest: string } | undefined;
 }
 
@@ -347,6 +348,18 @@ export class AgentObservation implements Observation {
         this.refuse("parent", "terminal-or-denial");
       else this.terminal = true;
     }
+  }
+
+  liveChild() {
+    if (
+      !this.failed &&
+      this.phase === "running" &&
+      this.inferred &&
+      this.childId &&
+      this.childId === this.started &&
+      this.current()
+    )
+      return this.childId;
   }
 
   finish() {
