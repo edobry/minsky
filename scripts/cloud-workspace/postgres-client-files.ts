@@ -105,6 +105,8 @@ export interface PostgresClientFs {
   realpath(path: string): string;
   lstat(path: string): LocalFileStat | null;
   readFile(path: string): string;
+  /** Identify a regular file only if its bytes match exactly. */
+  matchingFile(path: string, expected: string): string | null;
   lockDirectory(path: string): () => void;
   mkdirPrivate(path: string): void;
   writePrivate(path: string, content: string): void;
@@ -252,6 +254,14 @@ export function realPostgresClientFs(): PostgresClientFs {
       }
     },
     readFile: (path) => readFileSync(path, "utf8"),
+    matchingFile(path, expected) {
+      const stat = lstatSync(path, { bigint: true });
+      const bytes = Buffer.from(expected, "utf8");
+      if (!stat.isFile() || stat.size !== BigInt(bytes.length)) return null;
+      const stored = readFileSync(path);
+      if (stored.length !== bytes.length || !timingSafeEqual(stored, bytes)) return null;
+      return `${stat.dev}:${stat.ino}`;
+    },
     lockDirectory: lockLocalCliSelection,
     mkdirPrivate(path) {
       mkdirSync(path, { mode: 0o700 });
@@ -761,6 +771,14 @@ export async function installPostgresClientFiles(
   request: PostgresClientInstallRequest,
   deps: PostgresClientFilesDeps = {}
 ): Promise<PostgresClientInstallResult> {
+  return installAndSelect(request, deps, { ...deps.launchEnv, HOME: request.homeDir });
+}
+
+async function installAndSelect(
+  request: PostgresClientInstallRequest,
+  deps: PostgresClientFilesDeps,
+  env: Record<string, string | undefined>
+): Promise<PostgresClientInstallResult> {
   const resolved = resolveDeps(deps);
   let preservedPrevious = false;
   let step: PostgresClientInstallStep = "destination";
@@ -842,13 +860,7 @@ export async function installPostgresClientFiles(
     const staging = `${paths.clientRoot}/${STAGING_DIR_PREFIX}${binding.exchangeId}-${nonce}`;
     resolved.fs.mkdirPrivate(staging);
     stagingDir = staging;
-    const stagedTlsDir = `${stagingDir}/tls`;
-    resolved.fs.mkdirPrivate(stagedTlsDir);
-
-    resolved.fs.writePrivate(`${stagedTlsDir}/ca.crt`, payload.files.caCert);
-    resolved.fs.writePrivate(`${stagedTlsDir}/tls.crt`, payload.files.clientCert);
-    resolved.fs.writePrivate(`${stagedTlsDir}/tls.key`, payload.files.clientKey);
-    resolved.fs.writePrivate(`${stagingDir}/password`, `${payload.files.password}\n`);
+    resolved.fs.mkdirPrivate(`${stagingDir}/tls`);
 
     const metadata: ManagedMetadata = {
       version: METADATA_VERSION,
@@ -863,10 +875,16 @@ export async function installPostgresClientFiles(
       installedAt: new Date(resolved.nowMs).toISOString(),
       materialSha256: materialDigest(payload),
     };
-    resolved.fs.writePrivate(
-      `${stagingDir}/${POSTGRES_CLIENT_METADATA_FILE}`,
-      `${JSON.stringify(metadata, null, 2)}\n`
-    );
+    const files = new Map([
+      ["tls/ca.crt", payload.files.caCert],
+      ["tls/tls.crt", payload.files.clientCert],
+      ["tls/tls.key", payload.files.clientKey],
+      ["password", `${payload.files.password}\n`],
+      [POSTGRES_CLIENT_METADATA_FILE, `${JSON.stringify(metadata, null, 2)}\n`],
+    ]);
+    for (const [name, contents] of files) {
+      resolved.fs.writePrivate(`${stagingDir}/${name}`, contents);
+    }
 
     resolved.fs.rename(stagingDir, targetInstallDir);
     stagingDir = null;
@@ -888,10 +906,27 @@ export async function installPostgresClientFiles(
     resolved.fs.writePrivate(selectionTemp, selectionContent);
     tempSelectionPath = selectionTemp;
 
+    const verifyFiles = () => {
+      const { fs, uid } = resolved;
+      verifyOwnerDirIfExists(fs, uid, targetInstallDir, true, "client directory");
+      verifyOwnerDirIfExists(fs, uid, finalTlsDir, true, "client TLS directory");
+      for (const [name, contents] of files) {
+        const path = `${targetInstallDir}/${name}`;
+        verifyPrivateFileStat(fs, uid, path, "validate", "client file");
+        if (!fs.matchingFile(path, contents)) {
+          throw new InstallFailure("validate", "installed file differs from the delivery");
+        }
+      }
+    };
+    // The CLI reader checks shape and routing. Check the bytes before it registers a password.
+    verifyFiles();
+    verifyPrivateFileStat(resolved.fs, resolved.uid, selectionTemp, step, "staged selection");
+    const selectionId = resolved.fs.matchingFile(selectionTemp, selectionContent);
+    if (!selectionId) throw new InstallFailure("validate", "staged selection changed");
     selectAssignedLogin(
       resolved.fs,
       resolved.uid,
-      { ...deps.launchEnv, HOME: paths.cleanHome },
+      { ...env, HOME: paths.cleanHome },
       paths.selectionPath,
       tempSelectionPath,
       staged
@@ -910,6 +945,7 @@ export async function installPostgresClientFiles(
       preservedPrevious = current.state !== "absent";
       throw new InstallFailure("publish", "selection changed during installation");
     }
+    const backup = `${targetInstallDir}/previous-selection`;
     if (existing.state === "absent") {
       // Publish the complete file only if this name is still free at the instant of the link.
       if (!resolved.fs.linkNew(tempSelectionPath, paths.selectionPath)) {
@@ -923,14 +959,49 @@ export async function installPostgresClientFiles(
         // intentional-swallow: the published selection owns the generation even if cleanup fails.
       }
     } else {
+      // Keep the original file available for an atomic rollback until the final reader accepts it.
+      if (!resolved.fs.linkNew(paths.selectionPath, backup)) {
+        throw new InstallFailure("publish", "cannot preserve the previous selection");
+      }
       resolved.fs.rename(tempSelectionPath, paths.selectionPath);
       published = true;
     }
     tempSelectionPath = null;
 
-    // Only retire the generation identified by the selection we just replaced.
+    step = "validate";
+    const ownsSelection = () => {
+      verifyPrivateFileStat(resolved.fs, resolved.uid, paths.selectionPath, step, "selection");
+      return resolved.fs.matchingFile(paths.selectionPath, selectionContent) === selectionId;
+    };
+    try {
+      selectAssignedLogin(
+        resolved.fs,
+        resolved.uid,
+        env,
+        paths.selectionPath,
+        paths.selectionPath,
+        staged
+      );
+      verifyFiles();
+      if (!ownsSelection()) throw new InstallFailure("validate", "published selection changed");
+    } catch {
+      // All normal publishers use the same directory lock. If a different file appeared,
+      // preserve it and the generations it may reference. Never quote a reader error.
+      if (ownsSelection()) {
+        if (existing.state === "managed") resolved.fs.rename(backup, paths.selectionPath);
+        else resolved.fs.rm(paths.selectionPath);
+        published = false;
+      }
+      throw new InstallFailure(
+        "validate",
+        "the worker environment does not select the assigned login"
+      );
+    }
+
+    // The child environment now selects the published files under the same lock.
     if (existing.state === "managed") {
       try {
+        resolved.fs.rm(backup);
         resolved.fs.rm(existing.managed.installDir);
       } catch {
         // intentional-swallow: the new selection is valid even if the old directory remains.
@@ -981,6 +1052,14 @@ export async function installPostgresClientFiles(
 export async function ensurePostgresClientFiles(
   options: EnsurePostgresClientFilesOptions,
   deps: PostgresClientFilesDeps = {}
+): Promise<PostgresClientEnsureResult> {
+  return ensureAndSelect(options, deps, { ...deps.launchEnv, HOME: options.homeDir });
+}
+
+async function ensureAndSelect(
+  options: EnsurePostgresClientFilesOptions,
+  deps: PostgresClientFilesDeps,
+  env: Record<string, string | undefined>
 ): Promise<PostgresClientEnsureResult> {
   const inspected = inspectInstalledPostgresClient(
     options.assignment,
@@ -1033,14 +1112,15 @@ export async function ensurePostgresClientFiles(
       preservedPrevious: inspected.status === "needs-fresh-delivery",
     };
   }
-  return installPostgresClientFiles(
+  return installAndSelect(
     {
       ...delivery,
       expectedEndpoint: options.assignment,
       homeDir: options.homeDir,
       checkoutDir: options.checkoutDir,
     },
-    deps
+    deps,
+    env
   );
 }
 
@@ -1055,29 +1135,31 @@ export async function withPostgresClientFiles(
   start: (env: Record<string, string | undefined>) => Promise<void>,
   deps: PostgresClientFilesDeps = {}
 ): Promise<PostgresClientEnsureResult> {
-  // Validate the staged selection against the same environment we will launch with.
-  // Keep the final read as well for reuse and for changes since publication.
   const env: Record<string, string | undefined> = { ...inherited, HOME: options.homeDir };
-  const ready = await ensurePostgresClientFiles(options, { ...deps, launchEnv: env });
+  const ready = await ensureAndSelect(options, deps, env);
   if (ready.status === "failed") return ready;
-  const resolved = resolveDeps(deps);
-  try {
-    selectAssignedLogin(
-      resolved.fs,
-      resolved.uid,
-      env,
-      ready.selectionPath,
-      ready.selectionPath,
-      ready
-    );
-  } catch {
-    // intentional-swallow: reader errors may identify an inherited controller address.
-    return {
-      status: "failed",
-      failedStep: "validate",
-      message: "the worker environment does not select the assigned login",
-      preservedPrevious: ready.status === "reused",
-    };
+  // Installation already selected the login before releasing its lock. Reuse still needs
+  // the exact inherited environment checked before starting the worker.
+  if (ready.status === "reused") {
+    const resolved = resolveDeps(deps);
+    try {
+      selectAssignedLogin(
+        resolved.fs,
+        resolved.uid,
+        env,
+        ready.selectionPath,
+        ready.selectionPath,
+        ready
+      );
+    } catch {
+      // intentional-swallow: reader errors may identify an inherited controller address.
+      return {
+        status: "failed",
+        failedStep: "validate",
+        message: "the worker environment does not select the assigned login",
+        preservedPrevious: true,
+      };
+    }
   }
   await start(env);
   return ready;

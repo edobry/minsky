@@ -707,6 +707,22 @@ function expectWorkerCli(
 ) {
   // Model a fresh CLI process for every delivery, without opening a database connection.
   resetLocalCliSelectionStateForTests();
+  const stat = (path: string) => {
+    try {
+      const s = lstatSync(path);
+      return {
+        uid: s.uid,
+        mode: s.mode & 0o777,
+        isFile: s.isFile(),
+        isDirectory: s.isDirectory(),
+        isSymlink: s.isSymbolicLink(),
+        sticky: (s.mode & 0o1000) !== 0,
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+      throw err;
+    }
+  };
   const myUid = typeof process.getuid === "function" ? process.getuid() : null;
   // The service URL must name this machine's endpoint. An old machine's port is a
   // different database to the CLI and takes precedence over the local selection.
@@ -720,22 +736,7 @@ function expectWorkerCli(
     env: cliEnv,
     argv: ["tasks", "list"],
     uid: myUid,
-    stat: (path) => {
-      try {
-        const s = lstatSync(path);
-        return {
-          uid: s.uid,
-          mode: s.mode & 0o777,
-          isFile: s.isFile(),
-          isDirectory: s.isDirectory(),
-          isSymlink: s.isSymbolicLink(),
-          sticky: (s.mode & 0o1000) !== 0,
-        };
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
-        throw err;
-      }
-    },
+    stat,
     readFile: (path) => readFileSync(path, "utf8"),
     configurationInitialized: false,
   });
@@ -780,22 +781,7 @@ function expectWorkerCli(
       env: { HOME: homeDir },
       argv: ["persistence", "migrate"],
       uid: myUid,
-      stat: (path) => {
-        try {
-          const s = lstatSync(path);
-          return {
-            uid: s.uid,
-            mode: s.mode & 0o777,
-            isFile: s.isFile(),
-            isDirectory: s.isDirectory(),
-            isSymlink: s.isSymbolicLink(),
-            sticky: (s.mode & 0o1000) !== 0,
-          };
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
-          throw err;
-        }
-      },
+      stat,
       readFile: (path) => readFileSync(path, "utf8"),
       configurationInitialized: false,
     })
@@ -935,88 +921,140 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
     expect(env[POSTGRES_TLS_DIR_ENV]).toBeUndefined();
   });
 
-  test("interrupted replacement preserves the prior working installation and cleans up new staging", async () => {
-    const { homeDir, checkoutDir } = createDisposableHome();
-    const first = await sealForMachine("codex-cloud", machineA, basePayload);
-    const initial = await installPostgresClientFiles(
-      {
-        expectedEndpoint: { database: "minsky", port: 51282 },
-        expectedBinding: first.binding,
-        sealedPackage: first.sealed,
-        privateKey: machineA.privateKey,
+  test.each(["rename", "ca.crt", "tls.crt", "tls.key", "password", "read", "hold", "success"])(
+    "protects the previous login through replacement and final validation (%s)",
+    async (fault) => {
+      const first = await freshRequest("codex-cloud");
+      const { homeDir, checkoutDir } = first;
+      const deps = { nowMs: FIXED_NOW_MS };
+      const initial = await ensurePostgresClientFiles(first, deps);
+      expect(initial.status).toBe("installed");
+      if (initial.status !== "installed") return;
+      const selection = initial.selectionPath;
+      const before = readFileSync(selection, "utf8");
+      const root = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
+      const real = realPostgresClientFs();
+      const hold = JSON.stringify({ version: 1, mode: "hold" });
+      const { binding, sealed } = await sealForMachine("codex-cloud", machineB, replacementPayload);
+      const request = {
         homeDir,
         checkoutDir,
-      },
-      { nowMs: FIXED_NOW_MS }
-    );
-    expect(initial.status).toBe("installed");
-    if (initial.status !== "installed") return;
-    const priorSelectionRaw = readFileSync(initial.selectionPath, "utf8");
-
-    // Attempt replacement with simulated interruption on atomic rename of local-cli.json.
-    const second = await sealForMachine("codex-cloud", machineB, replacementPayload);
-    const realFs = realPostgresClientFs();
-    const interrupted = await installPostgresClientFiles(
-      {
-        expectedEndpoint: { database: "minsky", port: 51283 },
-        expectedBinding: second.binding,
-        sealedPackage: second.sealed,
-        privateKey: machineB.privateKey,
-        homeDir,
-        checkoutDir,
-      },
-      {
-        nowMs: FIXED_NOW_MS,
+        assignment: { ...binding, database: "minsky", port: 51283 },
+        requestFreshDelivery: async () => ({
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineB.privateKey,
+        }),
+      };
+      const original: Record<string, string> = {
+        "ca.crt": basePayload.files.caCert,
+        "tls.crt": basePayload.files.clientCert,
+        "tls.key": basePayload.files.clientKey,
+        password: `${basePayload.files.password}\n`,
+      };
+      let published = false;
+      let injected = false;
+      let held = false;
+      let lockedAtCheck = false;
+      const launches: (string | undefined)[] = [];
+      const start = async (env: Record<string, string | undefined>) => {
+        launches.push(env[POSTGRES_TLS_DIR_ENV]);
+      };
+      const result = await withPostgresClientFiles(request, {}, start, {
+        ...deps,
         fs: {
-          ...realFs,
+          ...real,
+          lockDirectory(path) {
+            const unlock = real.lockDirectory(path);
+            held = true;
+            return () => {
+              held = false;
+              unlock();
+            };
+          },
+          writePrivate(path, value) {
+            // A successful write can still leave well-formed material from a different machine.
+            const substitute = original[fault];
+            if (substitute && path.endsWith(`/${fault}`)) {
+              injected = true;
+              real.writePrivate(path, substitute);
+            } else real.writePrivate(path, value);
+          },
           rename(from, to) {
-            if (to === initial.selectionPath) {
+            if (to === selection && fault === "rename") {
+              injected = true;
               throw new Error(`simulated rename crash ${INVENTED_PASSWORD_2}`);
             }
-            realFs.rename(from, to);
+            real.rename(from, to);
+            if (to === selection) published = true;
+          },
+          readFile(path) {
+            if (path === selection && published && !injected) {
+              lockedAtCheck = held;
+              if (fault === "hold" || fault === "read") {
+                injected = true;
+                if (fault === "hold") {
+                  real.writePrivate(`${selection}.hold`, hold);
+                  real.rename(`${selection}.hold`, selection);
+                }
+                throw new Error(`final read failed ${INVENTED_PASSWORD_2}`);
+              }
+            }
+            return real.readFile(path);
           },
         },
+      });
+      assertNoSecretLeaked(JSON.stringify(result));
+      if (fault === "success") {
+        expect(result.status).toBe("installed");
+        expect(lockedAtCheck).toBe(true);
+        if (result.status === "installed") expect(launches).toEqual([result.tlsDir]);
+        expect(readdirSync(root)).toEqual([`install-${binding.exchangeId}`]);
+        return;
       }
-    );
-
-    expect(interrupted.status).toBe("failed");
-    if (interrupted.status !== "failed") return;
-    expect(interrupted.failedStep).toBe("publish");
-    expect(interrupted.preservedPrevious).toBe(true);
-    assertNoSecretLeaked(JSON.stringify(interrupted));
-
-    // Prior selection and files remain intact and usable.
-    expect(readFileSync(initial.selectionPath, "utf8")).toBe(priorSelectionRaw);
-    const clientRoot = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
-    expect(readdirSync(clientRoot)).toEqual([`install-${first.binding.exchangeId}`]);
-
-    const env: Record<string, string | undefined> = { HOME: homeDir };
-    expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "applied" });
-    expect(env[POSTGRES_TLS_DIR_ENV]).toBe(initial.tlsDir);
-    expect(loadEnvironmentConfiguration(env).persistence?.postgres?.connectionString).toContain(
-      ":51282/minsky"
-    );
-  });
+      expect(injected).toBe(true);
+      expect(launches).toEqual([]);
+      expect(result).toMatchObject({
+        status: "failed",
+        failedStep: fault === "rename" ? "publish" : "validate",
+        preservedPrevious: true,
+      });
+      expect(published).toBe(fault === "read" || fault === "hold");
+      if (published) expect(lockedAtCheck).toBe(true);
+      expect(existsSync(initial.passwordFile)).toBe(true);
+      if (fault === "hold") {
+        expect(readFileSync(selection, "utf8")).toBe(hold);
+        return;
+      }
+      expect(readFileSync(selection, "utf8")).toBe(before);
+      expect(readdirSync(root)).toEqual([`install-${initial.binding.exchangeId}`]);
+      // Checks both hook and CLI selection against the original endpoint and all four files.
+      expectWorkerCli(homeDir, initial, basePayload);
+    }
+  );
 
   test("refuses checkout destination, symlinks, unsafe permissions, operator Mac config, hold and migrate selection", async () => {
     const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
+
+    const install = (homeDir: string, checkoutDir: string) =>
+      installPostgresClientFiles(
+        {
+          expectedEndpoint: { database: "minsky", port: 51282 },
+          expectedBinding: binding,
+          sealedPackage: sealed,
+          privateKey: machineA.privateKey,
+          homeDir,
+          checkoutDir,
+        },
+        { nowMs: FIXED_NOW_MS }
+      );
 
     // 1. Destination overlapping checkout is refused.
     {
       const { checkoutDir } = createDisposableHome();
       const nestedHome = join(checkoutDir, "nested-home");
       mkdirSync(nestedHome, { mode: 0o700 });
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir: nestedHome,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(nestedHome, checkoutDir);
       expect(res.status).toBe("failed");
       expect(existsSync(join(nestedHome, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
     }
@@ -1029,17 +1067,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       const decoy = join(homeDir, "decoy.json");
       writeFileSync(decoy, '{"keep":true}', { mode: 0o600 });
       symlinkSync(decoy, join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH));
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(homeDir, checkoutDir);
       expect(res.status).toBe("failed");
       expect(readFileSync(decoy, "utf8")).toBe('{"keep":true}');
     }
@@ -1074,17 +1102,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       );
       expect(inspected.status).toBe("incompatible");
 
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(homeDir, checkoutDir);
       expect(res.status).toBe("failed");
       expect(readFileSync(selectionPath, "utf8")).toBe(operatorConfig);
     }
@@ -1098,17 +1116,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       const holdConfig = JSON.stringify({ version: 1, mode: "hold" });
       writeFileSync(selectionPath, holdConfig, { mode: 0o600 });
 
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(homeDir, checkoutDir);
       expect(res.status).toBe("failed");
       expect(readFileSync(selectionPath, "utf8")).toBe(holdConfig);
     }
@@ -1120,17 +1128,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
       chmodSync(stateDir, 0o755);
 
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(homeDir, checkoutDir);
       expect(res.status).toBe("failed");
     }
 
@@ -1159,17 +1157,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       });
       writeFileSync(selectionPath, migrateConfig, { mode: 0o600 });
 
-      const res = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: binding,
-          sealedPackage: sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
-        { nowMs: FIXED_NOW_MS }
-      );
+      const res = await install(homeDir, checkoutDir);
       expect(res.status).toBe("failed");
       expect(readFileSync(selectionPath, "utf8")).toBe(migrateConfig);
     }
