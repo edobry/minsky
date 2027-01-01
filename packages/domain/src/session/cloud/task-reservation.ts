@@ -74,7 +74,22 @@ export function postgresTaskReservationStore(db: PostgresJsDatabase): TaskReserv
                 .limit(1);
               return row?.workspaceId;
             },
-            insert: (record) => workspaces.addSession(record),
+            insert: (record) =>
+              workspaces.addSession(record, async (candidate) => {
+                const key = `minsky:workspace-number:${candidate}`;
+                const rows = await tx.execute<{ acquired: boolean }>(
+                  sql`select pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) as acquired`
+                );
+                if (rows[0]?.acquired !== true) return false;
+                // A writer can commit after the proposal but before we take the lock.
+                // Read again in a new statement while we hold it through commit.
+                const [taken] = await tx
+                  .select({ shortId: postgresSessions.shortId })
+                  .from(postgresSessions)
+                  .where(eq(postgresSessions.shortId, candidate))
+                  .limit(1);
+                return taken === undefined;
+              }),
           });
         },
         { isolationLevel: "read committed" }
