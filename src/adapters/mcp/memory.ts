@@ -41,6 +41,10 @@ const currentRecord = z.strictObject({
   lastAccessedAt: timestamp.nullable(),
   accessCount: z.number().int().nonnegative(),
 });
+// Documented issue values mean partial index coverage, not incomplete hits on this page.
+// See docs/memory-staleness-annotation.md — omitting bodies is still safe for discovery.
+const documentedSearchIssue = z.enum(["index-gap", "candidate-limit", "eligibility-changed"]);
+
 const completeSearch = z.strictObject({
   results: z
     .array(
@@ -53,6 +57,7 @@ const completeSearch = z.strictObject({
     .min(2),
   backend: z.enum(["embeddings", "lexical"]),
   degraded: z.literal(false),
+  issue: documentedSearchIssue.optional(),
 });
 
 function supported(value: unknown): value is z.infer<typeof completeSearch> {

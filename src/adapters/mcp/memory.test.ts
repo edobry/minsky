@@ -170,6 +170,18 @@ describe("memory.search discovery", () => {
     expect(await search(query)).toBe(original);
   });
 
+  test("still omits trailing bodies when a documented search issue is present", async () => {
+    for (const issue of ["index-gap", "candidate-limit", "eligibility-changed"] as const) {
+      const raw = { ...answer, issue };
+      const before = structuredClone(raw);
+      const { search } = fixture(raw);
+      const projected = await search(view);
+      expect(projected).toEqual({ ...raw, results: [lead, omitted(next)] });
+      expect(raw).toEqual(before);
+      expect(JSON.stringify(projected).length).toBeLessThan(JSON.stringify(raw).length);
+    }
+  });
+
   test("passes through history requests and all non-current replies", async () => {
     const { search } = fixture();
     for (const flags of [
@@ -183,8 +195,8 @@ describe("memory.search discovery", () => {
       { ...answer, backend: "none" },
       { ...answer, backend: "other" },
       { ...answer, degraded: true },
-      { ...answer, issue: "index-gap" },
       { ...answer, warning: "partial result" },
+      { ...answer, issue: "storage-unavailable" },
       { ...answer, results: [lead, { ...next, warning: "partial" }] },
       { ...answer, results: [lead, next, null] },
       { ...answer, results: [lead, next, lead] },
