@@ -110,13 +110,14 @@ describe("tasks.get model view", () => {
     // Keep the bulk guidance within its own limit and put the full recipe on the option.
     expect(description).toContain("Get a specific task by ID");
     expect(description).toContain("See modelView.");
-    expect(description).toContain("refs_status");
+    expect(description).toContain("Statuses? `refs_status`");
     expect(description).toContain("tasks_bulk-edit");
     const option = (schema as { properties: { modelView: { description: string } } }).properties
       .modelView.description;
-    expect(option).toContain("Set includeSpec and modelView to true");
-    expect(option).toContain("one full copy in `spec`");
-    expect(option).toContain("Omit if reading only message.");
+    expect(option).toContain("Keep spec with includeSpec.");
+    // Ambiguous messages are left intact, so the option cannot promise a single copy.
+    expect(option).toContain("Replace the exact message copy if unambiguous.");
+    expect(option).toContain("Omit modelView for message only.");
     // The combined UTF-8 size of the two descriptions before the guidance changed.
     const previousBytes = 246;
     expect(Buffer.byteLength(description + option)).toBeLessThanOrEqual(previousBytes);
@@ -132,18 +133,33 @@ describe("tasks.get model view", () => {
     expect(command.parameters).not.toHaveProperty("modelView");
     const original = await call(read);
     const projected = await call(view);
+    const disabled = await call({ ...read, modelView: false });
+    expect(disabled).toStrictEqual(original);
     expect(original).toMatchObject({ spec, message: expect.stringContaining(spec) });
     expect(projected).toMatchObject({ spec, message: expect.stringContaining(marker) });
     expect(projected).toMatchObject({ message: expect.not.stringContaining(spec) });
+    if (
+      !original ||
+      typeof original !== "object" ||
+      !("message" in original) ||
+      typeof original.message !== "string"
+    )
+      throw new Error("Expected a task message");
+    const field = "\n\nSpec:\n";
+    expect(projected).toStrictEqual({
+      ...original,
+      message: original.message.replace(`${field}${spec}`, () => `${field}${marker}`),
+    });
     const saved =
       Buffer.byteLength(JSON.stringify(original)) - Buffer.byteLength(JSON.stringify(projected));
     expect(saved).toBe(
       Buffer.byteLength(JSON.stringify(spec)) - Buffer.byteLength(JSON.stringify(marker))
     );
-    expect(calls).toEqual([expect.objectContaining(read), expect.objectContaining(read)]);
+    expect(calls).toEqual(Array.from({ length: 3 }, () => expect.objectContaining(read)));
     const [normal, optedIn] = calls;
     if (!normal || !optedIn) throw new Error("Expected both task reads");
     expect(optedIn).toEqual(normal);
+    expect(calls[2]).toEqual(normal);
     expect(optedIn).not.toHaveProperty("modelView");
   });
 
