@@ -3,7 +3,7 @@
 This guide is for TypeScript developers who want to contribute to Minsky. It covers
 setup, testing, code patterns, and the development workflow.
 
-For AI agent instructions, see [CLAUDE.md](CLAUDE.md).
+For AI agent instructions, see [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md).
 
 ## Getting Started
 
@@ -31,11 +31,15 @@ The test suite uses Bun's built-in test runner. `bunfig.toml` configures
 console output during runs. No explicit `--preload` flag is needed.
 
 ```bash
-# Unit tests (default — fast, no external deps)
-bun test --timeout=15000 ./src ./tests/adapters ./tests/domain
+# Pre-push gate: change-scoped selection, plus tests that look at whole folders.
+# Do not use a bare bun test for this suite.
+bun scripts/run-tests-gated.ts
 
-# Shorthand via npm script
-bun run test
+# Full main list, as CI does (still not integration, hooks, or reviewer suites)
+MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts
+
+# Narrow run on one file or a subdirectory that is not ./src itself
+bun test --preload ./tests/setup.ts --timeout=15000 <path>
 
 # Watch mode (re-runs on file changes)
 bun run test:watch
@@ -43,7 +47,7 @@ bun run test:watch
 # Integration tests (requires database and external services)
 bun run test:integration
 
-# All tests including integration
+# Same gated runner as pre-push; not the integration suite
 bun run test:all
 
 # Coverage report
@@ -55,7 +59,7 @@ bun run test:coverage
 Set `DEBUG_TESTS=1` to disable console mocking and see full output:
 
 ```bash
-DEBUG_TESTS=1 bun test src/domain/tasks
+DEBUG_TESTS=1 bun test --preload ./tests/setup.ts --timeout=15000 src/domain/tasks
 ```
 
 ## Testing Patterns
@@ -205,20 +209,19 @@ Minsky rules are authored in `.minsky/rules/` and compiled to harness-specific o
 - **`.minsky/rules/`** — canonical source. Edit rule files here. `minsky rules create`
   lands new rules here by default.
 - **`.cursor/rules/`** — compile output, regenerated from `.minsky/rules/` by
-  `bun run minsky rules compile --target cursor-rules`. Do not hand-edit — changes will
-  be overwritten on the next compile.
+  `minsky compile`. Do not hand-edit — changes will be overwritten on the next compile.
 - **`AGENTS.md`, `CLAUDE.md`** — monolithic compile outputs; same "don't hand-edit"
   rule applies. Both are in `.prettierignore` so Prettier doesn't fight the compiler.
 
 The pre-commit hook step 9 (see below) enforces that the committed `.cursor/rules/` and
 `AGENTS.md` match what the compiler would produce from `.minsky/rules/`. If you edit
-a rule, re-run `minsky rules compile` and commit both locations together.
+a rule, re-run `minsky compile` and commit both locations together.
 
 **Migrating an existing project** from `.cursor/rules/`-as-source to `.minsky/rules/`-as-source:
 
 ```bash
 bun run minsky rules migrate        # copies .cursor/rules/*.mdc → .minsky/rules/*.mdc
-bun run minsky rules compile --target cursor-rules    # regenerate .cursor/rules/
+minsky compile    # regenerate declared outputs, including .cursor/rules/
 git add .minsky/rules/ .cursor/rules/
 ```
 
@@ -262,9 +265,9 @@ check and compile paths in lockstep without an expensive load-all step.
 
 ### Coexistence with the legacy `rules compile`
 
-The older `bun run minsky rules compile --target cursor-rules` reads flat
+The current command is `minsky compile`. The older `rules compile` path reads flat
 `.minsky/rules/*.mdc` files and writes to the same `.cursor/rules/` directory. It
-predates the TS-first pipeline and still runs today, including in the pre-commit hook.
+predates the TS-first pipeline.
 
 Both pipelines can operate safely on `.cursor/rules/`: the legacy `--check` filters
 out TS-owned rule IDs (those with a `.minsky/rules/<name>/rule.ts` source) before
@@ -301,7 +304,7 @@ quality gates in order from fastest to slowest:
 5. **ESLint** — full lint with zero-error gate (~5–10s); console-usage rules
    (`custom/no-raw-console`) are enforced here, not as a standalone pass
 6. **Secret scanning** — gitleaks (~2–3s)
-7. **Unit tests** — full test suite (~15–30s)
+7. **Fast tests only** — the full unit suite is not run in pre-commit; pre-push runs the change-scoped gated suite
 8. **ESLint rule tests** — tests for the custom lint rules
 9. **Compile staleness check** — runs `minsky compile --check` over every opted-in
    target (CLAUDE.md, AGENTS.md, `.claude/`, `.cursor/rules/`, `.codex/`). If an output
@@ -317,7 +320,7 @@ message file: `bun src/hooks/commit-msg.ts <path-to-message-file>` — e.g.
 `bun src/hooks/commit-msg.ts .git/COMMIT_EDITMSG` to re-check the most recent commit
 message.
 
-The **pre-push** hook runs the unit test suite again before pushing to the remote.
+The **pre-push** hook runs `bun scripts/run-tests-gated.ts` before pushing to the remote. That gate is change-scoped by default. `MINSKY_PREPUSH_FULL_SUITE=1` runs the full main list.
 
 If a hook fails, fix the reported issue and re-stage — the commit has not been
 created yet, so there is no need to amend.
@@ -342,7 +345,7 @@ minsky session start --name my-feature
 cd ~/.local/state/minsky/sessions/<session-id>/
 
 # Edit files, run tests...
-bun run test
+bun scripts/run-tests-gated.ts
 bun run validate-all
 
 # Commit (use the minsky CLI, not bare git)
@@ -389,7 +392,7 @@ the following surfaces, each with a different scope:
   `mcp__minsky__tasks_list` / `mcp__minsky__tasks_get` or the CLI equivalent.
 - **Pull requests** (GitHub) — per-change reviewer audit and merge events,
   authoritative for what code shipped when.
-- **Memories** (`~/.claude/projects/.../memory/`) — durable cross-conversation
+- **Memories** (Minsky DB, `memory_search`) — durable cross-conversation
   feedback and context for AI agents working in this repo.
 - **Notion** — strategic memos, position papers, and incident logs (e.g., the
   2026-04-26 mitigation-tier incident memo).
@@ -401,5 +404,6 @@ metadata, not from a hand-maintained changelog.
 ## Further Reading
 
 - [README.md](README.md) — project overview and quick-start
-- [CLAUDE.md](CLAUDE.md) — instructions for AI agents working in this codebase
+- [AGENTS.md](AGENTS.md) — instructions for AI agents working in this codebase
+- [CLAUDE.md](CLAUDE.md) — Claude Code instructions compiled from the same rules
 - [docs/](docs/) — architecture decisions, design documents, and ADRs
