@@ -14,6 +14,7 @@ const REDIRECT = "Fix the check instead. Leave the exception unused.";
 const YES = { chosen: "approve" };
 const DENIAL = { chosen: "deny" };
 const EDIT_LIMIT = "do not act or refile";
+const EDIT_RECOVERY = "a successful claim or separate explicit operator confirmation";
 const READ_BOTH = /payload and (?:the )?note together/i;
 
 async function example(
@@ -223,6 +224,8 @@ describe("keeping the decision and all the operator's words together", () => {
     expect(read).toHaveProperty("mayAct", expect.stringContaining("current receipt"));
     if (!("resolved" in read) || !read.resolved) throw new Error("Missing edited read");
     expect(mayActOnRead(read.ask)).toContain("current receipt");
+    expect(mayActOnRead(read.ask)).toContain(EDIT_RECOVERY);
+    expect(read).toHaveProperty("mayAct", expect.stringContaining(EDIT_RECOVERY));
     expectNoAnswer(await ask.wait({ waiterId: receipt.waiterId }), "ready");
     const result = await ask.wait({ waiterId: receipt.waiterId, claim: true });
     expect(result).toMatchObject({
@@ -247,7 +250,10 @@ describe("keeping the decision and all the operator's words together", () => {
     expectNoAnswer(await ask.wait({ waiterId: receipt.waiterId, claim: true }), "unarmed");
     for (const hint of [mayActOnRead(read.ask), "mayAct" in read ? read.mayAct : undefined]) {
       expect(hint).toContain(EDIT_LIMIT);
-      expect(hint).toContain("cannot verify the current receipt");
+      // The short hint must preserve both routes even if the replacement is now unusable.
+      expect(hint).toContain(EDIT_RECOVERY);
+      expect(hint).toContain("Unverified current receipt");
+      expect(hint?.length).toBeLessThanOrEqual(119);
       expect(hint).not.toContain("can claim");
     }
   });

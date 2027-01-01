@@ -138,7 +138,7 @@ const NOT_A_YES = `${READ_BOTH} Claimed, not a plain yes. No approval. ${CLAIM_L
 const CLAIMED_ANSWER = `${READ_BOTH} This approves nothing beyond its own words. ${CLAIM_LIMITS}`;
 const UNKNOWN_QUESTION = `${READ_BOTH} Type unknown. Do not act on this as approval. ${CLAIM_LIMITS}`;
 const READ_AFTER_EDIT =
-  "Edited. On this read do not act or refile. It cannot verify the current receipt. Only a successful owner claim counts.";
+  "Unverified current receipt — do not act or refile. Need a successful claim or separate explicit operator confirmation.";
 const NOT_CLAIMED =
   "Not claimed yet: do not act until claim: true returns the decision. A timeout is no yes.";
 const NO_ANSWER = "No answer to act on: do not act. A timeout is no yes.";
