@@ -45,7 +45,12 @@ function sampleAsk(i: number, scene: Scenario) {
       i === 0 ? [{ kind: "session", ref: staleId, description: "Check the missing labels" }] : [],
     projectId: scene === "project" ? other.id : primary.id,
     requestor: "sample",
-    question: "Invented example",
+    question:
+      i !== 0
+        ? "Invented example"
+        : scene === "long"
+          ? "Compare the labels in this workspace before replying."
+          : "Reply here with your choice. No workspace visit is needed.",
     metadata: {},
     windowMissedCount: 0,
     options:

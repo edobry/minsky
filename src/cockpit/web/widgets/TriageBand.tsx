@@ -179,7 +179,13 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
         refs.add(item.ref.trim());
     }
   }
-  const answer = <TriageRow ask={ask} linkedWork={linkedWork} />;
+  const answer = (
+    <TriageRow
+      ask={ask}
+      linkedWork={linkedWork}
+      hasWorkspace={refs.size > 0 || Boolean(ask.parentSessionId)}
+    />
+  );
   if (!refs.size) return answer;
   return (
     <div>
@@ -198,7 +204,31 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   );
 }
 
-function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
+// The Ask payload has no workspace-required flag. Let the requestor speak
+// for themselves. Never classify a link, answer mode or keyword as a requirement.
+// Keep sensitive panels and long instructions on the full request. Truncation
+// could remove the condition that changes whether a visit is necessary.
+function workspaceInstruction(ask: AskItem) {
+  const question = ask.question?.trim();
+  if (
+    answerModeFor(ask) !== "panel" &&
+    question &&
+    question !== ask.title.trim() &&
+    question.length <= 180
+  )
+    return question;
+  return "Workspace requirement unknown";
+}
+
+function TriageRow({
+  ask,
+  linkedWork,
+  hasWorkspace,
+}: {
+  ask: AskItem;
+  linkedWork?: LinkedWork;
+  hasWorkspace: boolean;
+}) {
   const deadline = formatDeadlineRemaining(ask.deadline);
   const { projects, selectedSlug } = useProject();
   const project = shouldShowProjectIndicator(projects, selectedSlug)
@@ -224,6 +254,11 @@ function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork 
               className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
             />
           </div>
+          {hasWorkspace && (
+            <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+              {workspaceInstruction(ask)}
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="font-medium text-foreground" title={ask.kind}>
               {label}

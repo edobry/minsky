@@ -186,7 +186,12 @@ happy-dom (no layout engine — every measurement reads 0).
 priority, age and deadline help you decide where to start. If a request names
 a workspace shown on Home, its activity appears inside the request. Tapping
 that card still opens the Ask. If the Ask cites a workspace as evidence,
-use **Inspect workspace** to check it separately. Above ten requests, open a group to see its
+use **Inspect workspace** to check it separately. The link alone does not
+tell you whether a visit is required. Home shows the requester's short
+instructions beside the reply action. If they are missing, repeat the title,
+belong to an access panel or need more space, Home says **Workspace requirement
+unknown**. Open the Ask to read the full request.
+Above ten requests, open a group to see its
 filtered list. With a project selected, the link to pending Asks elsewhere
 clears the filter.
 

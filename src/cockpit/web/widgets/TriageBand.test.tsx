@@ -167,6 +167,31 @@ describe("TriageBand component", () => {
     expect(screen.getAllByText("mt#42")).toHaveLength(2);
   });
 
+  test("shows the actual workspace instructions separately from the response control and evidence", async () => {
+    const common = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+      parentSessionId: "labels",
+      contextRefs: [{ kind: "session" as const, ref: "labels", description: "Label run" }],
+    };
+    const required = "Compare the labels in this workspace before replying.";
+    const inline = "Reply here with your choice. No workspace visit is needed.";
+    stubAsks([
+      ask({ ...common, id: "compare", question: required }),
+      ask({ ...common, id: "choose", question: inline }),
+      ask({ ...common, id: "unspecified", question: "" }),
+    ]);
+    renderBand();
+    const first = await screen.findByText(required);
+    expect(first.closest("a")?.getAttribute("href")).toBe("/ask/compare");
+    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/choose");
+    expect(
+      screen.getByText("Workspace requirement unknown").closest("a")?.getAttribute("href")
+    ).toBe("/ask/unspecified");
+    expect(screen.getAllByText("Write a reply")).toHaveLength(3);
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(3);
+  });
+
   test("offers workspace inspection for explicit evidence without changing the answer mode", async () => {
     const base = {
       kind: "direction.decide" as const,
