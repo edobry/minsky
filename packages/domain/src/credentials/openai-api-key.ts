@@ -3,8 +3,8 @@
  *
  * Mirrors `./anthropic-api-key.ts` exactly — same "one read, one place"
  * rationale, new consumer: `AcpTransport` (`src/cockpit/acp-transport.ts`)
- * sets `OPENAI_API_KEY`/`CODEX_API_KEY` in the spawned `codex-acp` child's
- * env when a drive's `auth_mode` is `"api-key"`.
+ * sets `OPENAI_API_KEY` in the spawned `codex-acp` child's env when a drive's
+ * `auth_mode` is `"api-key"`.
  *
  * `ai.providers.openai.apiKey` is an EXISTING, already-provisioned config key
  * (`packages/domain/src/configuration/schemas/ai.ts`), read here by a new

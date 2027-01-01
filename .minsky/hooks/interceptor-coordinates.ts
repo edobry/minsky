@@ -586,6 +586,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "subject: system (ontology amendment (d)).",
     },
   ],
+  ["cloud-reconnect", conditionalFeeder],
   ["inject-current-time", constantFeeder],
   ["inject-ask-responses", conditionalFeeder],
   ["inject-dispatch-watchdog", conditionalFeeder],

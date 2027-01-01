@@ -20,29 +20,53 @@ a 30-second edit if wrong is the same: decide it and say what you picked. Real r
 precedent is a downside: ask.
 
 **Still a question:** deleting for good; damage to live data; spending money or a usage reset;
-keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
-permission check refused (see the two evidence cases below); GitHub settings; publishing or sending something to people outside;
+keys, sign-ins and accounts; a change of scope; weakening a protection or overriding a permission denial;
+a refusal the rules below do not settle; GitHub settings; publishing or sending something to people outside;
 taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
 reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
 framework choices, durable defaults). Its "shared / production state changes" means these,
 not every stored entry. Opening a pull request, or merging an approved one with passed
 checks, is never a question.
 
-### Missing evidence before a write
+### Retrying a failed check
 
-Stop at the original check. Only the issuing guard's pre-tool code `READY_SPEC_READ` for
-a missing recorded read or `MERGE_EVIDENCE` for a missing PR marker can qualify for
-**one ordinary recheck**. Never infer the code from similar prose or a tool error.
-Prove no effect on the target and verify the exact repair prescribed by that guard.
-Confirm the same caller, owner, task or PR, target revision, scope and other inputs,
-with valid unspent authority for that action. Recheck the live facts and every gate.
+Stop on refusal. Read the decision and the guard’s instructions. Identify the step
+that failed. An incomplete check is different from an order forbidding the action.
+Never bypass a guard or treat a code as permission. Overrides require separate permission.
+
+If a denial's reason also covers your next step, or you can't tell, stop and ask,
+else go on and say so. What the reason covers depends on the kind of denial:
+
+- **The goal.** The principal declined a deploy: stop everything that leads to it.
+- **The method.** A shell command is blocked because a Minsky tool is the way: use that tool.
+- **One object.** One file is protected and the task allows another: use the other and say so.
+- **Access missing, no reason given.** Don't seek the same effect another way: ask, and do
+  other allowed work.
+
+A permission denial stops the same change by any tool, patch or shell. Only a blocked method
+leaves another way to it, the one the refusal names.
+
+"Requires approval" bars the change via any tool, patch or shell.
+No retry code needed. Check caller, owner, target, inputs.
+Retry without asking only if you verify the action wrote nothing and had no other effect,
+the scope is unchanged, authority remains valid and unspent,
+and you rerun every original check on fresh facts.
+Stop on permission denial or doubt. Reconcile timeouts and partial writes. Diagnose repeats.
+
+Use the same caller, owner and target. Verify the exact repair to any missing
+prerequisite. Recheck the target revision and other inputs against the original
+authorization. Respect every specific limit, including a fixed revision. Never replay a spent approval or change routes to get around a decision. Stop if authority
+or scope has changed. Resolve any uncertainty before acting again.
+
+If a branch check could not verify the destination before a commit, check the
+pending files and both live tips. A guard may refresh local refs. Verify what
+actually changed. An ordinary local sync does not authorize publication. A local
+commit followed by a refused push is a write. Do not repeat the commit. Reconcile
+the local and remote state and follow the documented remedy within existing authority.
+
+Two examples of missing prerequisites are `READY_SPEC_READ` and `MERGE_EVIDENCE`.
 A complete read must still match the current spec. For a merge, read back the stored
 description and check actual passing runs for this head. A heading proves no run.
-
-Stop on permission denial, drift, doubt or repeat failure. A timeout or an unknown
-write needs reconciliation before any action. Never replay a spent approval or
-change routes. Overrides require separate permission. An evidence repair grants
-nothing and cannot displace a limit the principal set.
 
 ### Subjective quality is not yours to certify
 

@@ -40,6 +40,8 @@ const REPO_TARGETS = [
   "claude-hooks",
   "codex-hooks",
   "codex-agents",
+  "antigravity-rules",
+  "antigravity-hooks",
 ];
 
 const rule = (name: string, frontmatter: string) =>
@@ -233,7 +235,15 @@ test("the configuration schema knows the key", () => {
 });
 
 describe("this repository, with its generated outputs removed", () => {
-  const OUTPUT_ROOTS = ["CLAUDE.md", "AGENTS.md", ".claude", ".cursor", ".codex"];
+  const TRACKED_OUTPUT_ROOTS = [".claude/skills", ".claude/hooks", ".codex"];
+  const UNTRACKED_OUTPUT_ROOTS = [
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".claude/rules",
+    ".cursor/rules",
+    ".claude/agents",
+  ];
+  const OUTPUT_ROOTS = [...UNTRACKED_OUTPUT_ROOTS, ...TRACKED_OUTPUT_ROOTS];
   /** Under an output root, and written by no compile. */
   // Updating expectation per mt#4514: the two reference files under
   // `.claude/skills/{analyze-adjacent-product,marketing-site-design}/references/`
@@ -322,8 +332,8 @@ describe("this repository, with its generated outputs removed", () => {
   // Updating expectation per mt#4514: all 62 skills (including the 14 vendored
   // skills) now have `.minsky/skills/<name>/` sources, so no `.claude/skills/`
   // exemption filter is needed here.
-  const tracked = () =>
-    execFileSync("git", ["ls-files", "-z", "--", ...OUTPUT_ROOTS], {
+  const tracked = (roots = TRACKED_OUTPUT_ROOTS) =>
+    execFileSync("git", ["ls-files", "-z", "--", ...roots], {
       cwd: REPO,
       encoding: "utf-8",
     })
@@ -371,20 +381,45 @@ describe("this repository, with its generated outputs removed", () => {
 
     await runMinskyCompile({ workspacePath: root });
 
-    const expected = [
-      ...new Set([...tracked(), ...unstagedOutputs(), ...(await scopedOutputs())]),
-    ].sort();
-    expect(written()).toEqual(expected);
-    const different = expected.filter(
+    // Still-tracked output trees (.claude/skills, .claude/hooks, .codex) must match git index.
+    const expectedTracked = [...new Set([...tracked(), ...unstagedOutputs()])].sort();
+    expect(written(TRACKED_OUTPUT_ROOTS)).toEqual(expectedTracked);
+    const differentTracked = expectedTracked.filter(
       (file) => read(file) !== String(readFileSync(join(REPO, file)))
     );
-    expect(different).toEqual([]);
+    expect(differentTracked).toEqual([]);
+
+    // Rules and agent outputs are untracked/gitignored (mt#7032): verify none are git-tracked,
+    // verify the clean temp compile writes the expected trees and matches REPO disk outputs
+    // byte-for-byte, and verify `--check` passes cleanly on the fresh compile.
+    expect(tracked(UNTRACKED_OUTPUT_ROOTS)).toEqual([]);
+    const untrackedWritten = written(UNTRACKED_OUTPUT_ROOTS);
+    expect(untrackedWritten).toContain("CLAUDE.md");
+    expect(untrackedWritten).toContain("AGENTS.md");
+    for (const expectedScoped of await scopedOutputs()) {
+      expect(untrackedWritten).toContain(expectedScoped);
+    }
+    const differentUntracked = untrackedWritten.filter(
+      (file) =>
+        !existsSync(join(REPO, file)) || read(file) !== String(readFileSync(join(REPO, file)))
+    );
+    expect(differentUntracked).toEqual([]);
+    for (const target of [
+      "cursor-rules-ts",
+      "claude.md",
+      "agents.md",
+      "claude-rules",
+      "claude-agents",
+    ]) {
+      const targetCheck = await runMinskyCompile({ workspacePath: root, target, check: true });
+      expect({ target, stale: targetCheck.stale }).toEqual({ target, stale: false });
+    }
 
     // Codex outputs are ignored. Compare the clean build with the verified Claude skills,
     // including references, without depending on the developer's installed skills.
     const claude = ".claude/skills/";
     const codex = ".agents/skills/";
-    const skills = expected.filter((file) => file.startsWith(claude));
+    const skills = expectedTracked.filter((file) => file.startsWith(claude));
     const codexPath = (file: string) => file.replace(claude, codex);
     expect(skills.length).toBeGreaterThan(0);
     expect(written([codex])).toEqual(skills.map(codexPath));

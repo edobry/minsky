@@ -173,6 +173,16 @@ supabase/
 .agents/
 .claude/worktrees/
 
+# Compiled rules and Claude agent outputs generated from .minsky/ by `minsky compile`.
+# Commit canonical sources under .minsky/ instead. See docs/architecture/adr-050-generated-files-untracked.md.
+# Anchored leading slashes preserve nested hand-written CLAUDE.md files (src/cockpit/CLAUDE.md,
+# cockpit-tray/CLAUDE.md), and `.cursor/rules/*.mdc` preserves `.cursor/rules/README.md`.
+/CLAUDE.md
+/AGENTS.md
+/.claude/rules/
+/.claude/agents/
+/.cursor/rules/*.mdc
+
 # Per-session ephemeral artifacts (handoff notes, scratch files)
 .minsky/sessions/
 

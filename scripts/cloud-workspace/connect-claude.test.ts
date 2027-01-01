@@ -86,6 +86,7 @@ function mac(
         }),
         now: () => NOW,
         sleep: async () => {},
+        relayHosts: async () => [],
       };
     },
     now: () => NOW,
