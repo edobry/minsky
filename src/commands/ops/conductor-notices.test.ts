@@ -302,6 +302,68 @@ test("a quiet raw check preserves a pending weekly confirmation", async () => {
   expect(box.codex.since(0)[0]?.change.periods[0]?.previousResetAt).toBe(oldEnd);
 });
 
+test.each(["same", "rounded", "credits", "correction"] as const)(
+  "a raw scan cannot consume an unfiled scheduled week (%s)",
+  async (mode) => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const { source } = privateHistory();
+    const rows = [replacement(0)];
+    const now = () => rows.at(-1)?.checkedAt ?? start;
+    const read = async () =>
+      parseCodexPage({ index: 0, prior: null, references: [], records: rows });
+    const raw = { ...source, now, read, maxPages: 3, requestId: () => crypto.randomUUID() };
+    const scheduled = { ...raw, scheduled: {} };
+    expect(await box.codex.record(scheduled)).toEqual({ state: "baseline", recorded: 0 });
+    rows.push(replacement(22));
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+
+    const resetAt = settledEnd + (mode === "rounded" ? 1000 : 0);
+    const reading = (i: number) => ({
+      ...replacement(i),
+      availableResetCredits: mode === "credits" ? 1 : 2,
+      windows: [{ durationMinutes: WEEK_MINUTES, usedPercent: 0, resetAt }],
+    });
+    rows.push(reading(23));
+    const credits = mode === "credits" ? 1 : 0;
+    expect(await box.codex.record(raw)).toEqual({ state: "current", recorded: credits });
+    if (mode === "rounded") {
+      // Two fresh readings still have to agree on the exact new end.
+      rows.push(reading(24));
+      expect(await box.codex.record(raw)).toEqual({ state: "current", recorded: 0 });
+    }
+    const confirmedAt = now();
+    if (mode === "correction") {
+      // An unrelated later raw correction should still file exactly once.
+      rows.push({
+        ...reading(25),
+        windows: [
+          { durationMinutes: WEEK_MINUTES, usedPercent: 0, resetAt: resetAt - 120 * MINUTE },
+        ],
+      });
+      expect(await box.codex.record(raw)).toEqual({ state: "current", recorded: 1 });
+    }
+    const rawCount = mode === "correction" ? 1 : credits;
+    expect(box.codex.since(0)).toHaveLength(rawCount);
+    expect(await box.codex.record(raw)).toEqual({ state: "current", recorded: 0 });
+    using copy = Database.deserialize(db.serialize());
+    const reopened = noticeOutbox(copy);
+    expect(await reopened.codex.record(scheduled)).toEqual({ state: "current", recorded: 1 });
+    expect(await reopened.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+    const results = reopened.codex.since(0);
+    expect(results).toHaveLength(rawCount + 1);
+    const week = results.find((r) => r.change.from === start);
+    expect(week?.change).toMatchObject({
+      to: confirmedAt,
+      periods: [{ durationMinutes: WEEK_MINUTES, previousResetAt: oldEnd, resetAt }],
+    });
+    if (!week) throw new Error("Expected the confirmed week");
+    expect(reopened.codex.reserve(week.requestId, now(), now() + MINUTE)).toEqual({
+      action: "waiting",
+    });
+  }
+);
+
 test("a reopened raw reader keeps single weekly corrections separate from scheduled work", async () => {
   using db = new Database(":memory:");
   const box = noticeOutbox(db);

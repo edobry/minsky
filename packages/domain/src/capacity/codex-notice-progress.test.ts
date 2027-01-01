@@ -633,6 +633,59 @@ describe("private Codex notice progress", () => {
     }
   );
 
+  test("a raw confirmation keeps the original pages and groups sparse facts through rollback", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: { allowsPersonal: () => true } };
+    await h.sample(start);
+    await box.codex.record(scheduled);
+    await h.seal();
+    await h.sample(at, replacement, { availableResetCredits: null });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+    await h.seal();
+    await h.sample(later, replacement, { availableResetCredits: 15 });
+    // The credit and weekly facts share both endpoints and one immutable key.
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(box.claim(later)).toBeNull();
+    const before = writes(db);
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(writes(db)).toBe(before);
+    await h.seal();
+    await h.sample(expires, replacement, { availableResetCredits: 15 });
+    expect(await box.codex.record({ ...scheduled, requestId: () => "invalid" })).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(box.codex.since(0)).toEqual([]);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 1 });
+    const key = `codex:${start}:${later}`;
+    expect(box.codex.since(0)).toMatchObject([
+      {
+        change: {
+          key,
+          resetCountChanged: true,
+          periods: [{ previousResetAt: week, resetAt: replacement }],
+        },
+      },
+    ]);
+    const check = box.codex.deliveryCheck(key)();
+    expect(check.indices).toContain(0);
+    const head = await h.source.read();
+    if (!head) throw new Error("Expected the current page");
+    const pages = await Promise.all(check.indices.map((index) => h.source.read(index)));
+    expect(check.current(owner, head, pages, h.source.now)).toBe(true);
+    expect(
+      check.current(
+        owner,
+        head,
+        pages.map((p) => (p?.index === 0 ? null : p)),
+        h.source.now
+      )
+    ).toBe(false);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+  });
+
   test("a moving week cannot consume the page budget for newly arriving notices", async () => {
     using db = new Database(":memory:");
     const h = history();

@@ -66,9 +66,35 @@ type Reservation =
   | { action: "submit"; requestId: string; change: Change; expiresAtMs: number }
   | { action: "status"; requestId: string };
 
+// A later scan can advance beyond the week which caused a pending notice.
+// Keep only the checked offsets and digests, never the observations themselves.
+const evidencePage = z.strictObject({
+  index: revision,
+  offset: z.int().positive(),
+  prefix: digest,
+  sealed: z.boolean(),
+});
+type EvidencePage = z.infer<typeof evidencePage>;
+
+// A raw reader can see the second matching sample before the minute job.
+// Keep just the verified facts and their original page proofs in the sealed
+// checkpoint. No request or personal delivery exists until a scheduled scan.
+const deferredWeeks = z
+  .array(
+    z.strictObject({
+      changes: z.array(facts).nonempty(),
+      pages: z.array(evidencePage).nonempty(),
+    })
+  )
+  .nonempty();
 // Pair a position with its own observation source. A replacement history can have the very
 // same times. Neither the account nor a reusable account identifier belongs in the outbox.
-const checkpoint = z.strictObject({ position, seal: digest, prefix: digest.optional() });
+const checkpoint = z.strictObject({
+  position,
+  seal: digest,
+  prefix: digest.optional(),
+  deferred: deferredWeeks.optional(),
+});
 type Checkpoint = z.infer<typeof checkpoint> & {
   revision: number;
   weeklyAfter: WeeklyPosition | null;
@@ -78,14 +104,18 @@ function seal(
   owner: string,
   { page, offset, observedAt }: CodexNoticePosition,
   held: WeeklyPosition | null,
-  consumed?: string
+  consumed?: string,
+  deferred?: Checkpoint["deferred"]
 ) {
   const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
   const week = held?.end === undefined ? "" : `:${held.end}`;
   const prefix = held?.prefix ? `:${held.prefix}` : "";
   const cursor = consumed ? `:cursor:${consumed}` : "";
+  const pending = deferred ? `:deferred:${JSON.stringify(deferred)}` : "";
   return createHash("sha256")
-    .update(`notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}${cursor}`)
+    .update(
+      `notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}${cursor}${pending}`
+    )
     .digest("hex");
 }
 
@@ -152,16 +182,6 @@ function initialize(db: Database) {
     lookup_only INTEGER NOT NULL DEFAULT 0 CHECK (lookup_only IN (0,1))
   ) STRICT`);
 }
-
-// A later scan can advance beyond the week which caused a pending notice.
-// Keep only the checked offsets and digests, never the observations themselves.
-const evidencePage = z.strictObject({
-  index: revision,
-  offset: z.int().positive(),
-  prefix: digest,
-  sealed: z.boolean(),
-});
-type EvidencePage = z.infer<typeof evidencePage>;
 
 function supports(value: CodexPage | null | undefined, expected: EvidencePage) {
   if (!value) return false;
@@ -303,7 +323,8 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           if (
             owner &&
             saved &&
-            seal(owner, saved.position, saved.weeklyAfter, saved.prefix) !== saved.seal
+            seal(owner, saved.position, saved.weeklyAfter, saved.prefix, saved.deferred) !==
+              saved.seal
           ) {
             mismatch = true;
             return null;
@@ -323,29 +344,30 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         if (!Number.isSafeInteger(now) || now < readAt) return invalidate(db, saved, "clock");
         if (now >= evidence.validUntil) return invalidate(db, saved, "stale");
         const weeklyAfter = evidence.weeklyAfter ?? null;
+        const pages = prefix
+          ? [...archives, { index: next.page, offset: next.offset, prefix, sealed: false }]
+          : [];
+        const pending = saved?.deferred ?? [];
+        const promote = input.scheduled ? pending : [];
+        let deferred = input.scheduled ? undefined : saved?.deferred;
+        if (evidence.deferred) {
+          deferred = deferredWeeks.parse([...pending, { changes: evidence.deferred, pages }]);
+        }
         const progress = {
           position: next,
-          seal: seal(binding, next, weeklyAfter, prefix),
+          seal: seal(binding, next, weeklyAfter, prefix, deferred),
+          ...(deferred ? { deferred } : {}),
           ...(prefix ? { prefix } : {}),
         };
         if (!after) initialize(db);
-        if (changes.length) {
-          // Both readers can verify a saved prefix. Only an explicitly scheduled
-          // scan files its new changes for the grant-checked sender.
-          const proof =
-            input.scheduled && prefix
-              ? [
-                  ...archives,
-                  {
-                    index: next.page,
-                    offset: next.offset,
-                    prefix,
-                    sealed: false,
-                  },
-                ]
-              : [];
-          file(db, changes, input, now, proof);
+        // File every confirmed week and advance the checkpoint in the same
+        // transaction. The sender checks the original pins again before delivery.
+        let recorded = changes.length;
+        for (const batch of promote) {
+          file(db, batch.changes, input, now, batch.pages);
+          recorded += batch.changes.length;
         }
+        if (changes.length) file(db, changes, input, now, input.scheduled ? pages : []);
         const moved = !Bun.deepEquals(saved?.weeklyAfter ?? null, weeklyAfter);
         if (moved) {
           if (weeklyAfter)
@@ -355,7 +377,12 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
             );
           else db.run("DELETE FROM kept WHERE name = ?", [WEEKLY_POSITION]);
         }
-        if (moved || saved?.prefix !== prefix || !Bun.deepEquals(after, next)) {
+        if (
+          moved ||
+          deferred !== saved?.deferred ||
+          saved?.prefix !== prefix ||
+          !Bun.deepEquals(after, next)
+        ) {
           db.run(
             `INSERT INTO kept (name, value) VALUES (?, ?)
              ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
@@ -374,7 +401,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           checkedAt: now,
           validUntil: evidence.validUntil,
         };
-        return { state: evidence.state, recorded: changes.length };
+        return { state: evidence.state, recorded };
       });
     } catch {
       // intentional-swallow: private source, SQLite and validation failures can contain data.

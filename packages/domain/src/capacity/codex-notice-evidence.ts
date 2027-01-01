@@ -84,6 +84,8 @@ type Evidence =
       validUntil: number;
       weeklyAfter?: WeeklyAnchor;
       changes: NonNullable<ReturnType<typeof event>>[];
+      /** Confirmed while reading raw changes. Only the scheduled writer can file these. */
+      deferred?: NonNullable<ReturnType<typeof event>>[];
     };
 
 function unavailable(reason: Reason): Evidence {
@@ -214,7 +216,8 @@ function scheduledChanges(
   start: CodexNoticePosition,
   after: CodexNoticePosition,
   changes: CodexChange[],
-  weekly: WeeklyAnchor | null
+  weekly: WeeklyAnchor | null,
+  reportedWeeks: ReadonlySet<number>
 ) {
   const independent: NoticeChange[] = changes.map((c) => ({
     ...c,
@@ -228,6 +231,13 @@ function scheduledChanges(
       if (page.index === start.page && i + 1 < start.offset) continue;
       const point = row.kind === "observed" ? weeklyPoint(row, page.index, i + 1) : null;
       if (!point) {
+        candidate = null;
+        continue;
+      }
+      // An actual raw weekly notice already covers this reading. Keep earlier
+      // confirmations and make this the basis for the remaining observations.
+      if (reportedWeeks.has(point.position.observedAt)) {
+        basis = point;
         candidate = null;
         continue;
       }
@@ -323,23 +333,35 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     const validUntil = freshUntil(view.current);
     if (!after) return { state: "baseline", position, validUntil, changes: [] };
     const recent = view.changes.filter((change) => change.to > after.observedAt);
-    // A raw scan that consumes a weekly correction advances the baseline too.
-    // A quiet check must preserve any pending scheduled comparison.
-    const rawWeekly =
-      input.rawChanges &&
-      recent.some((change) => change.periods.some((p) => p.durationMinutes === WEEK_MINUTES));
+    // Filter rounding before deciding whether the raw reader has reported a week.
+    const raw = input.rawChanges ? recent.map(event).filter((c) => c !== null) : [];
+    const hasWeek = (c: NonNullable<ReturnType<typeof event>>) =>
+      c.periods.some((p) => p.durationMinutes === WEEK_MINUTES);
+    const reportedWeeks = new Set(raw.filter(hasWeek).map((c) => c.to));
     const scheduled =
-      input.weeklyAfter === undefined || rawWeekly
+      input.weeklyAfter === undefined
         ? undefined
-        : scheduledChanges(pages, scan.start ?? after, after, recent, input.weeklyAfter);
-    const selected = input.rawChanges ? recent : (scheduled?.changes ?? recent);
-    const changes = selected.map(event).filter((change) => change !== null);
+        : scheduledChanges(
+            pages,
+            scan.start ?? after,
+            after,
+            recent,
+            input.weeklyAfter,
+            reportedWeeks
+          );
+    const selected = (scheduled?.changes ?? recent).map(event).filter((c) => c !== null);
+    // A sparse credit or plan change may have the same endpoints. Keep those
+    // facts together under the one immutable key, with the scheduled proof.
+    const deferred = input.rawChanges && scheduled ? selected.filter(hasWeek) : [];
+    const reserved = new Set(deferred.map((c) => c.key));
+    const changes = input.rawChanges ? raw.filter((c) => !reserved.has(c.key)) : selected;
     const basis = scheduled?.basis;
     return {
       state: "current",
       position,
       validUntil,
       changes,
+      ...(deferred.length ? { deferred } : {}),
       ...(basis && basis.observedAt < position.observedAt
         ? { weeklyAfter: { ...basis, prefix } }
         : {}),
