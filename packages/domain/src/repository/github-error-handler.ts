@@ -338,8 +338,10 @@ function protectionReadHelp({ owner, repo }: ErrorContext, branch: string): stri
     "With an already signed-in GitHub CLI account that can read this repository, " +
     "try these independent reads (not attempted here).\n" +
     "GraphQL shows a subset of classic settings. Missing fields and null results do not establish that protection is off.\n" +
-    `gh api graphql -f query='${query}' -f owner=${safeShellQuote(owner)} ` +
-    `-f repo=${safeShellQuote(repo)} -f ref=${safeShellQuote(`refs/heads/${branch}`)}\n` +
+    // The hook checks every GraphQL argument for mutations. Keep names as data in a subshell.
+    `(bp_owner=${safeShellQuote(owner)} bp_repo=${safeShellQuote(repo)} ` +
+    `bp_ref=${safeShellQuote(`refs/heads/${branch}`)} && gh api graphql -f query='${query}' ` +
+    '-f owner="$bp_owner" -f repo="$bp_repo" -f ref="$bp_ref" )\n' +
     "Check active rulesets separately.\n" +
     `gh api --paginate ${safeShellQuote(rules)}`
   );

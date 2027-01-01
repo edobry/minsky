@@ -93,7 +93,9 @@ describe(METHOD_GET, () => {
     expect(error.message.split("\n")[0]?.slice(0, 300)).toMatch(/REST.*gh api graphql.*rulesets/);
     expect(error.message).toContain("gh api graphql");
     expect(error.message).toContain("ref(qualifiedName: $ref)");
-    expect(error.message).toContain(String.raw`-f ref='refs/heads/team/O'\''Brien-$(date)'`);
+    // Keep quoted ref data separate from query arguments inspected by the shell hook.
+    expect(error.message).toContain(String.raw`bp_ref='refs/heads/team/O'\''Brien-$(date)'`);
+    expect(error.message).toContain('-f ref="$bp_ref"');
     expect(error.message).toContain("requiresStrictStatusChecks");
     expect(error.message).toContain("rulesets");
     expect(error.message).toContain("not attempted");
