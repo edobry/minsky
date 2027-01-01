@@ -20,6 +20,7 @@ import {
   parseAskCancelResponse,
   parseAskCreateResponse,
   parseOpenAsksResponse,
+  previewAskRetirement,
   runAskAlert,
   runAskRecoveryClose,
   selectJsonRpcResponse,
@@ -275,6 +276,366 @@ describe("runAskAlert — the end-to-end sequence (PR #2888 R1)", () => {
   });
 });
 
+const PROJECT_ID = "b2cfac78-e460-4f85-a850-96796aa5a4b1";
+const OTHER_PROJECT = "cecbfeb8-6b70-411b-b430-903046e7e52d";
+const RETIRED_ID = "01JE9GM13GB0RCKA2QQ2FCGWGZ";
+const PREVIOUS = { platform: "railway", id: "backend-one" } as const;
+const CURRENT = { platform: "local", id: "backend-one" } as const;
+const INCIDENT = { service: SERVICE, failureClass: FAILURE_CLASS, projectId: PROJECT_ID };
+
+function monitorNotice(id: string, target: { platform: string; id: string }) {
+  return {
+    id,
+    state: "suspended",
+    projectId: PROJECT_ID,
+    kind: MONITOR_ALERT_ASK_KIND,
+    metadata: {
+      source: "post-deploy-health-monitor",
+      service: SERVICE,
+      failureClass: FAILURE_CLASS,
+      [COALESCE_KEY_FIELD]: buildCoalesceKey(SERVICE, FAILURE_CLASS),
+      monitorPlatform: target.platform,
+      monitorTargetId: target.id,
+    },
+  };
+}
+
+const former = monitorNotice(RETIRED_ID, PREVIOUS);
+const replacement = monitorNotice(ASK_UUID, CURRENT);
+
+function listing(asks: unknown[], overrides = {}) {
+  return jsonResult({
+    asks,
+    total: asks.length,
+    returned: asks.length,
+    limit: 50,
+    truncated: false,
+    ...overrides,
+  });
+}
+
+describe("monitor notices for a particular deployed target", () => {
+  test("an old notice cannot suppress a new incident or be closed by its recovery", () => {
+    const input = { ...INCIDENT, target: CURRENT, listing: listing([former]) };
+    expect(decideAskAlert(input)).toEqual({ action: "create" });
+    expect(decideAskCancel(input)).toEqual({ action: "none", reason: "no-open-ask" });
+  });
+
+  test("coalescing and positive recovery select only the current notice in either order", () => {
+    for (const rows of [
+      [former, replacement],
+      [replacement, former],
+    ]) {
+      const input = { ...INCIDENT, target: CURRENT, listing: listing(rows) };
+      expect(decideAskAlert(input)).toEqual({
+        action: "skip",
+        reason: "already-open",
+        existingAskId: ASK_UUID,
+      });
+      expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
+    }
+  });
+
+  test("an unattributed legacy notice cannot hide a confirmed current match", () => {
+    const legacy = { ...former, metadata: { ...former.metadata, monitorTargetId: undefined } };
+    const response = listing([legacy, replacement]);
+    const input = { ...INCIDENT, target: CURRENT, listing: response };
+    expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    expect(decideAskAlert(input)).toEqual({
+      action: "skip",
+      reason: "already-open",
+      existingAskId: ASK_UUID,
+    });
+    expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
+  });
+
+  test("a scoped caller missing the full listing never falls back to a legacy match", () => {
+    const legacy = { service: SERVICE, failureClass: FAILURE_CLASS, openAsks: [former] };
+    const mixed = { ...legacy, ...INCIDENT, target: CURRENT };
+    // A structural caller can carry additional properties across the old typed boundary.
+    const inputs: (typeof legacy)[] = [legacy, mixed, { ...mixed, openAsks: [replacement] }];
+    for (const input of inputs) {
+      expect(decideAskAlert(input)).toEqual({ action: "create" });
+      expect(decideAskCancel(input)).toEqual({ action: "none", reason: "no-open-ask" });
+    }
+  });
+
+  test("an unresolved project cannot establish a match even if its marker is echoed", () => {
+    // readScopeToProjectScope uses this sentinel for an unresolved explicit workspace.
+    const projectId = "00000000-0000-0000-0000-000000000000";
+    const response = listing([
+      { ...former, projectId },
+      { ...replacement, projectId },
+    ]);
+    const current = { ...INCIDENT, projectId, listing: response, target: CURRENT };
+    expect(previewAskRetirement({ ...CHANGE, projectId, listing: response })).toEqual(REVIEW);
+    expect(previewAskRetirement({ ...CHANGE, projectId, listing: listing([]) })).toEqual(REVIEW);
+    expect(decideAskAlert(current)).toEqual({ action: "create" });
+    expect(decideAskCancel(current)).toEqual({ action: "none", reason: "no-open-ask" });
+  });
+
+  test("the same notice ID in two casings is a conflict, even across targets", () => {
+    const response = listing([{ ...former, id: ASK_UUID.toUpperCase() }, replacement]);
+    expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    expect(decideAskCancel({ ...INCIDENT, target: CURRENT, listing: response })).toEqual({
+      action: "none",
+      reason: "no-open-ask",
+    });
+  });
+
+  test("an explicit listing error outweighs plausible notice counts", () => {
+    const { result } = listing([former]);
+    for (const response of [
+      listing([former], { success: false }),
+      listing([former], { error: "failed" }),
+      { result: { ...result, error: "read failed" } },
+      { result: { ...result, structuredContent: { asks: [] } } },
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    }
+  });
+
+  test("a replacement on the same platform also has a separate identity", () => {
+    const target = { ...PREVIOUS, id: "backend-two" };
+    const rows = [former, monitorNotice(ASK_UUID, target)];
+    const input = { ...INCIDENT, target, listing: listing(rows) };
+    expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
+  });
+
+  test("two verified current notices suppress a third but cannot pick one to close", () => {
+    // A failed read can cause a duplicate. Once both are known, do not create another.
+    const other = { ...replacement, id: RETIRED_ID };
+    for (const rows of [
+      [replacement, other],
+      [other, replacement],
+    ]) {
+      const input = { ...INCIDENT, target: CURRENT, listing: listing(rows) };
+      expect(decideAskAlert(input)).toEqual({
+        action: "skip",
+        reason: "already-open",
+        existingAskId: other.id,
+      });
+      expect(decideAskCancel(input)).toEqual({ action: "none", reason: "no-open-ask" });
+      expect(previewAskRetirement({ ...CHANGE, listing: input.listing })).toEqual(REVIEW);
+    }
+  });
+
+  test("a notification without metadata leaves the confirmed incident visible", () => {
+    const unrelated = { ...former, metadata: undefined };
+    for (const rows of [
+      [unrelated, replacement],
+      [replacement, unrelated],
+    ]) {
+      const response = listing(rows);
+      const input = { ...INCIDENT, target: CURRENT, listing: response };
+      expect(decideAskAlert(input)).toEqual({
+        action: "skip",
+        reason: "already-open",
+        existingAskId: ASK_UUID,
+      });
+      expect(decideAskCancel(input)).toEqual({ action: "cancel", askId: ASK_UUID });
+      // A full row has at least empty metadata. Omission needs review even with a known match.
+      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    }
+  });
+
+  test("retirement distinguishes missing metadata from a full unrelated notice", () => {
+    const partial = { ...replacement, metadata: undefined };
+    const unrelated = { ...replacement, metadata: {} };
+    for (const rows of [
+      [former, partial],
+      [partial, former],
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+    }
+    for (const rows of [
+      [former, unrelated],
+      [unrelated, former],
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toMatchObject({
+        action: "propose",
+        askId: RETIRED_ID,
+      });
+    }
+  });
+
+  test("an unattributed target stamp can compete even without a monitor source", () => {
+    const stamp = { monitorPlatform: PREVIOUS.platform, monitorTargetId: PREVIOUS.id };
+    for (const metadata of [
+      stamp,
+      { monitorPlatform: PREVIOUS.platform },
+      { monitorTargetId: PREVIOUS.id },
+    ]) {
+      const partial = { ...replacement, metadata };
+      for (const rows of [
+        [former, partial],
+        [partial, former],
+      ]) {
+        expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+      }
+    }
+    const other = { ...replacement, metadata: { ...stamp, service: "another" } };
+    expect(previewAskRetirement({ ...CHANGE, listing: listing([other]) })).toEqual(NO_CHANGE);
+  });
+
+  test("a partly identified monitor notice can compete with the former target", () => {
+    const partial = {
+      ...replacement,
+      metadata: { source: former.metadata.source, service: SERVICE },
+    };
+    for (const rows of [[partial], [former, partial], [partial, former]]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+    }
+    const unrelated = { ...partial, metadata: { ...partial.metadata, service: "other" } };
+    expect(previewAskRetirement({ ...CHANGE, listing: listing([unrelated]) })).toEqual(NO_CHANGE);
+  });
+
+  test("ambiguous, cross-project or incomplete evidence cannot silence an alert", () => {
+    for (const response of [
+      listing([{ ...replacement, projectId: OTHER_PROJECT }]),
+      listing([{ ...replacement, state: "expired" }]),
+      listing([{ ...replacement, metadata: { ...replacement.metadata, monitorTargetId: null } }]),
+      listing([replacement], { total: 2, truncated: true }),
+      jsonResult(null),
+    ]) {
+      const input = { ...INCIDENT, target: CURRENT, listing: response };
+      expect(decideAskAlert(input)).toEqual({ action: "create" });
+      expect(decideAskCancel(input)).toEqual({ action: "none", reason: "no-open-ask" });
+    }
+  });
+});
+
+const CHANGE = {
+  ...INCIDENT,
+  before: PREVIOUS,
+  after: CURRENT,
+  revision: "a".repeat(40),
+  currentRevision: "a".repeat(40),
+};
+const RETIRED = { platform: "not-deployed" } as const;
+const REVIEW = { action: "review" } as const;
+const NO_CHANGE = { action: "none" } as const;
+
+describe("previewAskRetirement", () => {
+  test("only the old deployment is proposed, without modifying evidence or reporting health", () => {
+    for (const rows of [
+      [former, replacement],
+      [replacement, former],
+    ]) {
+      const input = { ...CHANGE, listing: listing(rows) };
+      const copy = structuredClone(input);
+      const expected = {
+        action: "propose",
+        askId: RETIRED_ID,
+        ...INCIDENT,
+        before: PREVIOUS,
+        after: CURRENT,
+        revision: CHANGE.revision,
+      } as const;
+      expect(previewAskRetirement(input)).toEqual(expected);
+      expect(previewAskRetirement(input)).toEqual(expected);
+      expect(input).toEqual(copy);
+    }
+  });
+
+  test("explicit retirement and same-platform moves both identify the former target", () => {
+    for (const after of [RETIRED, { ...PREVIOUS, id: "backend-two" }]) {
+      expect(previewAskRetirement({ ...CHANGE, after, listing: listing([former]) })).toEqual({
+        action: "propose",
+        askId: RETIRED_ID,
+        ...INCIDENT,
+        before: PREVIOUS,
+        after,
+        revision: CHANGE.revision,
+      });
+    }
+  });
+
+  test("unchanged or unrelated evidence is not a retirement", () => {
+    const unrelated = {
+      ...former,
+      metadata: {
+        ...former.metadata,
+        service: "other-service",
+        [COALESCE_KEY_FIELD]: buildCoalesceKey("other-service", FAILURE_CLASS),
+      },
+    };
+    for (const rows of [[], [replacement], [unrelated], [{ ...former, state: "closed" }]]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(NO_CHANGE);
+    }
+    expect(
+      previewAskRetirement({ ...CHANGE, after: PREVIOUS, listing: listing([former]) })
+    ).toEqual(NO_CHANGE);
+  });
+
+  test("unknown, stale or inconsistent changes need review, even for a matching notice", () => {
+    for (const change of [
+      { projectId: "" },
+      { currentRevision: "b".repeat(40) },
+      { revision: "", currentRevision: "" },
+      { before: { ...PREVIOUS, id: "" } },
+      { after: { ...CURRENT, id: "https://invalid.example" } },
+      { after: { ...RETIRED, id: "contradiction" } },
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, ...change, listing: listing([former]) })).toEqual(
+        REVIEW
+      );
+    }
+  });
+
+  test("refuses ambiguous attribution instead of picking the first notice", () => {
+    for (const rows of [
+      [former, former],
+      [former, { ...former, id: ASK_UUID }],
+      [former, { ...replacement, id: RETIRED_ID }],
+      [former, { ...replacement, projectId: OTHER_PROJECT }],
+      [former, { ...replacement, projectId: undefined }],
+      [former, { ...replacement, state: "unknown" }],
+      [former, { ...replacement, metadata: { ...replacement.metadata, source: "unrelated" } }],
+      [former, { ...replacement, metadata: { ...replacement.metadata, service: "other" } }],
+      [
+        former,
+        { ...replacement, metadata: { ...replacement.metadata, monitorTargetId: undefined } },
+      ],
+      [
+        former,
+        {
+          ...replacement,
+          metadata: { [COALESCE_KEY_FIELD]: buildCoalesceKey(SERVICE, FAILURE_CLASS) },
+        },
+      ],
+      [former, monitorNotice(ASK_UUID, { ...CURRENT, id: "third" })],
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows) })).toEqual(REVIEW);
+      expect(previewAskRetirement({ ...CHANGE, listing: listing(rows.toReversed()) })).toEqual(
+        REVIEW
+      );
+    }
+  });
+
+  test("a failed read or closed issue alone proves neither retirement nor health", () => {
+    for (const response of [
+      null,
+      { error: { message: "read failed" }, ...listing([former]) },
+      { result: { ...listing([former]).result, isError: true } },
+      { result: { content: [{ type: "text", text: "{" }] } },
+      jsonResult(null),
+      jsonResult({ issue: "closed" }),
+      jsonResult([former]),
+      jsonResult({ asks: [former] }),
+      listing([former, null]),
+      listing([former], { summary: true }),
+      listing([former], { total: 2, truncated: true }),
+      listing([former], { total: 2 }),
+      listing([former], { returned: 0 }),
+      listing([former], { limit: 0 }),
+      listing([former], { truncated: undefined }),
+    ]) {
+      expect(previewAskRetirement({ ...CHANGE, listing: response })).toEqual(REVIEW);
+    }
+  });
+});
+
 describe("parseOpenAsksResponse", () => {
   const row = {
     id: ASK_UUID,
@@ -304,6 +665,10 @@ describe("parseOpenAsksResponse", () => {
       parseOpenAsksResponse({ result: { content: [{ type: "text", text: "not json" }] } })
     ).toEqual([]);
     expect(parseOpenAsksResponse(null)).toEqual([]);
+  });
+
+  test("a JSON null listing cannot suppress an alert or throw", () => {
+    expect(parseOpenAsksResponse(jsonResult(null))).toEqual([]);
   });
 
   test("an empty listing coalesces to 'create'", () => {

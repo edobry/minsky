@@ -60,5 +60,6 @@ It reads the command text only.
 - `open` with a web address that leads to the app by a redirect.
 - The app's program started by its path inside the bundle.
 - Screen control tools, which have their own approval.
-- A chat whose harness does not load this project's hooks. In Codex the guard is not turned on: a
-  hook runs there only when it is in `packages/domain/src/compile/targets/codex-hook-policy.ts`.
+- A chat whose harness does not load this project's hooks. The generated Codex list includes
+  this check on shell calls and Minsky workspace execution. Codex still requires the person
+  to trust the new dispatcher entry.
