@@ -17,6 +17,7 @@ import type { PaceGuide } from "./service-pace-guide";
 import {
   exemptionValidUntil,
   placementEligibility,
+  type AdmissionJob,
   type AdmissionResource,
   type AdmissionWindow,
 } from "./work-admission";
@@ -168,7 +169,9 @@ function completeRoute(input: FleetSnapshotInput, resource: AdmissionResource, r
     !route.model.trim() ||
     !route.subject.trim() ||
     !route.planId.trim() ||
-    !resource.subscriptionId.trim() ||
+    // priceRoute uses the signed subject as the subscription. This reader
+    // has no independent authority to map a different subscription ID.
+    resource.subscriptionId !== route.subject ||
     !resource.resourceId.trim() ||
     resource.models.length !== 1 ||
     !resource.models.includes(route.model)
@@ -464,6 +467,37 @@ function missingContributors(
   }));
 }
 
+// The placement solver can move each offer independently. It cannot enforce
+// the proportions of a mixed basket. An empty placement still proves zero.
+function matchesPlacementMix(
+  work: FleetWork,
+  mix: FleetEvidence["mix"],
+  demand: NonNullable<FleetIntervalInput["demand"]>
+) {
+  if (!demand.offers.length && !demand.active.length) return true;
+  const [part] = mix.parts;
+  if (!part || mix.parts.length !== 1) return false;
+  const matches = (workload: AdmissionJob["workload"]) =>
+    workload !== undefined && workload.kind === part.kind && workload.size === part.size;
+  const jobs = new Map(work.queue.input.jobs.map((job) => [job.jobId, job]));
+  if (!demand.offers.every(({ id }) => matches(jobs.get(id)?.workload))) return false;
+  // A running item's ID names its charge, not a new offer. A charge alone
+  // cannot establish either a physical start or the class of work it funds.
+  const uses = new Map(work.journal.state.uses.map((use) => [use.useId, use]));
+  return demand.active.every(({ id, route }) => {
+    const use = uses.get(id);
+    const source = work.routes.find((r) => r.route === route);
+    return (
+      use?.status === "started" &&
+      use.requirement.jobId === use.proposal.jobId &&
+      source !== undefined &&
+      source.resourceId === use.proposal.resourceId &&
+      source.model === use.proposal.modelId &&
+      matches(use.proposal.workload)
+    );
+  });
+}
+
 function projection(
   input: FleetSnapshotInput,
   work: FleetWork,
@@ -515,7 +549,12 @@ function projection(
   // Placement requires the same reconciled coverage as admission.
   const covered = resources.every((r) => r.windowCoverage === "complete");
   let demand = interval.demand;
-  if (work.queue.pace === "unknown" || !covered) demand = null;
+  if (
+    work.queue.pace === "unknown" ||
+    !covered ||
+    (demand && !matchesPlacementMix(work, mix, demand))
+  )
+    demand = null;
   if (demand) {
     const assess = placementEligibility(work.queue.input);
     let matched = true;

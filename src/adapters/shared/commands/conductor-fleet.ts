@@ -253,10 +253,15 @@ export async function prepareConductorFleet(host: FleetHost) {
     });
     const input = { ...queue.input, resources, checkedAt };
     // Advisory only. Scheduling still rechecks occupancy and authority at commit.
-    const admission =
+    const decision =
       queue.pace === "positive"
         ? selectWorkAdmission({ ...input, jobs: snapshot.advisoryJobs })
         : null;
+    // Like the reservation, a preview cannot outlive the queue or its issuer.
+    const admission =
+      decision?.kind === "propose" && decision.proposal.validUntil > queue.offerExpiresAt
+        ? { ...decision, proposal: { ...decision.proposal, validUntil: queue.offerExpiresAt } }
+        : decision;
     return {
       native,
       codex: saved?.codex ?? null,

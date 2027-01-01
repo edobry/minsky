@@ -162,6 +162,175 @@ test("one protected read accounts for the Remote exception on Codex alone and pr
   expect(point?.effectivePace?.value).toBe(1);
 });
 
+type ProtectedWork = Awaited<ReturnType<ReadFleetWork>>;
+
+async function compareChangedWork(
+  change: (
+    work: NonNullable<ProtectedWork["work"]>,
+    authority: NonNullable<ProtectedWork["authority"]>
+  ) => ProtectedWork
+) {
+  await using host = await matchedHost();
+  const readWork: ReadFleetWork = async (project, now) => {
+    const { work, authority } = await host.project.readWork(project, now);
+    if (!work || !authority) throw new Error("Expected protected workload");
+    return change(work, authority);
+  };
+  const read = await prepareConductorFleet({ ...host, project: { projectId, readWork } });
+  const result = await read(at);
+  const point = result.fleet && projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+  return { ...result, point };
+}
+
+test("a measured offer needs the priced kind and size even when the job ID still matches", async () => {
+  for (const workload of [
+    { kind: "implementation", size: "s" },
+    { kind: "review", size: "m" },
+  ] as const) {
+    const result = await compareChangedWork((work, authority) => {
+      const { queue } = work;
+      const jobs = queue.input.jobs.map((job) => ({ ...job, workload }));
+      const resources = queue.input.resources.map((r) => {
+        if (!r.demand) throw new Error("Expected measured costs");
+        const outcomes = r.demand.outcomes.map((o) => ({ ...o, ...workload }));
+        return { ...r, demand: { ...r.demand, outcomes } };
+      });
+      const input = { ...queue.input, jobs, resources };
+      return { authority, work: { ...work, queue: { ...queue, input } } };
+    });
+    // The actual job is still affordable. Its rate does not measure a small review.
+    expect(result.admission).toMatchObject({ kind: "propose", proposal: { workload } });
+    expect(result.point?.availableRate?.value).toBe(1.5);
+    expect(result.point?.feasibleCeiling).toBeNull();
+  }
+});
+
+test("one class of ready jobs cannot fill a measured two-class mix", async () => {
+  const result = await compareChangedWork((work, authority) => {
+    if (!work.forecast || !authority.roster) throw new Error("Expected verified mix");
+    const other = { kind: "audit", size: "s" } as const;
+    const { mix } = work.forecast;
+    const combined = { ...mix, parts: [...mix.parts, { ...other, count: 1 }] };
+    const routes = work.routes.map((route) => {
+      const pricing = route.pricing;
+      if (!pricing?.query) throw new Error("Expected reference prices");
+      const query = { ...pricing.query, mix: combined };
+      const receipts = pricing.receipts.map((row) => {
+        const jobs = row.jobs.flatMap((job) => {
+          const id = `${job.workUnit}-audit`;
+          return [job, { ...job, ...other, decision: id, workUnit: id, attempts: [id] }];
+        });
+        return { ...row, jobs };
+      });
+      return { ...route, pricing: { ...pricing, query, receipts } };
+    });
+    return {
+      authority: { ...authority, roster: { ...authority.roster, mix: combined } },
+      work: { ...work, routes, forecast: { ...work.forecast, mix: combined } },
+    };
+  });
+  expect(result.admission?.kind).toBe("propose");
+  expect(result.point?.availableRate?.value).toBe(3);
+  expect(result.point?.feasibleCeiling).toBeNull();
+});
+
+test("running work needs a started reservation for the same class on the funded route", async () => {
+  await using host = await matchedHost();
+  const original = await (await prepareConductorFleet(host))(at);
+  if (!original.queue) throw new Error("Expected a priced queue");
+  const { input, identity, evidenceId } = original.queue;
+  const requirement = original.queue.requirements[0];
+  const resources = input.resources.filter((r) => r.provider === "anthropic");
+  const decision = selectWorkAdmission({ ...input, resources });
+  if (!requirement || decision.kind !== "propose") throw new Error("Expected a Claude proposal");
+  const useId = "running-review";
+  const rate = { lower: 0.01, value: 0.01, upper: 0.01 };
+  for (const mode of ["matched", "other-class", "not-started", "absent"] as const) {
+    const result = await compareChangedWork((work, authority) => {
+      if (!work.forecast?.demand) throw new Error("Expected placement demand");
+      const proposal =
+        mode === "other-class"
+          ? { ...decision.proposal, workload: { kind: "audit", size: "s" } as const }
+          : decision.proposal;
+      const status = mode === "not-started" ? ("accepted" as const) : ("started" as const);
+      const use = {
+        useId,
+        issuer: identity,
+        evidenceId,
+        requirement,
+        proposal,
+        status,
+        offeredAt: at - 5,
+        expiresAt,
+        history: [],
+      };
+      const journal = { revision: 3, state: { uses: mode === "absent" ? [] : [use], last: null } };
+      const routes = work.routes.map((route) => {
+        if (route.route !== "claude") return route;
+        const charges = [{ useId, reserved: 2, metered: 0 }];
+        return { ...route, windows: route.windows.map((w) => ({ ...w, charges })) };
+      });
+      const machine = "busy";
+      const demand = {
+        ...work.forecast.demand,
+        offers: [],
+        machines: [{ id: machine, rate: 1, occupied: rate.value }],
+        active: [{ id: useId, route: "claude", eligible: ["claude"], machine, rate }],
+      } as const;
+      return {
+        authority,
+        work: { ...work, routes, journal, forecast: { ...work.forecast, demand } },
+      };
+    });
+    expect(result.point?.availableRate?.value).toBe(1.5);
+    expect(result.point?.feasibleCeiling?.value ?? null).toBe(
+      mode === "matched" ? rate.value : null
+    );
+  }
+});
+
+test("the advisory proposal ends at the earlier queue or appointment deadline", async () => {
+  for (const [queueEnd, authorityEnd] of [
+    [5, 20],
+    [20, 5],
+  ] as const) {
+    const result = await compareChangedWork((work, authority) => ({
+      authority: { ...authority, validUntil: at + authorityEnd },
+      work: { ...work, queue: { ...work.queue, offerExpiresAt: at + queueEnd } },
+    }));
+    expect(result.queue?.offerExpiresAt).toBe(at + 5);
+    expect(result.fleet?.outlook[0]?.endAt).toBe(at + 5);
+    expect(result.admission).toMatchObject({ kind: "propose", proposal: { validUntil: at + 5 } });
+  }
+});
+
+test("renaming a subscription and its admission outcomes cannot relabel a signed account", async () => {
+  const result = await compareChangedWork((work, authority) => {
+    const { queue } = work;
+    const resources = queue.input.resources.map((r) => {
+      if (r.provider !== "openai" || !r.demand) return r;
+      const subscriptionId = "different-subscription";
+      const outcomes = r.demand.outcomes.map((o) => ({ ...o, subscription: subscriptionId }));
+      return { ...r, subscriptionId, demand: { ...r.demand, outcomes } };
+    });
+    const input = { ...queue.input, resources };
+    return { authority, work: { ...work, queue: { ...queue, input } } };
+  });
+  expect(result.native.map((r) => r.funding.remainingPoints).sort()).toEqual([12, 24, 48]);
+  expect(result.queue?.input.resources.map((r) => r.windowCoverage)).toEqual([
+    "complete",
+    "partial",
+  ]);
+  expect(result.admission).toMatchObject({ kind: "propose", proposal: { provider: "anthropic" } });
+  expect(result.point?.coverage).toMatchObject({
+    included: ["claude"],
+    missing: [{ route: "codex" }],
+    knownSubtotal: { value: 1 },
+  });
+  expect(result.point?.availableRate).toBeNull();
+  expect(result.point?.feasibleCeiling).toBeNull();
+});
+
 test("a fully metered ordinary reservation must belong to the charged route", async () => {
   await using host = await matchedHost();
   const original = await (await prepareConductorFleet(host))(at);
