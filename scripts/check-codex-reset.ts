@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { activeAnnouncement, readBulletin } from "@minsky/domain/capacity/reset-bulletins";
 import { readResetHour } from "@minsky/domain/capacity/reset-day";
+import { withResetDay } from "@minsky/domain/capacity/reset-day-changes";
 import {
   RESET_NOTICE_FRESH_MS,
   currentResetDay,
@@ -289,13 +290,15 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     ...reading,
     ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
-  if (state.resetDay && response.kind === "ok" && state.failures === 0)
+  if (state.resetDay && response.kind === "ok" && state.failures === 0) {
     state.resetDay = readResetHour(
       state.resetDay,
       response.payload,
       page?.kind === "ok" ? page.payload : null,
       received
     );
+    state.resetDayChanges = withResetDay(state.resetDayChanges ?? [], state.resetDay, received);
+  }
   // An announced day rests on the primary feed alone. Read again before that reading
   // expires, or the page would drop the day between two ordinary checks.
   // A failed read keeps its own backoff.
