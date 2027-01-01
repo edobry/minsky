@@ -1,3 +1,5 @@
+import { EMBEDDINGS_BACKEND_NAME } from "../../similarity/backends/embeddings-backend";
+import type { SearchTool, ToolSearchCatalog } from "./tool-search-catalog";
 import { injectable } from "tsyringe";
 import {
   createToolSimilarityCore,
@@ -17,7 +19,9 @@ export interface SearchResult {
   score: number;
 }
 
-export interface ToolSimilarityServiceConfig extends Pick<ToolSimilarityCoreOptions, "registry"> {
+export interface ToolSimilarityServiceConfig
+  extends Pick<ToolSimilarityCoreOptions, "registry" | "scoring"> {
+  catalog?: ToolSearchCatalog;
   /** Minimum similarity for inclusion, higher is more similar (mt#4805). */
   threshold?: number;
 }
@@ -93,18 +97,8 @@ export class ToolSimilarityService {
     });
   }
 
-  /**
-   * Find tools similar to a given tool using embeddings
-   */
-  async similarToTool(toolId: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
-    const tool = this.registry.getCommand(toolId);
-    if (!tool) {
-      log.debug(`Tool not found: ${toolId}`);
-      return [];
-    }
-
-    // Create search content from tool metadata
-    const toolContent = [
+  private seedText(tool: SearchTool) {
+    return [
       tool.name,
       tool.description,
       tool.category,
@@ -116,6 +110,69 @@ export class ToolSimilarityService {
     ]
       .filter(Boolean)
       .join(" ");
+  }
+
+  private async searchCandidates(
+    queryText: string,
+    candidates: SearchTool[],
+    limit: number,
+    localOnly = false
+  ): Promise<SearchResult[]> {
+    if (!candidates.length) return [];
+    const core = await createToolSimilarityCore({
+      persistenceProvider: this.persistenceProvider,
+      registry: this.config.registry,
+      candidates,
+      scoring: this.config.scoring,
+      disableEmbeddings: localOnly,
+    });
+    const response = await core.search({ queryText, limit });
+    const results = response.items.map(({ id, score }) => ({ id, score }));
+    if (results.length >= limit) return results;
+
+    // A successful embeddings query may have no row for a direct registration.
+    // Append positive local matches after semantic hits, without comparing scales.
+    const semantic = response.backend === EMBEDDINGS_BACKEND_NAME;
+    const remaining = new Set(
+      candidates
+        .filter((tool) => !semantic || !this.registry.getCommand(tool.id))
+        .map((tool) => tool.id)
+    );
+    for (const { id } of results) remaining.delete(id);
+    const local = semantic ? ["tool-keywords", "lexical"] : ["lexical"];
+    for (const name of local) {
+      if (!remaining.size || results.length >= limit) break;
+      const matches = await core.getBackend(name)?.search({ queryText, limit: candidates.length });
+      for (const { id, score } of matches ?? []) {
+        if (score > 0 && remaining.delete(id)) results.push({ id, score });
+        if (results.length >= limit) break;
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Find tools similar to a given tool using embeddings
+   */
+  async similarToTool(toolId: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
+    if (this.config.catalog) {
+      const seed = this.config.catalog.resolve(toolId);
+      if (!seed) return [];
+      const candidates = this.config.catalog.candidates(seed.id);
+      // Only an unchanged shared ID was a valid embedding input before MCP discovery.
+      const shared = seed.id === toolId ? this.registry.getCommand(toolId) : undefined;
+      if (shared?.id === toolId && shared.description === seed.description) {
+        return this.searchCandidates(this.seedText(shared), candidates, limit);
+      }
+      return this.searchCandidates(this.seedText(seed), candidates, limit, true);
+    }
+    const tool = this.registry.getCommand(toolId);
+    if (!tool) {
+      log.debug(`Tool not found: ${toolId}`);
+      return [];
+    }
+
+    const toolContent = this.seedText(tool);
 
     const core = await this.createCore();
     const response = await core.search({ queryText: toolContent, limit });
@@ -129,7 +186,19 @@ export class ToolSimilarityService {
   /**
    * Search tools by natural language query using embeddings and fallback mechanisms
    */
-  async searchByText(query: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
+  async searchByText(
+    query: string,
+    limit = 10,
+    threshold?: number,
+    category?: string
+  ): Promise<SearchResult[]> {
+    const catalog = this.config.catalog;
+    if (catalog) {
+      const exact = catalog.resolve(query);
+      if (exact)
+        return !category || exact.category === category ? [{ id: exact.id, score: 1 }] : [];
+      return this.searchCandidates(query, catalog.candidates(undefined, category), limit);
+    }
     const core = await this.createCore();
     const response = await core.search({ queryText: query, limit });
 
