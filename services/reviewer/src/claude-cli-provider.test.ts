@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { providerReview, ReviewDrain } from "./review-drain";
+import { createLogger, LogMode, withReviewLogger, type LogContext } from "./logger";
 import { join } from "node:path";
 import { processLiveness } from "@minsky/shared/conversation-pid-map";
 import {
+  captureProviderChildError,
   guardProviderChild,
   providerTreeStopper,
   spawnProviderChild,
@@ -230,6 +232,43 @@ describe("isolation", () => {
     expect(group.stop).not.toThrow();
     expect(group.reports).toEqual([expect.objectContaining({ code })]);
     expect(group.kills).toEqual(kills);
+  });
+
+  test("captures cleanup and guard errors under the attempt that created the callbacks", () => {
+    // A shared delivery can have two attempts. The first child's callbacks may run in the second.
+    const rows: LogContext[] = [];
+    const root = createLogger(LogMode.STRUCTURED, "error", (_level, _message, fields) => {
+      rows.push(fields ?? {});
+    });
+    const delivery = "425defa1-c67e-4fd6-88b4-777e2c28bceb";
+    const label = `owner/repo#7 delivery=${delivery}`;
+    const report = withReviewLogger(
+      delivery,
+      7,
+      () => providerReview.run(label, () => captureProviderChildError()),
+      root,
+      () => "first"
+    );
+    withReviewLogger(
+      delivery,
+      7,
+      () => {
+        report("reviewer.claude_group_cleanup_failed", { pid: 81, code: "EINVAL" });
+        report("reviewer.claude_guard_failed", { pid: 81 });
+      },
+      root,
+      () => "second"
+    );
+    const expected = {
+      delivery_id: delivery,
+      pr_number: 7,
+      review_attempt: "first",
+      review: label,
+    };
+    expect(rows).toEqual([
+      { ...expected, pid: 81, code: "EINVAL" },
+      { ...expected, pid: 81 },
+    ]);
   });
 
   test("a group failure is logged under the review that started the process", async () => {

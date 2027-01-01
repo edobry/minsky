@@ -1,6 +1,6 @@
 # The local shared MCP daemon
 
-How Claude Code and Cursor reach Minsky's MCP tools, and how to move between the two topologies.
+How Claude Code, Cursor, and Grok Build reach Minsky's MCP tools, and how to move between the two topologies.
 
 Architecture and the decisions behind it: `docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md`.
 This page is the operator-facing reference.
@@ -24,7 +24,7 @@ The entry stays `type: "stdio"`. Only what gets spawned changes, which is why th
 
 ## Cursor and Grok Build
 
-`minsky setup --client cursor` and `minsky mcp register --client cursor` write `.cursor/mcp.json`:
+`minsky setup --client cursor` and `minsky mcp register --client cursor` write `.cursor/mcp.json`. Grok Build uses the same file through `--client grok`:
 
 ```json
 {
@@ -39,13 +39,45 @@ The entry stays `type: "stdio"`. Only what gets spawned changes, which is why th
 
 Cursor and Grok Build both read that file. The shim needs the same daemon Claude Code uses.
 
-- `minsky setup --client cursor` tries to start the daemon if nothing is serving, and warns if it
-  cannot. The config is still written.
-- `minsky mcp register --client cursor` writes the shim and does not start the daemon. Start one
-  first with `minsky mcp start --http --local-daemon`, or check with `minsky mcp status`.
+- `minsky setup --client cursor` and `minsky setup --client grok` try to start the daemon if
+  nothing is serving, and warn if they cannot. The config is still written.
+- `minsky mcp register --client cursor` and `minsky mcp register --client grok` write the shim
+  and do not start the daemon. Start one first with `minsky mcp start --http --local-daemon`,
+  or check with `minsky mcp status`.
 
 Without a daemon, Cursor tool calls retry for about 15 seconds and then fail. The previous
 `mcp start` entry spawned its own server and did not need this daemon.
+
+### Grok Build attach
+
+Grok Build Agents Window reads project MCP servers from `.cursor/mcp.json`
+([Agents Window MCP](https://docs.grok.com/build/agents-window/mcp)). The Terminal UI also reads
+that file ([MCP servers](https://docs.grok.com/build/features/mcp-servers)). Write the shim
+with `minsky setup --client grok` or `minsky mcp register --client grok`. Setup records
+`workspace.harness` as `grok` and tries to start the daemon. Register writes the same shim
+and does not start the daemon. Do not use `--client cursor` for Grok Build: that records
+Cursor as the harness.
+
+A nested workspace may be untrusted. Project rules and MCP load only from a trusted folder.
+Grant trust for the repository root, then confirm with `grok inspect`: `projectTrusted` should
+be true.
+
+The desktop host withholds a project server until the operator approves the MCP connection
+([Agent security](https://docs.grok.com/build/agents-window/agent/security)). Open Customize in
+the sidebar, open MCPs, and switch `minsky` on if it is off or waiting
+([MCP integrations](https://docs.grok.com/build/agents-window/help/customization/mcp)). Check
+MCP Logs from the Output panel (`Cmd+Shift+U`) if the catalog stays empty. After approval,
+open a new chat. Do not treat editing `~/.grok/agent-host-daemon/mcp/mcp-approvals.json` as
+the normal setup path; that store is where this host records approvals.
+
+`grok mcp doctor minsky` checks the CLI handshake. `grok inspect` may still attribute a server
+named `minsky` to `~/.claude.json` when that file already declares the same name. Neither
+command proves that a desktop chat loaded the project shim. Confirm attach in a fresh Agents
+Window chat: the tool listing should include Minsky task and session tools.
+
+A later Grok Build desktop chat in this repository listed those tools after trust and
+approval. An already-open chat that started before approval can keep an empty catalog until it
+reloads.
 
 ### Why a shim rather than pointing Claude Code straight at the HTTP URL
 

@@ -2399,6 +2399,11 @@
               "takesValue": true
             },
             {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
+            },
+            {
               "flags": ["--intent"],
               "description": "Use \"parent-publishes\" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES session-mutating/PR-mutating tools for ANY subagent operating in this session while the declaration is live. IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (`session_commit`/`session_pr_create`) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use for bounded lookups, never for a task expected to write code.",
               "takesValue": true,
@@ -4750,6 +4755,11 @@
             {
               "flags": ["--omit-operating-envelope"],
               "description": "Suppress the Operating Envelope block (budget awareness, graceful exit, handoff-note convention). Default: envelope is included."
+            },
+            {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
             },
             {
               "flags": ["--intent"],
@@ -8732,7 +8742,7 @@
           "options": [
             {
               "flags": ["--client"],
-              "description": "The MCP client to register with (e.g., cursor)",
+              "description": "The MCP client to register with (e.g., cursor, grok)",
               "takesValue": true
             },
             {
@@ -9039,7 +9049,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
@@ -9177,7 +9188,7 @@
       "options": [
         {
           "flags": ["--client"],
-          "description": "MCP client to register with (e.g. cursor)",
+          "description": "MCP client to register with (e.g. cursor, grok)",
           "takesValue": true,
           "values": [
             "cursor",
@@ -9187,7 +9198,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
