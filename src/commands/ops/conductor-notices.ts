@@ -159,6 +159,7 @@ async function confirmSuppression(
  * server error can follow a delivery, so those are not repeated.
  */
 async function send(
+  outbox: NoticeOutbox,
   notice: StoredNotice,
   deps: PrincipalChannelDeps,
   permission?: PersonalCheck
@@ -171,6 +172,7 @@ async function send(
     deps: {
       ...deps,
       async fetchFn(url, init) {
+        let confirm: (() => boolean) | undefined;
         if (notice.kind === "codex-change") {
           checkingCodex = true;
           // The source can advance independently of the outbox while credentials
@@ -185,16 +187,20 @@ async function send(
             body.chat_id !== permission.chatId
           )
             throw new Error("Codex notice permission unavailable");
-          const confirm = await prepareCheck(permission);
-          if (!confirm()) throw new Error("Codex notice permission unavailable");
+          confirm = await prepareCheck(permission);
         }
-        checkingCodex = false;
-        mayHaveArrived = true;
-        try {
-          const response = await deps.fetchFn(url, {
+        const start = () => {
+          checkingCodex = false;
+          mayHaveArrived = true;
+          return deps.fetchFn(url, {
             ...init,
             signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
           });
+        };
+        try {
+          const request = confirm ? outbox.startCodex(notice, confirm, start) : start();
+          if (!request) throw new Error("Codex notice permission unavailable");
+          const response = await request;
           mayHaveArrived = response.ok || response.status >= 500;
           return response;
         } catch (error) {
@@ -233,15 +239,15 @@ export async function sendNotices(
       next.kind === "codex-change" && codex
         ? personalCheck(outbox, codex, next.key, now)
         : undefined;
-    const { result, reason } = await send(next, deps, permission);
+    const { result, reason } = await send(outbox, next, deps, permission);
     if (result === "deferred") {
       // No transport attempt. Leave this key pending for a new tick, but
       // still let independent notices use the channel on this one.
       deferred.push(next.key);
-      outbox.settle(next.key, "deferred");
+      outbox.settle(next.key, "deferred", next);
       continue;
     }
-    outbox.settle(next.key, result);
+    outbox.settle(next.key, result, next);
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
   }

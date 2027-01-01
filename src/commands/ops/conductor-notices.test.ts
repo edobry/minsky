@@ -1,6 +1,8 @@
 /** Sending plan notices (mt#6091). The channel is always a fake; nothing here reaches a network. */
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
+import { join } from "node:path";
+import { createIsolatedServices } from "../../utils/test-utils/isolated-services";
 import {
   MAX_MESSAGES_PER_DAY,
   noticeOutbox,
@@ -962,6 +964,72 @@ test("a personal grant cannot follow a changed destination during channel resolu
   expect(outbox.codex.since(0)).toMatchObject([{ requestId, personal: "sent", lookupOnly: false }]);
   outbox.close();
 });
+
+const foreignSettlement = "foreign settlement";
+test.each(["recover", foreignSettlement, "recover after start", "reclaim"] as const)(
+  "the sending connection must still own a Codex notice during setup (%s)",
+  async (action) => {
+    const isolated = createIsolatedServices();
+    try {
+      const file = join(isolated.place().cwd, "private-notices.sqlite");
+      using first = new Database(file);
+      using second = new Database(file);
+      const sender = noticeOutbox(first);
+      const other = noticeOutbox(second);
+      const { records, source, now } = privateHistory();
+      const { deps, requests } = channel(delivered, false);
+      await sendNotices(sender, deps, now, source);
+      records.push(sample(NOW + MINUTE, 1));
+      const states: unknown[] = [];
+      const delayed = {
+        ...deps,
+        readPulumiPlain: async () => "fake",
+        async readPulumiToken() {
+          const row = other.codex.since(0)[0];
+          if (!row) throw new Error("Expected an in-flight Codex notice");
+          states.push(row.personal);
+          if (action === "recover") other.claim(now());
+          if (action === "reclaim") {
+            // A retry may claim the same key at the same clock on this connection.
+            sender.settle(row.change.key, "retry");
+            states.push(sender.claim(now())?.key === row.change.key);
+          }
+          if (action === foreignSettlement) other.settle(row.change.key, "sent");
+          states.push(other.codex.since(0)[0]?.personal);
+          return "fake";
+        },
+        async fetchFn(...args: Parameters<PrincipalChannelDeps["fetchFn"]>) {
+          // The lock must already be released when the network response is pending.
+          const response = deps.fetchFn(...args);
+          await Promise.resolve();
+          if (action === "recover after start") other.claim(now());
+          return response;
+        },
+      };
+      const attempt = sendNotices(sender, delayed, now, source);
+      const retired = action === "recover" || action === "reclaim";
+      if (retired) {
+        const [result] = await Promise.allSettled([attempt]);
+        expect(requests).toHaveLength(0);
+        expect(result).toMatchObject({
+          status: "rejected",
+          reason: { message: "Conductor notice retry: send-failed" },
+        });
+      } else await attempt;
+      expect(states).toEqual([
+        "sending",
+        ...(action === "reclaim" ? [true] : []),
+        action === "recover" ? "unconfirmed" : "sending",
+      ]);
+      const personal = action === foreignSettlement ? "sent" : "unconfirmed";
+      expect(sender.codex.since(0)).toMatchObject([{ requestId, personal }]);
+      await sendNotices(sender, delayed, now, source);
+      expect(requests).toHaveLength(retired ? 0 : 1);
+    } finally {
+      await isolated.stop();
+    }
+  }
+);
 
 test.each([
   "new week",

@@ -59,8 +59,9 @@ at 95%, so a reset that stays recorded for months does not make the check larger
 The same minute job reads the signed-in owner's stored Codex observations. Its first good
 reading sets a starting point quietly. After that, changes to the plan, reset count and short
 window can be recorded immediately. Two consecutive observations must agree on a new weekly
-end. Ops must check the second before the first observation's earliest window ends and before
-the first observation is two minutes old. Equality at either deadline is too late. A zero
+end. The producer must check the second observation before the first one's earliest window
+ends and before the first observation is two minutes old. Equality at either deadline is too
+late. Ops can replay those observations later if the latest reading is still fresh. A zero
 reading alone cannot establish a refill. Small changes are compared with the last settled
 end so a series of one-minute shifts cannot silently move that reference.
 
@@ -85,7 +86,10 @@ A later run resumes after the last unresolved change and circles back to earlier
 even after a restart. Older records can therefore delay another Codex notice.
 
 If evidence disappears before sending, Ops defers the message for this run. A failed
-check uses no delivery slot. A channel failure still stops the run.
+check uses no delivery slot. If another sender recovers an outstanding claim during setup,
+the original sender cannot start delivery. Recovery leaves the outcome unconfirmed because
+the message may already have gone out. Ops never repeats it. A channel failure still stops
+the run.
 
 The coordinator also needs a separate protected delivery route and its own receipt. A saved
 ID proves neither delivery nor permission to resume work.

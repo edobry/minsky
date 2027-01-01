@@ -92,10 +92,20 @@ export interface NoticeOutbox {
     skippedCodex?: string[],
     retire?: string[]
   ): StoredNotice | null;
+  /** Verify and start one transport while the claim is current. Never wait on the network here. */
+  startCodex<T>(
+    notice: StoredNotice,
+    confirm: () => boolean,
+    start: () => Promise<T>
+  ): Promise<T> | undefined;
   /** Settle a pending scheduled notice only after checking the original delivery evidence. */
   suppress(key: string, now: () => number, confirm: () => boolean): void;
   /** A retry never arrived. A deferred check never attempted transport. */
-  settle(key: string, result: "sent" | "unconfirmed" | "retry" | "deferred"): void;
+  settle(
+    key: string,
+    result: "sent" | "unconfirmed" | "retry" | "deferred",
+    claim?: StoredNotice
+  ): void;
   /** Every notice decided since then, oldest first. */
   since(at: number): readonly StoredNotice[];
   /** Keeps the levels of the newest reading for readers without a database. */
@@ -336,6 +346,16 @@ export function noticeOutbox(db: Database): NoticeOutbox {
     ).run(name, value);
   };
 
+  // Each claim retires every previous sending row. Keep the returned object as
+  // the identity of this attempt, even if the same key is retried at the same time.
+  let owned: StoredNotice | null = null;
+  let started = false;
+  const state = db.query<{ kind: string; outcome: string | null }, [string]>(
+    "SELECT kind, outcome FROM notice WHERE key = ?"
+  );
+  const owns = (key: string, claim: StoredNotice | null = owned) =>
+    claim !== null && claim === owned && claim.key === key && claim.kind === "codex-change";
+
   return {
     codex,
     record({ notices, judged }, now) {
@@ -439,7 +459,22 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
       }).immediate();
+      owned = claimed;
+      started = false;
       return claimed;
+    },
+
+    startCodex<T>(notice: StoredNotice, confirm: () => boolean, start: () => Promise<T>) {
+      let request: Promise<T> | undefined;
+      db.transaction(() => {
+        // Recovery on a second connection must not fit between the final
+        // ownership check and the synchronous start of transport.
+        if (!confirm() || started || !owns(notice.key, notice)) return;
+        if (state.get(notice.key)?.outcome !== "sending") return;
+        started = true;
+        request = start();
+      }).immediate();
+      return request;
     },
 
     suppress(key, now, confirm) {
@@ -460,16 +495,11 @@ export function noticeOutbox(db: Database): NoticeOutbox {
       }).immediate();
     },
 
-    settle(key, result) {
+    settle(key, result, claim) {
       db.transaction(() => {
-        // A raw reader cannot settle a scheduled key it did not claim.
-        const row = db
-          .query<
-            { kind: string; outcome: string | null },
-            [string]
-          >("SELECT kind, outcome FROM notice WHERE key = ?")
-          .get(key);
-        if (row?.kind === "codex-change" && row.outcome !== "sending") return;
+        const row = state.get(key);
+        if (row?.kind === "codex-change" && (row.outcome !== "sending" || !owns(key, claim)))
+          return;
         if (result === "retry" || result === "deferred") {
           if (result === "deferred") keep("codex-deferred", key);
           db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
