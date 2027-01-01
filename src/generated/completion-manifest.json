@@ -3308,7 +3308,7 @@
         },
         {
           "name": "ps",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0).",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0).",
           "options": [
             {
               "flags": ["--session-id"],
@@ -3333,7 +3333,7 @@
         },
         {
           "name": "attached",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0). (alias of `session ps`)",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0). (alias of `session ps`)",
           "options": [
             {
               "flags": ["--session-id"],
@@ -6743,7 +6743,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. Stored API equivalents cannot establish paid charges. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6757,7 +6757,7 @@
             },
             {
               "flags": ["--json"],
-              "description": "Return the full structured report instead of the human-readable summary. mt#3654 needs to paste actual output into a findings section, so both shapes are supported."
+              "description": "Return the structured report with denominators, nullable estimates and provenance."
             }
           ],
           "commandId": "observability.reviewer-cost"

@@ -9,6 +9,7 @@ import {
   issueOf,
   localDateTime,
   percent,
+  perHour,
   timeLeft,
 } from "../lib/conductor-allowance";
 import type { PaceRead } from "../lib/conductor-plan";
@@ -19,7 +20,6 @@ import { limitStatus, refillMotion, type ComparisonLane } from "./WorkTimeline";
 export const LINE_MS = 7 * 24 * 3_600_000;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const broken = "repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px)";
-const rate = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const rounded = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 /** Near either end a rounded number would hide that something is left, or used. */
@@ -367,7 +367,7 @@ export function ConductorRow({
         <WeekLine item={item} now={now} until={until} />
         {(jobsPerHour !== undefined || outside) && (
           <p className="text-xs leading-4 text-muted-foreground">
-            {jobsPerHour !== undefined ? `${rate.format(jobsPerHour)} jobs/h` : "Outside mix"}
+            {jobsPerHour !== undefined ? perHour(jobsPerHour) : "Outside mix"}
           </p>
         )}
       </td>
