@@ -3,10 +3,12 @@ import { join } from "path";
 import {
   ANTIGRAVITY_PRIME_MAX_BYTES,
   CLAUDE_PRIME_MAX_CHARS,
+  PRIME_CHECKPOINT_LOCK_FILE,
   PRIME_CHECKPOINT_STATE_FILE,
   buildPrimePayload,
   countCheckpoints,
   parsePartSpec,
+  primeNeedsStdin,
   splitPrimeSections,
   type PrimeFsDeps,
 } from "./prime";
@@ -16,9 +18,18 @@ const WORKSPACE = "/workspace";
 const SCRATCH_ROOT = "/tmp/agy-artifact";
 const TRANSCRIPT_PATH = "/tmp/agy-artifact/.system_generated/logs/transcript.jsonl";
 const STATE_PATH = join(SCRATCH_ROOT, "scratch", PRIME_CHECKPOINT_STATE_FILE);
+const LOCK_PATH = join(SCRATCH_ROOT, "scratch", PRIME_CHECKPOINT_LOCK_FILE);
 const CLAUDE_HEADING = "## On Claude Code";
 const CODEX_HEADING = "## On Codex";
 const ANTIGRAVITY_HEADING = "## On Antigravity";
+const CHECKPOINT_EVENT_1 = JSON.stringify({
+  type: "CHECKPOINT",
+  created_at: "2027-01-01T00:01:00Z",
+});
+const CHECKPOINT_EVENT_2 = JSON.stringify({
+  type: "CHECKPOINT",
+  created_at: "2027-01-01T00:05:00Z",
+});
 
 const SAMPLE_SHORT_MD = [
   "<!-- BASE START -->",
@@ -67,21 +78,47 @@ function enoent(path: string): NodeJS.ErrnoException {
   return err;
 }
 
-function createFakePrimeFs(initial: Record<string, string>): {
+function eexist(path: string): NodeJS.ErrnoException {
+  const err = new Error(`EEXIST: file already exists, open '${path}'`) as NodeJS.ErrnoException;
+  err.code = "EEXIST";
+  return err;
+}
+
+function createFakePrimeFs(
+  initial: Record<string, string>,
+  options?: {
+    nowMs?: () => number;
+    initialMtimes?: Record<string, number>;
+    onReadFile?: (path: string) => Promise<void>;
+  }
+): {
   fsDeps: PrimeFsDeps;
   files: Map<string, string>;
+  mtimes: Map<string, number>;
   renames: Array<{ from: string; to: string }>;
 } {
+  const nowMs = options?.nowMs ?? (() => 10_000);
   const files = new Map<string, string>(Object.entries(initial));
+  const mtimes = new Map<string, number>();
+  for (const key of files.keys()) {
+    mtimes.set(key, options?.initialMtimes?.[key] ?? nowMs());
+  }
   const renames: Array<{ from: string; to: string }> = [];
   const fsDeps: PrimeFsDeps = {
     async readFile(path: string): Promise<string> {
+      await options?.onReadFile?.(path);
       const content = files.get(path);
       if (content === undefined) throw enoent(path);
       return content;
     },
     async writeFile(path: string, content: string): Promise<void> {
       files.set(path, content);
+      mtimes.set(path, nowMs());
+    },
+    async writeFileExclusive(path: string, content: string): Promise<void> {
+      if (files.has(path)) throw eexist(path);
+      files.set(path, content);
+      mtimes.set(path, nowMs());
     },
     async mkdir(): Promise<void> {
       return undefined;
@@ -89,13 +126,33 @@ function createFakePrimeFs(initial: Record<string, string>): {
     async rename(oldPath: string, newPath: string): Promise<void> {
       const content = files.get(oldPath);
       if (content === undefined) throw enoent(oldPath);
+      const oldMtime = mtimes.get(oldPath) ?? nowMs();
       files.set(newPath, content);
+      mtimes.set(newPath, oldMtime);
       files.delete(oldPath);
+      mtimes.delete(oldPath);
       renames.push({ from: oldPath, to: newPath });
     },
+    async statMtimeMs(path: string): Promise<number | null> {
+      if (!files.has(path)) return null;
+      return mtimes.get(path) ?? nowMs();
+    },
+    async unlink(path: string): Promise<void> {
+      files.delete(path);
+      mtimes.delete(path);
+    },
   };
-  return { fsDeps, files, renames };
+  return { fsDeps, files, mtimes, renames };
 }
+
+describe("primeNeedsStdin", () => {
+  test("reads stdin only for codex and antigravity pre-invocation", () => {
+    expect(primeNeedsStdin("codex")).toBe(true);
+    expect(primeNeedsStdin("antigravity", "pre-invocation")).toBe(true);
+    expect(primeNeedsStdin("claude")).toBe(false);
+    expect(primeNeedsStdin("antigravity", "session-start")).toBe(false);
+  });
+});
 
 describe("parsePartSpec", () => {
   test("parses valid k/n part specs", () => {
@@ -155,7 +212,7 @@ describe("countCheckpoints", () => {
 
   test("counts CHECKPOINT lines and records the latest timestamp", () => {
     const content = [
-      JSON.stringify({ type: "CHECKPOINT", created_at: "2027-01-01T00:01:00Z" }),
+      CHECKPOINT_EVENT_1,
       JSON.stringify({ type: "USER_INPUT", created_at: "2027-01-01T00:02:00Z" }),
       JSON.stringify({ type: "CHECKPOINT", timestamp: "2027-01-01T00:03:00Z" }),
     ].join("\n");
@@ -167,7 +224,7 @@ describe("countCheckpoints", () => {
 });
 
 describe("buildPrimePayload", () => {
-  test("claude: emits SessionStart hookSpecificOutput for full text and for --part chunks", async () => {
+  test("claude: emits SessionStart hookSpecificOutput when within maxChars and for --part chunks", async () => {
     const { fsDeps } = createFakePrimeFs({
       [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
     });
@@ -202,18 +259,34 @@ describe("buildPrimePayload", () => {
     expect(parsedPart.hookSpecificOutput.additionalContext).toContain("Part 1/1");
   });
 
-  test("claude: supports --format text and rejects part total mismatch", async () => {
+  test("claude: fails closed without --part in JSON mode when exceeding maxChars, but allows --format text", async () => {
     const { fsDeps } = createFakePrimeFs({
       [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
     });
 
+    await expect(
+      buildPrimePayload({
+        harness: "claude",
+        workspacePath: WORKSPACE,
+        maxChars: 200,
+        fsDeps,
+      })
+    ).rejects.toThrow(/--part 1\/\d+ through \d+\/\d+/);
+
     const textRes = await buildPrimePayload({
       harness: "claude",
       workspacePath: WORKSPACE,
+      maxChars: 200,
       format: "text",
       fsDeps,
     });
     expect(textRes.output).toContain(CLAUDE_HEADING);
+  });
+
+  test("claude: rejects part total mismatch", async () => {
+    const { fsDeps } = createFakePrimeFs({
+      [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
+    });
 
     await expect(
       buildPrimePayload({
@@ -288,14 +361,13 @@ describe("buildPrimePayload", () => {
   });
 
   test("antigravity pre-invocation: gates on invocationNum===0 and re-injects once per new CHECKPOINT", async () => {
-    const checkpoint1 = `${JSON.stringify({ type: "CHECKPOINT", created_at: "2027-01-01T00:01:00Z" })}\n`;
-    const checkpoint2 = `${checkpoint1}${JSON.stringify({ type: "CHECKPOINT", created_at: "2027-01-01T00:05:00Z" })}\n`;
+    const checkpoint1 = `${CHECKPOINT_EVENT_1}\n`;
+    const checkpoint2 = `${checkpoint1}${CHECKPOINT_EVENT_2}\n`;
     const { fsDeps, files, renames } = createFakePrimeFs({
       [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
       [TRANSCRIPT_PATH]: `${JSON.stringify({ type: "USER_INPUT" })}\n`,
     });
 
-    // Non-zero invocationNum -> immediate no-op
     const nonZero = await buildPrimePayload({
       harness: "antigravity",
       event: "pre-invocation",
@@ -309,7 +381,6 @@ describe("buildPrimePayload", () => {
     });
     expect(nonZero.output).toBe("{}");
 
-    // invocationNum === 0 but 0 checkpoints -> no-op
     const zeroCp = await buildPrimePayload({
       harness: "antigravity",
       event: "pre-invocation",
@@ -323,7 +394,6 @@ describe("buildPrimePayload", () => {
     });
     expect(zeroCp.output).toBe("{}");
 
-    // Append checkpoint 1 -> re-injects and persists state atomically
     files.set(TRANSCRIPT_PATH, checkpoint1);
     const firstCompact = await buildPrimePayload({
       harness: "antigravity",
@@ -341,13 +411,13 @@ describe("buildPrimePayload", () => {
     };
     expect(parsed1.injectSteps[0]?.systemMessage).toContain(ANTIGRAVITY_HEADING);
     expect(renames.some((r) => r.to === STATE_PATH)).toBe(true);
+    expect(files.has(LOCK_PATH)).toBe(false);
     const state1 = files.get(STATE_PATH) ?? "";
     expect(JSON.parse(state1)).toEqual({
       count: 1,
       lastTimestamp: "2027-01-01T00:01:00Z",
     });
 
-    // Second call at same checkpoint count -> no-op
     const sameCompact = await buildPrimePayload({
       harness: "antigravity",
       event: "pre-invocation",
@@ -361,7 +431,6 @@ describe("buildPrimePayload", () => {
     });
     expect(sameCompact.output).toBe("{}");
 
-    // Append checkpoint 2 -> re-injects again
     files.set(TRANSCRIPT_PATH, checkpoint2);
     const secondCompact = await buildPrimePayload({
       harness: "antigravity",
@@ -383,6 +452,117 @@ describe("buildPrimePayload", () => {
       count: 2,
       lastTimestamp: "2027-01-01T00:05:00Z",
     });
+  });
+
+  test("antigravity pre-invocation: serializes concurrent calls on the same scratch dir to emit once", async () => {
+    const checkpoint1 = `${CHECKPOINT_EVENT_1}\n`;
+    const yieldTick = (): Promise<void> =>
+      new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    const { fsDeps, files } = createFakePrimeFs(
+      {
+        [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
+        [TRANSCRIPT_PATH]: checkpoint1,
+      },
+      {
+        async onReadFile(path) {
+          if (path === STATE_PATH) {
+            await yieldTick();
+          }
+        },
+      }
+    );
+
+    const callOptions = {
+      harness: "antigravity" as const,
+      event: "pre-invocation" as const,
+      workspacePath: WORKSPACE,
+      stdinInput: {
+        invocationNum: 0,
+        transcriptPath: TRANSCRIPT_PATH,
+        artifactDirectoryPath: SCRATCH_ROOT,
+      },
+      fsDeps,
+      sleep: yieldTick,
+    };
+
+    const [first, second] = await Promise.all([
+      buildPrimePayload(callOptions),
+      buildPrimePayload(callOptions),
+    ]);
+
+    const emittedCount = [first, second].filter((r) => r.emitted).length;
+    const noOpCount = [first, second].filter((r) => !r.emitted && r.output === "{}").length;
+    expect(emittedCount).toBe(1);
+    expect(noOpCount).toBe(1);
+    expect(files.has(LOCK_PATH)).toBe(false);
+    expect(JSON.parse(files.get(STATE_PATH) ?? "")).toEqual({
+      count: 1,
+      lastTimestamp: "2027-01-01T00:01:00Z",
+    });
+  });
+
+  test("antigravity pre-invocation: recovers a stale lock and times out on an active lock", async () => {
+    const checkpoint1 = `${CHECKPOINT_EVENT_1}\n`;
+    let clock = 50_000;
+    const instantSleep = async (): Promise<void> => undefined;
+
+    const staleFixture = createFakePrimeFs(
+      {
+        [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
+        [TRANSCRIPT_PATH]: checkpoint1,
+        [LOCK_PATH]: "crashed-owner",
+      },
+      {
+        nowMs: () => clock,
+        initialMtimes: { [LOCK_PATH]: clock - 5_000 },
+      }
+    );
+    const recovered = await buildPrimePayload({
+      harness: "antigravity",
+      event: "pre-invocation",
+      workspacePath: WORKSPACE,
+      stdinInput: {
+        invocationNum: 0,
+        transcriptPath: TRANSCRIPT_PATH,
+        artifactDirectoryPath: SCRATCH_ROOT,
+      },
+      fsDeps: staleFixture.fsDeps,
+      nowMs: () => clock,
+      sleep: instantSleep,
+    });
+    expect(recovered.emitted).toBe(true);
+    expect(staleFixture.files.has(LOCK_PATH)).toBe(false);
+
+    const activeFixture = createFakePrimeFs(
+      {
+        [join(WORKSPACE, SHORT_TEXT_SOURCE)]: SAMPLE_SHORT_MD,
+        [TRANSCRIPT_PATH]: checkpoint1,
+        [LOCK_PATH]: "live-owner",
+      },
+      {
+        nowMs: () => clock,
+        initialMtimes: { [LOCK_PATH]: clock },
+      }
+    );
+    await expect(
+      buildPrimePayload({
+        harness: "antigravity",
+        event: "pre-invocation",
+        workspacePath: WORKSPACE,
+        stdinInput: {
+          invocationNum: 0,
+          transcriptPath: TRANSCRIPT_PATH,
+          artifactDirectoryPath: SCRATCH_ROOT,
+        },
+        fsDeps: activeFixture.fsDeps,
+        nowMs: () => clock,
+        sleep: instantSleep,
+      })
+    ).rejects.toThrow(/Timed out waiting for Antigravity prime checkpoint lock/);
+    expect(activeFixture.files.get(LOCK_PATH)).toBe("live-owner");
+    clock += 1;
   });
 
   test("antigravity pre-invocation: fails closed on non-ENOENT transcript read errors", async () => {

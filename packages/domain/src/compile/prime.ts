@@ -3,13 +3,33 @@
  *
  * Emits the always-loaded short instructions for Claude Code, Codex, and Antigravity
  * SessionStart and compaction-recovery hooks directly from `.minsky/rules/always-loaded/short.md`
- * via `short-text.ts`, enforcing each harness's measured inline caps and suppression rules.
+ * via `short-text.ts`, enforcing each harness's measured inline caps, suppression rules, and
+ * serialized checkpoint state updates.
  */
 
 import { randomUUID } from "crypto";
-import realFs from "fs/promises";
 import { join } from "path";
+import {
+  PRIME_CHECKPOINT_LOCK_FILE,
+  PRIME_CHECKPOINT_STATE_FILE,
+  countCheckpoints,
+  defaultPrimeFsDeps,
+  isEnoent,
+  readStoredCheckpointCount,
+  withCheckpointLock,
+  writeCheckpointStateAtomically,
+  type CheckpointSummary,
+  type PrimeFsDeps,
+} from "./prime-checkpoint";
 import { loadAntigravityShortText, loadShortText } from "./short-text";
+
+export {
+  PRIME_CHECKPOINT_LOCK_FILE,
+  PRIME_CHECKPOINT_STATE_FILE,
+  countCheckpoints,
+  type CheckpointSummary,
+  type PrimeFsDeps,
+};
 
 export const PRIME_HARNESSES = ["claude", "codex", "antigravity"] as const;
 export type PrimeHarness = (typeof PRIME_HARNESSES)[number];
@@ -26,26 +46,9 @@ export const CLAUDE_PRIME_MAX_CHARS = 10_000;
 /** Measured Antigravity 1.6.4 SessionStart/PreInvocation safe cap (truncates near 49,311 bytes). */
 export const ANTIGRAVITY_PRIME_MAX_BYTES = 48_000;
 
-export const PRIME_CHECKPOINT_STATE_FILE = "minsky-prime-checkpoint.json";
-
 const SESSION_START_EVENT_NAME = "SessionStart";
-const CHECKPOINT_TYPE = "CHECKPOINT";
 const EMPTY_JSON_OBJECT = "{}";
 const SCRATCH_DIR_NAME = "scratch";
-
-export interface PrimeFsDeps {
-  readFile(path: string, encoding: "utf-8"): Promise<string>;
-  writeFile(path: string, content: string, encoding: "utf-8"): Promise<void>;
-  mkdir(path: string, options: { recursive: true }): Promise<unknown>;
-  rename(oldPath: string, newPath: string): Promise<void>;
-}
-
-const defaultPrimeFsDeps: PrimeFsDeps = {
-  readFile: (path, encoding) => realFs.readFile(path, encoding),
-  writeFile: (path, content, encoding) => realFs.writeFile(path, content, encoding),
-  mkdir: (path, options) => realFs.mkdir(path, options),
-  rename: (oldPath, newPath) => realFs.rename(oldPath, newPath),
-};
 
 export interface PrimeStdinInput {
   /** Codex SessionStart source ("startup" | "resume" | "clear" | "compact"). */
@@ -67,8 +70,12 @@ export interface PrimeOptions {
   format?: PrimeFormat;
   stdinInput?: PrimeStdinInput;
   fsDeps?: PrimeFsDeps;
-  /** Optional unique suffix generator for atomic temp-file writes (injectable for tests). */
+  /** Optional unique suffix generator for atomic temp-file writes and lock owners. */
   makeTempSuffix?: () => string;
+  /** Injectable wall-clock reader for stale-lock checks. */
+  nowMs?: () => number;
+  /** Injectable sleep for lock-contention backoff. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface PrimeResult {
@@ -82,9 +89,16 @@ export interface PartSpec {
   total: number;
 }
 
-export interface CheckpointSummary {
-  count: number;
-  lastTimestamp: string | null;
+/**
+ * Only Codex (`source === "resume"` suppression) and Antigravity `pre-invocation`
+ * (`transcriptPath`, `artifactDirectoryPath`, `invocationNum`) inspect hook stdin JSON.
+ * Other invocations skip reading stdin so an open inherited pipe cannot stall the hook.
+ */
+export function primeNeedsStdin(
+  harness: PrimeHarness,
+  event: PrimeAntigravityEvent = "session-start"
+): boolean {
+  return harness === "codex" || (harness === "antigravity" && event === "pre-invocation");
 }
 
 export function parsePrimeHarness(raw: string): PrimeHarness {
@@ -166,69 +180,6 @@ export function splitPrimeSections(text: string, maxChars = CLAUDE_PRIME_MAX_CHA
   return packed.map((body, idx) => `${partHeader(idx + 1, total)}${body}`);
 }
 
-/**
- * Counts `type: "CHECKPOINT"` JSONL records in an Antigravity transcript and captures the
- * latest checkpoint timestamp when present. Malformed lines are skipped.
- */
-export function countCheckpoints(transcriptContent: string): CheckpointSummary {
-  let count = 0;
-  let lastTimestamp: string | null = null;
-  for (const line of transcriptContent.split("\n")) {
-    if (!line.includes(CHECKPOINT_TYPE)) continue;
-    try {
-      const parsed = JSON.parse(line) as {
-        type?: unknown;
-        created_at?: unknown;
-        timestamp?: unknown;
-      };
-      if (parsed.type !== CHECKPOINT_TYPE) continue;
-      count += 1;
-      const ts =
-        typeof parsed.created_at === "string"
-          ? parsed.created_at
-          : typeof parsed.timestamp === "string"
-            ? parsed.timestamp
-            : null;
-      if (ts !== null) lastTimestamp = ts;
-    } catch {
-      // intentional-swallow: partial or non-JSON transcript lines do not represent checkpoints
-    }
-  }
-  return { count, lastTimestamp };
-}
-
-function isEnoent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
-}
-
-async function readStoredCheckpointCount(statePath: string, fsDeps: PrimeFsDeps): Promise<number> {
-  try {
-    const raw = await fsDeps.readFile(statePath, "utf-8");
-    const parsed = JSON.parse(raw) as { count?: unknown };
-    return typeof parsed.count === "number" && Number.isInteger(parsed.count) && parsed.count >= 0
-      ? parsed.count
-      : 0;
-  } catch (error) {
-    if (isEnoent(error)) return 0;
-    // Corrupt state file resets safely to 0 so compaction recovery still fires once.
-    if (error instanceof SyntaxError) return 0;
-    throw error;
-  }
-}
-
-async function writeCheckpointStateAtomically(
-  scratchDir: string,
-  statePath: string,
-  summary: CheckpointSummary,
-  fsDeps: PrimeFsDeps,
-  makeTempSuffix: () => string
-): Promise<void> {
-  await fsDeps.mkdir(scratchDir, { recursive: true });
-  const tempPath = join(scratchDir, `${PRIME_CHECKPOINT_STATE_FILE}.tmp-${makeTempSuffix()}`);
-  await fsDeps.writeFile(tempPath, `${JSON.stringify(summary)}\n`, "utf-8");
-  await fsDeps.rename(tempPath, statePath);
-}
-
 function formatHookContext(context: string, format: PrimeFormat): PrimeResult {
   if (format === "text") {
     return { format, output: context, emitted: true };
@@ -267,18 +218,33 @@ function noOpResult(format: PrimeFormat): PrimeResult {
   return { format, output: format === "text" ? "" : EMPTY_JSON_OBJECT, emitted: false };
 }
 
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 export async function buildPrimePayload(options: PrimeOptions): Promise<PrimeResult> {
   const fsDeps = options.fsDeps ?? defaultPrimeFsDeps;
   const format = options.format ?? "json";
   const makeTempSuffix = options.makeTempSuffix ?? randomUUID;
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const sleep = options.sleep ?? defaultSleep;
 
   if (options.harness === "claude") {
     const fullText = await loadShortText(options.workspacePath, "claude", fsDeps);
+    const maxChars = options.maxChars ?? CLAUDE_PRIME_MAX_CHARS;
     if (!options.part) {
+      if (format === "json" && fullText.length > maxChars) {
+        const parts = splitPrimeSections(fullText, maxChars);
+        throw new Error(
+          `Claude SessionStart hook payload is ${fullText.length} chars, exceeding the ` +
+            `${maxChars}-char inline cap. Pass --part 1/${parts.length} through ` +
+            `${parts.length}/${parts.length} (or --format text for raw inspection).`
+        );
+      }
       return formatHookContext(fullText, format);
     }
     const spec = parsePartSpec(options.part);
-    const maxChars = options.maxChars ?? CLAUDE_PRIME_MAX_CHARS;
     const parts = splitPrimeSections(fullText, maxChars);
     if (spec.total !== parts.length) {
       throw new Error(
@@ -325,14 +291,16 @@ export async function buildPrimePayload(options: PrimeOptions): Promise<PrimeRes
     }
     const scratchDir = join(artifactDir, SCRATCH_DIR_NAME);
     const statePath = join(scratchDir, PRIME_CHECKPOINT_STATE_FILE);
-    const previousCount = await readStoredCheckpointCount(statePath, fsDeps);
-    if (summary.count <= previousCount) {
-      return noOpResult(format);
-    }
-    const message = await loadAntigravityShortText(options.workspacePath, fsDeps);
-    const result = formatAntigravityInject(message, format);
-    await writeCheckpointStateAtomically(scratchDir, statePath, summary, fsDeps, makeTempSuffix);
-    return result;
+    return withCheckpointLock(scratchDir, fsDeps, nowMs, sleep, makeTempSuffix, async () => {
+      const previousCount = await readStoredCheckpointCount(statePath, fsDeps);
+      if (summary.count <= previousCount) {
+        return noOpResult(format);
+      }
+      const message = await loadAntigravityShortText(options.workspacePath, fsDeps);
+      const result = formatAntigravityInject(message, format);
+      await writeCheckpointStateAtomically(scratchDir, statePath, summary, fsDeps, makeTempSuffix);
+      return result;
+    });
   }
 
   const message = await loadAntigravityShortText(options.workspacePath, fsDeps);

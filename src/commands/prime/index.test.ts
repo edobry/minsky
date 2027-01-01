@@ -1,6 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- CLI integration tests spawn the real src/cli.ts process against a per-test mkdtemp directory so no fixed-path race can occur. */
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -26,6 +26,53 @@ function runPrimeCli(
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+/**
+ * Spawns `minsky prime` with an open, unclosed stdin pipe so tests verify the command never
+ * hangs when a parent harness leaves stdin open without sending EOF.
+ */
+function runPrimeWithOpenStdin(
+  args: string[],
+  timeoutMs = 5_000
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--no-env-file", CLI_ENTRY, "prime", ...args], {
+      cwd: REPO_ROOT,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, HOME: "/nonexistent" },
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill("SIGKILL");
+      reject(new Error(`minsky prime ${args.join(" ")} hung with open stdin past ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => outChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.destroy();
+      resolve({
+        status: code,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
 describe("createPrimeCommand", () => {
   test("creates a Commander command named prime with expected options", () => {
     const cmd = createPrimeCommand();
@@ -41,6 +88,19 @@ describe("createPrimeCommand", () => {
 });
 
 describe("minsky prime CLI acceptance tests (mt#7171)", () => {
+  test("claude without --part fails closed in JSON mode naming required parts, and passes with --format text", () => {
+    const failed = runPrimeCli(["--harness", "claude"]);
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("--part 1/4");
+    expect(failed.stderr).toContain("4/4");
+
+    const rawText = runPrimeCli(["--harness", "claude", "--format", "text"]);
+    expect(rawText.status).toBe(0);
+    expect(rawText.stderr).toBe("");
+    expect(rawText.stdout).toContain(CLAUDE_HEADING);
+  });
+
   test("claude --part 1/4 through 4/4 fit <= 10,000 chars and cover all sections", () => {
     const parts: string[] = [];
     for (let k = 1; k <= 4; k++) {
@@ -128,6 +188,38 @@ describe("minsky prime CLI acceptance tests (mt#7171)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("never hangs when invoked with an open unclosed stdin pipe across harnesses", async () => {
+    const claude = await runPrimeWithOpenStdin(["--harness", "claude", "--part", "1/4"]);
+    expect(claude.status).toBe(0);
+    expect(claude.stderr).toBe("");
+    expect(JSON.parse(claude.stdout)).toHaveProperty("hookSpecificOutput");
+
+    const codex = await runPrimeWithOpenStdin(["--harness", "codex"]);
+    expect(codex.status).toBe(0);
+    expect(codex.stderr).toBe("");
+    expect(JSON.parse(codex.stdout)).toHaveProperty("hookSpecificOutput");
+
+    const agyStart = await runPrimeWithOpenStdin([
+      "--harness",
+      "antigravity",
+      "--event",
+      "session-start",
+    ]);
+    expect(agyStart.status).toBe(0);
+    expect(agyStart.stderr).toBe("");
+    expect(JSON.parse(agyStart.stdout)).toHaveProperty("injectSteps");
+
+    const agyPre = await runPrimeWithOpenStdin([
+      "--harness",
+      "antigravity",
+      "--event",
+      "pre-invocation",
+    ]);
+    expect(agyPre.status).toBe(0);
+    expect(agyPre.stderr).toBe("");
+    expect(agyPre.stdout.trim()).toBe("{}");
   });
 
   test("exits non-zero with error on stderr and empty stdout for invalid part or harness", () => {

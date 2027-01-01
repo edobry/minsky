@@ -17,9 +17,17 @@ import {
   parsePrimeEvent,
   parsePrimeFormat,
   parsePrimeHarness,
+  primeNeedsStdin,
   type PrimeStdinInput,
 } from "@minsky/domain/compile/prime";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+
+/**
+ * Maximum time to wait for the first byte on an optional non-TTY stdin pipe before treating it
+ * as absent. Prevents hanging when a parent process leaves stdin open without writing or closing.
+ */
+const STDIN_IDLE_TIMEOUT_MS = 250;
+const STDIN_READ_TIMEOUT_MS = 2_000;
 
 export interface PrimeCliDeps {
   cwd: () => string;
@@ -29,18 +37,72 @@ export interface PrimeCliDeps {
   exit: (code: number) => never;
 }
 
-async function readProcessStdin(): Promise<string> {
-  if (process.stdin.isTTY) return "";
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf-8");
+function readProcessStdin(
+  idleTimeoutMs = STDIN_IDLE_TIMEOUT_MS,
+  readTimeoutMs = STDIN_READ_TIMEOUT_MS
+): Promise<string> {
+  if (process.stdin.isTTY) return Promise.resolve("");
+  return new Promise<string>((resolveStdin, rejectStdin) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let receivedData = false;
+    let readTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      clearTimeout(idleTimer);
+      if (readTimer !== undefined) clearTimeout(readTimer);
+      process.stdin.off("data", onData);
+      process.stdin.off("end", onEnd);
+      process.stdin.off("error", onError);
+    };
+
+    const finish = (value: string): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      process.stdin.pause();
+      (process.stdin as NodeJS.ReadStream & { unref?: () => void }).unref?.();
+      resolveStdin(value);
+    };
+
+    const onData = (chunk: Buffer | string): void => {
+      if (!receivedData) {
+        receivedData = true;
+        clearTimeout(idleTimer);
+        readTimer = setTimeout(() => {
+          finish(Buffer.concat(chunks).toString("utf-8"));
+        }, readTimeoutMs);
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+
+    const onEnd = (): void => {
+      finish(Buffer.concat(chunks).toString("utf-8"));
+    };
+
+    const onError = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectStdin(error);
+    };
+
+    const idleTimer = setTimeout(() => {
+      if (!receivedData) {
+        finish("");
+      }
+    }, idleTimeoutMs);
+
+    process.stdin.on("data", onData);
+    process.stdin.on("end", onEnd);
+    process.stdin.on("error", onError);
+    process.stdin.resume();
+  });
 }
 
 const realDeps: PrimeCliDeps = {
   cwd: () => process.cwd(),
-  readStdin: readProcessStdin,
+  readStdin: () => readProcessStdin(),
   writeStdout: (text) => {
     process.stdout.write(text);
   },
@@ -105,11 +167,11 @@ export function createPrimeCommand(deps: PrimeCliDeps = realDeps): Command {
     .action(async (opts: PrimeCommandOptions) => {
       try {
         const harness = parsePrimeHarness(opts.harness);
-        const event = opts.event !== undefined ? parsePrimeEvent(opts.event) : undefined;
-        const format = opts.format !== undefined ? parsePrimeFormat(opts.format) : "json";
+        const event = parsePrimeEvent(opts.event ?? "session-start");
+        const format = parsePrimeFormat(opts.format ?? "json");
         const maxChars = parseMaxChars(opts.maxChars);
         const workspacePath = resolve(opts.workspace ?? deps.cwd());
-        const stdinRaw = await deps.readStdin();
+        const stdinRaw = primeNeedsStdin(harness, event) ? await deps.readStdin() : "";
         const stdinInput = parseStdinJson(stdinRaw);
 
         const result = await buildPrimePayload({
