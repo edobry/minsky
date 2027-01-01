@@ -263,10 +263,12 @@ class ClaimDatabase extends Database {
   }
 
   readonly cleanup = new Set<string>();
+  readonly cap = new Set<string>();
 
   override run<P extends SQLQueryBindings[]>(sql: string, ...bindings: P[]) {
     if (/^DELETE FROM notice .*true_until|^UPDATE notice .*'too-old'.*triggered_at/.test(sql))
       this.cleanup.add(sql);
+    if (sql.includes("'over-cap'") && sql.includes("FROM kept")) this.cap.add(sql);
     return super.run(sql, ...bindings);
   }
 
@@ -346,6 +348,37 @@ test("a proven change ahead of raw changes cannot spend the search budget twice"
   );
 });
 
+test("in-flight proof stays indexed through deferral and retry until a terminal result", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps } = channel(delivered);
+  await sendNotices(box, deps, now, source);
+  records.push(sample(NOW + MINUTE, 1));
+  const verify = { ...source, now, maxPages: 3, scheduled: { allowsPersonal: () => true } };
+  expect(await box.codex.record(verify)).toMatchObject({ state: "current", recorded: 1 });
+  const count = (connection: Database) =>
+    connection.query("SELECT COUNT(*) AS total FROM kept WHERE name GLOB 'codex-pending:*'").get();
+  const key = box.codex.since(0)[0]?.change.key;
+  if (!key) throw new Error("Expected a recorded change");
+  expect(box.claim(now())?.key).toBe(key);
+  box.settle(key, "deferred");
+  expect(count(db)).toEqual({ total: 1 });
+  expect(box.claim(now())?.key).toBe(key);
+  box.settle(key, "retry");
+  expect(count(db)).toEqual({ total: 1 });
+  expect(box.claim(now())?.key).toBe(key);
+  using copy = Database.deserialize(db.serialize());
+  const reopened = noticeOutbox(copy);
+  expect(count(copy)).toEqual({ total: 1 });
+  expect(reopened.claim(now())).toBeNull();
+  expect(reopened.codex.since(0)).toMatchObject([{ requestId, personal: "unconfirmed" }]);
+  expect(count(copy)).toEqual({ total: 0 });
+  box.settle(key, "sent");
+  expect(count(db)).toEqual({ total: 0 });
+  expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
+});
+
 test("a full day suppresses only proven Codex notices and still sends capacity back", async () => {
   using db = new ClaimDatabase(":memory:");
   const box = noticeOutbox(db);
@@ -365,14 +398,38 @@ test("a full day suppresses only proven Codex notices and still sends capacity b
      SELECT 'legacy/' || key, 'codex-change', 'old', 0, ?2, ?2 FROM json_each(?1)`,
     [JSON.stringify(Array(6000).fill(null)), NOW]
   );
+  // Keep a much larger history than the pending set, including original proof.
+  db.run(
+    `INSERT INTO notice(key, kind, text, ring, triggered_at, decided_at, outcome)
+     SELECT 'done/' || key, 'codex-change', 'closed', 0, 1, 1, 'sent' FROM json_each(?)`,
+    [JSON.stringify(Array(6000).fill(null))]
+  );
+  db.run(
+    `INSERT INTO kept(name, value)
+     SELECT 'codex-proof:' || key, '[{}]' FROM notice WHERE key GLOB 'done/*'`
+  );
+  const totals = () =>
+    db
+      .query(
+        `SELECT (SELECT COUNT(*) FROM kept WHERE name GLOB 'codex-proof:*') AS proofs,
+              (SELECT COUNT(*) FROM kept WHERE name GLOB 'codex-pending:*') AS waiting`
+      )
+      .get();
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(box, deps, now, { ...source, allowsPersonal: () => false });
+  expect(totals()).toEqual({ proofs: 6001, waiting: 1 });
   const back = { ...notice("back", false), kind: "capacity-back" as const };
   box.record({ notices: [back], ...judged }, NOW);
-  records.push(sample(NOW + MINUTE, 1));
   await sendNotices(box, deps, now, source);
   expect(requests.at(-1)?.text).toBe(back.text);
   expect(db.candidates).toEqual([]);
   expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "over-cap" }]);
   expect(box.since(0).filter((row) => row.outcome === null)).toHaveLength(6000);
+  expect(totals()).toEqual({ proofs: 6001, waiting: 0 });
+  const plans = db.selectionPlans(db.cap);
+  expect(plans.some((line) => /SEARCH pending .*name>/.test(line))).toBe(true);
+  expect(plans.some((line) => /SEARCH proof .*name=/.test(line))).toBe(true);
+  expect(plans.some((line) => /SCAN (notice|pending|proof)\b/.test(line))).toBe(false);
 });
 
 test("a backlog with missing archives cannot monopolize this tick or the next", async () => {

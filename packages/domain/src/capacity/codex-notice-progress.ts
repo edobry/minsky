@@ -196,7 +196,10 @@ function file(db: Database, changes: Change[], input: Inputs, now: number, pages
   if (pages.length)
     db.run(
       `INSERT INTO kept (name, value)
-       SELECT 'codex-proof:' || (value ->> '$.change.key'), ?2 FROM json_each(?1)`,
+       SELECT 'codex-proof:' || (value ->> '$.change.key'), ?2 FROM json_each(?1)
+       UNION ALL
+       SELECT 'codex-pending:' || (value ->> '$.change.key'), value ->> '$.change.key'
+       FROM json_each(?1)`,
       [rows, JSON.stringify(pages)]
     );
 }

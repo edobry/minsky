@@ -132,7 +132,15 @@ CREATE TABLE IF NOT EXISTS judged_kind (
 CREATE TABLE IF NOT EXISTS kept (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL
-) STRICT`;
+) STRICT;
+-- A retry or deferral can return a sending row to the queue. Only a terminal
+-- transition retires its lookup key. The original proof and request survive.
+CREATE TEMP TRIGGER IF NOT EXISTS retire_pending_change
+AFTER UPDATE OF outcome ON main.notice
+WHEN NEW.kind = 'codex-change' AND NEW.outcome IS NOT NULL AND NEW.outcome <> 'sending'
+BEGIN
+  DELETE FROM kept WHERE name = 'codex-pending:' || NEW.key;
+END`;
 
 const LEVELS = "levels";
 const DATABASE_READ = "database-read";
@@ -378,16 +386,19 @@ export function noticeOutbox(db: Database): NoticeOutbox {
           );
         }
         if (full && scope === "scheduled") {
-          // Suppress all eligible excess now, even if the next tick falls outside
-          // the cap. Start from proof names, never the backlog of raw changes.
+          // The pending name is only a lookup key. Check the original proof,
+          // the current outcome and this tick's deferrals before suppression.
           db.run(
             `UPDATE notice SET outcome = CASE WHEN triggered_at < ? THEN 'too-old' ELSE 'over-cap' END
              WHERE rowid IN (
-               SELECT n.rowid FROM kept k CROSS JOIN notice n
-               WHERE k.name GLOB 'codex-proof:*' AND ${HAS_PROOF}
-                 AND n.key = substr(k.name, length('codex-proof:') + 1)
+               SELECT n.rowid FROM kept pending CROSS JOIN notice n
+               WHERE pending.name GLOB 'codex-pending:*'
+                 AND n.key = pending.value AND pending.name = 'codex-pending:' || n.key
                  AND n.kind = 'codex-change' AND n.outcome IS NULL
                  AND n.key NOT IN (SELECT value FROM json_each(?))
+                 AND EXISTS (
+                   SELECT 1 FROM kept proof WHERE proof.name = 'codex-proof:' || n.key AND ${HAS_PROOF}
+                 )
              )`,
             [dayAgo, JSON.stringify(deferredCodex)]
           );
