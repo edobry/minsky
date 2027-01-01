@@ -2,7 +2,11 @@
  * MCP adapter for memory commands
  */
 import { z } from "zod";
-import { MEMORY_SCOPES, MEMORY_TYPE_VALUES } from "@minsky/domain/memory/types";
+import {
+  MEMORY_SCOPES,
+  MEMORY_TYPE_VALUES,
+  type MemorySearchIssue,
+} from "@minsky/domain/memory/types";
 import { log } from "@minsky/shared/logger";
 import type { CommandMapper } from "../../mcp/command-mapper";
 import {
@@ -18,8 +22,9 @@ const timestamp = z.union([
   }),
 ]);
 
-// Only the current, complete service shape is eligible. Keep new fields, partial
-// coverage and history on the full path until their recovery semantics are known.
+// Only complete, current hits are eligible for omission. History params and any
+// incomplete hit still use the full wire shape. Documented page-level issues such
+// as index-gap do not, by themselves, make an otherwise complete page incomplete.
 const currentRecord = z.strictObject({
   id: z.uuid(),
   shortId: z.string().optional(),
@@ -41,9 +46,14 @@ const currentRecord = z.strictObject({
   lastAccessedAt: timestamp.nullable(),
   accessCount: z.number().int().nonnegative(),
 });
-// Documented issue values mean partial index coverage, not incomplete hits on this page.
-// See docs/memory-staleness-annotation.md — omitting bodies is still safe for discovery.
-const documentedSearchIssue = z.enum(["index-gap", "candidate-limit", "eligibility-changed"]);
+/** Page-level warnings where every returned hit is still complete — see docs/memory-staleness-annotation.md. */
+const modelViewCompatibleIssues = [
+  "index-gap",
+  "candidate-limit",
+  "eligibility-changed",
+] as const satisfies readonly MemorySearchIssue[];
+
+const documentedSearchIssue = z.enum(modelViewCompatibleIssues);
 
 const completeSearch = z.strictObject({
   results: z

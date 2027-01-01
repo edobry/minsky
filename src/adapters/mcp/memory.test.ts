@@ -182,6 +182,15 @@ describe("memory.search discovery", () => {
     }
   });
 
+  test("passes through a documented issue when any hit on the page is incomplete", async () => {
+    const raw = {
+      ...answer,
+      issue: "index-gap" as const,
+      results: [lead, { ...next, warning: "partial" }],
+    };
+    expect(await fixture(raw).search(view)).toBe(raw);
+  });
+
   test("passes through history requests and all non-current replies", async () => {
     const { search } = fixture();
     for (const flags of [
