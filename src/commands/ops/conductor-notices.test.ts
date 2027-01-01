@@ -440,20 +440,36 @@ test("in-flight proof stays indexed through deferral and retry until a terminal 
     connection.query("SELECT COUNT(*) AS total FROM kept WHERE name GLOB 'codex-pending:*'").get();
   const key = box.codex.since(0)[0]?.change.key;
   if (!key) throw new Error("Expected a recorded change");
-  expect(box.claim(now())?.key).toBe(key);
-  box.settle(key, "deferred");
+  const deferred = box.claim(now());
+  expect(deferred?.key).toBe(key);
+  if (!deferred) throw new Error("Expected the deferred attempt");
+  box.settle(key, "deferred", deferred);
   expect(count(db)).toEqual({ total: 1 });
-  expect(box.claim(now())?.key).toBe(key);
-  box.settle(key, "retry");
+  const earlier = box.claim(now());
+  expect(earlier?.key).toBe(key);
+  if (!earlier) throw new Error("Expected the retry attempt");
+  box.settle(key, "retry", earlier);
   expect(count(db)).toEqual({ total: 1 });
-  expect(box.claim(now())?.key).toBe(key);
+  const current = box.claim(now());
+  expect(current?.key).toBe(key);
+  if (!current) throw new Error("Expected a reclaimed scheduled notice");
+  expect(current.sentAt).toBe(earlier.sentAt);
+  expect(current).not.toBe(earlier);
+  // Neither the key nor the timestamp identifies which attempt owns the result.
+  for (const result of ["sent", "unconfirmed", "retry", "deferred"] as const) {
+    box.settle(key, result);
+    box.settle(key, result, earlier);
+    box.settle(key, result, { ...current });
+    expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sending" }]);
+    expect(count(db)).toEqual({ total: 1 });
+  }
   using copy = Database.deserialize(db.serialize());
   const reopened = noticeOutbox(copy);
   expect(count(copy)).toEqual({ total: 1 });
   expect(reopened.claim(now())).toBeNull();
   expect(reopened.codex.since(0)).toMatchObject([{ requestId, personal: "unconfirmed" }]);
   expect(count(copy)).toEqual({ total: 0 });
-  box.settle(key, "sent");
+  box.settle(key, "sent", current);
   expect(count(db)).toEqual({ total: 0 });
   expect(box.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
 });
@@ -630,11 +646,11 @@ test("a backlog with missing archives cannot monopolize this tick or the next", 
   const last = box.claim(at);
   if (!last) throw new Error("Missing last change on the first page");
   expect(last.key).toBe(endOfPage.change.key);
-  box.settle(last.key, "deferred");
+  box.settle(last.key, "deferred", last);
   const newest = box.claim(at);
   if (!newest) throw new Error("Missing current change");
   expect(newest.key).toBe(current.change.key);
-  box.settle(newest.key, "deferred");
+  box.settle(newest.key, "deferred", newest);
   expect(box.claim(at)?.key).toBe(quiet.key);
   box.settle(quiet.key, "sent");
   expect(box.claim(at)?.key).toBe(oldest.change.key);
@@ -981,6 +997,7 @@ test.each(["recover", foreignSettlement, "recover after start", "reclaim"] as co
       await sendNotices(sender, deps, now, source);
       records.push(sample(NOW + MINUTE, 1));
       const states: unknown[] = [];
+      let original: ReturnType<typeof sender.claim> = null;
       const delayed = {
         ...deps,
         readPulumiPlain: async () => "fake",
@@ -991,7 +1008,8 @@ test.each(["recover", foreignSettlement, "recover after start", "reclaim"] as co
           if (action === "recover") other.claim(now());
           if (action === "reclaim") {
             // A retry may claim the same key at the same clock on this connection.
-            sender.settle(row.change.key, "retry");
+            if (!original) throw new Error("Expected a claim before channel setup");
+            sender.settle(row.change.key, "retry", original);
             states.push(sender.claim(now())?.key === row.change.key);
           }
           if (action === foreignSettlement) other.settle(row.change.key, "sent");
@@ -1006,7 +1024,18 @@ test.each(["recover", foreignSettlement, "recover after start", "reclaim"] as co
           return response;
         },
       };
-      const attempt = sendNotices(sender, delayed, now, source);
+      const attempt = sendNotices(
+        {
+          ...sender,
+          claim(...args) {
+            original = sender.claim(...args);
+            return original;
+          },
+        },
+        delayed,
+        now,
+        source
+      );
       const retired = action === "recover" || action === "reclaim";
       if (retired) {
         const [result] = await Promise.allSettled([attempt]);

@@ -100,7 +100,8 @@ export interface NoticeOutbox {
   ): Promise<T> | undefined;
   /** Settle a pending scheduled notice only after checking the original delivery evidence. */
   suppress(key: string, now: () => number, confirm: () => boolean): void;
-  /** A retry never arrived. A deferred check never attempted transport. */
+  /** Scheduled Codex results must carry the object returned by claim.
+   * A retry never arrived. A deferred check never attempted transport. */
   settle(
     key: string,
     result: "sent" | "unconfirmed" | "retry" | "deferred",
@@ -349,12 +350,15 @@ export function noticeOutbox(db: Database): NoticeOutbox {
   // Each claim retires every previous sending row. Keep the returned object as
   // the identity of this attempt, even if the same key is retried at the same time.
   let owned: StoredNotice | null = null;
+  let legacyRaw = false;
   let started = false;
   const state = db.query<{ kind: string; outcome: string | null }, [string]>(
     "SELECT kind, outcome FROM notice WHERE key = ?"
   );
-  const owns = (key: string, claim: StoredNotice | null = owned) =>
-    claim !== null && claim === owned && claim.key === key && claim.kind === "codex-change";
+  const owns = (key: string, claim?: StoredNotice) =>
+    owned?.kind === "codex-change" &&
+    owned.key === key &&
+    (claim === owned || (claim === undefined && legacyRaw));
 
   return {
     codex,
@@ -405,6 +409,7 @@ export function noticeOutbox(db: Database): NoticeOutbox {
 
     claim(now, deferredCodex = [], skippedCodex = [], retire) {
       let claimed: StoredNotice | null = null;
+      let raw = false;
       db.transaction(() => {
         const dayAgo = now - DAY_MS;
         // Left behind by a process that ended while sending.
@@ -458,8 +463,11 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
+        // Only the legacy reader excludes all scheduled proof and pending rows.
+        raw = scope === "raw";
       }).immediate();
       owned = claimed;
+      legacyRaw = raw;
       started = false;
       return claimed;
     },
