@@ -106,6 +106,11 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
   },
   "packages/domain/src/compile/targets/agent-target.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/claude-skills.ts": { places: 1, why: NOT_OWN_CODE },
+  "packages/domain/src/compile/targets/cursor-hooks.ts": {
+    places: 1,
+    data: ["packages/domain/src/compile/grok-hook-adapter.ts"],
+    why: "reads the Grok adapter beside this compile target so a project compile can copy it",
+  },
   "packages/domain/src/compile/targets/cursor-rules-ts.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/rule-loader.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/deployment/public-origin.ts": {
