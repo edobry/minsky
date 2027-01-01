@@ -27,6 +27,8 @@ import {
   MAX_BAGGAGE_MEMBERS,
 } from "@minsky/domain/agent-identity/baggage";
 import type { JsonRpcMessage } from "./protocol";
+import { ShimProcessIdentity } from "./identity";
+import type { ProcessSignals } from "@minsky/domain/agent-identity/layer1";
 
 const VALID_UUID = "e2e0f1d2-3c4b-4a5d-9e8f-0123456789ab";
 const EXPECTED_AGENT_ID = `com.anthropic.claude-code:conv:${VALID_UUID}`;
@@ -205,6 +207,37 @@ describe("injectAgentIdMeta", () => {
       params: [] as unknown as Record<string, unknown>,
     };
     expect(injectAgentIdMeta(msg, EXPECTED_AGENT_ID)).toBeNull();
+  });
+});
+
+describe("ShimProcessIdentity Grok rewrite (mt#6883)", () => {
+  const SIGNALS: ProcessSignals = {
+    hostname: "host",
+    username: "user",
+    pid: 42,
+    startTimeMs: 1,
+  };
+
+  test("ascribes Grok when the host reports Cursor and the shim is in Grok Build", () => {
+    const identity = new ShimProcessIdentity(SIGNALS, () => true);
+    identity.observe({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "Cursor" } },
+    });
+    expect(identity.agentId()).toMatch(/^com\.spacex\.grok:proc:[0-9a-f]{16}$/);
+  });
+
+  test("keeps Cursor when the host reports Cursor and the shim is not in Grok Build", () => {
+    const identity = new ShimProcessIdentity(SIGNALS, () => false);
+    identity.observe({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "Cursor" } },
+    });
+    expect(identity.agentId()).toMatch(/^com\.cursor\.cursor:proc:[0-9a-f]{16}$/);
   });
 });
 
