@@ -18,3 +18,22 @@ export function readAskHomeResolutionPath(metadata: unknown): AskHomeResolutionP
   if (value === "inline" || value === "workspace") return value;
   return "unknown";
 }
+
+/** `asks.create` / `asks.edit` parameter name; stored under {@link ASK_HOME_RESOLUTION_PATH_KEY}. */
+export const HOME_RESOLUTION_PATH_PARAM = ASK_HOME_RESOLUTION_PATH_KEY;
+
+export const HOME_RESOLUTION_PATH_PARAM_DESCRIPTION =
+  "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the " +
+  "operator should inspect a cited or parent workspace before answering; use 'inline' when " +
+  "the ask can be answered on the Ask page without visiting another workspace. Omit when " +
+  "unknown. Pair 'workspace' with a session in contextRefs and/or parentSessionId so Home " +
+  "can offer a link.";
+
+/** Stamp metadata on the stored ask row when the filing surface supplies a path. */
+export function withHomeResolutionMetadata(
+  metadata: Record<string, unknown> | undefined,
+  path: AskHomeResolutionPath | undefined
+): Record<string, unknown> | undefined {
+  if (path !== "inline" && path !== "workspace") return metadata;
+  return { ...(metadata ?? {}), [ASK_HOME_RESOLUTION_PATH_KEY]: path };
+}

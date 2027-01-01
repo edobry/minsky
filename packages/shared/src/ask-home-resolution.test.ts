@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { ASK_HOME_RESOLUTION_PATH_KEY, readAskHomeResolutionPath } from "./ask-home-resolution";
+import {
+  ASK_HOME_RESOLUTION_PATH_KEY,
+  readAskHomeResolutionPath,
+  withHomeResolutionMetadata,
+} from "./ask-home-resolution";
 
 describe("readAskHomeResolutionPath", () => {
   test("reads inline and workspace from metadata only", () => {
@@ -11,5 +15,13 @@ describe("readAskHomeResolutionPath", () => {
     expect(readAskHomeResolutionPath({})).toBe("unknown");
     expect(readAskHomeResolutionPath({ [ASK_HOME_RESOLUTION_PATH_KEY]: "maybe" })).toBe("unknown");
     expect(readAskHomeResolutionPath(null)).toBe("unknown");
+  });
+
+  test("withHomeResolutionMetadata stamps inline and workspace", () => {
+    expect(withHomeResolutionMetadata({ keep: true }, "workspace")).toEqual({
+      keep: true,
+      [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace",
+    });
+    expect(withHomeResolutionMetadata(undefined, undefined)).toBeUndefined();
   });
 });

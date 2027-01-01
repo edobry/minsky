@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- mt#3712: homeResolutionPath filing; split asks.edit guards next */
 /**
  * Shared Asks Commands
  *
@@ -49,6 +50,12 @@ import {
   validatePermissionQuestionNamesDownside,
   withDownsideMetadata,
 } from "./asks-downside-check";
+import {
+  homeResolutionPathCreateParam,
+  homeResolutionPathEditParam,
+  mergeHomeResolutionIntoEditMetadata,
+  stampCreateHomeResolution,
+} from "./asks-home-resolution-command";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
@@ -724,6 +731,7 @@ export const asksCreateParams = {
     description: DOWNSIDE_PARAM_DESCRIPTION,
     required: false,
   },
+  ...homeResolutionPathCreateParam,
   parentTaskId: {
     schema: z.string().optional(),
     description: "Parent task ID (e.g. mt#123)",
@@ -1711,6 +1719,7 @@ export const asksEditParams = {
       "Metadata keys to shallow-merge over existing metadata (editHistory and originalContent are reserved — provenance and the pre-edit content capture; caller-supplied values for either are ignored)",
     required: false,
   },
+  ...homeResolutionPathEditParam,
   editor: {
     schema: z.string().trim().min(1).optional(),
     description:
@@ -2272,7 +2281,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        'Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule "Blocking operator Asks".',
+        'Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule "Blocking operator Asks". Optional homeResolutionPath tells Cockpit Home whether the operator can answer inline or should check a workspace first.',
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2334,9 +2343,12 @@ export function registerAsksCommands(
           parentTaskId: params.parentTaskId as string | undefined,
           parentSessionId: params.parentSessionId as string | undefined,
           deadline: params.deadline as string | undefined,
-          metadata: withDownsideMetadata(
-            params.metadata as Record<string, unknown> | undefined,
-            params.downsideIfWrong as string | undefined
+          metadata: stampCreateHomeResolution(
+            withDownsideMetadata(
+              params.metadata as Record<string, unknown> | undefined,
+              params.downsideIfWrong as string | undefined
+            ),
+            params as Record<string, unknown>
           ),
           classifierVersion: params.classifierVersion as string | undefined,
           requestor: params.requestor as string | undefined,
@@ -2492,7 +2504,13 @@ export function registerAsksCommands(
       validate: async (params) => {
         // At least one editable field must be provided — reject at the
         // parameter boundary so callers get immediate, actionable feedback.
-        validateAsksEditParams(params);
+        validateAsksEditParams({
+          title: params.title as string | undefined,
+          question: params.question as string | undefined,
+          options: params.options as AskOption[] | undefined,
+          contextRefs: params.contextRefs as ContextRef[] | undefined,
+          metadata: mergeHomeResolutionIntoEditMetadata(params as Record<string, unknown>),
+        });
 
         // mt#3209: reject an edit that would replace `options` on an
         // EXISTING `authorization.approve` Ask with none carrying an
@@ -2575,7 +2593,7 @@ export function registerAsksCommands(
           question: params.question as string | undefined,
           options: params.options as AskOption[] | undefined,
           contextRefs: params.contextRefs as ContextRef[] | undefined,
-          metadata: params.metadata as Record<string, unknown> | undefined,
+          metadata: mergeHomeResolutionIntoEditMetadata(params as Record<string, unknown>),
           editor: params.editor as string | undefined,
           callerActorId: params.callerActorId as string | undefined,
           waiterId: params.waiterId as string | undefined,
