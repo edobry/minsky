@@ -71,7 +71,9 @@ describe.skipIf(!enabled)("routine mailbox migration", () => {
     expect(status.pendingTags).toEqual([]);
     const [index] = await sql`SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
       AND tablename = 'mailbox_messages' AND indexname = 'mailbox_messages_pending'`;
-    expect(index?.indexdef).toContain("(project_id, recipient, created_at, message_id)");
+    expect(index?.indexdef).toContain(
+      "(project_id, substr(recipient, 1, 128), created_at, message_id)"
+    );
     expect(index?.indexdef).toContain("WHERE (confirmed_at IS NULL)");
   });
 
@@ -100,6 +102,46 @@ describe.skipIf(!enabled)("routine mailbox migration", () => {
       { body: "one", pending: false },
       { body: "other project", pending: true },
     ]);
+  });
+
+  test("rejects each omitted or null required value and supplies a creation time", async () => {
+    const row = {
+      project_id: firstProject,
+      message_id: "20000000-0000-4000-8000-000000000004",
+      sender: "a",
+      recipient: "creation-default",
+      body: "test",
+    };
+    const insert = (values: Record<string, string | null>) =>
+      sql`INSERT INTO mailbox_messages ${sql(values)} RETURNING created_at`;
+    for (const field of Object.keys(row)) {
+      const missing = Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
+      const failure = { code: "23502", column_name: field };
+      await expect(insert(missing)).rejects.toMatchObject(failure);
+      await expect(insert({ ...row, [field]: null })).rejects.toMatchObject(failure);
+    }
+    await expect(insert({ ...row, created_at: null })).rejects.toMatchObject({
+      code: "23502",
+      column_name: "created_at",
+    });
+    const [saved] = await insert(row);
+    expect(saved?.created_at).toBeInstanceOf(Date);
+  });
+
+  test("long multibyte names sharing an index prefix stay distinct", async () => {
+    const prefix = Array.from({ length: 4096 }, (_, i) =>
+      String.fromCodePoint(0x4e00 + ((i * 7919) % 20000))
+    ).join("");
+    const reader = `${prefix}a`;
+    const other = `${prefix}b`;
+    await sql`INSERT INTO mailbox_messages (project_id, message_id, sender, recipient, body)
+      VALUES (${firstProject}, '20000000-0000-4000-8000-000000000005', ${other}, ${reader}, 'a'),
+             (${firstProject}, '20000000-0000-4000-8000-000000000006', ${reader}, ${other}, 'b')`;
+    const notes = await sql`SELECT sender, recipient, body FROM mailbox_messages
+      WHERE project_id = ${firstProject} AND confirmed_at IS NULL
+        AND substr(recipient, 1, 128) = substr(${reader}, 1, 128) AND recipient = ${reader}
+      ORDER BY created_at, message_id`;
+    expect([...notes]).toEqual([{ sender: other, recipient: reader, body: "a" }]);
   });
 
   test("rejects a missing project, absent data and whitespace-only names or content", async () => {

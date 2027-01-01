@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { is, SQL } from "drizzle-orm";
 import { PgDialect, getTableConfig } from "drizzle-orm/pg-core";
 import { mailboxMessagesTable } from "./mailbox-messages-schema";
 import { projectsTable } from "./projects-schema";
@@ -52,9 +53,14 @@ describe("routine mailbox storage", () => {
     expect(table.indexes).toHaveLength(1);
     const index = table.indexes[0]?.config;
     expect(index?.unique).toBe(false);
-    expect(index?.columns.map((column) => ("name" in column ? column.name : undefined))).toEqual([
+    // The key must stay bounded even for two long names with the same prefix.
+    const columns = index?.columns.map((column) => {
+      if (is(column, SQL)) return dialect.sqlToQuery(column).sql;
+      return "name" in column ? column.name : undefined;
+    });
+    expect(columns).toEqual([
       "project_id",
-      "recipient",
+      'substr("mailbox_messages"."recipient", 1, 128)',
       "created_at",
       "message_id",
     ]);

@@ -13,4 +13,4 @@ CREATE TABLE "mailbox_messages" (
 );
 --> statement-breakpoint
 ALTER TABLE "mailbox_messages" ADD CONSTRAINT "mailbox_messages_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "mailbox_messages_pending" ON "mailbox_messages" USING btree ("project_id","recipient","created_at","message_id") WHERE "mailbox_messages"."confirmed_at" is null;
+CREATE INDEX "mailbox_messages_pending" ON "mailbox_messages" USING btree ("project_id",substr("recipient", 1, 128),"created_at","message_id") WHERE "mailbox_messages"."confirmed_at" is null;

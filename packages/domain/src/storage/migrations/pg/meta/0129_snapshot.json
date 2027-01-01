@@ -1,5 +1,5 @@
 {
-  "id": "2333766d-3290-4ee0-9f05-6888378e3f24",
+  "id": "35a71836-9294-42d1-b050-8c16a4a506dd",
   "prevId": "acf946e6-2579-430a-94e5-d5419c96850e",
   "version": "7",
   "dialect": "postgresql",
@@ -2023,9 +2023,9 @@
               "nulls": "last"
             },
             {
-              "expression": "recipient",
-              "isExpression": false,
+              "expression": "substr(\"recipient\", 1, 128)",
               "asc": true,
+              "isExpression": true,
               "nulls": "last"
             },
             {

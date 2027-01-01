@@ -19,8 +19,10 @@ export const mailboxMessagesTable = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.projectId, t.messageId] }),
+    // Bound the B-tree key even for a long multibyte name. Readers match this
+    // prefix for the index and compare the full recipient to distinguish ties.
     index("mailbox_messages_pending")
-      .on(t.projectId, t.recipient, t.createdAt, t.messageId)
+      .on(t.projectId, sql`substr(${t.recipient}, 1, 128)`, t.createdAt, t.messageId)
       .where(isNull(t.confirmedAt)),
     check("mailbox_messages_sender", sql`${t.sender} ~ '[^[:space:]]'`),
     check("mailbox_messages_recipient", sql`${t.recipient} ~ '[^[:space:]]'`),
