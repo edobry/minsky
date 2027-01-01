@@ -247,6 +247,7 @@ import {
   hook,
 } from "./interceptor-provenance-paths";
 import { SETTINGS_REGISTERED_DESCRIPTIONS } from "./interceptor-descriptions-settings";
+import { PROMPT_INJECTION_DESCRIPTIONS } from "./interceptor-descriptions-prompt-injection";
 import { TURN_END_DESCRIPTIONS } from "./interceptor-descriptions-turn-end";
 import { COMMAND_STRING_DESCRIPTIONS } from "./interceptor-descriptions-command-string";
 
@@ -1548,6 +1549,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
   // there is still ONE map: every consumer keeps a single lookup.
   ...SETTINGS_REGISTERED_DESCRIPTIONS,
   ...TURN_END_DESCRIPTIONS,
+  ...PROMPT_INJECTION_DESCRIPTIONS,
   ...COMMAND_STRING_DESCRIPTIONS,
 ]);
 

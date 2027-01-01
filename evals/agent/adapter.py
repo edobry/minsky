@@ -92,7 +92,10 @@ def trace_usage(level,trace):
     """Usage from the session trace, for a client that was killed before it wrote metrics."""
     from agent import accounting as acct
     ev=acct._parse_lines(trace.read_text().splitlines()) if trace.exists() else []
-    u=acct.claude_usage(ev) if level=='haiku' else acct.codex_usage(ev)
+    if level=='gemini':
+        from agent import gemini
+        u=gemini.usage(ev)
+    else:u=acct.claude_usage(ev) if level=='haiku' else acct.codex_usage(ev)
     usage=u['usage'] or {}
     tokens=usage['input_tokens']+usage['output_tokens'] if usage else None
     return dict(usage=u['usage'],usage_source=u['source'],input=usage.get('input_tokens'),
@@ -188,6 +191,7 @@ class MacAgent(BaseAgent):
                             await p.communicate(prompt.encode())
                         finally:
                             await reap(p,base.with_suffix('.pgid'))
+                            for f in base.with_suffix('.hooks').glob('*'):kill_recorded_group(f)  # agent/gemini_hooks.py
             except BaseException as e:
                 # mt#5458: Harbor's deadline cancels this task. Nothing is submitted, so the grade it still runs
                 # describes the untouched checkout; record that, and the usage spent, before propagating.
@@ -236,3 +240,9 @@ class LunaStock(MacAgent):
 class LunaMinsky(MacAgent):
     @staticmethod
     def name():return 'luna-minsky'
+class GeminiStock(MacAgent):
+    @staticmethod
+    def name():return 'gemini-stock'
+class GeminiMinsky(MacAgent):
+    @staticmethod
+    def name():return 'gemini-minsky'

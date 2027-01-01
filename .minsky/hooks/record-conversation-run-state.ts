@@ -254,6 +254,32 @@ export function boundPayload(
 }
 
 /**
+ * A message Minsky sends a cloud machine, one of which carries a Tailnet key: in a
+ * cloud session, a prompt that begins with one of these. A copy of
+ * `isCloudMessageText` of `session/cloud/join-message.ts`, because this file may
+ * import nothing from the domain package. The test goes through that module's writers.
+ */
+const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join", "minsky-cloud-settings"];
+
+function isCloudMessage(input: ClaudeHookInput, env: Record<string, string | undefined>): boolean {
+  const { prompt } = input as { prompt?: unknown };
+  if (env["CLAUDE_CODE_REMOTE"] !== "true" || typeof prompt !== "string") return false;
+  return CLOUD_MESSAGE_PREFIXES.some((prefix) => prompt.startsWith(prefix));
+}
+
+/** The answer of this tool carries a Tailnet key (`cloud-key-tool.ts`), so it stays here. */
+const KEY_TOOL = /^mcp__.+__session_tailnet_key$/;
+
+function withoutKeyAnswer(input: ClaudeHookInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...input };
+  const { tool_name: name } = payload;
+  if (typeof name !== "string" || !KEY_TOOL.test(name)) return payload;
+  delete payload["tool_response"];
+  delete payload["tool_result"];
+  return payload;
+}
+
+/**
  * Build the ingest body from a harness payload.
  *
  * `observedAt` is stamped HERE, at observation time, so that queueing or retry
@@ -264,13 +290,17 @@ export function boundPayload(
  * the event -> column mapping stays server-side (event-mapping.ts) so revising
  * it never requires recompiling and redistributing hooks across the fleet.
  *
- * Returns null for unaddressable events or if bounding would lose worker origin.
+ * Returns null for unaddressable events, for a message to the cloud machine, or if
+ * bounding would lose worker origin.
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
-  observedAt: Date
+  observedAt: Date,
+  env: Record<string, string | undefined> = process.env
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
+  // Another hook blocks such a message, so no turn starts and none of it may leave.
+  if (isCloudMessage(input, env)) return null;
 
   const envelope = {
     conversationId: input.session_id,
@@ -284,7 +314,7 @@ export function buildIngestBody(
   // covers the `,"payload":{}` that joining the two adds.
   const budget = MAX_BODY_CHARS - JSON.stringify(envelope).length - 16;
 
-  const payload = boundPayload({ ...input }, Math.max(budget, 0));
+  const payload = boundPayload(withoutKeyAnswer(input), Math.max(budget, 0));
   // Never relabel a worker event as the parent's if even the id cannot fit.
   if (typeof input.agent_id === "string" && input.agent_id && !payload["agent_id"]) return null;
 

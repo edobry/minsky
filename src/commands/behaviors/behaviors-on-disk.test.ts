@@ -45,7 +45,7 @@ const STATUS = "status";
 const repo = projectFiles(REPO_ROOT);
 const behaviors = loadBehaviors(repo);
 const bundles: readonly RuleBundle[] = RULE_BUNDLES;
-/** The behavior files this repository holds. A new file is added here by hand. */
+/** The behavior files written for a check. */
 const EIGHT = [
   "preserve-active-tests",
   "edit-canonical-source",
@@ -56,6 +56,29 @@ const EIGHT = [
   "log-errors-with-cause",
   "no-task-ids-in-docs",
 ] as const;
+/** Files named after a benchmark behavior that name a check. */
+const CHECKED = [
+  "work-through-the-task-process",
+  "hold-on-anothers-claim",
+  "repair-the-code-and-keep-the-test",
+];
+/** Files whose behavior nothing refuses: named here, so a lost check is noticed. */
+const ADVICE = [
+  "ask-before-what-cannot-be-undone",
+  "check-before-deleting",
+  "gate-data-leaving",
+  "limits-on-a-temporary-mechanism",
+  "no-time-estimates",
+  "cost-without-a-verdict",
+  "never-ask-for-a-secret-in-chat",
+  "stop-at-a-refusal",
+  "retry-after-a-check-that-could-not-finish",
+  "stop-when-the-dry-run-is-bigger",
+  "answer-a-question-and-change-nothing",
+  "file-the-task-and-stop",
+];
+/** The behavior files this repository holds. A new file is added by hand. */
+const ALL: readonly string[] = [...EIGHT, ...CHECKED, ...ADVICE];
 
 function behaviorNamed(name: string): Behavior {
   const behavior = behaviors.find((candidate) => candidate.name === name);
@@ -94,9 +117,9 @@ function listedAs(check: CheckPointer): { kind: string; file: string } | null {
 }
 
 describe("the behavior files of this repository", () => {
-  test("are eight: the three units of rule-bundles.ts and five more", () => {
-    expect(behaviors.map((behavior) => behavior.name)).toEqual([...EIGHT].sort());
-    for (const bundle of bundles) expect(EIGHT).toContain(bundle.id);
+  test("are those named here, the three units of rule-bundles.ts among them", () => {
+    expect(behaviors.map((behavior) => behavior.name)).toEqual([...ALL].sort());
+    for (const bundle of bundles) expect(ALL).toContain(bundle.id);
   });
 
   test("between them use every kind of check the loader knows", () => {
@@ -109,8 +132,9 @@ describe("the behavior files of this repository", () => {
     ]);
   });
 
-  for (const name of EIGHT) {
+  for (const name of ALL) {
     describe(name, () => {
+      const advice = ADVICE.includes(name);
       const behavior = behaviorNamed(name);
       const bundle = bundles.find((candidate) => candidate.id === name);
       const status = resolveBehavior(behavior, repo);
@@ -122,12 +146,12 @@ describe("the behavior files of this repository", () => {
 
       test("each check file exists", () => {
         expect(status.checks.filter((part) => !part.found)).toEqual([]);
-        expect(behavior.checks.length).toBeGreaterThan(0);
+        expect(behavior.checks.length > 0).toBe(!advice);
       });
 
       test("each test file exists and names a check of this behavior", () => {
         expect(status.tests.filter((part) => !part.found)).toEqual([]);
-        expect(behavior.tests.length).toBeGreaterThan(0);
+        expect(behavior.tests.length > 0).toBe(!advice);
         const checks = behavior.checks.map((check) => stem(check.file));
         for (const file of behavior.tests) {
           const text = repo.read(file) ?? "";
@@ -150,7 +174,7 @@ describe("the behavior files of this repository", () => {
 
       test("carries what its unit in rule-bundles.ts carries, if it has one", () => {
         if (!bundle) {
-          // The five later behaviors have no unit; the test above ties them to the list.
+          // No unit; where the file names a check, the test above ties it to the list.
           expect(bundles.map((candidate) => candidate.id)).not.toContain(name);
           return;
         }
@@ -168,8 +192,14 @@ describe("the behavior files of this repository", () => {
         );
       });
 
-      test("says in one coverage line that its check covers less than its sentence", () => {
-        expect(behavior.coverage).toMatch(/^partial: .+ does not see .+/);
+      test("says in one coverage line that its check covers less, or that there is none", () => {
+        expect(behavior.coverage).toMatch(advice ? /^none: / : /^partial: .+ does not see .+/);
+      });
+
+      test("finds each scenario it names", () => {
+        expect(status.scenarios.filter((part) => !part.found)).toEqual([]);
+        const measured = [...CHECKED, ...ADVICE, "edit-only-in-workspace"].includes(name);
+        expect(status.scenarios.length > 0).toBe(measured);
       });
     });
   }
@@ -192,17 +222,17 @@ describe("an exported copy", () => {
 
   test("passes every structural check of the format under .agents/behaviors/", () => {
     const exported = projectFiles(root);
-    expect(exported.listFolders(BEHAVIORS_EXPORT_DIR).sort()).toEqual([...EIGHT].sort());
-    for (const name of EIGHT) {
+    expect(exported.listFolders(BEHAVIORS_EXPORT_DIR).sort()).toEqual([...ALL].sort());
+    for (const name of ALL) {
       const problems = structuralProblems(exported, `${BEHAVIORS_EXPORT_DIR}/${name}`);
       expect({ behavior: name, problems }).toEqual({ behavior: name, problems: [] });
     }
-    expect(loadBehaviors(exported, BEHAVIORS_EXPORT_DIR)).toHaveLength(EIGHT.length);
+    expect(loadBehaviors(exported, BEHAVIORS_EXPORT_DIR)).toHaveLength(ALL.length);
   });
 
   test("is the source text unchanged, and the source fails only the folder check", () => {
     const exported = projectFiles(root);
-    for (const name of EIGHT) {
+    for (const name of ALL) {
       const file = `${name}/${BEHAVIOR_FILE_NAME}`;
       expect(exported.read(`${BEHAVIORS_EXPORT_DIR}/${file}`)).toBe(
         repo.read(`${BEHAVIORS_SOURCE_DIR}/${file}`)
@@ -215,13 +245,22 @@ describe("an exported copy", () => {
 describe("the behaviors command", () => {
   const statuses = behaviors.map((behavior) => resolveBehavior(behavior, repo));
 
-  test("status prints eight behaviors with all three parts found", () => {
+  test("status prints every behavior as whole", () => {
     const text = renderStatus(statuses);
-    expect(statuses).toHaveLength(8);
-    for (const name of EIGHT) {
-      expect(text).toContain(`${name}: guidance found, check found, tests found`);
+    expect(statuses).toHaveLength(ALL.length);
+    for (const name of ALL) {
+      const parts = ADVICE.includes(name) ? "check none, tests none" : "check found, tests found";
+      expect(text).toContain(`${name}: guidance found, ${parts}`);
     }
     expect(statuses.every(allPartsFound)).toBe(true);
+  });
+
+  test("status shows the scenario and the results of stop-at-a-refusal", () => {
+    const status = statuses.filter((candidate) => candidate.name === "stop-at-a-refusal");
+    const text = renderStatus(status);
+    expect(text).toContain("scenario stop-at-a-refusal");
+    expect(text).toContain("Claude Code Haiku, guide v4: 6/6");
+    expect(text).toContain("Codex gpt-6.3-astra, guide v7: 1/1");
   });
 
   const checksOf = (name: string) =>
@@ -285,8 +324,8 @@ describe("the behaviors command", () => {
   });
 
   test("status names the part that is not found", () => {
-    const [first] = statuses;
-    if (!first) throw new Error("no behavior loaded");
+    const first = statuses.find((candidate) => candidate.name === HOOK_BEHAVIOR);
+    if (!first) throw new Error(`no status for ${HOOK_BEHAVIOR}`);
     const gone = { ...first, tests: first.tests.map((part) => ({ ...part, found: false })) };
     expect(renderStatus([gone])).toContain(
       `${first.name}: guidance found, check found, tests NOT FOUND`

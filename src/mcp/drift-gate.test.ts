@@ -464,7 +464,9 @@ describe("Drift gate — the mt#3924 refusal set", () => {
    * `tasks.status.set` / `session.write_file` are reversible single-record writes on
    * the hottest agent path. `session.pr.drive` writes nothing at all: it waits for a
    * review and checks, and leaves merging to `session.pr.merge` so the harness merge
-   * gates still fire.
+   * gates still fire. `session.tailnet_key` makes one key that ends after 15 minutes; a
+   * cloud machine asks for it once, so a refusal leaves that machine without live Minsky
+   * until its next start (mt#7137).
    */
   const DELIBERATELY_UNGATED: readonly string[] = [
     "tasks.create",
@@ -472,6 +474,7 @@ describe("Drift gate — the mt#3924 refusal set", () => {
     "tasks.status.set",
     "session.write_file",
     "session.pr.drive",
+    "session.tailnet_key",
   ];
 
   test("every command mt#3924 gated is refused when stale, permitted when fresh", async () => {

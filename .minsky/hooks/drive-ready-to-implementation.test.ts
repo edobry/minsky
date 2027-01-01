@@ -223,7 +223,7 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
     });
 
     test("cites the corpus rule for traceability", () => {
-      expect(reminder).toContain("§Skill-chain semantics");
+      expect(reminder).toContain("the `key-workflows` rule");
     });
 
     test("preserves the three documented legitimate halts", () => {

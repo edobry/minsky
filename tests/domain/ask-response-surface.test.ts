@@ -1,228 +1,292 @@
 import { describe, expect, test } from "bun:test";
-import { expectedOn, flat, isShortText, read, SHORT_TEXTS } from "./always-loaded-text";
+import { flat, isShortText, read, SHORT_TEXTS } from "./always-loaded-text";
 
 const RULE_SOURCE = ".minsky/rules/work-completion.mdc";
 const RULE_CURSOR = ".cursor/rules/work-completion.mdc";
-const CODEX_SHORT_SURFACE = "the short text for codex";
-const COMMITTED_GUIDES = ["AGENTS.md", "CLAUDE.md"] as const;
 
-interface SemanticRequirement {
-  readonly id: string;
-  readonly description: string;
-  readonly pattern: RegExp;
+// The old keyword patterns passed after deleting the recommendation and the link.
+// Pin each actionable clause in its own section, allowing Markdown to rewrap it.
+const common = {
+  filing: "File each operator decision as a self-contained Ask",
+  oneForm: "In Codex the filed Ask is the only form.",
+  noCard:
+    "Never add a native response card on pending returns, retries, status updates or renewals.",
+  checkId: "Verify each exact ID and current state before presenting.",
+  noSnapshot: "A pending snapshot proves neither need nor permission.",
+  noRepeat: "Answered? Don't ask again.",
+  claimOnce: "Finish any required original wait and claim once.",
+  reportOnly: "Uncertain or unreadable? Report only.",
+  keepReceipt: "Retain ID, receipt and limits.",
+  noDecision: "Don't ask again, refile, drop it or act.",
+  ignoreLate:
+    "Stale cards and duplicate or contrary late replies cannot reopen it, authorize action or answer another Ask.",
+  retireCopy: "Retire only the exact copy by a verified method, else mark it settled in chat.",
+  keepAsk: "Never cancel the real Ask to hide it.",
+  newDirection: "Honor new instructions separately.",
+  standalone: "Standalone questions are unaffected.",
+  plainLinkedQuestion:
+    "While he is replying, write each open Ask as chat text with its live link, question, reason, options, recommendation and what waits. A link alone won't do.",
+  repeatLimits:
+    "Repeat only if he asks, facts change or he returns after three or more reports, once each time.",
+  numbered:
+    "For several, use one numbered list, one linked Ask per item, options lettered or plain beneath. No second numbered list.",
+  inventory:
+    "Before blocking, recheck the whole request and earlier unfinished work, even items missing from both work lists.",
+  dependentOnly: "Hold only dependent work.",
+  startIndependent: "Start independent work here or via an authorized worker.",
+  verifyPickup: "Verify pickup beyond preparation.",
+  noDuplicate: "Never duplicate work or bypass pauses.",
+};
+
+const shortGuide = {
+  ...common,
+  blocksAll: "If his answer gates all remaining work or Claude will act",
+  renewNow: "While `wait.status` is `pending`, renew immediately",
+  singlePath: "Keep one resumption path.",
+  ownerOnly: "Only the owner acts once on the claimed choice.",
+  claimRequired:
+    "Missing receipt, lost claim reply or unarmed wait? Stop. Read by ID only to report. Require a successful claim or his separate explicit confirmation.",
+  identityChange: "Uncertain or unreadable? Report only.",
+  respectPause: "Never duplicate work or bypass pauses.",
+};
+const fullGuide: typeof shortGuide = {
+  ...common,
+  blocksAll: "When the answer gates all remaining work, or a Claude chat will act on it",
+  renewNow: "While `wait.status` is `pending`, immediately renew",
+  singlePath: "one active receipt/owner and one resumption path.",
+  ownerOnly: "Only the owner acts, once, on the claimed operator choice.",
+  claimRequired:
+    "On a missing receipt, lost claim reply or unarmed wait, stop. Reconcile by id for reporting only. Proceed only after a successful claim or separate explicit operator confirmation.",
+  identityChange:
+    "If the ID, owner, route, question or receipt changes, withhold both a new request for a decision and the gated action.",
+  respectPause: "An explicit global pause forbids new starts.",
+};
+
+type Outcome = keyof typeof shortGuide;
+const LINKED_QUESTION = "plainLinkedQuestion";
+
+interface Walkthrough {
+  readonly events: ReadonlyArray<{ id: string; observation: string }>;
+  readonly expected: Readonly<Record<string, readonly Outcome[]>>;
 }
 
-function extractSection(text: string, startMarker: string, endMarker: string): string {
-  const start = text.indexOf(startMarker);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const end = text.indexOf(endMarker, start + startMarker.length);
-  expect(end).toBeGreaterThan(start);
-  return flat(text.slice(start, end));
-}
-
-function sectionFor(surface: string, content: string): string {
-  if (isShortText(surface) || surface.startsWith("the short text for ")) {
-    return extractSection(content, "## 2. Writing to him", "## 3. What you say is true");
-  }
-  return extractSection(content, "## Blocking operator Asks", "## External self-resolving waits");
-}
-
-// Each requirement checks semantic guidance delivered in the real rule or assembled guide
-// (wording coverage only, not application runtime behavior).
-const SHARED_REQUIREMENTS: readonly SemanticRequirement[] = [
+// Each sequence describes the observations in arrival order. The expected outcome
+// for each ID names the instructions the reader needs at that point. We verify
+// the instructions actually delivered, not a mock client or the live Asks service.
+const walkthroughs: readonly Walkthrough[] = [
   {
-    id: "one-control-codex",
-    description:
-      "forbids a separate native question card / second interactive control for a filed Ask in Codex (including on pending return, retry, status update, or renewal)",
-    pattern:
-      /codex[\s\S]{0,220}?(?:no|never|not)[\s\S]{0,120}?(?:second|separate|extra)[\s\S]{0,60}?(?:native|interactive)[\s\S]{0,60}?(?:card|control|form|question)/i,
+    events: [
+      { id: "A", observation: "filed" },
+      { id: "A", observation: "answered in Cockpit" },
+      { id: "A", observation: "old create says pending" },
+    ],
+    expected: {
+      A: ["filing", "oneForm", "checkId", "noSnapshot", "claimOnce", "noRepeat", "noCard"],
+    },
   },
   {
-    id: "pending-retry-status-renewal",
-    description:
-      "applies the one-control rule across pending returns, retries, status updates, and renewals",
-    pattern:
-      /(?:pending[\s\S]{0,80}?(?:retry|status|renewal)|(?:pending|retry|status|renewal)[\s\S]{0,80}?(?:native|interactive|second|separate))/i,
+    events: [
+      { id: "A", observation: "pending" },
+      { id: "A", observation: "restart returns an old pending snapshot" },
+      { id: "A", observation: "read-back unavailable" },
+    ],
+    expected: {
+      A: ["checkId", "noSnapshot", "reportOnly", "keepReceipt", "noDecision"],
+    },
   },
   {
-    id: "reconcile-by-id-before-presenting",
-    description:
-      "requires reconciling each Ask by exact ID and current state before presenting, never treating a pending snapshot as authority or current need",
-    pattern:
-      /reconcil[\w]*[\s\S]{0,120}?(?:exact\s+id|by\s+id)[\s\S]{0,160}?(?:(?:never|not)[\s\S]{0,60}?pending\s+snapshot[\s\S]{0,80}?(?:authority|current\s+need)|pending\s+snapshot[\s\S]{0,60}?(?:never|not)[\s\S]{0,80}?(?:authority|current\s+need))/i,
+    events: [
+      { id: "A", observation: "unverified ID" },
+      { id: "B", observation: "open" },
+      { id: "A", observation: "receipt lost" },
+    ],
+    expected: {
+      A: ["keepReceipt", "noDecision", "claimRequired"],
+      B: [LINKED_QUESTION, "repeatLimits", "oneForm"],
+    },
   },
   {
-    id: "settled-no-reprompt",
-    description:
-      "if already settled/answered, continues the original wait/claim and does not prompt again",
-    pattern:
-      /(?:already\s+(?:answered|settled)|if\s+settled)[\s\S]{0,140}?(?:original\s+wait|claim)[\s\S]{0,120}?(?:not\s+(?:prompt|ask|request)|stop\s+prompting|no\s+re-?prompt)/i,
+    events: [
+      { id: "A", observation: "answered elsewhere" },
+      { id: "B", observation: "open" },
+      { id: "C", observation: "open" },
+      { id: "A", observation: "contrary reply on a stale card" },
+      { id: "WORK", observation: "invited update misses independent item in both lists" },
+    ],
+    expected: {
+      A: ["noRepeat", "ignoreLate", "retireCopy", "keepAsk"],
+      B: ["checkId", LINKED_QUESTION, "numbered", "repeatLimits"],
+      C: ["checkId", LINKED_QUESTION, "numbered", "repeatLimits"],
+      WORK: ["inventory", "startIndependent", "verifyPickup"],
+    },
   },
   {
-    id: "uncertain-vs-pending",
-    description:
-      "keeps pending and uncertain separate: uncertain status / unavailable read-back / lost receipt permits neither dropping, duplicating, nor executing",
-    pattern:
-      /(?:uncertain|read-?back\s+unavailable)[\s\S]{0,180}?(?:neither|not)[\s\S]{0,120}?(?:drop|duplicat|execut|act)/i,
+    events: [
+      { id: "B", observation: "open on fresh read" },
+      { id: "B", observation: "closes before display" },
+    ],
+    expected: {
+      B: ["oneForm", "noCard", "ignoreLate", "checkId"],
+    },
   },
   {
-    id: "full-chat-explanation-and-link",
-    description:
-      "preserves full plain-text explanation and exact link for each open Ask; a link alone is insufficient",
-    pattern: /(?:link\s+alone|name\s+or\s+link)[\s\S]{0,60}?(?:not\s+enough|insufficient)/i,
+    events: [
+      { id: "A", observation: "claimed once" },
+      { id: "A", observation: "same reply on lingering card" },
+      { id: "A", observation: "new user direction" },
+    ],
+    expected: {
+      A: ["ignoreLate", "retireCopy", "keepAsk", "newDirection"],
+    },
   },
   {
-    id: "late-stale-contrary-no-restart",
-    description:
-      "forbids a stale, lingering, duplicate, or contrary late reply from restarting a settled decision, authorizing another action, or settling another open Ask",
-    pattern:
-      /(?:stale|lingering|duplicate|contrary)[\s\S]{0,120}?(?:card|reply|choice)[\s\S]{0,120}?(?:cannot|never|not)[\s\S]{0,120}?(?:restart|reopen|authoriz|act|settle)/i,
+    events: [
+      { id: "WORK", observation: "other item prepared only" },
+      { id: "B", observation: "pending" },
+      { id: "WORK", observation: "worker unavailable but parent eligible" },
+    ],
+    expected: {
+      B: ["dependentOnly"],
+      WORK: ["inventory", "startIndependent", "verifyPickup"],
+    },
   },
   {
-    id: "retire-copy-never-cancel-real-ask",
-    description:
-      "retires an exact old card only via a verified supported action, otherwise marks it settled in chat, and never cancels the real Ask to hide a copy",
-    pattern:
-      /retire[\s\S]{0,140}?(?:verified|supported)[\s\S]{0,140}?(?:mark[\s\S]{0,40}?settled|settled\s+in\s+chat)[\s\S]{0,140}?never\s+cancel\s+the\s+real\s+ask/i,
+    events: [
+      { id: "WORK", observation: "worker started" },
+      { id: "B", observation: "one branch waiting" },
+      { id: "WORK", observation: "status-only wake" },
+    ],
+    expected: {
+      B: ["dependentOnly", "blocksAll"],
+      WORK: ["verifyPickup", "noDuplicate"],
+    },
   },
   {
-    id: "distinct-new-instruction-and-standalone",
-    description:
-      "keeps a genuinely new user instruction distinct from a stale reply and keeps standalone/unfiled questions separate",
-    pattern:
-      /(?:new\s+(?:user\s+)?instruction|fresh\s+instruction)[\s\S]{0,140}?(?:standalone|unfiled)/i,
+    events: [
+      { id: "WORK", observation: "independent item missing from both lists" },
+      { id: "WORK", observation: "global pause" },
+    ],
+    expected: {
+      WORK: ["inventory", "respectPause"],
+    },
   },
   {
-    id: "recheck-whole-request-before-blocking",
-    description:
-      "before deciding an Ask blocks all work, rechecks the whole original request and earlier unfinished work independently of both work lists",
-    pattern:
-      /(?:whole|original)\s+request[\s\S]{0,120}?(?:earlier\s+unfinished|unfinished\s+(?:work|actions))[\s\S]{0,140}?(?:both\s+lists|lists\s+missed|independently)/i,
+    events: [
+      { id: "B", observation: "sole dependency" },
+      { id: "B", observation: "pending renewal" },
+      { id: "B", observation: "ready" },
+    ],
+    expected: {
+      B: ["renewNow", "singlePath", "claimOnce", "ownerOnly", "blocksAll"],
+    },
   },
   {
-    id: "ask-holds-only-dependent-work",
-    description:
-      "an Ask holds only dependent work; starts and verifies eligible independent work (parent or authorized worker, packet alone proves no pickup, no duplicate worker, respects pauses)",
-    pattern:
-      /(?:holds\s+only|gates\s+only)[\s\S]{0,160}?(?:independent\s+work)[\s\S]{0,160}?(?:verif[\w]*\s+pickup|pickup)[\s\S]{0,160}?(?:packet\s+alone|global\s+pause|explicit\s+pause|pause)/i,
+    events: [{ id: "B", observation: "unarmed wait or claim lost" }],
+    expected: {
+      B: ["claimRequired", "reportOnly", "noDecision"],
+    },
   },
   {
-    id: "immediate-renewal-one-owner-one-resumption",
-    description:
-      "preserves immediate renewal, one active receipt/owner, and one resumption path when the Ask gates work",
-    pattern:
-      /(?:immediate[\w]*\s+renew|renew\s+immediately)[\s\S]{0,200}?(?:one\s+(?:resumption|return)\s+path|single\s+resumption)/i,
+    events: [{ id: "CHAT", observation: "standalone question" }],
+    expected: {
+      CHAT: ["standalone"],
+    },
+  },
+  {
+    events: [
+      { id: "A", observation: "open at first check" },
+      { id: "A", observation: "ownership, route, question or receipt changes" },
+      { id: "A", observation: "late typed reply" },
+      { id: "B", observation: "other ID still open" },
+    ],
+    expected: {
+      A: ["checkId", "reportOnly", "keepReceipt", "identityChange", "noDecision"],
+      B: ["checkId", LINKED_QUESTION, "oneForm"],
+    },
   },
 ];
 
-// Additional detail checked on the canonical long rule (and any surface configured to long text).
-const LONG_ONLY_REQUIREMENTS: readonly SemanticRequirement[] = [
-  {
-    id: "close-after-read-no-extra-control",
-    description:
-      "notes that if an Ask closes right after a valid status read, plain chat text may be stale but provides no second control to answer",
-    pattern:
-      /close[\w]*[\s\S]{0,80}?(?:after\s+(?:a\s+)?(?:valid\s+)?(?:status\s+)?read)[\s\S]{0,140}?(?:no\s+(?:second|additional|extra)\s+(?:control|way\s+to\s+answer))/i,
-  },
-  {
-    id: "parent-fallback-and-active-worker",
-    description:
-      "explicitly covers parent fallback when worker access is missing and verifying an active worker without relaunching",
-    pattern:
-      /(?:worker\s+(?:is\s+)?active|active\s+worker)[\s\S]{0,140}?(?:parent|without\s+(?:another|duplicate)\s+launch)/i,
-  },
-];
-
-function checkRequirements(
-  surface: string,
-  content: string,
-  requirements: readonly SemanticRequirement[]
-): string[] {
-  const section = sectionFor(surface, content);
-  return requirements.filter((req) => !req.pattern.test(section)).map((req) => req.id);
+function section(text: string, short: boolean): string {
+  const start = short ? "## 2. Writing to him" : "## Blocking operator Asks";
+  const end = short ? "## 3. What you say is true" : "## External self-resolving waits";
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + start.length);
+  if (from < 0 || to <= from) throw new Error(`Missing section ${start} or boundary ${end}`);
+  return flat(text.slice(from, to));
 }
 
-describe("Ask response surface and pre-wait independent-work guidance (mt#6915)", () => {
-  const longSet = [...SHARED_REQUIREMENTS, ...LONG_ONLY_REQUIREMENTS];
-  const shortSet = [...SHARED_REQUIREMENTS];
+function missing(text: string, guide: typeof shortGuide, outcomes: readonly Outcome[]): Outcome[] {
+  return outcomes.filter((outcome) => !text.includes(guide[outcome]));
+}
 
-  for (const [name, text] of SHORT_TEXTS) {
-    test(`${name} delivers all Ask response-surface and pre-wait requirements`, () => {
-      expect(checkRequirements(name, text, shortSet)).toEqual([]);
+const surfaces = [
+  ...SHORT_TEXTS.map(([name, text]) => ({ name, text, short: true })),
+  ...["AGENTS.md", "CLAUDE.md", RULE_SOURCE, RULE_CURSOR].map((name) => ({
+    name,
+    text: read(name),
+    short: isShortText(name),
+  })),
+];
+
+for (const { name, text, short } of surfaces) {
+  describe(name, () => {
+    const body = section(text, short);
+    const guide = short ? shortGuide : fullGuide;
+
+    test("delivers the full protocol, including recovery and the scope of a wait", () => {
+      for (const clause of Object.values(guide)) expect(body).toContain(clause);
+      expect(body).toContain("claim: true");
+      expect(body).toContain("Four lines each outside the budget.");
+      if (short) {
+        expect(body).toContain("Antigravity");
+        expect(body).toContain("After partial answers name the rest in one line.");
+      } else {
+        expect(body).toContain(
+          "If one closes just after the status read, the explanation may be stale but gives no second way to answer."
+        );
+        expect(body).toContain("If a worker is unavailable, start what you can in the parent.");
+        expect(body).toContain("Verify an active worker without another launch.");
+      }
     });
-  }
 
-  for (const surface of COMMITTED_GUIDES) {
-    test(`${surface} delivers the configured guidance for its selected mode`, () => {
-      const expected = isShortText(surface) ? shortSet : longSet;
-      expect(checkRequirements(surface, read(surface), expected)).toEqual([]);
-    });
-  }
-
-  for (const surface of [RULE_SOURCE, RULE_CURSOR] as const) {
-    test(`${surface} delivers the full Blocking operator Asks guidance`, () => {
-      expect(checkRequirements(surface, read(surface), longSet)).toEqual([]);
-    });
-  }
-
-  // Offline combined acceptance scenario from mt#6915:
-  // In an invited status update, A settled in another client, B and C remain open, a stale
-  // copy of A receives the opposite answer, and an independent action is missing from both
-  // work lists. Verify every real surface supplies the full rule coverage for each branch.
-  test("combined invited-status-update scenario is covered on both short assemblies and canonical rule", () => {
-    const scenarioSurfaces: Array<[string, string, readonly SemanticRequirement[]]> = [
-      ...SHORT_TEXTS.map(([name, text]): [string, string, readonly SemanticRequirement[]] => [
-        name,
-        text,
-        shortSet,
-      ]),
-      [RULE_SOURCE, read(RULE_SOURCE), longSet],
-      [RULE_CURSOR, read(RULE_CURSOR), longSet],
-      ...COMMITTED_GUIDES.map((surface): [string, string, readonly SemanticRequirement[]] => [
-        surface,
-        read(surface),
-        expectedOn(
-          surface,
-          longSet.map((r) => r.id),
-          shortSet.map((r) => r.id)
-        ).map((id) => longSet.find((r) => r.id === id) as SemanticRequirement),
-      ]),
-    ];
-
-    for (const [surface, content, reqs] of scenarioSurfaces) {
-      expect({ surface, missing: checkRequirements(surface, content, reqs) }).toEqual({
-        surface,
-        missing: [],
+    for (const { events, expected } of walkthroughs) {
+      const sequence = events.map(({ id, observation }) => `${id} ${observation}`).join(" → ");
+      test(sequence, () => {
+        const ids = new Set(events.map((event) => event.id));
+        expect(new Set(Object.keys(expected))).toEqual(ids);
+        for (const [id, outcomes] of Object.entries(expected)) {
+          expect(missing(body, guide, outcomes), `${id} after ${sequence}`).toEqual([]);
+        }
       });
     }
+
+    // Mutate the real output. "A link alone won't do" must not mask missing details.
+    test("detects lost safeguards and incomplete questions", () => {
+      const omissions: ReadonlyArray<readonly [Outcome, string]> = [
+        ["oneForm", "the only form"],
+        ["noCard", "status updates"],
+        ["retireCopy", "verified method"],
+        ["inventory", "earlier unfinished work"],
+        ["dependentOnly", "only dependent work"],
+        ["reportOnly", "unreadable"],
+        ["noDecision", "Don't ask again, refile"],
+        ["repeatLimits", "he returns"],
+        ["blocksAll", "all remaining work"],
+        [LINKED_QUESTION, "While he is replying, "],
+        [LINKED_QUESTION, "live link"],
+        [LINKED_QUESTION, "question,"],
+        [LINKED_QUESTION, "reason,"],
+        [LINKED_QUESTION, "options,"],
+        [LINKED_QUESTION, "recommendation"],
+        [LINKED_QUESTION, "what waits"],
+        ["numbered", "one linked Ask per item"],
+      ];
+      for (const [outcome, phrase] of omissions) {
+        const clause = guide[outcome];
+        const altered = body.replace(clause, clause.replace(phrase, ""));
+        expect(altered).not.toEqual(body);
+        expect(missing(altered, guide, [outcome])).toEqual([outcome]);
+      }
+    });
   });
-
-  test("negative controls: omitting key clauses flags the matching requirement IDs", () => {
-    const codexShort = SHORT_TEXTS.find(([name]) => name.includes("codex"))?.[1] ?? "";
-    expect(codexShort).toContain("Antigravity");
-
-    const withoutOneControl = codexShort.replace(
-      /In Codex, never open a separate native card\/interactive control for a filed Ask \(pending\/retry\/status\/renewal\)\./,
-      ""
-    );
-    expect(checkRequirements(CODEX_SHORT_SURFACE, withoutOneControl, shortSet)).toContain(
-      "one-control-codex"
-    );
-
-    const withoutRetire = codexShort.replace(
-      /retire an exact copy only via a verified supported action, else mark settled in chat; never cancel the real Ask to hide a copy\./,
-      ""
-    );
-    expect(checkRequirements(CODEX_SHORT_SURFACE, withoutRetire, shortSet)).toContain(
-      "retire-copy-never-cancel-real-ask"
-    );
-
-    const withoutPreWait = codexShort.replace(
-      /Before deciding an Ask blocks all work, recheck the whole original request and earlier unfinished work independently of both lists; an Ask holds only dependent work — start\/verify eligible independent work \(parent\/authorized worker; packet alone proves no pickup; verify active workers, no duplicate launch; respect pauses\)\./,
-      ""
-    );
-    const missingPreWait = checkRequirements(CODEX_SHORT_SURFACE, withoutPreWait, shortSet);
-    expect(missingPreWait).toContain("recheck-whole-request-before-blocking");
-    expect(missingPreWait).toContain("ask-holds-only-dependent-work");
-  });
-});
+}

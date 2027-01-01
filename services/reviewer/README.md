@@ -582,11 +582,11 @@ consume real GitHub quota and create real PRs; the unit suite does neither.
 
 ## Tier activation
 
-Reviewer runs on Tier 3 PRs (agent-authored) mandatory, Tier 2 (co-authored) opt-in via `MINSKY_REVIEWER_TIER2_ENABLED=true`, Tier 1 (human-authored) never.
+Tier 3 (agent-authored) requires review. Tier 2 (co-authored) runs only with `MINSKY_REVIEWER_TIER2_ENABLED=true`. Tier 1 (human-authored) skips review.
 
-**Sprint A tier source:** the PR body contains an HTML comment of the form `<!-- minsky:tier=N -->` where N is 1, 2, or 3. Implementer code (session_pr_create) should write this marker when provenance is known. If no marker is present, the reviewer defaults to Tier-2 behavior (skip unless tier-2 is explicitly enabled).
+When persistence is configured, the reviewer reads the tier directly from Minsky's provenance service. It uses the base repository and PR number, for example `github.com/org/project#42`. A historical row keyed only by `42` cannot identify the repository and does not match.
 
-**Sprint B/C:** switch to reading Minsky's provenance record directly via Minsky MCP — eliminates the marker-forgetting failure mode.
+If there is no usable stored tier, the reviewer looks for `<!-- minsky:tier=N -->` in the PR body, where N is 1, 2 or 3. Without a valid marker, a missing record, an unset tier or a lookup failure requires Tier 3 review when persistence is configured. Without persistence or a marker, Tier 2 behavior applies.
 
 ## Tool access
 
@@ -1159,10 +1159,10 @@ then fails with the first error, or goes on to the next provider. The log line
 
 ### A second review for changes that can delete or migrate
 
-**It ships switched off.** Nothing below happens until `REVIEWER_SECOND_REVIEW=true` is set: every
-change gets one review, as before. Switching it on is a decision about cost. Run over the pull
-requests merged on one day (2026-12-22), the rule below named 55 of 289, about one in five, and each
-named change costs one more full review when its review approves. That is one day's figure.
+**The Minikube chart enables the second review.** The service defaults to off. The chart sets
+`REVIEWER_SECOND_REVIEW` to `"true"` in `deploy/minikube/reviewer-settings.ts`. This takes effect
+when a compatible Reviewer starts with that setting. Each qualifying approval costs one more
+full review. On 2026-12-22, 55 of the 289 merged pull requests matched the rule below.
 
 When it is on, some changes are approved only after two reviews of the same commit. When a review is about to
 approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
@@ -1240,10 +1240,9 @@ request, so no comment and no failed check say otherwise. The error is logged on
 other review.
 
 **The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. `true`: on. `false`, unset or
-empty: off, and every change gets one review. Any other value leaves it off and logs
-`reviewer.second_review_setting_invalid`, so that a misspelt value cannot switch on something that
-costs a review per change unnoticed. In the Minikube install the row is in
-`deploy/minikube/reviewer-settings.ts`: set its value to `"true"` and install again.
+empty: off. Any other value leaves it off and logs `reviewer.second_review_setting_invalid`.
+To restore the service default in Minikube, set the value in
+`deploy/minikube/reviewer-settings.ts` to `"false"` and deploy the reviewed change.
 
 **Cost.** Each second review is one more full review of the whole diff, on top of the review that
 approved (the figures for one review are under "Network-call timeouts" below). Every one logs a

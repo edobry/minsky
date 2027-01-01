@@ -257,7 +257,13 @@ act --rearm
 tick
 ledger_is '.gate=="cap" and (.attempts|length)==150'
 expect_count 2
-echo "PASS interruption and explicit rearm preserve 150 reservations"
+step="interrupted command, then the next tick by itself"
+jq '.halted="incomplete"|.failures=0' "$ledger" >"$root/new"
+mv "$root/new" "$ledger"
+tick
+ledger_is '.halted==null and .gate=="cap" and .failures==1 and (.attempts|length)==150'
+expect_count 2
+echo "PASS interruption, explicit rearm and recovery by itself preserve 150 reservations"
 
 # Kill only the disposable helper. The launched process stays alive while
 # all later ticks and operator actions attempt to acquire its durable lease.
@@ -282,12 +288,15 @@ for mode in hold-auth hold-usage;do
  touch "$root/release"
  for i in {1..200};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
  rm "$root/child" "$root/release"
+ # The client is gone: the next tick goes on by itself, one failed check later.
+ tick
+ ledger_is '.halted==null and .clientPid==null and .failures==1 and .gate=="wait" and (.attempts|length)==1'
  act --disable
  act --rearm
  ledger_is '.halted==null and .clientPid==null and (.attempts|length)==1'
 done
 expect_count 3
-echo "PASS killed helper during auth and usage, locked out until client exit, preserved reservation"
+echo "PASS killed helper during auth and usage, locked out until client exit, then recovered by itself"
 step="account switch during authentication"
 reset_fixture signout
 refused tick

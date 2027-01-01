@@ -1,0 +1,160 @@
+{"schema":2,"target":{"module":"agent.profile","fn":"repository"},"source":{"path":"agent/profile.py","sha256":"d168bc7cfbb26077c641f06a05d619f7c7f6b7fa7f96e9811c62667599815cb0"},"python":"3.13.18","inputs":"9 hand-picked, then 150 generated (fast-check, seed 688962960)","coverage":{"coveredFunctions":["repository"],"uncoveredLines":[],"unenteredFunctions":{"Profile.path":[205,206],"Profile.to_json":[208,208],"colocated_test":[246,250],"dev_memory_mb":[160,162],"host":[24,26],"load":[291,301],"patch_files":[210,217],"py_compile_roots":[38,44],"record_path":[289,289],"resolve":[263,287],"stale_field":[303,311],"synced":[259,261],"task_dev_memory_mb":[164,168],"task_memory_mb":[170,173],"under":[241,244]}}}
+{"args":["instance_element-hq__element-web-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"element-web"}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_a-b__c-0123456789-d-0123456789"],"outcome":{"ok":true,"value":"c"}}
+{"args":["instance_a__c-012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__c-012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__c-ABCDEF0123"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__c-ABCDEF0123","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a_b__c-0123456789"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a_b__c-0123456789","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__c--0123456789"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__c--0123456789","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["x instance_a__c-0123456789"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name x instance_a__c-0123456789","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__-vnanNodeBB-abc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-vnanNodeBB-abc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["_--abc012345678__"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name _--abc012345678__","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__\u00e9element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\u00e9element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__0123456789\nabc__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"0123456789\nabc__"}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["0123456789_element-web"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 0123456789_element-web","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_element-hq__element-web-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"element-web"}}
+{"args":["instance_a__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_a__--\u00e9012345678NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__--\u00e9012345678NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["0123456789a\na_012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 0123456789a\na_012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["\n"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name \n","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_protonmail__webclients-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"webclients"}}
+{"args":["instance_a__element-hq\u00e9\u00e9_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"element-hq\u00e9\u00e9_"}}
+{"args":["012345678NodeBB"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 012345678NodeBB","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_internetarchive__openlibrary-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"openlibrary"}}
+{"args":["012345678__element-hqabc0123456789a"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 012345678__element-hqabc0123456789a","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["\u00e9-vnanelement-weba\u00e90123456789-__"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name \u00e9-vnanelement-weba\u00e90123456789-__","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["instance_a____NodeBB012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"__NodeBB012345678"}}
+{"args":["instance_a___-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"_"}}
+{"args":["instance_navidrome__navidrome-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"navidrome"}}
+{"args":["instance_tutao__tutanota-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"tutanota"}}
+{"args":["instance_a__\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["instance_a__012345678a-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"012345678a"}}
+{"args":["-"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name -","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["aa012345678element-hq---vnan-"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name aa012345678element-hq---vnan-","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["instance_a__-vnaninstance_\u00e9-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-vnaninstance_\u00e9-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["element-web--\ninstance_abc"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name element-web--\ninstance_abc","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__\u00e9-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\u00e9"}}
+{"args":["instance_a____a1b2c3d4e5f60718293a4b5c6d7e8f9012345678element-hq-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"__a1b2c3d4e5f60718293a4b5c6d7e8f9012345678element-hq"}}
+{"args":["instance_protonmail__webclients-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"webclients"}}
+{"args":["instance_a____\nabcelement-web_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"__\nabcelement-web_"}}
+{"args":["instance_gravitational__teleport-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"teleport"}}
+{"args":["012345678-abcNodeBB"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 012345678-abcNodeBB","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__abc\n-vnan-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"abc\n-vnan"}}
+{"args":["instance_navidrome__navidrome-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"navidrome"}}
+{"args":["instance_a__aabc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"aabc"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["--0123456789--instance_\u00e9"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name --0123456789--instance_\u00e9","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["a"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name a","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["aNodeBBABCDEF0123abc-instance_"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name aNodeBBABCDEF0123abc-instance_","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__0123456789-vnan-vnanabcabc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"0123456789-vnan-vnanabcabc"}}
+{"args":["instance_gravitational__teleport-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"teleport"}}
+{"args":["instance_a__012345678ABCDEF01230123456789-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"012345678ABCDEF01230123456789"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_ansible__ansible-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ansible"}}
+{"args":["ABCDEF0123element-web-"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ABCDEF0123element-web-","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__012345678--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__012345678--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["NodeBB--\u00e9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name NodeBB--\u00e9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_ansible__ansible-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ansible"}}
+{"args":["instance_gravitational__teleport-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"teleport"}}
+{"args":["instance_a__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["a"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name a","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__012345678-vnan-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"012345678-vnan"}}
+{"args":["a1b2c3d4e5f60718293a4b5c6d7e8f9012345678--_"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name a1b2c3d4e5f60718293a4b5c6d7e8f9012345678--_","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_gravitational__teleport-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"teleport"}}
+{"args":["instance_a_____instance_\n__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"___instance_\n__"}}
+{"args":["instance_a__--instance_element-hqelement-web_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__--instance_element-hqelement-web_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["instance_a__a--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__a--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__012345678-vnan0123456789ABCDEF0123ABCDEF0123-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"012345678-vnan0123456789ABCDEF0123ABCDEF0123"}}
+{"args":["instance_gravitational__teleport-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"teleport"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["-012345678012345678NodeBB_012345678abc"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name -012345678012345678NodeBB_012345678abc","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_qutebrowser__qutebrowser-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"qutebrowser"}}
+{"args":["instance_a__\n-vnan012345678element-hq-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\n-vnan012345678element-hq"}}
+{"args":["instance_element-hq__element-web-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"element-web"}}
+{"args":["012345678ABCDEF01230123456789instance_\u00e9ABCDEF0123ABCDEF0123"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 012345678ABCDEF01230123456789instance_\u00e9ABCDEF0123ABCDEF0123","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_future-architect__vuls-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"vuls"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_navidrome__navidrome-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"navidrome"}}
+{"args":["012345678_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678NodeBB-element-web__"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name 012345678_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678NodeBB-element-web__","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_ansible__ansible-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ansible"}}
+{"args":["instance_a__-vnan-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-vnan-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["element-hqelement-hqelement-hq_NodeBB"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name element-hqelement-hqelement-hq_NodeBB","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__0123456789\u00e9\u00e9a0123456789-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"0123456789\u00e9\u00e9a0123456789"}}
+{"args":["instance_a___0123456789-vnan-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"_0123456789-vnan"}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["instance_a__0123456789--vnanNodeBB\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__0123456789--vnanNodeBB\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["--"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name --","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["instance_a__-_012345678instance_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-_012345678instance_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_qutebrowser__qutebrowser-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"qutebrowser"}}
+{"args":["instance_protonmail__webclients-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"webclients"}}
+{"args":["--"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name --","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["-vnan-vnan"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name -vnan-vnan","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a___-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"_"}}
+{"args":["__abc\u00e9-vnan"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name __abc\u00e9-vnan","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["\u00e9element-hqabcelement-hq-vnan-vnanABCDEF0123NodeBB"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name \u00e9element-hqabcelement-hq-vnan-vnanABCDEF0123NodeBB","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_a__abc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"abc"}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__ABCDEF0123element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ABCDEF0123element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["instance_a__element-web0123456789\u00e9\u00e9instance_-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"element-web0123456789\u00e9\u00e9instance_"}}
+{"args":["abc"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name abc","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__element-web_a\u00e9-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"element-web_a\u00e9"}}
+{"args":["instance_a__abc-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"abc"}}
+{"args":["instance_future-architect__vuls-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"vuls"}}
+{"args":["instance_future-architect__vuls-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"vuls"}}
+{"args":["instance_future-architect__vuls-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"vuls"}}
+{"args":["instance_a__NodeBBNodeBBa1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBBNodeBBa1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["instance_a__NodeBB0123456789aNodeBB--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__NodeBB0123456789aNodeBB--a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_internetarchive__openlibrary-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"openlibrary"}}
+{"args":["instance_navidrome__navidrome-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"navidrome"}}
+{"args":["-instance_element-hq\n"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name -instance_element-hq\n","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["__abcinstance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678--"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name __abcinstance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678--","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_ansible__ansible-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ansible"}}
+{"args":["instance_flipt-io__flipt-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"flipt"}}
+{"args":["instance_a______element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"____element-weba1b2c3d4e5f60718293a4b5c6d7e8f9012345678"}}
+{"args":["instance_internetarchive__openlibrary-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"openlibrary"}}
+{"args":["instance_a__0123456789NodeBBabc\u00e9---a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__0123456789NodeBBabc\u00e9---a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_tutao__tutanota-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"tutanota"}}
+{"args":[""],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_\u00e9"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_\u00e9","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_NodeBB__NodeBB-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"NodeBB"}}
+{"args":["instance_a____\u00e9\n01234567890123456789-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"__\u00e9\n01234567890123456789"}}
+{"args":["instance_a__ABCDEF0123-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"ABCDEF0123"}}
+{"args":["instance_qutebrowser__qutebrowser-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"qutebrowser"}}
+{"args":["instance_a__-instance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678element-hq\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name instance_a__-instance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678element-hq\n-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["NodeBB"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name NodeBB","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_element-hq__element-web-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"element-web"}}
+{"args":["ABCDEF0123__-vnana1b2c3d4e5f60718293a4b5c6d7e8f9012345678__\nabc"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ABCDEF0123__-vnana1b2c3d4e5f60718293a4b5c6d7e8f9012345678__\nabc","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_a__0123456789-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"0123456789"}}
+{"args":["instance_tutao__tutanota-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-va1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"tutanota"}}
+{"args":["-vnan\ninstance_instance_\nABCDEF0123"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name -vnan\ninstance_instance_\nABCDEF0123","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["ABCDEF0123a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name ABCDEF0123a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["\u00e9--_____\nelement-webelement-hq"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name \u00e9--_____\nelement-webelement-hq","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_protonmail__webclients-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"webclients"}}
+{"args":["instance_a__\na1b2c3d4e5f60718293a4b5c6d7e8f9012345678\u00e9element-hq-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"\na1b2c3d4e5f60718293a4b5c6d7e8f9012345678\u00e9element-hq"}}
+{"args":["instance_internetarchive__openlibrary-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678-vnan"],"outcome":{"ok":true,"value":"openlibrary"}}
+{"args":["abc\u00e9-NodeBBinstance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\u00e9"],"outcome":{"ok":false,"error":{"type":"Unsupported","message":"Unrecognized task name abc\u00e9-NodeBBinstance_a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\u00e9","mro":["Unsupported","Exception","BaseException"]}}}
+{"args":["instance_future-architect__vuls-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"],"outcome":{"ok":true,"value":"vuls"}}

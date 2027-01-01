@@ -114,6 +114,7 @@ export async function assessAnnouncedReset(io: ResetInputs) {
         now,
         binding,
         prior,
+        noticeChanged: changed,
         host,
         rows: history ?? [],
         meter,
