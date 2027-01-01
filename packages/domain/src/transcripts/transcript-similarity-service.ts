@@ -74,6 +74,7 @@
  * @see mt#450 — the corroborating measurement on the tasks corpus
  */
 
+import { ANTIGRAVITY_HARNESS } from "./transcript-source";
 import { injectable } from "tsyringe";
 import { sql, eq, and, ne, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -213,7 +214,15 @@ export interface TranscriptTurnResult {
  * Host-allowlist. If conversation data ever becomes multi-tenant or
  * remotely-served, the path belongs in that review — not this one function.
  */
-export function buildResumeHint(conversationId: string, cwd?: string | null): string {
+export function buildResumeHint(
+  conversationId: string,
+  cwd?: string | null,
+  harness?: string | null
+): string {
+  // The desktop app's chats stay in the app, and what is stored does not tell the two apart.
+  if (harness === ANTIGRAVITY_HARNESS) {
+    return `agy --conversation ${conversationId}  # or open it in the Antigravity app, if it began there`;
+  }
   const resume = `claude --resume ${conversationId}`;
   if (!cwd) {
     return `${resume}  # run from the conversation's original directory (not recorded)`;
@@ -496,6 +505,7 @@ export class TranscriptSimilarityService {
             sessionStartedAt: agentTranscriptsTable.startedAt,
             sessionModel: agentTranscriptsTable.model,
             sessionCwd: agentTranscriptsTable.cwd,
+            sessionHarness: agentTranscriptsTable.harness,
             relatedTaskIds: agentTranscriptsTable.relatedTaskIds,
             relatedPrNumbers: agentTranscriptsTable.relatedPrNumbers,
           })
@@ -537,7 +547,7 @@ export class TranscriptSimilarityService {
           relatedPrNumbers: row.relatedPrNumbers,
           parentAgentSessionId: null, // mt#1327 scope; not yet populated
         },
-        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd),
+        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd, row.sessionHarness),
       }));
     } catch (err) {
       throw new Error(`TranscriptSimilarityService.search: query failed: ${getErrorMessage(err)}`, {
@@ -642,6 +652,7 @@ export class TranscriptSimilarityService {
             sessionStartedAt: agentTranscriptsTable.startedAt,
             sessionModel: agentTranscriptsTable.model,
             sessionCwd: agentTranscriptsTable.cwd,
+            sessionHarness: agentTranscriptsTable.harness,
             relatedTaskIds: agentTranscriptsTable.relatedTaskIds,
             relatedPrNumbers: agentTranscriptsTable.relatedPrNumbers,
           })
@@ -677,7 +688,7 @@ export class TranscriptSimilarityService {
           relatedPrNumbers: row.relatedPrNumbers,
           parentAgentSessionId: null,
         },
-        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd),
+        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd, row.sessionHarness),
       }));
     } catch (err) {
       throw new Error(

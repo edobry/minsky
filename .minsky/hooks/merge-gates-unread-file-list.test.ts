@@ -77,6 +77,17 @@ function merge(hook: string, task: string) {
   });
 }
 
+// An unanswered lookup still refuses the original merge. Recovery uses the
+// unchanged checks, so it does not require a new grant merely to try them.
+function expectLookupGuidance(stdout: string) {
+  expect(stdout).toContain("Merge again once GitHub answers");
+  expect(stdout).toContain("nothing was written");
+  expect(stdout).toContain("unchanged scope");
+  expect(stdout).toContain("every original check");
+  expect(stdout).not.toContain("permission for the refused step");
+  expect(stdout).not.toContain("MERGE_EVIDENCE");
+}
+
 const GATES = [
   { gate: EVIDENCE_GATE, readListRefusal: "PR adds 1 new test file(s)" },
   { gate: DEPLOY_GATE, readListRefusal: "deploy-surface file(s)" },
@@ -89,6 +100,7 @@ describe.each(GATES)("$gate", ({ gate, readListRefusal }) => {
     expect(asks).toBe(2);
     expect(entry).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
     expect(stdout).toContain("could not look at which files PR #10 changes");
+    if (gate === EVIDENCE_GATE) expectLookupGuidance(stdout);
     expect(stdout).toContain(FORGE_REASON);
   });
 
@@ -133,6 +145,7 @@ describe.each([
     expect(stdout).toContain("could not look up the pull request of mt#503");
     expect(stdout).toContain(FORGE_REASON);
     expect(stdout).toContain(wayThrough);
+    if (gate === EVIDENCE_GATE) expectLookupGuidance(stdout);
   });
 
   test("warns, and does not ask again, when GitHub answers there is none", () => {

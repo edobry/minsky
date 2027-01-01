@@ -9,7 +9,8 @@ import type { HistoryData, Period, useReviewerHistory } from "./reviewer-history
 type Totals = HistoryData["totals"];
 const muted = "text-xs text-subtle dark:text-muted-foreground";
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
-const usd = new Intl.NumberFormat("en-US", {
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const smallUsd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   maximumFractionDigits: 6,
@@ -26,7 +27,7 @@ export function seconds(ms: number | null) {
 export function estimate(value: number | null) {
   if (value === null) return "Unknown";
   if (value > 0 && value < 0.000001) return "<$0.000001";
-  return usd.format(value);
+  return (value < 1 ? smallUsd : usd).format(value);
 }
 
 function count(value: number, unit: string) {
@@ -251,7 +252,8 @@ export function ReviewerTrends({ data, period, ...selection }: ChartProps) {
               value={estimate(estimatedUsd.total)}
               detail={
                 <span className="text-muted-foreground">
-                  {count(estimatedUsd.samples, "priced timing record")}
+                  {quantity(estimatedUsd.samples)} of {quantity(totals.inputTokens.samples)} records
+                  with token counts · API list prices, not a bill
                 </span>
               }
             />

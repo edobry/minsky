@@ -98,8 +98,11 @@ def environment(home, workspace):
 
 def sandbox(read, write, ports=(), literals=()):
     """Deny by default for file content, writes, process inspection and connections."""
+    # /etc, /tmp and /var are links into /private. Without /var no launcher in /usr/bin (git, cc, make) reaches
+    # /var/select/developer_dir, and one that cannot find the developer tools asks macOS to install them.
     profile = ['(version 1)(allow default)(deny network*)(deny file-write*)(deny file-read*)',
-               '(allow file-read* (literal "/"))(allow file-read-metadata (literal "/etc") (literal "/tmp"))',
+               '(allow file-read* (literal "/"))'
+               '(allow file-read-metadata (literal "/etc") (literal "/tmp") (literal "/var"))',
                '(deny process-info* (target others))',
                '(deny mach-lookup (global-name "com.apple.SecurityServer")'
                ' (global-name "com.apple.securityd"))',

@@ -292,7 +292,8 @@ describe("TriageBand grouped counts", () => {
         renderHomeAndAsks();
         fireEvent.click(await screen.findByText(`${group.count} × ${group.kind}`));
 
-        await screen.findByText(new RegExp(`^${group.count} pending · \\d+ decisions$`));
+        // The heading counts pending asks. A task group can hold several independent decisions.
+        await screen.findByText(`${group.count} pending`);
         const filter = screen.getByRole("combobox", { name: "Filter by kind" });
         expect(filter.textContent).toContain(group.kind);
         for (const other of groups) {
@@ -301,7 +302,7 @@ describe("TriageBand grouped counts", () => {
         }
 
         fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-        await screen.findByText(new RegExp(`^${scope.asks.length} pending ·`));
+        await screen.findByText(`${scope.asks.length} pending`);
         expect(location()).toBe("/asks");
       });
     }

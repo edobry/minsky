@@ -13,6 +13,7 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { KNOWN_UNCLASSIFIED, MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
+import { VENDORED_SKILL_MARKER } from "../../packages/domain/src/compile/skill-listing-budget";
 import { scanCommandIds } from "../../src/utils/test-utils/command-source-scan";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -109,9 +110,18 @@ export function findBrokenReferences(
 }
 
 function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  const entries = readdirSync(dir, { withFileTypes: true });
+  // Vendored skills carry a sibling `_VENDORED.md` marker (mt#4514): their upstream
+  // `SKILL.md` bodies describe external project paths (e.g. `src/index.css`) rather
+  // than Minsky repo files, so skip upstream `SKILL.md` while still checking our own
+  // `_VENDORED.md` provenance notes.
+  const isVendoredSkillDir = entries.some(
+    (entry) => entry.isFile() && entry.name === VENDORED_SKILL_MARKER
+  );
+  return entries.flatMap((entry) => {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourceFiles(path);
+    if (isVendoredSkillDir && entry.name === "SKILL.md") return [];
     return /\.(md|mdc|ts)$/.test(entry.name) && !entry.name.endsWith(".test.ts") ? [path] : [];
   });
 }

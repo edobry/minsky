@@ -50,6 +50,7 @@ import {
 import { createSessionConflictsCommand } from "./session/conflicts-command";
 import { createSessionRepairCommand } from "./session/repair-command";
 import { createSessionEditFileCommand } from "./session/file-commands";
+import { createSessionTailnetKeyCommand } from "./session/tailnet-key-command";
 import { createSessionGeneratePromptCommand } from "./session/prompt-command";
 import { createApplyPostMergeStateSyncCommand } from "./session/apply-post-merge-state-sync-command";
 import { sharedCommandRegistry, type AnyCommandDefinition } from "../command-registry";
@@ -185,6 +186,9 @@ export async function registerSessionCommands(
 
     // File
     createSessionEditFileCommand(getDeps),
+
+    // Claude cloud machines
+    createSessionTailnetKeyCommand(),
   ];
 
   for (const cmd of commands) {

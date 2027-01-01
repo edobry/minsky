@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   checkFreshnessCas,
+  REFUSED_MARKER_FILENAME,
+  retainRequiredComparison,
   cleanupFreshnessMarker,
   markerPath,
   readFreshnessMarker,
@@ -357,6 +359,58 @@ describe("checkFreshnessCas", () => {
     expect(result.ok).toBe(true);
     expect(result.bypass).toBe("ref-unresolvable");
     expect(result.capturedSha).toBe(FIXTURE_SHA_A);
+  });
+
+  for (const fetchOk of [false, true]) {
+    test(`a required comparison cannot skip a failed ${fetchOk ? "lookup" : "fetch"}`, async () => {
+      const refusal = refusalInMemory();
+      const result = await checkFreshnessCas(FAKE_DIR, {
+        ...notCompared,
+        refusal,
+        readMarker: () => ({ ...FIXTURE_PAYLOAD, requireComparison: true }),
+        fetchOrigin: async () => fetchOk,
+        resolveRefSha: async () => null,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.bypass).toBeUndefined();
+      expect(refusal.read(FAKE_DIR)?.sha).toBe(FIXTURE_SHA_A);
+    });
+  }
+
+  test("after cleanup a required comparison survives until it passes", async () => {
+    const dir = makeWorkdirWithGitDir();
+    try {
+      expect(retainRequiredComparison(dir, FIXTURE_PAYLOAD)).toBe(true);
+      expect(readFreshnessMarker(dir)?.requireComparison).toBe(true);
+      cleanupFreshnessMarker(dir);
+      const deps = {
+        findSharedFiles: notCompared.findSharedFiles,
+        fetchOrigin: async () => false,
+        resolveRefSha: async () => FIXTURE_SHA_A,
+        isOverridden: () => false,
+      };
+      expect((await checkFreshnessCas(dir, deps)).ok).toBe(false);
+      expect(readFreshnessMarker(dir, REFUSED_MARKER_FILENAME)?.sha).toBe(FIXTURE_SHA_A);
+      const next = await checkFreshnessCas(dir, { ...deps, fetchOrigin: async () => true });
+      expect(next.ok).toBe(true);
+      expect(next.bypass).toBeUndefined();
+      expect(readFreshnessMarker(dir, REFUSED_MARKER_FILENAME)).toBeNull();
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  test("an integration cannot overwrite an earlier refusal", () => {
+    const dir = makeWorkdirWithGitDir();
+    try {
+      expect(writeFreshnessMarker(dir, FIXTURE_PAYLOAD, REFUSED_MARKER_FILENAME).ok).toBe(true);
+      const next = { ...FIXTURE_PAYLOAD, sha: FIXTURE_SHA_B };
+      expect(retainRequiredComparison(dir, next)).toBe(false);
+      expect(readFreshnessMarker(dir, REFUSED_MARKER_FILENAME)).toEqual(FIXTURE_PAYLOAD);
+      expect(readFreshnessMarker(dir)).toBeNull();
+    } finally {
+      cleanup(dir);
+    }
   });
 
   test("marker present + SHAs match → ok=true (no bypass)", async () => {

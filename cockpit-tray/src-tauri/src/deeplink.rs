@@ -42,6 +42,11 @@ const DOM_PROBE_TIMEOUT_MS: u64 = 400;
 /// before it can commit; never re-arming would strand the flow if a single
 /// navigation is silently dropped by the webview.
 const RESCUE_REARM_TICKS: u32 = 40;
+/// Time a replaced page gets to reload by itself before the recovery loop looks
+/// at it (mt#7145). The loop's first look comes after 150 ms, and a page that is
+/// still loading looks dead to it: it would navigate to the cockpit's start page
+/// and lose the place the user was at.
+const REPLACED_PAGE_GRACE: Duration = Duration::from_secs(10);
 
 /// JS liveness probe, evaluated WITH a result callback: the current
 /// document's own origin. The IN-DOCUMENT location is the ground truth that
@@ -189,7 +194,7 @@ fn probe_document_origin(window: &WebviewWindow<Wry>) -> Option<String> {
 /// health -- a degraded cockpit still renders its own error UI, which beats a
 /// white window. (The supervisor's health poll, `supervisor::health_ok`,
 /// owns the richer liveness signal.)
-fn daemon_accepting(port: u16) -> bool {
+pub(crate) fn daemon_accepting(port: u16) -> bool {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     TcpStream::connect_timeout(&addr, Duration::from_millis(DAEMON_PROBE_TIMEOUT_MS)).is_ok()
 }
@@ -322,11 +327,38 @@ pub(crate) fn spawn_window_recovery(app: &AppHandle, deep_link_url: Option<Strin
     std::thread::spawn(move || run_recovery(&app_clone));
 }
 
+/// After a page was replaced (mt#7145), make sure that the new one loaded: the
+/// daemon can be down by now, and only the recovery loop navigates again once it
+/// accepts connections. The loop ends by itself, without a reload, on a page
+/// that loaded.
+pub(crate) fn recover_replaced_page(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(REPLACED_PAGE_GRACE);
+        spawn_window_recovery(&app, None);
+    });
+}
+
+/// Replace the page of a window that no longer draws because the user asked for
+/// it (mt#7145).
+pub(crate) fn replace_stuck_page(app: &AppHandle, window: &WebviewWindow<Wry>, why: &str) {
+    crate::draw_watch::replace_page(window, why);
+    recover_replaced_page(app);
+}
+
 /// Menu reopen path (mt#2688): refresh a LIVE document (the daemon-restart
 /// recovery reload this branch has always done) or heal a dead one via the
 /// recovery loop. Off-main because the origin probe blocks on the webview's
 /// eval callback, which needs the main run loop.
 pub(crate) fn refresh_or_heal_window(app: &AppHandle) {
+    // A page that no longer draws can still answer the origin probe below, and
+    // a reload would keep its process (mt#7145).
+    if crate::draw_watch::is_stuck() {
+        if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
+            replace_stuck_page(app, &window, "Open Cockpit was chosen");
+            return;
+        }
+    }
     let cockpit_origin = match cockpit_origin() {
         Some(o) => o,
         None => return,

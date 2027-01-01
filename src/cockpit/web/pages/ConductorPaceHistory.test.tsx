@@ -1,4 +1,4 @@
-import { afterEach, test, expect } from "bun:test";
+import { afterAll, afterEach, test, expect } from "bun:test";
 import { cleanup, render, screen, within, fireEvent } from "@testing-library/react";
 import { fetchCodexReading } from "../lib/conductor-claude";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
@@ -6,6 +6,10 @@ import { ConductorOutlook } from "./ConductorOutlook";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 
 afterEach(cleanup);
+// Happy DOM's AsyncTaskManager queues a 1 ms completion task before the last
+// abort event. Drain that turn after all assertions without waiting for other
+// files' browser tasks or creating a new timer on the shared window.
+afterAll(() => Bun.sleep(1));
 const { now, read } = fixtures.behind;
 const at = (h: number) => now + h * 3600000;
 const weekly = { durationMinutes: 10080, resetAt: at(23) } as const;
@@ -57,11 +61,24 @@ const sample = {
   ],
 };
 async function get(history: unknown) {
+  // Drain only this request. Waiting for an idle window also waits on unrelated
+  // work from other tests that use the same browser.
+  let deadline = Promise.resolve();
   const fake = Object.assign(
-    async () => Response.json({ status: "ok", reading: { value: "saved" }, paceHistory: history }),
+    async (_input: unknown, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (signal && !signal.aborted) {
+        deadline = new Promise<void>((resolve) => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return Response.json({ status: "ok", reading: { value: "saved" }, paceHistory: history });
+    },
     { preconnect: fetch.preconnect }
   );
-  return fetchCodexReading(fake);
+  const result = await fetchCodexReading(fake, undefined, 0);
+  await deadline;
+  return result;
 }
 async function page(history: unknown, clock = now) {
   const reading = await get(history);

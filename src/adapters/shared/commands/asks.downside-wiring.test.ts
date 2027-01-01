@@ -11,6 +11,12 @@ import { DOWNSIDE_METADATA_KEY } from "./asks-downside-check";
 const CREATE = "asks.create";
 const KIND_APPROVE = "authorization.approve";
 const NO_DOWNSIDE = "names no downside";
+// Positive permission cases also identify the current work only the operator can authorize.
+const CONNECTOR_REASONS = {
+  whyOperator: "Only the account owner can authorize replacing this shared key.",
+  whyNow: "The connector cannot resume until the replacement is authorized.",
+  whyNotCovered: 'The request was "get the connector running again" and does not mention the key.',
+};
 const YES_NO = [
   { label: "Yes", value: "approve" },
   { label: "No", value: "deny" },
@@ -96,6 +102,7 @@ describe("asks.create: permission questions must name a downside", () => {
         question:
           "May I replace the access key of the connector? Every client is locked out until the new one is entered.",
         options: YES_NO,
+        ...CONNECTOR_REASONS,
         downsideIfWrong,
       });
       expect(message).toBe("");
@@ -135,6 +142,7 @@ describe("asks.create: permission questions must name a downside", () => {
       question:
         "May I replace the access key of the connector? You would enter the new one in the app.",
       options: YES_NO,
+      ...CONNECTOR_REASONS,
       downsideIfWrong:
         "The old key stops working at once and every client is locked out until the new one is entered.",
       classifierVersion: "v1.0.0",
