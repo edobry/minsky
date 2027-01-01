@@ -38,11 +38,12 @@ Google's Antigravity also runs the scripts chosen from Claude's settings, withou
 ([Minsky in Antigravity](../antigravity.md)). One that cannot work there goes into
 `ANTIGRAVITY_LEFT_OUT` in `antigravity-hook-policy.ts`.
 
-When an entry that is turned on is no longer in Claude's list, or its matcher there has changed, the
-compile fails, names it, and writes nothing. Otherwise a check would disappear from Codex without a word.
-A changed timeout fails a test; a changed status text is only reported. In a project that has none of
-these entries, neither file is written. If an earlier compile left one there, the compile and
-`compile --check` fail and name it, because Codex would go on running a list that nothing keeps right.
+For an entry drawn from Claude's list, the compiler checks that the entry and its matcher still
+appear there. If either is missing, it names the entry, fails and writes nothing. A changed timeout
+fails a test. A changed status message produces a notice. In a project with none of the selected
+Claude entries, the compiler writes neither file, even if the policy includes Codex-only tools.
+If an earlier compile left a file there, both `compile` and `compile --check` fail and name it.
+Otherwise Codex could go on running an outdated list.
 
 ### Adding a tool that only Codex has
 
