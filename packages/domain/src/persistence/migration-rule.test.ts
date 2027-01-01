@@ -235,6 +235,20 @@ describe("facts per statement", () => {
     expect(await kindsOf(`${create} CREATE INDEX i ON t (a);`)).toEqual(["adds", "unknown"]);
   });
 
+  test("partition bounds require approval before Postgres evaluates them", async () => {
+    for (const bound of [
+      "FOR VALUES FROM (next_bound()) TO (MAXVALUE)",
+      "FOR VALUES IN (tenant_id())",
+      "FOR VALUES FROM (0) TO (100)",
+      "DEFAULT",
+    ]) {
+      expect(await kindsOf(`CREATE TABLE child PARTITION OF parent ${bound};`)).toEqual([
+        "unknown",
+      ]);
+    }
+    expect(await kindsOf("CREATE TABLE plain (id int);")).toEqual(["adds"]);
+  });
+
   test("foreign key validation needs proof of its equality operators", async () => {
     for (const sql of [
       "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES p(id);",

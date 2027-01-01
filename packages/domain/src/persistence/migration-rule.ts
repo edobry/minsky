@@ -364,6 +364,9 @@ function newTable(node: Node, context: FileContext): Finding {
     context.newTables.set(tableKey(node.relation), keys);
   }
   if (changesRelatedRows(node)) return ["weakens-protection", CHANGES_RELATED_ROWS];
+  // Postgres evaluates partition bounds during creation, even for an empty
+  // partition. A bound expression may run a function that changes other rows.
+  if (node.partbound) return ["unknown", "creates a partition with unproved bounds"];
   for (const constraint of constraints) {
     if (constraint.contype === "CONSTR_EXCLUSION") unproved = true;
     if (!createsBtree(constraint)) continue;

@@ -93,6 +93,10 @@ Boolean combinations. Other `CHECK` expressions require approval. So does
 `VALIDATE CONSTRAINT`, since the statement names the constraint without showing
 its expression.
 
+`CREATE TABLE … PARTITION OF` requires approval. Postgres evaluates the partition
+bounds when it creates the table. A function in a bound can change stored data
+before the partition receives its first row. The rule covers default partitions too.
+
 Adding a foreign key with `ALTER TABLE` requires approval, including a
 `REFERENCES` clause on a new column. Postgres can call a custom equality
 operator from the referenced index while validating existing rows. `NO ACTION`

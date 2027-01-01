@@ -396,6 +396,46 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("partition creation cannot run a bound expression without approval", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`INSERT INTO t (a, b) VALUES (1, 0)`;
+      await db.sql`CREATE TABLE ranges (k int) PARTITION BY RANGE (k)`;
+      await db.sql`CREATE FUNCTION next_bound() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$
+        BEGIN
+          UPDATE t SET b = 1 WHERE a = 1;
+          RETURN 10;
+        END;
+        $$`;
+      const change = {
+        tag: "0001_partition",
+        sql: "CREATE TABLE ranges_first PARTITION OF ranges FOR VALUES FROM (0) TO (next_bound());",
+      };
+      const folder = folderOf(BASE, change);
+      const preview = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: folder,
+      });
+      expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+      expect((await db.sql`SELECT b FROM t`).map((row) => row.b)).toEqual([0]);
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+      expect(await db.ledger()).toBe(1);
+      expect((await db.sql`SELECT b FROM t`).map((row) => row.b)).toEqual([0]);
+      expect(
+        (await db.sql`SELECT to_regclass('public.ranges_first') AS child`)[0]?.child
+      ).toBeNull();
+
+      // Only the exact approval lets the same statement evaluate the bound.
+      await db.ask(folder, change.tag);
+      await db.run(folder);
+      expect(await db.ledger()).toBe(2);
+      expect((await db.sql`SELECT b FROM t`).map((row) => row.b)).toEqual([1]);
+      expect(await db.sql`SELECT * FROM ranges_first`).toHaveLength(0);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("a foreign key cannot call its referenced comparison before approval", async () => {
     const db = await newDatabase(1);
     try {
