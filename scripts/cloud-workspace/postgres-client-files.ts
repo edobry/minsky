@@ -120,6 +120,8 @@ export interface PostgresClientFilesDeps {
   webCrypto?: Crypto;
   nowMs?: number;
   randomHex?: (bytes: number) => string;
+  /** Check the intended child environment before publishing a new selection. */
+  launchEnv?: Readonly<Record<string, string | undefined>>;
 }
 
 export type PostgresClientInspectionResult =
@@ -588,9 +590,10 @@ function validateSelectionWithRealReader(
   homeDir: string,
   selectionPath: string,
   stagedSelectionPath: string,
-  expectedTlsDir: string
+  expectedTlsDir: string,
+  inherited?: Readonly<Record<string, string | undefined>>
 ): void {
-  const scratchEnv: Record<string, string | undefined> = { HOME: homeDir };
+  const scratchEnv: Record<string, string | undefined> = { ...inherited, HOME: homeDir };
   const result = applyLocalCliSelection({
     env: scratchEnv,
     argv: ["tasks", "list"],
@@ -871,7 +874,8 @@ export async function installPostgresClientFiles(
       paths.cleanHome,
       paths.selectionPath,
       tempSelectionPath,
-      finalTlsDir
+      finalTlsDir,
+      deps.launchEnv
     );
 
     step = "publish";
@@ -1032,9 +1036,11 @@ export async function withPostgresClientFiles(
   start: (env: Record<string, string | undefined>) => Promise<void>,
   deps: PostgresClientFilesDeps = {}
 ): Promise<PostgresClientEnsureResult> {
-  const ready = await ensurePostgresClientFiles(options, deps);
-  if (ready.status === "failed") return ready;
+  // Validate the staged selection against the same environment we will launch with.
+  // Keep the final read as well for reuse and for changes since publication.
   const env: Record<string, string | undefined> = { ...inherited, HOME: options.homeDir };
+  const ready = await ensurePostgresClientFiles(options, { ...deps, launchEnv: env });
+  if (ready.status === "failed") return ready;
   const resolved = resolveDeps(deps);
   try {
     const selected = applyLocalCliSelection({

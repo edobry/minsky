@@ -63,6 +63,9 @@ const INVENTED_PASSWORD = "InventedWorkerCliPasswordMarker424242";
 const INVENTED_PASSWORD_2 = "InventedReplacementCliPasswordMarker999999";
 const INVENTED_TAILNET_KEY = "tskey-auth-kMadeUpCNTRL-IndependentEnrollment0000";
 const FIXED_NOW_MS = Date.parse("2026-12-30T14:00:00.000Z");
+const FIRST_WORKER_ROUTE = {
+  MINSKY_POSTGRES_URL: "postgresql://minsky_mcp@127.0.0.1:51282/minsky",
+};
 const FIXED_CREATED_AT = new Date(FIXED_NOW_MS).toISOString();
 const EC_ALGO = { name: "ECDSA", namedCurve: "P-256", hash: "SHA-256" } as const;
 const VALIDITY = {
@@ -239,21 +242,23 @@ test("an inherited controller route cannot start a worker after failed or succes
   expect(applyLocalCliSelectionForHook(false, { env })).toEqual({ status: "absent" });
   expect(env.MINSKY_POSTGRES_URL).toBe(controller.MINSKY_POSTGRES_URL);
 
-  const conflict = await withPostgresClientFiles(
-    {
-      ...options,
-      requestFreshDelivery: async () => ({
-        expectedBinding: binding,
-        sealedPackage: sealed,
-        privateKey: machineA.privateKey,
-      }),
-    },
-    controller,
-    start,
-    deps
-  );
+  const delivery = {
+    ...options,
+    requestFreshDelivery: async () => ({
+      expectedBinding: binding,
+      sealedPackage: sealed,
+      privateKey: machineA.privateKey,
+    }),
+  };
+  const conflict = await withPostgresClientFiles(delivery, controller, start, deps);
   expect(conflict.status).toBe("failed");
   expect(launched).toEqual([]);
+  // A refused launch must no longer install files. Install explicitly for the reuse checks.
+  expect(existsSync(join(paths.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(false);
+  const selected = await withPostgresClientFiles(delivery, FIRST_WORKER_ROUTE, start, deps);
+  expect(selected.status).toBe("installed");
+  if (selected.status === "installed") expect(launched).toEqual([selected.tlsDir]);
+  launched.length = 0;
   const against = await withPostgresClientFiles(options, controller, start, deps);
   expect(against.status).toBe("failed");
   expect(launched).toEqual([]);
@@ -360,22 +365,43 @@ test("a wrong replacement endpoint leaves the earlier selection and client files
   if (initial.status !== "installed") return;
   const before = readFileSync(initial.selectionPath, "utf8");
   const second = await sealForMachine("codex-cloud", machineB, replacementPayload);
+  const replacement = {
+    homeDir,
+    checkoutDir,
+    assignment: { ...second.binding, database: "minsky", port: replacementPayload.port },
+    requestFreshDelivery: async () => ({
+      expectedBinding: second.binding,
+      sealedPackage: second.sealed,
+      privateKey: machineB.privateKey,
+    }),
+  };
+  const deps = { nowMs: FIXED_NOW_MS };
   const result = await ensurePostgresClientFiles(
-    {
-      homeDir,
-      checkoutDir,
-      assignment: { ...second.binding, database: "minsky", port: 51282 },
-      requestFreshDelivery: async () => ({
-        expectedBinding: second.binding,
-        sealedPackage: second.sealed,
-        privateKey: machineB.privateKey,
-      }),
-    },
-    { nowMs: FIXED_NOW_MS }
+    { ...replacement, assignment: { ...replacement.assignment, port: 51282 } },
+    deps
   );
   expect(result.status).toBe("failed");
   expect(readFileSync(initial.selectionPath, "utf8")).toBe(before);
   expect(existsSync(initial.passwordFile)).toBe(true);
+
+  // The package is valid this time, but the launch still points at the old endpoint.
+  let launched = false;
+  const conflict = await withPostgresClientFiles(
+    replacement,
+    FIRST_WORKER_ROUTE,
+    async () => {
+      launched = true;
+    },
+    deps
+  );
+  expect(launched).toBe(false);
+  expect(conflict).toMatchObject({
+    status: "failed",
+    failedStep: "validate",
+    preservedPrevious: true,
+  });
+  expect(readFileSync(initial.selectionPath, "utf8")).toBe(before);
+  expectWorkerCli(homeDir, initial, basePayload);
 });
 
 describe("checkout separation", () => {
@@ -1335,7 +1361,7 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
             throw new Error("a valid replacement requires no new delivery");
           },
         },
-        { MINSKY_POSTGRES_URL: "postgresql://minsky_mcp@127.0.0.1:51282/minsky" },
+        FIRST_WORKER_ROUTE,
         async () => {
           launched = true;
         },
