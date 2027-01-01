@@ -11,34 +11,35 @@ import {
 } from "../../packages/domain/src/compile/targets/claude-agents";
 import { codexUnsupportedReason } from "../../packages/domain/src/compile/targets/codex-agents";
 import { parseFrontMatter } from "../../packages/domain/src/text/front-matter";
-import type { AgentDefinition } from "../../packages/domain/src/definitions/types";
 import { findUnprovisionedTools, parseMcpServer } from "../../scripts/lib/agent-tool-provisioning";
 import { toClaudeDesktopName } from "../../src/mcp/tool-name";
+import { registerSessionWorkspaceTools } from "../../src/adapters/mcp/session-workspace";
+import { isolatedMinsky } from "../../src/utils/test-utils/isolated-environment";
 import { sharedCommandRegistry } from "../../src/adapters/shared/command-registry";
 
 const ROOT = "/workspace";
 
-const TOOL_SESSION_READ_FILE = "mcp__minsky__session_read_file";
-const TOOL_SESSION_LIST_DIR = "mcp__minsky__session_list_directory";
+const READ_FILE = "mcp__minsky__session_read_file";
+const LIST_DIR = "mcp__minsky__session_list_directory";
 const TOOL_RULES_GET = "mcp__minsky__rules_get";
 const TOOL_RULES_LIST = "mcp__minsky__rules_list";
 const TOOL_MEMORY_SEARCH = "mcp__minsky__memory_search";
 const TOOL_MEMORY_GET = "mcp__minsky__memory_get";
-const TOOL_TASKS_SPEC_GET = "mcp__minsky__tasks_spec_get";
+const SPEC = "mcp__minsky__tasks_spec_get";
 const TOOL_REVIEW_SUBMIT = "mcp__minsky__session_pr_review_submit";
-const TOOL_DISCOVERY_TOOL = "ToolSearch";
+const DISCOVERY = "ToolSearch";
 
 const REQUIRED_MINSKY_READ_TOOLS = [
-  TOOL_SESSION_READ_FILE,
-  TOOL_SESSION_LIST_DIR,
+  READ_FILE,
+  LIST_DIR,
   TOOL_RULES_GET,
   TOOL_RULES_LIST,
   TOOL_MEMORY_SEARCH,
   TOOL_MEMORY_GET,
-  TOOL_TASKS_SPEC_GET,
+  SPEC,
 ] as const;
 
-const REQUIRED_SHARED_TOOLS = [...REQUIRED_MINSKY_READ_TOOLS, TOOL_DISCOVERY_TOOL] as const;
+const REQUIRED_SHARED_TOOLS = [...REQUIRED_MINSKY_READ_TOOLS, DISCOVERY] as const;
 
 const GIT_READ_SUBSTITUTES = [
   "mcp__minsky__git_log",
@@ -57,7 +58,7 @@ const REVIEWER_PRIOR_TOOLS = [
   ...GIT_READ_SUBSTITUTES,
   "mcp__minsky__session_pr_review_context",
   TOOL_REVIEW_SUBMIT,
-  TOOL_TASKS_SPEC_GET,
+  SPEC,
   "mcp__github__get_file_contents",
 ] as const;
 
@@ -68,14 +69,16 @@ const AUDITOR_PRIOR_TOOLS = [
   "Bash",
   ...GIT_READ_SUBSTITUTES,
   "mcp__minsky__tasks_get",
-  TOOL_TASKS_SPEC_GET,
+  SPEC,
   "mcp__github__get_file_contents",
 ] as const;
 
+const FIXTURE_WRITE = "mcp__minsky__session_write_file";
+const GUIDE_PATH = "AGENTS.md";
 const SHARED_DISALLOWED_MUTATION_TOOLS = [
   "Write",
   "Edit",
-  "mcp__minsky__session_write_file",
+  FIXTURE_WRITE,
   "mcp__minsky__session_edit_file",
   "mcp__minsky__session_exec",
   "mcp__minsky__session_pr_merge",
@@ -96,15 +99,12 @@ const SHARED_DISALLOWED_MUTATION_TOOLS = [
 ] as const;
 
 const PROVISIONED_SERVERS = ["minsky", "github"] as const;
-const UNTRACKED_NOTE_PATH = "drafts/untracked-note.md";
-const SYNTHETIC_MEMORY_ID = "mem#99999";
-const SYNTHETIC_RULE_NAME = "synthetic-rule";
+const WORKSPACE_ID = "role-checkout";
+const NOTE_PATH = "drafts/untracked-note.md";
+const MEMORY_ID = "mem#99999";
+const RULE_NAME = "synthetic-rule";
 
-const roles: Array<{
-  roleName: "reviewer" | "auditor";
-  agent: AgentDefinition;
-  priorTools: readonly string[];
-}> = [
+const roles = [
   { roleName: "reviewer", agent: reviewerAgent, priorTools: REVIEWER_PRIOR_TOOLS },
   { roleName: "auditor", agent: auditorAgent, priorTools: AUDITOR_PRIOR_TOOLS },
 ];
@@ -239,127 +239,132 @@ describe("existing reviewer and auditor behavior and boundaries (mt#6964)", () =
     expect(auditorAgent.skills).toEqual([]);
     expect(auditorAgent.tools).toContain("mcp__minsky__tasks_get");
     expect(auditorAgent.tools).not.toContain(TOOL_REVIEW_SUBMIT);
-    expect(auditorAgent.prompt).toContain(`Fetch the task spec via \`${TOOL_TASKS_SPEC_GET}\``);
+    expect(auditorAgent.prompt).toContain(`Fetch the task spec via \`${SPEC}\``);
     for (const gitTool of GIT_READ_SUBSTITUTES) expect(auditorAgent.tools).toContain(gitTool);
   });
 });
 
-describe("offline synthetic assignment walkthrough (mt#6964)", () => {
-  const syntheticWorkspaceFiles = new Map<string, string>([
-    ["AGENTS.md", "# Synthetic Workspace Guide\nFollow offline project rules."],
-    ["src/tracked.ts", "export const tracked = true;\n"],
-    [UNTRACKED_NOTE_PATH, "Synthetic untracked review target.\n"],
-  ]);
-  const committedDiffFiles = new Set<string>(["src/tracked.ts"]);
-  const syntheticRules = new Map<string, string>([
-    [SYNTHETIC_RULE_NAME, "# Synthetic Rule\nKeep checks offline."],
-  ]);
-  const syntheticMemories = new Map<string, { id: string; summary: string; body: string }>([
-    [
-      SYNTHETIC_MEMORY_ID,
-      {
-        id: SYNTHETIC_MEMORY_ID,
-        summary: "Synthetic role read assignment note",
-        body: "Synthetic offline memory content for unit verification.",
-      },
-    ],
-  ]);
+type Handler = (args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+const project = isolatedMinsky();
+const note = "Synthetic untracked review target.\n";
+const guide = "# Synthetic Workspace Guide\nFollow offline project rules.";
+const handlers = new Map<string, Handler>();
 
-  function runSyntheticCall(params: {
-    declaredTools: readonly string[];
-    provisionedServers: readonly string[];
-    hostMinskyMethods: ReadonlySet<string>;
-    toolName: string;
-    execute: () => unknown;
-  }) {
-    const declared = params.declaredTools.includes(params.toolName);
-    const server = parseMcpServer(params.toolName);
-    const serverProvisioned = server === null || params.provisionedServers.includes(server);
-    const minskyMethod = extractMinskyMethod(params.toolName);
-    const methodAvailable = minskyMethod === null || params.hostMinskyMethods.has(minskyMethod);
-    const hostSupplied = serverProvisioned && methodAvailable;
+beforeAll(async () => {
+  const root = project.makeProject();
+  const provider = {
+    getSession: async (id: string) => (id === WORKSPACE_ID ? { session: id } : undefined),
+    getRepoPath: async () => root,
+  };
+  const mapper = {
+    addCommand({ name, handler }: { name: string; handler?: Handler }) {
+      if (handler) handlers.set(`mcp__minsky__${toClaudeDesktopName(name)}`, handler);
+    },
+  };
+  const container = { has: (key: string) => key === "sessionProvider", get: () => provider };
+  registerSessionWorkspaceTools(mapper as never, container as never, () => ({
+    deliver: () => null,
+    workerStarting: () => undefined,
+  }));
 
-    if (!declared || !hostSupplied) {
-      return { declared, hostSupplied, invoked: false, result: null };
-    }
-    return { declared, hostSupplied, invoked: true, result: params.execute() };
+  // Only the fixture author writes. This new repository has no commit or staged files.
+  const write = handlers.get(FIXTURE_WRITE);
+  if (!write) throw new Error("Workspace fixture writer missing");
+  for (const [path, content] of [
+    [GUIDE_PATH, guide],
+    [NOTE_PATH, note],
+  ]) {
+    expect(await write({ sessionId: WORKSPACE_ID, path, content })).toMatchObject({
+      success: true,
+      created: true,
+    });
+  }
+  handlers.delete(FIXTURE_WRITE);
+});
+
+describe("offline assignment walkthrough (mt#6964)", () => {
+  const memory = { id: MEMORY_ID, summary: "Review note", body: "Test evidence" };
+
+  function attempt(
+    declaredTools: readonly string[],
+    methods: ReadonlySet<string>,
+    name: string,
+    execute: () => unknown
+  ) {
+    const declared = declaredTools.includes(name);
+    const method = extractMinskyMethod(name);
+    const server = parseMcpServer(name);
+    const hostSupplied =
+      (server === null || PROVISIONED_SERVERS.some((s) => s === server)) &&
+      (method === null || methods.has(method));
+    const invoked = declared && hostSupplied;
+    return { declared, hostSupplied, invoked, result: invoked ? execute() : null };
   }
 
   test.each(roles)(
-    "$roleName walks through guide, spec, rule, directory, untracked file and memory offline",
-    ({ roleName, agent }) => {
-      const declaredTools = parseCompiledTools(buildAgentMd(agent), `walkthrough:${roleName}`);
-      const invokedTools: string[] = [];
-      const invoke = (toolName: string, execute: () => unknown) => {
-        const outcome = runSyntheticCall({
-          declaredTools,
-          provisionedServers: PROVISIONED_SERVERS,
-          hostMinskyMethods: serverMinskyTools,
-          toolName,
-          execute,
-        });
-        if (outcome.invoked) invokedTools.push(toolName);
-        return outcome;
+    "$roleName uses the registered workspace readers for the guide and an untracked file",
+    async ({ agent, roleName }) => {
+      const declared = parseCompiledTools(buildAgentMd(agent), `walkthrough:${roleName}`);
+      const invoked = new Set<string>();
+      const call = (name: string, execute: () => unknown) => {
+        const outcome = attempt(declared, serverMinskyTools, name, execute);
+        if (outcome.invoked) invoked.add(name);
+        return outcome.result;
       };
+      const read = (name: string, path: string) =>
+        call(name, () => {
+          const handler = handlers.get(name);
+          if (!handler) throw new Error(`Missing workspace reader: ${name}`);
+          return handler({ sessionId: WORKSPACE_ID, path });
+        });
 
-      expect(invoke(TOOL_DISCOVERY_TOOL, () => [...REQUIRED_MINSKY_READ_TOOLS])).toEqual({
-        declared: true,
-        hostSupplied: true,
-        invoked: true,
-        result: [...REQUIRED_MINSKY_READ_TOOLS],
-      });
-      expect(
-        invoke(TOOL_SESSION_READ_FILE, () => syntheticWorkspaceFiles.get("AGENTS.md")).result
-      ).toContain("Synthetic Workspace Guide");
-      expect(invoke(TOOL_TASKS_SPEC_GET, () => ({ taskId: "mt#99999" })).invoked).toBe(true);
-      expect(invoke(TOOL_RULES_LIST, () => [...syntheticRules.keys()]).result).toEqual([
-        SYNTHETIC_RULE_NAME,
-      ]);
-      expect(
-        invoke(TOOL_RULES_GET, () => syntheticRules.get(SYNTHETIC_RULE_NAME)).result
-      ).toContain("Keep checks offline.");
-
-      const dirEntries = invoke(TOOL_SESSION_LIST_DIR, () =>
-        [...syntheticWorkspaceFiles.keys()].filter((file) => file.startsWith("drafts/"))
+      expect(call(DISCOVERY, () => [...REQUIRED_MINSKY_READ_TOOLS])).toEqual(
+        REQUIRED_MINSKY_READ_TOOLS
       );
-      expect(dirEntries.result).toEqual([UNTRACKED_NOTE_PATH]);
-      expect(committedDiffFiles.has(UNTRACKED_NOTE_PATH)).toBe(false);
-      expect(
-        invoke(TOOL_SESSION_READ_FILE, () => syntheticWorkspaceFiles.get(UNTRACKED_NOTE_PATH))
-          .result
-      ).toBe("Synthetic untracked review target.\n");
-      expect(
-        invoke(TOOL_MEMORY_SEARCH, () =>
-          [...syntheticMemories.values()].map(({ id, summary }) => ({ id, summary }))
-        ).result
-      ).toEqual([{ id: SYNTHETIC_MEMORY_ID, summary: "Synthetic role read assignment note" }]);
-      expect(
-        invoke(TOOL_MEMORY_GET, () => syntheticMemories.get(SYNTHETIC_MEMORY_ID)).result
-      ).toEqual(syntheticMemories.get(SYNTHETIC_MEMORY_ID));
-
-      for (const requiredTool of REQUIRED_SHARED_TOOLS)
-        expect(invokedTools).toContain(requiredTool);
+      expect(await read(READ_FILE, GUIDE_PATH)).toMatchObject({
+        success: true,
+        session: WORKSPACE_ID,
+        resolvedPath: GUIDE_PATH,
+        content: guide,
+      });
+      expect(call(SPEC, () => ({ taskId: "mt#99999" }))).toEqual({ taskId: "mt#99999" });
+      const rules = new Map([[RULE_NAME, "Keep checks offline."]]);
+      expect(call(TOOL_RULES_LIST, () => [...rules.keys()])).toEqual([RULE_NAME]);
+      expect(call(TOOL_RULES_GET, () => rules.get(RULE_NAME))).toBe("Keep checks offline.");
+      expect(await read(LIST_DIR, "drafts")).toMatchObject({
+        success: true,
+        session: WORKSPACE_ID,
+        resolvedPath: "drafts",
+        files: ["untracked-note.md"],
+      });
+      expect(await read(READ_FILE, NOTE_PATH)).toMatchObject({
+        success: true,
+        session: WORKSPACE_ID,
+        resolvedPath: NOTE_PATH,
+        content: note,
+      });
+      const { id, summary } = memory;
+      expect(call(TOOL_MEMORY_SEARCH, () => [{ id, summary }])).toEqual([
+        { id: MEMORY_ID, summary: "Review note" },
+      ]);
+      expect(call(TOOL_MEMORY_GET, () => memory)).toEqual(memory);
+      for (const name of REQUIRED_SHARED_TOOLS) expect(invoked.has(name)).toBe(true);
     }
   );
 
-  test("detects a missing method even when its MCP server resolves and distinguishes declaration from supply", () => {
-    const declaredTools = parseCompiledTools(buildAgentMd(reviewerAgent), "missing-method");
-    const serverWithoutMemoryGet = new Set(serverMinskyTools);
-    serverWithoutMemoryGet.delete("memory_get");
-
+  test("a configured server can still lack a declared method", () => {
+    const declared = parseCompiledTools(buildAgentMd(reviewerAgent), "missing-method");
+    const methods = new Set(serverMinskyTools);
+    methods.delete("memory_get");
     expect(
-      findUnprovisionedTools([{ agent: "reviewer", tools: declaredTools }], PROVISIONED_SERVERS)
+      findUnprovisionedTools([{ agent: "reviewer", tools: declared }], PROVISIONED_SERVERS)
     ).toEqual([]);
-
-    expect(
-      runSyntheticCall({
-        declaredTools,
-        provisionedServers: PROVISIONED_SERVERS,
-        hostMinskyMethods: serverWithoutMemoryGet,
-        toolName: TOOL_MEMORY_GET,
-        execute: () => syntheticMemories.get(SYNTHETIC_MEMORY_ID),
-      })
-    ).toEqual({ declared: true, hostSupplied: false, invoked: false, result: null });
+    expect(attempt(declared, methods, TOOL_MEMORY_GET, () => memory)).toEqual({
+      declared: true,
+      hostSupplied: false,
+      invoked: false,
+      result: null,
+    });
   });
 });
 
