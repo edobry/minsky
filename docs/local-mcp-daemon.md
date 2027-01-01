@@ -1,6 +1,6 @@
 # The local shared MCP daemon
 
-How Claude Code and Cursor reach Minsky's MCP tools, and how to move between the two topologies.
+How Claude Code, Cursor, and Grok Build reach Minsky's MCP tools, and how to move between the two topologies.
 
 Architecture and the decisions behind it: `docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md`.
 This page is the operator-facing reference.
@@ -46,6 +46,28 @@ Cursor and Grok Build both read that file. The shim needs the same daemon Claude
 
 Without a daemon, Cursor tool calls retry for about 15 seconds and then fail. The previous
 `mcp start` entry spawned its own server and did not need this daemon.
+
+### Grok Build attach
+
+Grok Build Agents Window reads project MCP servers from `.cursor/mcp.json`
+([Agents Window MCP](https://docs.grok.com/build/agents-window/mcp)). The Terminal UI also reads
+that file ([MCP servers](https://docs.grok.com/build/features/mcp-servers)). Until
+`minsky mcp register --client grok` exists, write the same shim with
+`minsky mcp register --client cursor` or `minsky setup --client cursor`.
+
+A nested workspace may be untrusted. Project rules and MCP load only from a trusted folder.
+Grant trust for the repository root, then confirm with `grok inspect`: `projectTrusted` should
+be true.
+
+The desktop host withholds a project server until the operator approves it. Approvals for this
+agent host live in `~/.grok/agent-host-daemon/mcp/mcp-approvals.json`. After approval, reload by
+touching `.cursor/mcp.json` or by opening a new chat. `grok mcp doctor minsky` checks the
+handshake. `grok inspect` may still attribute a server named `minsky` to `~/.claude.json` when
+that file already declares the same name; the project shim remains the Agents Window config.
+
+A later Grok Build desktop chat in this repository lists the Minsky tools after trust and
+approval. An already-open chat that started before approval can keep an empty catalog until it
+reloads.
 
 ### Why a shim rather than pointing Claude Code straight at the HTTP URL
 
