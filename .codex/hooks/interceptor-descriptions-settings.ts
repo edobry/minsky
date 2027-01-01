@@ -447,4 +447,14 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
       stratum: "standalone",
     },
   ],
+  [
+    "visible-chat-claim",
+    {
+      description:
+        "PostToolUse advisory on spec and memory writes that claim a message was sent to the principal in chat: compares the authored sentence against visible assistant text blocks in the preceding ten minutes and injects a warning quoting the sentence when no block could substantiate it. Never denies.",
+      failureClasses: ["unfounded-claim"],
+      provenance: [hook("visible-chat-claim"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
 ];

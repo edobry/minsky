@@ -775,6 +775,18 @@
         ]
       },
       {
+        "_comment": "mt#7031 visible-chat-claim — PostToolUse advisory after successful spec/memory writes that claim a message was sent in chat. Compares against visible assistant text in the preceding ten minutes. Never denies. Override: MINSKY_SKIP_VISIBLE_CHAT_CLAIM.",
+        "matcher": "^(?:mcp__.+__tasks_spec_patch|mcp__.+__tasks_spec_search_replace|mcp__.+__tasks_edit|mcp__.+__memory_create|mcp__.+__memory_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/visible-chat-claim.ts",
+            "timeout": 15,
+            "statusMessage": "Checking chat-delivery claims against the visible transcript..."
+          }
+        ]
+      },
+      {
         "matcher": "^mcp__.+__tasks_status_set$",
         "hooks": [
           {

@@ -5857,6 +5857,39 @@
       "sourceFile": "verify-subagent-model"
     },
     {
+      "guardName": "visible-chat-claim",
+      "description": "PostToolUse advisory on spec and memory writes that claim a message was sent to the principal in chat: compares the authored sentence against visible assistant text blocks in the preceding ten minutes and injects a warning quoting the sentence when no block could substantiate it. Never denies.",
+      "failureClasses": ["unfounded-claim"],
+      "provenance": [".minsky/hooks/visible-chat-claim.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "visible-chat-claim"
+    },
+    {
       "guardName": "wall-of-text-detector",
       "description": "Records a turn-end report that violates the Tier-1 shape — over the word budget, or leading with a process-internal label instead of plain language.",
       "failureClasses": ["lost-signal"],

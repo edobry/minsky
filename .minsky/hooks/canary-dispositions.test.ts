@@ -38,18 +38,18 @@ describe("fire-log instrumentation ruling (mt#5081)", () => {
   const instrumented = entries.filter(([, r]) => r.status === "instrumented");
   const notEnforcement = entries.filter(([, r]) => r.status === "not-an-enforcement-point");
 
-  test("rules on exactly the measured population of 29", () => {
+  test("rules on exactly the measured population of 30", () => {
     // The population is a MEASUREMENT (zero `guard_events` rows on
     // 2026-09-10), so the count is pinned deliberately: a change here means
     // either the measurement was redone or an entry was dropped, and both
-    // deserve a diff a reviewer sees.
-    expect(entries.length).toBe(29);
-    expect(instrumented.length + notEnforcement.length).toBe(29);
+    // deserve a diff a reviewer sees. +1 for visible-chat-claim (mt#7031).
+    expect(entries.length).toBe(30);
+    expect(instrumented.length + notEnforcement.length).toBe(30);
   });
 
   test("every ruled entity is one mt#5079 also ruled on the canary axis", () => {
     // The two axes describe the same population; an entity on one and not the
-    // other is a stale key, not a new finding. All 29 are standalone, so each
+    // other is a stale key, not a new finding. All 30 are standalone, so each
     // has a per-entity canary ruling rather than a stratum-level one — OR, since
     // mt#5080 declared canaries for three of them, a DECLARED canary, whose
     // `canary-declared` value is derived from `STANDALONE_GUARD_CANARIES` and

@@ -425,6 +425,11 @@
         "timeout": 10
       },
       {
+        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/visible-chat-claim.ts\"",
+        "matcher": "^(?:(?:mcp__.+__tasks_spec_patch|tasks_spec_patch|MCP:tasks_spec_patch)|(?:mcp__.+__tasks_spec_search_replace|tasks_spec_search_replace|MCP:tasks_spec_search_replace)|(?:mcp__.+__tasks_edit|tasks_edit|MCP:tasks_edit)|(?:mcp__.+__memory_create|memory_create|MCP:memory_create)|(?:mcp__.+__memory_patch|memory_patch|MCP:memory_patch))$",
+        "timeout": 15
+      },
+      {
         "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/drive-ready-to-implementation.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
         "timeout": 10

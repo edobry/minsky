@@ -20,6 +20,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Drive-READY-to-implementation": ["drive-ready-to-implementation"],
   "Warn-peer-task-activity": ["warn-peer-task-activity"],
   "Warn-stale-forward-reference": ["warn-stale-forward-reference"],
+  "Visible-chat-claim": ["visible-chat-claim"],
   "Coverage-claim-path": ["coverage-claim-path-detector"],
   "Substrate-bypass": ["substrate-bypass-detector"],
   // Many-to-one: the entry's own text names its Stop sibling, so it documents both.
