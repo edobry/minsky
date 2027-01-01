@@ -1,19 +1,26 @@
 import { z } from "zod";
 import { parentPublication, withinPublication, type ParentPublication } from "./parent-publication";
-import { WORKER_CLIENTS, type WorkerTarget } from "./worker-preparation";
+import { isGrokModel, WORKER_CLIENTS, type WorkerTarget } from "./worker-preparation";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z.string().trim().min(1);
 const target = z
   .object({
     client: z.enum(WORKER_CLIENTS),
-    provider: z.enum(["anthropic", "openai", "google"]),
+    provider: z.enum(["anthropic", "openai", "google", "xai"]),
     model: id,
     reasoningEffort: id.optional(),
     billingRoute: z.literal("subscription"),
     workerContext: z.enum(["project", "synthetic"]),
   })
-  .strict();
+  .strict()
+  .refine((route) =>
+    route.client === "grok"
+      ? route.provider === "xai" &&
+        route.workerContext === "project" &&
+        isGrokModel(route.model, route.reasoningEffort)
+      : route.provider !== "xai"
+  );
 
 const identity = z
   .object({
@@ -197,8 +204,10 @@ function checkReceipt(input: unknown, observed?: ObservedAttempt) {
       return rejected("Restricted completion requires live observation of the hook sources.");
     }
   } else {
-    if (route.client === "codex" && finish.inheritedContext) {
-      return rejected("The Codex worker inherited context despite the fresh launch requirement.");
+    if ((route.client === "codex" || route.client === "grok") && finish.inheritedContext) {
+      return rejected(
+        `The ${route.client === "grok" ? "Grok Build" : "Codex"} worker inherited context despite the fresh launch requirement.`
+      );
     }
     if (
       !finish.instructionsRead ||

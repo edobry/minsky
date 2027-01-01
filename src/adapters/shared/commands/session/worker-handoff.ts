@@ -22,6 +22,7 @@ import type {
   GeneratePromptParams,
 } from "@minsky/domain/session/prompt-generation";
 import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
+import { grokLaunch } from "./grok-launch";
 import { localWorkerModels, reportedWorkerModels } from "./worker-catalog";
 
 export const DEFAULT_MODEL_NOTICE =
@@ -49,13 +50,13 @@ export const workerParameters = {
     schema: z.enum(WORKER_CLIENTS).optional(),
     required: false,
     description:
-      "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+      "Prepare a worker for claude-code, codex, antigravity or grok (Grok Build). Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
   },
   reasoningEffort: {
     schema: z.string().optional(),
     required: false,
     description:
-      "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+      "Exact Codex or Grok effort from the worker picker. Antigravity effort is part of its model name.",
   },
   workerContext: {
     schema: z.enum(["project", "synthetic"]).optional(),
@@ -213,6 +214,7 @@ function launchFor(target: WorkerTarget, role: string | undefined, readOnly: boo
   if (client === "claude-code") {
     return { tool: "Agent" as const, subagent_type: role, model, input: "prompt" };
   }
+  if (client === "grok") return grokLaunch(target, readOnly);
   const isolated = target.workerContext === "synthetic";
   const settings = {
     useG1Credits: false,
@@ -252,6 +254,9 @@ function launchFor(target: WorkerTarget, role: string | undefined, readOnly: boo
 }
 
 function inputInstructions(launch: ReturnType<typeof launchFor>): string {
+  if (launch.tool === "grok") {
+    return "Use buildGrokInput on the worker host. Check the signed-in included allowance and disabled paid fallback. Pass only the unchanged prompt on stdin without a shell";
+  }
   if (launch.tool !== "agy") return "Send only prompt";
   if (launch.input === "argument") {
     return "Only use approved non-secret synthetic text safe to expose in process arguments. The parent adapter appends launch.promptFlag and the exact prompt as two separate arguments to launch.args without a shell and closes stdin";
@@ -284,7 +289,7 @@ export function preparedWorker(
   const prepared = bind(prompt, generated?.publication);
   const launch = launchFor(plan.target, generated?.agentType, readOnly);
   const delivery =
-    plan.target.client === "antigravity"
+    plan.target.client === "antigravity" || plan.target.client === "grok"
       ? "local-cli"
       : plan.parentClient === plan.target.client
         ? "native"
@@ -313,6 +318,7 @@ export function preparedWorker(
       ]
     : [
         "workspace-instructions",
+        ...(plan.target.client === "grok" ? ["included-usage-only", "verify-grok-client"] : []),
         "verify-scoped-rules-at-launch",
         "memory_search",
         "memory_get",

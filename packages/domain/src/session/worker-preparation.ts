@@ -3,7 +3,7 @@ import { DISPATCH_MODELS } from "../ai/dispatch-models";
 import { ValidationError } from "../errors";
 import type { DispatchIntent, PromptType } from "./prompt-generation";
 
-export const WORKER_CLIENTS = ["claude-code", "codex", "antigravity"] as const;
+export const WORKER_CLIENTS = ["claude-code", "codex", "antigravity", "grok"] as const;
 export type WorkerClient = (typeof WORKER_CLIENTS)[number];
 export type CatalogClient = Exclude<WorkerClient, "claude-code">;
 export interface WorkerModel {
@@ -39,7 +39,7 @@ export function workerReadOnly({
 
 export interface WorkerTarget {
   client: WorkerClient;
-  provider: "anthropic" | "google" | "openai";
+  provider: "anthropic" | "google" | "openai" | "xai";
   model: string;
   reasoningEffort?: string;
   workerContext: "synthetic" | "project";
@@ -57,7 +57,24 @@ const codexModels = z.object({
 });
 
 const MODEL_NAME = /^[a-z0-9][a-z0-9._-]*$/;
-const MODEL_COMMAND = { codex: "codex debug models", antigravity: "agy models" };
+const MODEL_COMMAND = {
+  codex: "codex debug models",
+  antigravity: "agy models",
+  grok: "grok models",
+};
+
+// The subscription catalog also advertises paid third-party models and automatic routing.
+// Keep only the documented Grok IDs and the effort levels each model actually supports.
+const GROK_EFFORTS = new Map([
+  ["grok-4.7", ["low", "medium", "high", "xhigh"]],
+  ["grok-4.6", ["low", "medium", "high", "xhigh"]],
+  ["grok-4.5", ["low", "medium", "high"]],
+]);
+
+export function isGrokModel(model: string, effort?: string): boolean {
+  const efforts = GROK_EFFORTS.get(model);
+  return !!efforts && (effort === undefined || efforts.includes(effort));
+}
 
 export function catalogError(client: CatalogClient): ValidationError {
   return new ValidationError(
@@ -79,6 +96,13 @@ export function parseWorkerModels(client: CatalogClient, output: string): Worker
         }));
     } catch {
       throw catalogError(client);
+    }
+  } else if (client === "grok") {
+    rows = [];
+    for (const line of output.split(/\r?\n/)) {
+      const model = /^\s*[*-]\s+([\w.-]+)(?:\s+\(default\))?\s*$/.exec(line)?.[1];
+      const efforts = model && GROK_EFFORTS.get(model);
+      if (model && efforts) rows.push({ model, efforts: [...efforts] });
     }
   } else {
     rows = [];
@@ -127,9 +151,9 @@ export function selectWorker(input: WorkerSelection, rows: readonly WorkerModel[
     );
   }
   const base = { workerContext, billingRoute: "subscription" } as const;
-  if (client !== "codex" && reasoningEffort !== undefined) {
+  if (client !== "codex" && client !== "grok" && reasoningEffort !== undefined) {
     throw new ValidationError(
-      "A separate reasoningEffort is only supported for Codex. Choose a listed model."
+      "A separate reasoningEffort is only supported for Codex or Grok Build. Choose a listed model."
     );
   }
   if (client === "claude-code") {
@@ -146,17 +170,24 @@ export function selectWorker(input: WorkerSelection, rows: readonly WorkerModel[
     throw new ValidationError(
       `No unique model on this route. Check \`${MODEL_COMMAND[client]}\` and the parent's worker picker.`
     );
-  if (client === "codex") {
-    if (reasoningEffort !== undefined && !choice.efforts.includes(reasoningEffort)) {
+  if (client === "codex" || client === "grok") {
+    if (client === "grok" && !isGrokModel(model)) {
+      throw new ValidationError("Choose an exact included Grok Build model.");
+    }
+    if (
+      reasoningEffort !== undefined &&
+      (!choice.efforts.includes(reasoningEffort) ||
+        (client === "grok" && !isGrokModel(model, reasoningEffort)))
+    ) {
       throw new ValidationError(
-        "Unsupported reasoning effort. Choose an effort listed for this exact Codex worker model."
+        `Unsupported reasoning effort. Choose an effort listed for this exact ${client === "grok" ? "Grok Build" : "Codex"} worker model.`
       );
     }
     return {
       ...base,
       client,
       model,
-      provider: "openai",
+      provider: client === "grok" ? "xai" : "openai",
       ...(reasoningEffort && { reasoningEffort }),
     };
   }

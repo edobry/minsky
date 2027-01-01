@@ -280,6 +280,7 @@ test("the top-level role and every batch match the target's launch vocabulary", 
     ["codex", "review", "gpt-test", "explorer"],
     ["codex", "implementation", "gpt-test", "worker"],
     ["antigravity", "review", gemini, undefined],
+    ["grok", "implementation", "grok-4.7", undefined],
     ["claude-code", "review", "sonnet", "reviewer"],
   ] as const) {
     const result = (await direct.execute(

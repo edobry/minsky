@@ -19,7 +19,7 @@ import { join } from "path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { markPrompt } from "@minsky/shared/prompt-watermark";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
-import { workerReadOnly } from "./worker-preparation";
+import { workerReadOnly, type WorkerClient } from "./worker-preparation";
 import {
   PARENT_PUBLISHES,
   publicationForPrompt,
@@ -88,7 +88,7 @@ export interface SkillLoader {
 
 export interface GeneratePromptParams {
   /** Explicit preparation cannot attest the receiving client's tools or hook installation. */
-  workerTarget?: "claude-code" | "codex" | "antigravity";
+  workerTarget?: WorkerClient;
   sessionDir: string;
   sessionId: string;
   taskId: string;
@@ -883,7 +883,7 @@ Commit this batch before proceeding to the next.
 }
 
 function launchRole({ type, intent, workerTarget }: GeneratePromptParams): string | undefined {
-  if (workerTarget === "antigravity") return undefined;
+  if (workerTarget === "antigravity" || workerTarget === "grok") return undefined;
   if (workerTarget === "codex") {
     return workerReadOnly({ intent, type }) ? "explorer" : "worker";
   }

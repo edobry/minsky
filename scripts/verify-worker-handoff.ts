@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Verify preparation against this installation without launching model workers. Only the two
+ * Verify preparation against this installation without launching model workers. Only the
  * fixed model-list commands contact clients. Workspace and task state are disposable.
  */
 import "reflect-metadata";
@@ -98,9 +98,42 @@ function checkLaunch(
   const { prepared, launch } = result.handoff;
   const isolated = profile === "public-synthetic";
   if (prepared.readOnly !== (profile !== "project")) throw new Error("Incorrect requested access");
-  const expectedTool = { codex: "spawn_agent", "claude-code": "Agent", antigravity: "agy" }[client];
+  const expectedTool = {
+    codex: "spawn_agent",
+    "claude-code": "Agent",
+    antigravity: "agy",
+    grok: "grok",
+  }[client];
   if (launch.tool !== expectedTool) throw new Error("Unexpected launch tool");
   if (prepared.promptDigest !== textDigest(result.prompt)) throw new Error("Prompt changed");
+  if (launch.tool === "grok") {
+    const { args } = launch;
+    const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+    const allowed = (rule: string) =>
+      args.some((value, index) => value === "--allow" && args[index + 1] === rule);
+    const denied = (rule: string) =>
+      args.some((value, index) => value === "--deny" && args[index + 1] === rule);
+    if (
+      isolated ||
+      launch.cwd !== "workspace" ||
+      launch.input !== "prompt-file" ||
+      flag("--model") !== model ||
+      flag("--reasoning-effort") !== effort ||
+      flag("--sandbox") !== (prepared.readOnly ? "read-only" : "workspace") ||
+      flag("--permission-mode") !== "dontAsk" ||
+      flag("--prompt-file") !== "/dev/stdin" ||
+      !args.includes("--verbatim") ||
+      args.includes(result.prompt) ||
+      args.includes("--always-approve") ||
+      args.includes("bypassPermissions") ||
+      !["Read", "Grep", "MCPTool(minsky__*)"].every(allowed) ||
+      (prepared.readOnly
+        ? !denied("Edit") || !denied("Bash") || allowed("Edit") || allowed("Bash")
+        : !allowed("Edit") || !allowed("Bash"))
+    )
+      throw new Error("Invalid Grok Build assignment");
+    return { channel: profile, input: undefined };
+  }
   if (launch.tool === "agy") {
     const args = launch.args;
     if (
@@ -129,7 +162,7 @@ function checkLaunch(
 async function checkChild(result: PreparedResult, transport: ReturnType<typeof checkLaunch>) {
   const { prepared } = result.handoff;
   if (
-    transport &&
+    transport?.input &&
     (await probeAgyTransport(transport.input, transport.channel)) !== prepared.promptDigest
   ) {
     throw new Error("Different prompt received via agy transport");
@@ -152,7 +185,9 @@ async function checkChild(result: PreparedResult, transport: ReturnType<typeof c
       client,
       model,
       reasoningEffort: effort,
-      provider: { "claude-code": "anthropic", codex: "openai", antigravity: "google" }[client],
+      provider: { "claude-code": "anthropic", codex: "openai", antigravity: "google", grok: "xai" }[
+        client
+      ],
       billingRoute: "subscription",
       creditsDisabled: true,
       promptDigest: child.promptDigest,
@@ -314,6 +349,9 @@ async function matrix(offline: boolean) {
   const antigravity = offline
     ? [{ model: "gemini-test-medium", efforts: [] }]
     : await localWorkerModels("antigravity", "cli");
+  const grok = offline
+    ? [{ model: "grok-4.7", efforts: ["medium"] }]
+    : await localWorkerModels("grok", "cli");
   const prior = process.env.MINSKY_STATE_DIR;
   const folder = mkdtempSync(join(tmpdir(), "handoff-check-"));
   process.env.MINSKY_STATE_DIR = folder;
@@ -327,6 +365,8 @@ async function matrix(offline: boolean) {
       antigravity: await exercise("antigravity", antigravity, "public-synthetic"),
       antigravityProject: await exercise("antigravity", antigravity),
       antigravityReadOnly: await exercise("antigravity", antigravity, "project-read-only"),
+      grokProject: await exercise("grok", grok),
+      grokReadOnly: await exercise("grok", grok, "project-read-only"),
       catalog: offline ? "fixture" : "installed",
       modelsLaunched: 0,
     };
@@ -344,7 +384,10 @@ async function main() {
     if (result.state !== "accepted") process.exitCode = result.state === "rejected" ? 1 : 2;
     return result;
   }
-  if (mode === "--catalog" && (client === "codex" || client === "antigravity")) {
+  if (
+    mode === "--catalog" &&
+    (client === "codex" || client === "antigravity" || client === "grok")
+  ) {
     return localWorkerModels(client, "cli");
   }
   if (mode === "--offline-matrix") return matrix(true);
@@ -352,7 +395,7 @@ async function main() {
   process.exitCode = 1;
   return {
     error:
-      "Choose --catalog codex, --catalog antigravity, --matrix, --offline-matrix, or --receipt with JSON on stdin.",
+      "Choose --catalog codex, --catalog antigravity, --catalog grok, --matrix, --offline-matrix, or --receipt with JSON on stdin.",
   };
 }
 

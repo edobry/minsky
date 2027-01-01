@@ -15,7 +15,12 @@ const conflicted = "Checkpoint after three edits. Use session_commit all:true. O
 function input(client: NonNullable<GeneratePromptParams["workerTarget"]>, files: string[]) {
   return {
     type: "implementation",
-    model: client === "antigravity" ? "gemini-4-neon-medium" : "fixture",
+    model:
+      client === "antigravity"
+        ? "gemini-4-neon-medium"
+        : client === "grok"
+          ? "grok-4.7"
+          : "fixture",
     intent: "parent-publishes",
     taskId: "mt#7893",
     sessionId: "fixture-workspace",
@@ -65,7 +70,7 @@ function expectScoped(text: string, files: string[]) {
 }
 
 describe("scoped author in a parent-led implementation", () => {
-  for (const client of ["claude-code", "codex", "antigravity"] as const) {
+  for (const client of ["claude-code", "codex", "antigravity", "grok"] as const) {
     test(`${client} carries the parent publication boundary on each batch`, () => {
       for (const files of [
         [first],

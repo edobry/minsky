@@ -10,7 +10,7 @@ test("uses the installed Grok 2.x command outside the project with no metered ke
     GROK_MODELS_BASE_URL: "private-marker",
   };
   const call = grokInvocation(env, (path) => {
-    expect(path).toBe("/Users/test/.local/bin:/usr/bin");
+    expect(path).toBe("/Users/test/.bun/bin:/Users/test/.local/bin:/usr/bin");
     return "/Users/test/.local/bin/grok";
   });
   expect(call?.argv).toEqual(["/Users/test/.local/bin/grok", "usage", "--json"]);

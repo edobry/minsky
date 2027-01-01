@@ -29,11 +29,12 @@ describe("mt#5149 — under a detected harness, init derives rather than asks", 
     expect(plan.summary).toContain("--rule-format");
   });
 
-  it("Cursor (env signal): cursor format, no prompt", () => {
+  it("names Grok Build and keeps the shared Cursor format without prompting", () => {
     const plan = planInitDefaults({ client: "cursor", source: "env", params: NO_FLAGS });
 
     expect(plan.ruleFormat).toBe("cursor");
-    expect(plan.summary).toContain("Detected Cursor");
+    // The legacy editor signal and .cursor paths are shared by Grok Build and Cursor.
+    expect(plan.summary).toContain("Detected Grok Build (Cursor)");
     expect(plan.summary).toContain(".cursor/rules");
   });
 
