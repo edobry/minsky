@@ -111,6 +111,8 @@ async function connect(port: number, fetchImpl: typeof fetch = fetch) {
     url: `http://127.0.0.1:${port}/mcp`,
     authToken: null,
     fetchImpl,
+    // A reset alone leaves the outcome unknown, even in the test.
+    isConnectionRefused: () => false,
     onLog: () => {},
   });
   const send = async (message: JsonRpcMessage) => {
@@ -281,18 +283,28 @@ describe("a server that has to restart for new code (mt#5927)", () => {
     let second: Awaited<ReturnType<typeof listen>> | undefined;
     try {
       const refusals: unknown[] = [];
+      const attempts: string[] = [];
+      let canReconnect = Promise.resolve();
       const observed = (async (url: string | URL, init?: RequestInit) => {
+        // Model a client honoring Retry-After while the listener finishes its shutdown.
+        await canReconnect;
+        attempts.push((JSON.parse(String(init?.body)) as JsonRpcMessage).method ?? "");
         const response = await fetch(url, init);
         if (response.status === 404) {
+          const delay = response.headers.get("retry-after");
+          if (delay === "1") {
+            canReconnect = new Promise<void>((done) => setTimeout(done, Number(delay) * SECOND));
+          }
           refusals.push({
             body: await response.clone().json(),
             connection: response.headers.get("connection"),
-            delay: response.headers.get("retry-after"),
+            delay,
           });
         }
         return response;
       }) as typeof fetch;
       const call = await connect(first.port, observed);
+      clock.useFakeTimers();
       becomeStale(old.server);
       const internals = old.server as unknown as Internals;
       internals.triggerStaleSignal(internals.server);
@@ -302,9 +314,19 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       const late = call(2, QUICK_TOOL);
       // A reset could also follow an accepted write. Require an explicit rejection.
       const closed = await first.toolClosed;
+      await untilTrue(() => refusals.length === 1, { limitMs: 12_000 });
+      const flushMs = 200;
+      await pass(flushMs);
+      // The real exit callback decides when the retiring listener can stop.
+      await untilTrue(() => old.exits.length > 0, { limitMs: 12_000 });
+      const exitsAtStop = [...old.exits];
       first.stop();
       second = await listen(next.server, first.port);
 
+      expect(attempts).toEqual(["initialize", "tools/call"]);
+      await pass(SECOND - flushMs - 1);
+      expect(attempts).toEqual(["initialize", "tools/call"]);
+      await pass(1);
       const replies = await late;
       expect(replies).toEqual([
         expect.objectContaining({
@@ -316,6 +338,7 @@ describe("a server that has to restart for new code (mt#5927)", () => {
         }),
       ]);
       expect(replies[0]).not.toHaveProperty("error");
+      expect(exitsAtStop).toEqual([0]);
       expect(closed).toEqual({ complete: true, status: 404 });
       expect(refusals).toEqual([
         {
@@ -330,7 +353,7 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       ]);
       expect(old.quickCalls()).toBe(0);
       expect(next.quickCalls()).toBe(1);
-      await untilTrue(() => old.exits.length > 0, { limitMs: 12_000 });
+      expect(attempts).toEqual(["initialize", "tools/call", "initialize", "tools/call"]);
       expect(old.exits).toEqual([0]);
     } finally {
       first.stop();
