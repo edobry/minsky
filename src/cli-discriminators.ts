@@ -308,11 +308,11 @@ export function registrationCommand(args: readonly string[]): string | undefined
 }
 
 /**
- * Only the direct compile handler is needed for an explicit top-level compile. Keep the
- * full registry when listing commands or when a leading option makes the command uncertain.
+ * Only the direct compile or prime handler is needed for an explicit top-level invocation. Keep
+ * the full registry when listing commands or when a leading option makes the command uncertain.
  */
 export function needsSharedCommands(firstArgument: string | undefined): boolean {
-  return firstArgument !== "compile";
+  return firstArgument !== "compile" && firstArgument !== "prime";
 }
 
 /**
@@ -321,6 +321,14 @@ export function needsSharedCommands(firstArgument: string | undefined): boolean 
  */
 export function isCompileInvocation(cmd: Command): boolean {
   return cmd.name() === "compile" && cmd.parent?.name() === "minsky";
+}
+
+/**
+ * `minsky prime` runs inside harness SessionStart / PreInvocation hooks and reads workspace
+ * files alone: it must skip container initialization and run offline without Postgres (mt#7171).
+ */
+export function isPrimeInvocation(cmd: Command): boolean {
+  return cmd.name() === "prime" && cmd.parent?.name() === "minsky";
 }
 
 /**
