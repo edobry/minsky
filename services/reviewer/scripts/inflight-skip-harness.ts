@@ -12,6 +12,14 @@
  * script: the shell does I/O and this decides.
  */
 
+/** Match the server's synthetic deliveries so the log filter preserves both IDs. */
+export function smokeDeliveryIds() {
+  return {
+    deliveryA: `synthetic-${crypto.randomUUID()}`,
+    deliveryB: `synthetic-${crypto.randomUUID()}`,
+  };
+}
+
 /**
  * Accumulate a stream's output as whole lines, and expose a COMPLETION PROMISE.
  *

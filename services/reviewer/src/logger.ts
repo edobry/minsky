@@ -22,6 +22,7 @@
  *   - Full task specs MUST NOT appear; log { taskId, size: spec.length } only.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as winston from "winston";
 
 const { format, transports } = winston;
@@ -139,6 +140,7 @@ export function redactContext(ctx: LogContext): LogContext {
 // ---------------------------------------------------------------------------
 
 export interface ReviewerLogger {
+  child: (context: LogContext) => ReviewerLogger;
   debug: (message: string, context?: LogContext) => void;
   info: (message: string, context?: LogContext) => void;
   warn: (message: string, context?: LogContext) => void;
@@ -152,7 +154,11 @@ export interface ReviewerLogger {
  * @param modeOverride  Force a specific mode (used in tests).
  * @param levelOverride Force a specific level (used in tests).
  */
-export function createLogger(modeOverride?: LogMode, levelOverride?: LogLevel): ReviewerLogger {
+export function createLogger(
+  modeOverride?: LogMode,
+  levelOverride?: LogLevel,
+  sink?: (level: LogLevel, message: string, context?: LogContext) => void
+): ReviewerLogger {
   const mode = modeOverride ?? resolveLogMode();
   const level = levelOverride ?? resolveLogLevel();
 
@@ -200,6 +206,7 @@ export function createLogger(modeOverride?: LogMode, levelOverride?: LogLevel): 
   function emit(lvl: LogLevel, message: string, context?: LogContext): void {
     const redactedMsg = redactString(message);
     const redactedCtx = context ? redactContext(context) : undefined;
+    if (sink) return sink(lvl, redactedMsg, redactedCtx);
     if (redactedCtx !== undefined) {
       winstonLogger[lvl](redactedMsg, redactedCtx);
     } else {
@@ -207,13 +214,19 @@ export function createLogger(modeOverride?: LogMode, levelOverride?: LogLevel): 
     }
   }
 
-  return {
-    debug: (message, context) => emit("debug", message, context),
-    info: (message, context) => emit("info", message, context),
-    warn: (message, context) => emit("warn", message, context),
-    error: (message, context) => emit("error", message, context),
-    mode,
-  };
+  function build(bound?: LogContext): ReviewerLogger {
+    // Earlier bindings win, even if an event or a deeper child repeats a key.
+    const fields = (context?: LogContext) => (bound ? { ...context, ...bound } : context);
+    return {
+      child: (context) => build({ ...context, ...bound }),
+      debug: (message, context) => emit("debug", message, fields(context)),
+      info: (message, context) => emit("info", message, fields(context)),
+      warn: (message, context) => emit("warn", message, fields(context)),
+      error: (message, context) => emit("error", message, fields(context)),
+      mode,
+    };
+  }
+  return build();
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +251,42 @@ export function _resetDefaultLoggerForTests(): void {
   _defaultLogger = null;
 }
 
+const activeLogger = new AsyncLocalStorage<ReviewerLogger>();
+
+/** A concrete logger can be passed to callbacks even when the caller later changes context. */
+export function currentLogger(): ReviewerLogger {
+  return activeLogger.getStore() ?? getDefaultLogger();
+}
+
+export function withLogger<T>(logger: ReviewerLogger | undefined, run: () => T): T {
+  if (!logger || logger === log || logger === activeLogger.getStore()) return run();
+  return activeLogger.run(logger, run);
+}
+
+// Only propagate IDs produced by GitHub or this service. The webhook header is
+// untrusted and must not be copied verbatim onto every provider and tool event.
+const deliveryPattern =
+  /^(?:recovered-)?(?:(?:synthetic-|retrigger-)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|sweeper-\d{13}-\d{1,10})$/i;
+
+export function deliveryIdForLog(deliveryId: string): string {
+  return deliveryPattern.test(deliveryId) ? deliveryId : "unknown";
+}
+
+export function withReviewLogger<T>(
+  deliveryId: string,
+  prNumber: number,
+  run: (logger: ReviewerLogger) => T,
+  root: ReviewerLogger = getDefaultLogger(),
+  nextId: () => string = () => crypto.randomUUID()
+): T {
+  const bound = root.child({
+    delivery_id: deliveryIdForLog(deliveryId),
+    pr_number: prNumber,
+    review_attempt: nextId(),
+  });
+  return activeLogger.run(bound, () => run(bound));
+}
+
 /**
  * Module-level logger proxy. All reviewer-service modules import this and call
  * `log.info(...)`, `log.error(...)`, etc.
@@ -249,7 +298,7 @@ export const log: ReviewerLogger = new Proxy({} as ReviewerLogger, {
     // The double-cast is intentional for proxy passthrough; the linter's
     // 'no-excessive-as-unknown' heuristic doesn't apply here.
     // eslint-disable-next-line custom/no-excessive-as-unknown
-    return (getDefaultLogger() as unknown as Record<string | symbol, unknown>)[
+    return (currentLogger() as unknown as Record<string | symbol, unknown>)[
       prop as string | symbol
     ];
   },

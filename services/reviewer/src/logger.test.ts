@@ -16,6 +16,9 @@ import {
   LogMode,
   _resetDefaultLoggerForTests,
   createLogger,
+  log,
+  withReviewLogger,
+  type LogContext,
   redactContext,
   redactString,
   resolveLogLevel,
@@ -378,5 +381,130 @@ describe("redaction acceptance: 401 error log does not contain bearer token", ()
     expect(JSON.stringify(redacted)).not.toContain(secretToken);
     expect(redacted["artifactId"]).toBe("99");
     expect(redacted["mcpToken"]).toBe("***");
+  });
+});
+
+describe("review logging context", () => {
+  const delivery = "425defa1-c67e-4fd6-88b4-777e2c28bceb";
+  const other = "sweeper-1798107957395-4639";
+  function recorder() {
+    const rows: LogContext[] = [];
+    const root = createLogger(LogMode.STRUCTURED, "debug", (_level, _message, fields) => {
+      rows.push(fields ?? {});
+    });
+    return { root, rows };
+  }
+
+  test("bound fields cannot be overwritten and use the same redaction as event fields", () => {
+    const { root, rows } = recorder();
+    const binding = { delivery_id: delivery, pr_number: 4, review_attempt: "one" };
+    const child = root.child(binding);
+    binding.pr_number = 99;
+    child.child({ step: 2, pr_number: 5 }).warn("step", {
+      delivery_id: "wrong",
+      review_attempt: "wrong",
+      authorization: "private",
+    });
+    root.debug("outside");
+    expect(rows).toEqual([
+      { delivery_id: delivery, pr_number: 4, review_attempt: "one", step: 2, authorization: "***" },
+      {},
+    ]);
+  });
+
+  test("nested invocations restore the outer context after rejection", async () => {
+    const { root, rows } = recorder();
+    await withReviewLogger(
+      delivery,
+      1,
+      async (parent) => {
+        log.info("outer");
+        await expect(
+          withReviewLogger(
+            other,
+            2,
+            async () => {
+              await Promise.resolve();
+              log.debug("inner");
+              parent.info("bound parent");
+              throw new Error("deliberate");
+            },
+            root,
+            () => "inner"
+          )
+        ).rejects.toThrow("deliberate");
+        log.error("restored");
+      },
+      root,
+      () => "outer"
+    );
+    expect(rows.map((row) => [row.delivery_id, row.pr_number, row.review_attempt])).toEqual([
+      [delivery, 1, "outer"],
+      [other, 2, "inner"],
+      [delivery, 1, "outer"],
+      [delivery, 1, "outer"],
+    ]);
+  });
+
+  test("a callback used by a later attempt keeps its original binding after return", async () => {
+    const { root, rows } = recorder();
+    const gate = Promise.withResolvers<void>();
+    const first = withReviewLogger(
+      delivery,
+      7,
+      (bound) => ({
+        cached: () => bound.info("late callback"),
+        detached: gate.promise.then(() => log.warn("late continuation")),
+      }),
+      root,
+      () => "first"
+    );
+    await withReviewLogger(
+      delivery,
+      7,
+      async () => {
+        first.cached();
+        gate.resolve();
+        await first.detached;
+        log.error("second attempt");
+      },
+      root,
+      () => "second"
+    );
+    root.info("unrelated");
+
+    expect(rows).toEqual([
+      { delivery_id: delivery, pr_number: 7, review_attempt: "first" },
+      { delivery_id: delivery, pr_number: 7, review_attempt: "first" },
+      { delivery_id: delivery, pr_number: 7, review_attempt: "second" },
+      {},
+    ]);
+  });
+
+  test("only known delivery formats may be repeated across events", () => {
+    const { root, rows } = recorder();
+    const known = [
+      delivery,
+      other,
+      `recovered-${delivery}`,
+      `synthetic-${delivery}`,
+      `retrigger-${delivery}`,
+    ];
+    const untrusted = [
+      "sweeper-abc",
+      "recovered-private",
+      "raw text",
+      `${delivery}\n`,
+      "a".repeat(10_000),
+      "",
+    ];
+    for (const source of [...known, ...untrusted]) {
+      withReviewLogger(source, 3, () => log.info("entry", { delivery_id: source }), root);
+    }
+    expect(rows.slice(0, known.length).map((row) => row.delivery_id)).toEqual(known);
+    for (const row of rows.slice(known.length)) {
+      expect(row.delivery_id).toBe("unknown");
+      expect(row.review_attempt).toEqual(expect.any(String));
+    }
   });
 });
