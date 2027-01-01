@@ -26,8 +26,9 @@ const nativeManifest = z
   })
   .strict();
 
+const SETTINGS_SHAPE = "settings-shape";
 const refusal = z.enum([
-  "settings-shape",
+  SETTINGS_SHAPE,
   "settings-unreadable",
   "source-identity",
   "hook-source",
@@ -76,6 +77,55 @@ const savedSettings = z
   })
   .strict();
 
+const settingIssues = z.enum([
+  "non-object",
+  "unsupported-field",
+  "invalid-value",
+  "incompatible-policy",
+  "mixed",
+]);
+type SettingIssue = z.infer<typeof settingIssues>;
+
+class SettingsRefusal extends HookDiscoveryRefused {
+  constructor(readonly settingsFailure: SettingIssue) {
+    super(SETTINGS_SHAPE);
+  }
+}
+
+const preferences = new Set(["showThinking", "usageIndicators", "verbosity", "model", "$schema"]);
+const policySelectors = new Set(["permissions", "plugins", "hooks"]);
+
+// Only classify a rejected parse. Never retain Zod issues, user-controlled keys or values.
+function settingIssue(issues: readonly z.core.$ZodIssue[]): SettingIssue {
+  const groups = new Set<SettingIssue>();
+  for (const issue of issues) {
+    if (issue.code === "unrecognized_keys") {
+      // Zod groups all unknown keys in one issue. A selector may coexist with an extension.
+      for (const key of issue.keys) {
+        groups.add(policySelectors.has(key) ? "incompatible-policy" : "unsupported-field");
+      }
+    } else if (!issue.path.length) {
+      groups.add("non-object");
+    } else {
+      groups.add(preferences.has(String(issue.path[0])) ? "invalid-value" : "incompatible-policy");
+    }
+  }
+  const [first] = groups;
+  return groups.size === 1 && first ? first : "mixed";
+}
+
+export function settingsFailure(error: unknown): SettingIssue | undefined {
+  if (!(error instanceof SettingsRefusal) || error.category !== SETTINGS_SHAPE) return;
+  const detail = settingIssues.safeParse(error.settingsFailure);
+  return detail.success ? detail.data : undefined;
+}
+
+// Rebuild rather than rethrowing an error with an untrusted message, cause or extra fields.
+export function sanitizedDiscoveryRefusal(error: unknown): HookDiscoveryRefused {
+  const detail = settingsFailure(error);
+  return detail ? new SettingsRefusal(detail) : new HookDiscoveryRefused(discoveryReason(error));
+}
+
 function inspectSettings(personal: string, source: DiscoverySource): void {
   // The already pinned .gemini directory covers a missing profile. The profile covers
   // creation or atomic replacement, and the file descriptor covers in-place writes.
@@ -93,7 +143,8 @@ function inspectSettings(personal: string, source: DiscoverySource): void {
   } catch {
     throw new HookDiscoveryRefused("settings-unreadable");
   }
-  requireSource(savedSettings.safeParse(settings).success, "settings-shape");
+  const result = savedSettings.safeParse(settings);
+  if (!result.success) throw new SettingsRefusal(settingIssue(result.error.issues));
 }
 
 function ancestors(path: string): string[] {

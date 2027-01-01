@@ -217,6 +217,9 @@ export function publicFailureReason(error: unknown): string {
 
 export function buildThrownFailure(error: unknown): { body: string; detail: string } {
   const detail = publicFailureReason(error);
+  if (error instanceof UnavailableDiffError) {
+    return { body: buildSkippedBody(detail), detail };
+  }
   return { body: renderErrorBody(detail), detail };
 }
 

@@ -129,6 +129,7 @@ import {
   respondAsCaller,
   respondFromTranscript,
   typedWordsParams,
+  type ChatLookup,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -1998,6 +1999,7 @@ export function registerAsksCommands(
   container?: AppContainerInterface,
   workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
     answerSinks?: AnsweredAskSinks;
+    typedChat?: ChatLookup;
   },
   synchronizeCodex?: SynchronizeCodex
 ): void {
@@ -2202,12 +2204,13 @@ export function registerAsksCommands(
                 recordedBy: source.responder,
               },
               await getAskDb(container),
-              synchronizeCodex
+              synchronizeCodex,
+              workflow?.typedChat
             )
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 
         return answered.then(async (result) => {
-          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          // No write by this call means no event or wake, even if another reply closed the Ask.
           if (result.recorded === false) return result;
           await notifyAnsweredAskBestEffort(result.ask, answerSinks);
           if (typed) return result;
@@ -2426,7 +2429,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: packagingReminderFor(result),
+          packagingReminder: packagingReminderFor(result, wait),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(waitNext ? { waitNext } : {}),

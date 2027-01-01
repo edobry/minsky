@@ -157,14 +157,43 @@ export function submissionFailureKey(
  *
  * Best-effort: a DB error is logged and swallowed — a tracking-write failure
  * must never mask the original submission error (which the caller re-throws).
- * The `alerted` flag is intentionally NOT reset on conflict so the sweeper
- * alerts at most once per open circuit.
+ * Repeated submission failures retain the alert receipt. A later refusal
+ * for size has different guidance and needs its own receipt.
  */
 export async function recordSubmissionFailure(
   db: ReviewerDb,
   input: RecordSubmissionFailureInput
 ): Promise<void> {
   await recordFailure(db, input, CIRCUIT_BREAKER_THRESHOLD, "reviewer.submission_failure_recorded");
+}
+
+/** Error class persisted when GitHub refuses the whole diff and no usable patches exist (mt#4955). */
+export const DIFF_TOO_LARGE_ERROR_CLASS = "diff_too_large";
+
+/** True when an open circuit belongs to a confirmed diff-too-large refusal. */
+export function isDiffTooLargeCircuit(circuit: { errorClass: string }): boolean {
+  return circuit.errorClass === DIFF_TOO_LARGE_ERROR_CLASS;
+}
+
+/**
+ * Record a confirmed diff-too-large refusal for (owner, repo, pr_number, head_sha),
+ * opening the circuit immediately on first insert or on conflict with a prior class.
+ * Best-effort: DB errors are logged and swallowed.
+ */
+export async function recordDiffTooLargeFailure(
+  db: ReviewerDb,
+  input: SubmissionFailureCoords & { message: string }
+): Promise<void> {
+  await recordFailure(
+    db,
+    {
+      ...input,
+      errorClass: DIFF_TOO_LARGE_ERROR_CLASS,
+      status: 406,
+    },
+    1,
+    "reviewer.diff_too_large_recorded"
+  );
 }
 
 /**
@@ -179,10 +208,10 @@ export async function recordFailedReview(
 }
 
 /**
- * The circuit opens when `sameClassLimit` tries have failed and the last two failed of the same
- * class, or when FAILED_REVIEW_LIMIT tries have failed of anything. The first keeps the limit for
- * refused postings what it is without failed reviews before them; the second ends a head whose
- * tries fail now of one thing, now of another. Once open, only a posted review closes it.
+ * The circuit opens immediately when `sameClassLimit <= 1` (including on conflict with a prior
+ * different class), when `sameClassLimit` tries have failed and the last two failed of the same
+ * class, or when FAILED_REVIEW_LIMIT tries have failed of anything. Once open, only a posted
+ * review closes it.
  */
 async function recordFailure(
   db: ReviewerDb,
@@ -209,9 +238,16 @@ async function recordFailure(
             last_message = EXCLUDED.last_message,
             consecutive_count = reviewer_submission_failures.consecutive_count + 1,
             circuit_open = reviewer_submission_failures.circuit_open
+              OR EXCLUDED.circuit_open
               OR (reviewer_submission_failures.error_class = EXCLUDED.error_class
                   AND reviewer_submission_failures.consecutive_count + 1 >= ${sameClassLimit})
               OR reviewer_submission_failures.consecutive_count + 1 >= ${FAILED_REVIEW_LIMIT},
+            alerted = CASE
+              WHEN EXCLUDED.error_class = ${DIFF_TOO_LARGE_ERROR_CLASS}
+                AND reviewer_submission_failures.error_class <> EXCLUDED.error_class
+              THEN false
+              ELSE reviewer_submission_failures.alerted
+            END,
             last_failure_at = now()`
     );
     log.warn(event, {
