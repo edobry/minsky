@@ -1,65 +1,120 @@
 /**
  * Bind a later correction note to an earlier BLOCKING finding in the same review (mt#7234).
  *
- * When the model emits a BLOCKING finding and later a separate NON-BLOCKING note at the
- * same file/line that explicitly retracts that objection, composition must not count the
- * retracted blocker toward reconcileEventWithBlockingCount.
+ * This is an audited pre-composition step, not an aggregator relabel.
+ * `composeReviewBody` / `reconcileEventWithBlockingCount` still never downgrade a
+ * BLOCKING finding. Callers run this pass first and then compose the corrected
+ * list, so the posted body, provenance, check run and blocking count see the
+ * same severities.
+ *
+ * Fail closed: a correction that cannot be bound exactly leaves the blocker in
+ * place and is reported as unbound so composition can make the contradiction
+ * visible.
  */
 
 import type { ReviewToolCall, SubmitFindingArgs } from "./output-tools";
 
-/** Site identity for pairing — lineEnd participates when present on both sides. */
+/** Site identity for pairing — lineEnd and side participate when present. */
 export function findingSitesMatch(a: SubmitFindingArgs, b: SubmitFindingArgs): boolean {
   if (a.file !== b.file || a.line !== b.line) {
     return false;
   }
   const aEnd = a.lineEnd ?? a.line;
   const bEnd = b.lineEnd ?? b.line;
-  return aEnd === bEnd;
+  if (aEnd !== bEnd) {
+    return false;
+  }
+  const aSide = a.side ?? "RIGHT";
+  const bSide = b.side ?? "RIGHT";
+  return aSide === bSide;
 }
 
 /**
- * Text of a separate correction note that withdraws an earlier blocker at the same site.
- * Tight phrases only — ambiguous approval language must not retract a blocker.
+ * A correction must name the earlier finding. Bare phrases such as
+ * "false positive" or "disregard" are not enough — they appear in ordinary
+ * defect prose and quoted source.
  */
 export const CORRECTION_OF_PRIOR_BLOCKER_PATTERN = new RegExp(
   [
-    "\\bdisregard\\b",
-    "\\bfalse positive\\b",
-    "\\b(?:this|the) (?:finding|blocker|objection|claim) (?:was|is) (?:incorrect|wrong|mistaken|invalid)\\b",
-    "\\b(?:incorrect|wrong) (?:finding|blocker|claim|assertion)\\b",
-    "\\b(?:retract(?:ed|ing)?|withdraw(?:n|ing)?) (?:this|the) (?:finding|blocker|objection)\\b",
-    "\\bno longer (?:applies|a blocker|blocking)\\b",
-    "\\bwas a (?:misread|misinterpretation)\\b",
-  ]
-    .map((alt) => `(?:${alt})`)
-    .join("|"),
+    "\\b(?:the )?(?:earlier|prior|previous|original) (?:blocking )?(?:finding|blocker|objection|claim|assertion) (?:was|is) (?:incorrect|wrong|mistaken|invalid)\\b",
+    "\\b(?:retract(?:ed|ing)?|withdraw(?:n|ing)?) (?:the )?(?:earlier|prior|previous|original) (?:blocking )?(?:finding|blocker|objection)\\b",
+    "\\bdisregard the (?:earlier|prior|previous|original) (?:finding|objection|blocker)\\b",
+    "\\b(?:the )?(?:earlier|prior|previous) (?:finding|objection) (?:was|is) a (?:false positive|misread|misinterpretation)\\b",
+  ].join("|"),
   "i"
 );
 
+const NEGATED_CORRECTION_PATTERN =
+  /\bnot (?:a )?(?:false positive|incorrect|wrong|mistaken|invalid)\b|\bdo not (?:disregard|retract|withdraw)\b/i;
+
+function stripQuotedAndCode(text: string): string {
+  return text
+    .replace(/`[^`]*`/g, " ")
+    .replace(/"[^"]*"/g, " ")
+    .replace(/'[^']*'/g, " ");
+}
+
 export function isCorrectionOfPriorBlockerText(summary: string, details: string): boolean {
-  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(`${summary}\n${details}`);
+  const raw = `${summary}\n${details}`;
+  if (NEGATED_CORRECTION_PATTERN.test(raw)) {
+    return false;
+  }
+  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(stripQuotedAndCode(raw));
 }
 
 export interface FindingCorrectionBinding {
-  /** Index in the original `toolCalls` array of the retracted BLOCKING finding. */
   blockerToolCallIndex: number;
-  /** Index of the later correction note. */
   correctionToolCallIndex: number;
   file: string;
   line: number;
 }
 
+export interface UnboundFindingCorrection {
+  correctionToolCallIndex: number;
+  file: string;
+  line: number;
+  reason: string;
+}
+
+export interface FindingCorrectionContext {
+  /** Last conclude_review event, if any. REQUEST_CHANGES blocks retraction. */
+  concludeEvent?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+  /** Number of conclude_review calls. More than one means a chunked review. */
+  concludeCount?: number;
+}
+
 const RETRACTION_MARKER = "[mt#7234: retracted by a later correction at the same site]";
+
+function lastConclude(toolCalls: readonly ReviewToolCall[]): {
+  event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+  count: number;
+} {
+  let count = 0;
+  let event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" | undefined;
+  for (const tc of toolCalls) {
+    if (tc.name === "conclude_review") {
+      count += 1;
+      event = tc.args.event;
+    }
+  }
+  return { event: event ?? "COMMENT", count };
+}
 
 /**
  * Downgrade exactly-identified BLOCKING findings that a later correction retracts.
- * Fails closed: multiple blockers at the same site are not auto-retracted.
  */
-export function bindSameReviewFindingCorrections(toolCalls: ReviewToolCall[]): {
+export function bindSameReviewFindingCorrections(
+  toolCalls: ReviewToolCall[],
+  context?: FindingCorrectionContext
+): {
   toolCalls: ReviewToolCall[];
   bindings: FindingCorrectionBinding[];
+  unbound: UnboundFindingCorrection[];
 } {
+  const derived = lastConclude(toolCalls);
+  const concludeEvent = context?.concludeEvent ?? derived.event;
+  const concludeCount = context?.concludeCount ?? derived.count;
+
   const indexedFindings: Array<{
     toolCallIndex: number;
     args: SubmitFindingArgs;
@@ -74,9 +129,45 @@ export function bindSameReviewFindingCorrections(toolCalls: ReviewToolCall[]): {
 
   const retractedToolCallIndices = new Set<number>();
   const bindings: FindingCorrectionBinding[] = [];
+  const unbound: UnboundFindingCorrection[] = [];
+
+  const refuseAll = (reason: string): void => {
+    for (let fi = 0; fi < indexedFindings.length; fi++) {
+      const correction = indexedFindings[fi];
+      if (correction === undefined) {
+        continue;
+      }
+      if (correction.args.severity !== "NON-BLOCKING") {
+        continue;
+      }
+      if (!isCorrectionOfPriorBlockerText(correction.args.summary, correction.args.details)) {
+        continue;
+      }
+      unbound.push({
+        correctionToolCallIndex: correction.toolCallIndex,
+        file: correction.args.file,
+        line: correction.args.line,
+        reason,
+      });
+    }
+  };
+
+  if (concludeCount > 1) {
+    refuseAll("chunked review: a correction cannot retract a finding from another pass");
+    return { toolCalls, bindings, unbound };
+  }
+  if (concludeEvent === "REQUEST_CHANGES") {
+    refuseAll(
+      "conclusion still requests changes, so the retraction is not independently supported"
+    );
+    return { toolCalls, bindings, unbound };
+  }
 
   for (let fi = 0; fi < indexedFindings.length; fi++) {
     const correction = indexedFindings[fi];
+    if (correction === undefined) {
+      continue;
+    }
     if (correction.args.severity !== "NON-BLOCKING") {
       continue;
     }
@@ -84,20 +175,31 @@ export function bindSameReviewFindingCorrections(toolCalls: ReviewToolCall[]): {
       continue;
     }
 
-    const priorBlockers = indexedFindings
-      .slice(0, fi)
-      .filter(
-        (entry) =>
-          entry.args.severity === "BLOCKING" &&
-          findingSitesMatch(entry.args, correction.args) &&
-          !retractedToolCallIndices.has(entry.toolCallIndex)
+    const priorBlockers = indexedFindings.slice(0, fi).filter((entry) => {
+      return (
+        entry.args.severity === "BLOCKING" &&
+        findingSitesMatch(entry.args, correction.args) &&
+        !retractedToolCallIndices.has(entry.toolCallIndex)
       );
+    });
 
     if (priorBlockers.length !== 1) {
+      unbound.push({
+        correctionToolCallIndex: correction.toolCallIndex,
+        file: correction.args.file,
+        line: correction.args.line,
+        reason:
+          priorBlockers.length === 0
+            ? "no sole earlier BLOCKING finding at the same file, line, range and side"
+            : "multiple earlier BLOCKING findings share this site",
+      });
       continue;
     }
 
     const blocker = priorBlockers[0];
+    if (blocker === undefined) {
+      continue;
+    }
     retractedToolCallIndices.add(blocker.toolCallIndex);
     bindings.push({
       blockerToolCallIndex: blocker.toolCallIndex,
@@ -108,7 +210,7 @@ export function bindSameReviewFindingCorrections(toolCalls: ReviewToolCall[]): {
   }
 
   if (retractedToolCallIndices.size === 0) {
-    return { toolCalls, bindings };
+    return { toolCalls, bindings, unbound };
   }
 
   const corrected = toolCalls.map((tc, index) => {
@@ -128,5 +230,5 @@ export function bindSameReviewFindingCorrections(toolCalls: ReviewToolCall[]): {
     };
   });
 
-  return { toolCalls: corrected, bindings };
+  return { toolCalls: corrected, bindings, unbound };
 }
