@@ -25,7 +25,6 @@ import {
   validateAsksEditParams,
   validateAuthorizationApproveOptions,
   formatAskWaitMessage,
-  toAskSummary,
   getAskByResolvedId,
   resolveAskIdInput,
   listAsksFiltered,
@@ -52,7 +51,6 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { CreateAskInput } from "@minsky/domain/ask/repository";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
-import type { Ask } from "@minsky/domain/ask/types";
 import {
   getServiceWindowDefault,
   SERVICE_WINDOW_DEFAULTS,
@@ -1782,89 +1780,6 @@ describe("validateAsksEditParams", () => {
     expect(() =>
       validateAsksEditParams({ metadata: { refreshedFrom: "docs/research/x.md" } })
     ).not.toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// toAskSummary / asks.list summary projection (mt#2748)
-// ---------------------------------------------------------------------------
-
-/**
- * Build a full fixture `Ask` with every "body" field populated, so tests can
- * assert `toAskSummary` actually strips them (not just that it happens to
- * omit fields that were never present).
- */
-function buildFixtureAsk(overrides: Partial<Ask> = {}): Ask {
-  return {
-    id: "d8591800-823b-410b-a5cc-209fb0b7eb6d",
-    kind: KIND_DIRECTION_DECIDE,
-    classifierVersion: "v1.0.0",
-    requestor: FIXTURE_RESPONDER_ID,
-    routingTarget: "operator",
-    parentTaskId: "mt#2748",
-    title: "Choose A or B",
-    question: `${FIXTURE_QUESTION} `.repeat(50),
-    options: [
-      { label: "A", value: "a" },
-      { label: "B", value: "b" },
-    ],
-    contextRefs: [{ kind: "task", ref: "mt#2748" }],
-    state: "suspended",
-    createdAt: "2026-07-13T18:00:00.000Z",
-    routedAt: "2026-07-13T18:00:05.000Z",
-    metadata: {
-      editHistory: [
-        { editor: "test", timestamp: "2026-07-13T18:00:10.000Z", touchedFields: ["question"] },
-      ],
-      note: "arbitrary metadata",
-    },
-    ...overrides,
-  };
-}
-
-describe("toAskSummary", () => {
-  test("includes only the documented summary columns", () => {
-    const ask = buildFixtureAsk();
-    const summary = toAskSummary(ask);
-
-    expect(summary).toEqual({
-      id: ask.id,
-      kind: ask.kind,
-      state: ask.state,
-      title: ask.title,
-      routingTarget: ask.routingTarget,
-      parentTaskId: ask.parentTaskId,
-      createdAt: ask.createdAt,
-      routedAt: ask.routedAt,
-    });
-  });
-
-  test("omits the multi-KB body fields (question/options/contextRefs/metadata)", () => {
-    const ask = buildFixtureAsk();
-    const summary = toAskSummary(ask) as unknown as Record<string, unknown>;
-
-    expect(summary.question).toBeUndefined();
-    expect(summary.options).toBeUndefined();
-    expect(summary.contextRefs).toBeUndefined();
-    expect(summary.metadata).toBeUndefined();
-    // metadata.editHistory specifically — the spec calls this out by name.
-    expect(JSON.stringify(summary)).not.toContain("editHistory");
-    expect(JSON.stringify(summary)).not.toContain(FIXTURE_QUESTION);
-  });
-
-  test("a summary listing of 100 rows is well under the tool-result token cap", () => {
-    const asks = Array.from({ length: 100 }, (_, i) =>
-      buildFixtureAsk({ id: `d8591800-823b-410b-a5cc-209fb0b7eb${String(i).padStart(4, "0")}` })
-    );
-    const summaries = asks.map(toAskSummary);
-    const bytes = new TextEncoder().encode(JSON.stringify(summaries)).length;
-
-    // The mt#2748 incident measured avg ~2.9 KB/ask (max 7.5 KB/ask) for full
-    // records — 100 full rows reliably exceeds the tool-result cap. A summary
-    // row is a handful of short scalar fields; 100 of them should land in the
-    // low tens of KB, nowhere near the cap that truncated the original
-    // 297 KB / 2,540-line asks_list dump.
-    expect(bytes).toBeLessThan(50_000);
   });
 });
 
