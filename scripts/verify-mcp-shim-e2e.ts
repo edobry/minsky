@@ -189,6 +189,11 @@ interface ShimHandle {
   waitForId(id: number, timeoutMs: number): Promise<JsonRpcLine | null>;
 }
 
+export function shimChildArgs(daemonUrl: string): string[] {
+  // Each Bun process reads dotenv independently, even with a private HOME.
+  return ["--no-env-file", CLI_ENTRY, "mcp", "shim", "--url", daemonUrl];
+}
+
 function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): ShimHandle {
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries({ ...process.env, ...env })) {
@@ -197,7 +202,7 @@ function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): 
   if (env["CLAUDE_CODE_SESSION_ID"] === undefined && "CLAUDE_CODE_SESSION_ID" in env) {
     delete childEnv["CLAUDE_CODE_SESSION_ID"];
   }
-  const child = spawn("bun", [CLI_ENTRY, "mcp", "shim", "--url", daemonUrl], {
+  const child = spawn("bun", shimChildArgs(daemonUrl), {
     env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });

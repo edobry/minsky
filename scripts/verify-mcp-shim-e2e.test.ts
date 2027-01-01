@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { assertHooklessProcessOnlyMeta } from "./verify-mcp-shim-e2e";
+import { assertHooklessProcessOnlyMeta, shimChildArgs } from "./verify-mcp-shim-e2e";
+
+test("the shim child disables dotenv before Bun loads the CLI entry point", () => {
+  // Bun can reload a conversation ID from the checkout after the parent removed it.
+  const args = shimChildArgs("http://127.0.0.1:12345/mcp");
+  const entry = args.findIndex((arg) => arg.endsWith("cli-entry.ts"));
+  expect(entry).toBeGreaterThan(0);
+  expect(args.slice(0, entry)).toContain("--no-env-file");
+});
 
 const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";
 const LOWERCASE_HEX_FAILURE = "16 lowercase hex";
