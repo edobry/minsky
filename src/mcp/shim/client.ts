@@ -8,9 +8,8 @@
  *     landing while the daemon is down (nothing listening) surfaces a hard
  *     failure into the model's turn with no client-side retry — cold start
  *     is ~5.1s median, and that window is real on every daemon restart.
- *     `send()` retries connection failures across a bounded window so a
- *     restart never surfaces an error to the model (the spec's added
- *     acceptance test).
+ *     `send()` retries a refused connection during a bounded window. A reset
+ *     before the first response header still leaves delivery uncertain.
  *  2. **Transparent session re-establishment.** A daemon restart mints a
  *     fresh `Mcp-Session-Id`; the shim's cached id then gets a 404
  *     "Session not found" from the new process. `send()` replays the
@@ -117,7 +116,14 @@ export const REQUEST_TIMEOUT_MARGIN_SECONDS = 120;
 export const REQUEST_TIMEOUT_MS = (MAX_TOOL_WAIT_SECONDS + REQUEST_TIMEOUT_MARGIN_SECONDS) * 1000;
 
 export class ConnectionRefusedError extends Error {}
-export class SessionNotFoundError extends Error {}
+export class SessionNotFoundError extends Error {
+  constructor(
+    message: string,
+    readonly retryAt = 0
+  ) {
+    super(message);
+  }
+}
 /**
  * What went wrong, as a value rather than a prose message (mt#4466).
  *
@@ -132,8 +138,8 @@ export class SessionNotFoundError extends Error {}
  *   is down, was never started, or is restarting more slowly than the window.
  * - `connection-lost` — it ACCEPTED the request and the connection died before
  *   the response was complete. See below; this is the common one locally.
- * - `timeout` — the daemon ACCEPTED the request and never answered it. The
- *   opposite finding: the transport is fine and the daemon is stuck or slow.
+ * - `timeout` — the local silence timer fired. Without response headers,
+ *   delivery is still unconfirmed even after the whole interval.
  * - `http-error` — it answered, with a failure status.
  * - `session-lost` — its session went away and re-initialization failed.
  * - `unknown` — anything else, including a shim-internal fault.
@@ -196,6 +202,13 @@ export function daemonFailureKindOf(err: unknown): DaemonFailureKind {
 
 export function describeDaemonFailure(err: unknown): { summary: string; detail: string } {
   const detail = errorMessage(err);
+  if (err instanceof UnconfirmedDeliveryError) {
+    return {
+      summary:
+        "daemon delivery unconfirmed. The request may have taken effect. VERIFY STATE before re-issuing",
+      detail,
+    };
+  }
   const kind: DaemonFailureKind = daemonFailureKindOf(err);
   switch (kind) {
     case "unreachable":
@@ -241,20 +254,12 @@ export function describeDaemonFailure(err: unknown): { summary: string; detail: 
 }
 
 /**
- * Whether a `fetch()` throw is OUR request timeout firing (mt#4450).
- *
- * `startSilenceLimit` aborts with a `DOMException` named `TimeoutError`, the
- * error `AbortSignal.timeout()` uses.
- * Matched by `name`, not by `instanceof DOMException` — that constructor is not
- * uniformly available across the runtimes this file is exercised in, and the
- * name is the part the platform actually specifies. `AbortError` is accepted
- * too: it is what an abort surfaces as in runtimes that predate the distinct
- * timeout name, and the shim passes no other signal, so an abort here can only
- * be this one.
+ * The runtime can report an abort independently of this request's timer.
+ * Only our own aborted signal establishes that the silence interval expired.
  */
-function isRequestTimeout(err: unknown): boolean {
+function isRequestTimeout(err: unknown, signal: AbortSignal): boolean {
   const name = (err as { name?: unknown } | null)?.name;
-  return name === "TimeoutError" || name === "AbortError";
+  return signal.aborted && (name === "TimeoutError" || name === "AbortError");
 }
 
 /** A signal that aborts once `ms` pass without a `restart()`. */
@@ -285,6 +290,7 @@ function startSilenceLimit(ms: number) {
   };
 }
 type SilenceLimit = ReturnType<typeof startSilenceLimit>;
+type Connection = { id: string | null };
 
 export interface DaemonClientOptions {
   /** Daemon MCP endpoint, e.g. http://127.0.0.1:48765/mcp. */
@@ -303,32 +309,39 @@ export interface DaemonClientOptions {
   retryIntervalMs?: number;
   /** Injected for tests. Defaults to REQUEST_TIMEOUT_MS. */
   requestTimeoutMs?: number;
-  /**
-   * Classifies a network-level `fetch()` throw as connection-refused-class
-   * (retryable within the cold-start window) or not. Defaults to
-   * `DEFAULT_IS_CONNECTION_REFUSED`, which treats EVERY network-level throw
-   * as connection-refused-class — see that function's docstring for why.
-   * Override to narrow the retry to specific error shapes (e.g. only
-   * `ECONNREFUSED`) if a deployment's failure modes warrant distinguishing
-   * "daemon not listening yet" from other network errors.
-   */
+  /** Optional extra restriction on retrying a refused connection. */
   isConnectionRefused?: (err: unknown) => boolean;
 }
 
-/**
- * Default connection-refused classifier: treats ANY network-level `fetch()`
- * throw (connection refused, DNS failure, connection reset) as
- * connection-refused-class for retry purposes. From the shim's perspective
- * during a daemon restart, "nothing is listening yet" and "the listener just
- * reset the connection mid-handshake" call for the same response — keep
- * retrying inside the window rather than trying to distinguish error shapes
- * that vary across Bun/undici versions and platforms. Exposed as a named,
- * overridable default (`DaemonClientOptions.isConnectionRefused`) rather than
- * inlined so a caller with a narrower failure model can opt into stricter
- * classification without forking this file.
- */
-export function DEFAULT_IS_CONNECTION_REFUSED(_err: unknown): boolean {
-  return true;
+class UnconfirmedDeliveryError extends DaemonRequestError {}
+
+/** Only a refusal proves that the server could not have processed the request. */
+export function DEFAULT_IS_CONNECTION_REFUSED(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const cause = "cause" in err ? err.cause : undefined;
+  const causeCode = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+  const code = "code" in err ? err.code : causeCode;
+  if (code !== undefined) return code === "ECONNREFUSED" || code === "ConnectionRefused";
+  // Some fetch implementations surface only the connect error as a TypeError.
+  return err instanceof TypeError && /^(?:fetch failed: )?connect ECONNREFUSED$/.test(err.message);
+}
+
+/** Only the daemon's explicit rejection before dispatch permits re-initialization. */
+function rejectedSession(body: string): boolean {
+  try {
+    const reply: JsonRpcMessage | null = JSON.parse(body);
+    return (
+      reply?.jsonrpc === "2.0" &&
+      (reply.id === null || reply.id === undefined) &&
+      reply.result === undefined &&
+      reply.method === undefined &&
+      reply.error?.code === -32001 &&
+      reply.error.message === "Session not found"
+    );
+  } catch {
+    // intentional-swallow: an unrecognized response is an ordinary HTTP failure.
+    return false;
+  }
 }
 
 /**
@@ -337,7 +350,17 @@ export function DEFAULT_IS_CONNECTION_REFUSED(_err: unknown): boolean {
  * tracks are conversation-scoped state.
  */
 export class DaemonClient {
-  private mcpSessionId: string | null = null;
+  // A fresh connection can make its initial protocol request. Null means a
+  // previously established connection failed and needs a new handshake.
+  private connection: Connection | null = { id: null };
+  private recovery?: Promise<boolean>;
+  private recoveryInFlight = false;
+  /** Latest caller deadline participating in the in-flight recovery attempt. */
+  private recoveryDeadline = 0;
+  /** When true, the last recovery attempt failed for a reason that must not be retried. */
+  private recoveryDefinitiveFailure = false;
+  private nextHandshakeAt = 0;
+  private closed = false;
   private protocolVersion: string | null = null;
   private lastInitializeRequest: JsonRpcMessage | null = null;
   private lastInitializedNotification: JsonRpcMessage | null = null;
@@ -348,7 +371,6 @@ export class DaemonClient {
   private readonly retryWindowMs: number;
   private readonly retryIntervalMs: number;
   private readonly requestTimeoutMs: number;
-  private readonly isConnectionRefused: (err: unknown) => boolean;
 
   constructor(private readonly opts: DaemonClientOptions) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -357,12 +379,11 @@ export class DaemonClient {
     this.retryWindowMs = opts.retryWindowMs ?? RETRY_WINDOW_MS;
     this.retryIntervalMs = opts.retryIntervalMs ?? RETRY_INTERVAL_MS;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
-    this.isConnectionRefused = opts.isConnectionRefused ?? DEFAULT_IS_CONNECTION_REFUSED;
   }
 
   /** Currently-tracked Mcp-Session-Id, or null before the first initialize. */
   get sessionId(): string | null {
-    return this.mcpSessionId;
+    return this.connection?.id ?? null;
   }
 
   /**
@@ -410,13 +431,16 @@ export class DaemonClient {
    */
   async *send(msg: JsonRpcMessage): AsyncGenerator<JsonRpcMessage> {
     const deadline = Date.now() + this.retryWindowMs;
-    yield* this.sendWithRetry(msg, deadline, /* allowReinit */ true);
+    yield* this.sendWithRetry(msg, deadline);
   }
 
   /** Best-effort DELETE of the current session, for graceful shim shutdown. */
   async closeSession(): Promise<void> {
-    if (!this.mcpSessionId) return;
-    const headers: Record<string, string> = { "mcp-session-id": this.mcpSessionId };
+    this.closed = true;
+    const id = this.sessionId;
+    this.connection = null;
+    if (!id) return;
+    const headers: Record<string, string> = { "mcp-session-id": id };
     if (this.opts.authToken) headers["authorization"] = `Bearer ${this.opts.authToken}`;
     try {
       await this.fetchImpl(this.opts.url, { method: "DELETE", headers });
@@ -427,95 +451,181 @@ export class DaemonClient {
     }
   }
 
-  /** Only failures from before the daemon accepted the message are retried, so nothing repeats. */
+  /** Retry only a request the daemon rejected before accepting it. */
   private async *sendWithRetry(
     msg: JsonRpcMessage,
     deadline: number,
-    allowReinit: boolean
+    handshake?: Connection
   ): AsyncGenerator<JsonRpcMessage> {
+    const useRecoveryDeadline = handshake !== undefined;
+    let retried = false;
     for (;;) {
+      if (this.closed) throw new DaemonRequestError("shim is closing", "session-lost");
+      const connection = handshake ?? this.connection;
+      if (!connection) {
+        // A failed handshake leaves the client disconnected. The next caller
+        // starts a fresh attempt. Concurrent callers wait for the same result.
+        if (!(await this.waitForRecovery(deadline)) || Date.now() >= deadline) {
+          throw new DaemonRequestError(
+            "daemon session lost and re-initialize failed",
+            "session-lost"
+          );
+        }
+        continue;
+      }
       try {
-        yield* this.postOnce(msg);
+        yield* this.postOnce(msg, connection, useRecoveryDeadline);
         return;
       } catch (err) {
         if (err instanceof ConnectionRefusedError) {
-          if (Date.now() >= deadline) {
-            throw new DaemonRequestError(
-              `daemon unreachable after ${this.retryWindowMs}ms retry window: ${err.message}`,
-              "unreachable"
-            );
+          const budget = useRecoveryDeadline ? this.recoveryDeadline : deadline;
+          const remaining = budget - Date.now();
+          if (remaining > 0) {
+            this.log(`[shim] daemon unreachable, retrying: ${err.message}`);
+            await this.sleep(Math.min(this.retryIntervalMs, remaining));
+            // Keep the final attempt at the deadline, but a delayed timer can wake later.
+            if (Date.now() <= budget) continue;
           }
-          this.log(`[shim] daemon unreachable, retrying: ${err.message}`);
-          await this.sleep(this.retryIntervalMs);
-          continue;
+          throw new DaemonRequestError(
+            `daemon unreachable after ${this.retryWindowMs}ms retry window: ${err.message}`,
+            "unreachable"
+          );
         }
 
-        if (err instanceof SessionNotFoundError && allowReinit && msg.method !== "initialize") {
-          this.log("[shim] daemon session lost (likely restart); re-initializing");
-          const reinitOk = await this.reinitialize(deadline);
-          if (!reinitOk) {
-            throw new DaemonRequestError(
-              `daemon session lost and re-initialize failed: ${err.message}`,
-              "session-lost"
-            );
+        if (err instanceof SessionNotFoundError && !handshake && msg.method !== "initialize") {
+          // Only the connection used on this POST can have been lost. Another
+          // caller may already have finished (or failed) its replacement.
+          const stale = this.connection !== connection;
+          if (!stale) {
+            this.connection = null;
+            this.nextHandshakeAt = err.retryAt;
           }
-          this.log("[shim] re-initialize succeeded; retrying original request");
+          if (retried || Date.now() >= deadline || (stale && !this.connection && !this.recovery)) {
+            throw new DaemonRequestError("daemon session lost during recovery", "session-lost");
+          }
+          retried = true;
           continue;
         }
-
         throw err;
       }
     }
   }
 
-  /**
-   * Replay the cached client initialize (+ initialized notification, if
-   * observed) against the daemon to mint a fresh Mcp-Session-Id after a
-   * restart invalidated the old one. Returns false if there is no cached
-   * initialize to replay, or the replay itself fails within the deadline —
-   * the caller treats either as a fatal DaemonRequestError.
-   */
-  private async reinitialize(deadline: number): Promise<boolean> {
-    if (!this.lastInitializeRequest) return false;
-
-    // Force a session-less POST: sending the stale id would just get
-    // another 404 from the new daemon process.
-    this.mcpSessionId = null;
-
-    // Use a synthetic id so the daemon's response can never collide with a
-    // client-visible request id — this response is discarded, never
-    // forwarded upstream.
-    const replay: JsonRpcMessage = {
-      ...this.lastInitializeRequest,
-      id: `__shim_reinit_${Date.now()}`,
-    };
-
+  private async waitForRecovery(deadline: number): Promise<boolean> {
+    this.recoveryDeadline = Math.max(this.recoveryDeadline, deadline);
     try {
-      await Array.fromAsync(this.sendWithRetry(replay, deadline, /* allowReinit */ false));
-    } catch {
-      return false;
-    }
-
-    if (this.lastInitializedNotification) {
-      try {
-        await Array.fromAsync(this.postOnce(this.lastInitializedNotification));
-      } catch (err) {
-        // Best-effort: some servers don't require it before accepting the
-        // next request. Log and proceed — if the daemon DOES require it,
-        // the retried original request will surface its own error.
-        this.log(
-          `[shim] replaying notifications/initialized failed (non-fatal): ${errorMessage(err)}`
-        );
+      for (;;) {
+        if (Date.now() >= deadline) return false;
+        if (!this.recovery) {
+          this.recoveryInFlight = true;
+          this.recovery = this.reinitialize().finally(() => {
+            this.recovery = undefined;
+            this.recoveryInFlight = false;
+          });
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return false;
+        const limit = startSilenceLimit(remaining);
+        try {
+          const expired = new Promise<boolean>((resolve) => {
+            limit.signal.addEventListener("abort", () => resolve(false), { once: true });
+          });
+          const ok = await Promise.race([this.recovery, expired]);
+          if (ok) return true;
+          if (this.recoveryInFlight) {
+            if (Date.now() < deadline) continue;
+            return false;
+          }
+          if (this.recoveryDefinitiveFailure) return false;
+          if (Date.now() < deadline && Date.now() < this.recoveryDeadline) continue;
+          return false;
+        } finally {
+          limit.stop();
+        }
       }
+    } finally {
+      if (Date.now() >= this.recoveryDeadline) this.recoveryDeadline = 0;
     }
-
-    return this.mcpSessionId !== null;
   }
 
-  private async *postOnce(msg: JsonRpcMessage): AsyncGenerator<JsonRpcMessage> {
-    const silence = startSilenceLimit(this.requestTimeoutMs);
+  /** Publish a replacement only after its own matching reply and notification. */
+  private async reinitialize(): Promise<boolean> {
+    this.recoveryDefinitiveFailure = false;
+    if (!this.lastInitializeRequest || Date.now() >= this.recoveryDeadline) {
+      this.recoveryDefinitiveFailure = true;
+      return false;
+    }
+    // A retiring daemon is still listening while it flushes the final replies.
+    // All waiters share this delay, and it consumes the original retry budget.
+    if (this.nextHandshakeAt >= this.recoveryDeadline) {
+      this.recoveryDefinitiveFailure = true;
+      return false;
+    }
+    const delay = this.nextHandshakeAt - Date.now();
+    if (delay > 0) {
+      await this.sleep(delay);
+      if (this.closed || Date.now() < this.nextHandshakeAt || Date.now() >= this.recoveryDeadline) {
+        this.recoveryDefinitiveFailure = true;
+        return false;
+      }
+    }
+    this.log("[shim] daemon session lost (likely restart); re-initializing");
+    const candidate: Connection = { id: null };
+    const replay = { ...this.lastInitializeRequest, id: `__shim_reinit_${Date.now()}` };
     try {
-      yield* this.exchange(msg, silence);
+      let accepted = false;
+      for await (const reply of this.sendWithRetry(replay, this.recoveryDeadline, candidate)) {
+        if (!isReply(reply)) continue;
+        if (accepted || reply.id !== replay.id || reply.error) {
+          this.recoveryDefinitiveFailure = true;
+          return false;
+        }
+        if (!reply.result || typeof reply.result !== "object" || Array.isArray(reply.result)) {
+          this.recoveryDefinitiveFailure = true;
+          return false;
+        }
+        accepted = true;
+      }
+      if (!accepted || !candidate.id || this.closed) {
+        this.recoveryDefinitiveFailure = true;
+        return false;
+      }
+      if (this.lastInitializedNotification) {
+        const messages = this.postOnce(this.lastInitializedNotification, candidate, true);
+        for await (const message of messages) {
+          if (message.error) {
+            this.recoveryDefinitiveFailure = true;
+            return false;
+          }
+        }
+      }
+      if (this.closed || Date.now() >= this.recoveryDeadline) {
+        this.recoveryDefinitiveFailure = true;
+        return false;
+      }
+      this.connection = candidate;
+      this.log("[shim] re-initialize succeeded; retrying original request");
+      return true;
+    } catch (err) {
+      if (!(err instanceof UnconfirmedDeliveryError && err.kind === "timeout")) {
+        this.recoveryDefinitiveFailure = true;
+      }
+      return false;
+    }
+  }
+
+  private async *postOnce(
+    msg: JsonRpcMessage,
+    connection: Connection,
+    recoveryHandshake = false
+  ): AsyncGenerator<JsonRpcMessage> {
+    const remaining = recoveryHandshake
+      ? this.recoveryDeadline - Date.now()
+      : this.requestTimeoutMs;
+    if (remaining <= 0) throw new DaemonRequestError("recovery expired", "session-lost");
+    const silence = startSilenceLimit(Math.min(this.requestTimeoutMs, remaining));
+    try {
+      yield* this.exchange(msg, silence, connection, recoveryHandshake);
     } finally {
       silence.stop();
     }
@@ -523,14 +633,16 @@ export class DaemonClient {
 
   private async *exchange(
     msg: JsonRpcMessage,
-    silence: SilenceLimit
+    silence: SilenceLimit,
+    connection: Connection,
+    handshake: boolean
   ): AsyncGenerator<JsonRpcMessage> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
     if (this.opts.authToken) headers["authorization"] = `Bearer ${this.opts.authToken}`;
-    if (this.mcpSessionId) headers["mcp-session-id"] = this.mcpSessionId;
+    if (connection.id) headers["mcp-session-id"] = connection.id;
     if (this.protocolVersion) headers["mcp-protocol-version"] = this.protocolVersion;
 
     // Request a boundary signal on this POST only. Keep the original frame for
@@ -559,38 +671,34 @@ export class DaemonClient {
         signal: silence.signal,
       });
     } catch (err) {
-      // fetch() throws for any network-level failure (connection refused,
-      // DNS failure, reset). `this.isConnectionRefused` decides whether this
-      // throw is retryable within the cold-start window — see
-      // DEFAULT_IS_CONNECTION_REFUSED's docstring for the default's
-      // rationale, and DaemonClientOptions.isConnectionRefused for how to
-      // narrow it.
-      // mt#4450: our own timeout is checked BEFORE the connection-refused
-      // classifier, and the order matters. `DEFAULT_IS_CONNECTION_REFUSED`
-      // returns true for every network-level throw, so without this branch a
-      // timeout would be classified retryable and re-thrown as
-      // `ConnectionRefusedError` — which `sendWithRetry` then reports as
-      // "daemon unreachable after 15000ms retry window" for a request the
-      // daemon accepted and held for ten minutes. Two opposite conditions
-      // under one message is exactly the diagnosis cost this task was filed
-      // over, so the timeout keeps its own error and says what it means.
-      if (isRequestTimeout(err)) throw this.silenceError(silence.durationMs);
-      if (!this.isConnectionRefused(err)) {
-        throw new DaemonRequestError(`daemon request failed: ${errorMessage(err)}`, "unknown");
+      // A reset can follow delivery even when the response never started.
+      if (isRequestTimeout(err, silence.signal)) {
+        throw new UnconfirmedDeliveryError(
+          `daemon never answered within ${silence.durationMs}ms. Delivery is unconfirmed`,
+          "timeout"
+        );
+      }
+      if (!DEFAULT_IS_CONNECTION_REFUSED(err) || this.opts.isConnectionRefused?.(err) === false) {
+        throw new UnconfirmedDeliveryError(errorMessage(err));
       }
       throw new ConnectionRefusedError(errorMessage(err));
     }
 
     const sid = response.headers.get("mcp-session-id");
-    if (sid) this.mcpSessionId = sid;
+    if (response.ok && sid && msg.method === "initialize") connection.id = sid;
 
     if (response.status === 404) {
       const bodyText = await response.text().catch(() => "");
       // Disambiguate "session not found" (retryable via re-init) from a
       // genuinely wrong URL (not retryable — would loop forever) by body
       // shape: the server's JSON-RPC -32001 error code, per src/mcp/server.ts.
-      if (bodyText.includes("-32001") || bodyText.toLowerCase().includes("session not found")) {
-        throw new SessionNotFoundError(bodyText || "404 session not found");
+      if (rejectedSession(bodyText)) {
+        const seconds = response.headers.get("retry-after") ?? "0";
+        const retryAt = Date.now() + Number(seconds) * 1000;
+        if (!/^\d+$/.test(seconds) || !Number.isSafeInteger(retryAt)) {
+          throw new DaemonRequestError("invalid Retry-After on an expired transport", "http-error");
+        }
+        throw new SessionNotFoundError(bodyText, retryAt);
       }
       throw new DaemonRequestError(
         `daemon returned 404: ${safeTruncate(bodyText, 200, "head")}`,
@@ -610,16 +718,20 @@ export class DaemonClient {
     // soon as the response HEADERS arrive, so a daemon that dies while streaming
     // the body throws HERE, not at the `fetch()` above.
     //
-    // Both severance points are classified, and they are NOT the same finding,
-    // which is why they get different kinds: dying BEFORE headers means the
-    // daemon may never have received the call (`unreachable`, after the retry
-    // window); dying AFTER them means it certainly did (`connection-lost`).
-    // That difference is the whole basis of the retry decision below.
+    // Headers confirm receipt. A reset before headers leaves it unknown.
+    // Either way, the request may have taken effect.
     let replied = false;
     try {
       for await (const message of readMessages(response)) {
-        if (waitMs === undefined) silence.restart();
-        else if (
+        // A POST carries one caller's request. A stray reply must neither reach
+        // a different caller nor keep this one's silence timer alive. Recovery
+        // checks its full handshake separately, including duplicate replies.
+        if (!handshake && expectsReply(msg) && message.method === undefined) {
+          if (replied || !answersRequest(message, msg)) continue;
+        }
+        if (waitMs === undefined) {
+          if (!handshake) silence.restart();
+        } else if (
           message.method === "notifications/progress" &&
           message.params?.progressToken === token &&
           message.id === undefined
@@ -638,15 +750,9 @@ export class DaemonClient {
         this.log(`[shim] response stream failed after the reply (ignored): ${errorMessage(err)}`);
         return;
       }
-      if (isRequestTimeout(err)) throw this.silenceError(silence.durationMs);
+      if (isRequestTimeout(err, silence.signal)) throw this.silenceError(silence.durationMs);
       if (err instanceof SyntaxError) throw err;
-      // NOT retried, deliberately — this is the one place where retrying would
-      // be unsafe rather than merely wasteful. A pre-headers failure is safe to
-      // replay because the daemon never received the request; here it did, and
-      // it may have executed the tool completely before the socket died. The
-      // response is unrecoverable either way, so a replay cannot confirm what
-      // happened — it can only run the side effect a second time.
-      //
+      // Losing the response does not undo the operation.
       // The shim cannot narrow this by asking whether THIS tool is idempotent:
       // that requires reading tool names and arguments, which is exactly the
       // coupling to application schema that ADR-038's thin-shim posture rules
@@ -707,7 +813,17 @@ function expectsReply(msg: JsonRpcMessage): boolean {
   return typeof msg.method === "string" && msg.id !== undefined && msg.id !== null;
 }
 
-/** Each POST carries one request, so any reply in its body is that request's. */
+function answersRequest(message: JsonRpcMessage, request: JsonRpcMessage): boolean {
+  if (message.id !== request.id) return false;
+  if (message.error === undefined) return message.result !== undefined;
+  return (
+    message.result === undefined &&
+    Number.isInteger(message.error?.code) &&
+    typeof message.error?.message === "string"
+  );
+}
+
+/** A possible response, including one the handshake must reject. */
 function isReply(message: JsonRpcMessage): boolean {
   return message.method === undefined && message.id !== undefined;
 }

@@ -76,7 +76,7 @@ export function harnessCheck(
         status: "warning",
         scope: "project",
         message: "No harness is recorded for this project (`workspace.harness` is unset).",
-        suggestion: `Run \`minsky setup --client ${callerHarness && callerHarness !== "standalone" ? callerHarness : "<claude-code|cursor>"}\` in the project to record it.`,
+        suggestion: `Run \`minsky setup --client ${callerHarness && callerHarness !== "standalone" ? callerHarness : "<claude-code|cursor|grok>"}\` in the project to record it.`,
       },
     };
   }
@@ -311,12 +311,31 @@ export function hooksCheck(
   harness: string | undefined
 ): ProjectDoctorDiagnostic {
   const check = PROJECT_CHECKS.hooks;
+  const cursorList = path.join(input.workspacePath, ".cursor", "hooks.json");
+  const grokNote = deps.pathExists(cursorList)
+    ? (() => {
+        try {
+          const text = deps.readTextFile(cursorList);
+          return text.includes("block-git-gh-cli.ts")
+            ? " Grok Build Agents Window list `.cursor/hooks.json` names `block-git-gh-cli`."
+            : " `.cursor/hooks.json` is present but does not name `block-git-gh-cli`.";
+        } catch (error) {
+          return ` \`.cursor/hooks.json\` could not be read: ${getErrorMessage(error)}.`;
+        }
+      })()
+    : " Grok Build Agents Window list `.cursor/hooks.json` is absent; run `minsky compile --target cursor-hooks`.";
   if (harness !== "claude-code") {
+    const grokHarness = harness === "grok" || harness === "cursor";
+    const listOk = deps.pathExists(cursorList) && grokNote.includes("names `block-git-gh-cli`");
     return {
       check,
-      status: "pass",
+      status: grokHarness ? "warning" : "pass",
       scope: "project",
-      message: `No hook baseline is provisioned for harness "${harness ?? "(none)"}"; nothing to check.`,
+      message: grokHarness
+        ? listOk
+          ? `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".${grokNote} Load is unverified until grok inspect lists the native hooks.`
+          : `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".${grokNote}`
+        : `No Claude hook baseline is provisioned for harness "${harness ?? "(none)"}".`,
     };
   }
   const registration = buildBaselineRegistration(deps.hookInstallDir);
@@ -347,7 +366,7 @@ export function hooksCheck(
       check,
       status: "pass",
       scope: "project",
-      message: `Observability baseline is registered in ${settingsPath ?? "the project settings"} and installed at ${deps.hookInstallDir}.`,
+      message: `Observability baseline is registered in ${settingsPath ?? "the project settings"} and installed at ${deps.hookInstallDir}.${grokNote}`,
     };
   }
   const parts: string[] = [];

@@ -202,9 +202,10 @@ describe("runProjectDoctorChecks — the 2026-09-14T20:44Z flowtato state", () =
     expect(m[PROJECT_CHECKS.token]?.message).toContain("Resource not accessible");
   });
 
-  test("hooks: the baseline is checked only for claude-code; cursor passes with a note", async () => {
+  test("hooks: the baseline is checked only for claude-code; cursor warns until inspect", async () => {
     const diags = await runProjectDoctorChecks({ workspacePath: WS, config: BROKEN }, brokenDeps());
-    expect(byCheck(diags)[PROJECT_CHECKS.hooks]).toMatchObject({ status: "pass" });
+    // Updating expectation: a Cursor/Grok project without `.cursor/hooks.json` is a warning.
+    expect(byCheck(diags)[PROJECT_CHECKS.hooks]).toMatchObject({ status: "warning" });
     expect(byCheck(diags)[PROJECT_CHECKS.hooks]?.message).toContain('harness "cursor"');
   });
 });
@@ -232,6 +233,17 @@ describe("runProjectDoctorChecks — individual branches", () => {
     expect((h as { suggestion?: string }).suggestion).toContain(
       "minsky setup --client claude-code"
     );
+  });
+
+  test("harness: a Grok caller with nothing recorded is told to set up --client grok", async () => {
+    const diags = await runProjectDoctorChecks(
+      { workspacePath: WS, config: { ...HEALTHY_CONFIG, workspace: {} } },
+      healthyDeps({ resolveCallerHarness: () => "grok" })
+    );
+    const h = byCheck(diags)[PROJECT_CHECKS.harness];
+    expect(h).toMatchObject({ status: "warning" });
+    expect((h as { suggestion?: string }).suggestion).toContain("minsky setup --client grok");
+    expect((h as { suggestion?: string }).suggestion).not.toContain("--client cursor");
   });
 
   test("harness: an undeterminable caller is a warning, and hooks/compile still evaluate", async () => {

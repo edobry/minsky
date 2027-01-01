@@ -49,7 +49,7 @@ export const TAILSCALE_SHA256 = {
 } as const;
 
 /** Where ordinary programs on the machine reach the Tailnet: SOCKS5 and HTTP on one port. */
-const LOCAL_PROXY = "127.0.0.1:1055";
+export const LOCAL_PROXY = "127.0.0.1:1055";
 const MINSKY_SERVICE = "minsky-cockpit";
 
 // Together with the installs that run before, these stay below the 600 seconds
@@ -641,16 +641,18 @@ export async function joinTailnet(
   const sent = deps.env["MINSKY_CLOUD_COCKPIT_URL"]
     ? undefined
     : cockpitAddress(options.cockpitUrl);
+  const tools = `bun scripts/cloud-workspace/minsky.ts <tool> '<json>'`;
   return {
     status: "ready",
     ...allowed(),
     steps,
+    // Short, because the start hook's whole text has little room (`session-start.ts`).
     message:
-      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +
-      `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). ${
+      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. ` +
+      `Proxy: ${LOCAL_PROXY} (SOCKS5, HTTP); ${
         sent === undefined
-          ? "MINSKY_CLOUD_COCKPIT_URL holds the private Cockpit address."
-          : `The private Cockpit address is ${sent}; MINSKY_CLOUD_COCKPIT_URL is not set here.`
+          ? `Cockpit: MINSKY_CLOUD_COCKPIT_URL. Minsky's tools: \`${tools}\`.`
+          : `MINSKY_CLOUD_COCKPIT_URL is not set here. Minsky's tools: \`${tools} --cockpit ${sent}\`.`
       }`,
   };
 }

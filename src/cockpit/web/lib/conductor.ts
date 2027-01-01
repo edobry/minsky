@@ -439,3 +439,6 @@ export function compareReset(rows: PlanRow[], demand: number, timing: ResetTimin
     keep && (timing === "later" || timing === "unknown") ? { shared: restored, fable: 100 } : null;
   return { before, keep, first, last, recovered, extra, maxBefore, timing, share };
 }
+
+/** A mark on the first screen: one to three visible words, and the statement they stand for. */
+export type Alert = { label: string; detail: string };

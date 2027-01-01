@@ -1,5 +1,6 @@
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render as renderBare, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ConductorOutlook } from "./ConductorOutlook";
 import { ConductorPage } from "./ConductorPage";
@@ -9,6 +10,8 @@ import { assessmentOf } from "../lib/conductor-reading.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import { resetExample } from "../lib/conductor-reset.fixtures";
 
+// The provider name links to the detail view, so every render needs a router.
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: MemoryRouter });
 afterEach(cleanup);
 
 const now = Date.parse("2026-12-31T17:40:00Z");
@@ -63,6 +66,21 @@ describe("a Codex reset announced for a day", () => {
     expect(codex().textContent).toContain("0%");
   });
 
+  test("adds the announced hour in the viewer's time and changes nothing else", async () => {
+    const at = Date.parse("2027-01-01T01:00:00Z");
+    const local = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    show(respond({ ...balance(0), resetDay }));
+    await waitFor(() => expect(dueLink().textContent).toMatch(due));
+    const before = codex().textContent?.replace(dueLink().textContent ?? "", "");
+    cleanup();
+    show(respond({ ...balance(0), resetDay: { ...resetDay, at } }));
+    const link = () => within(codex()).getByRole("link", { name: /^Reset / });
+    await waitFor(() => expect(link().textContent).toEndWith(` ${local.format(at)}`));
+    expect(link().getAttribute("href")).toBe(sourceUrl);
+    expect(link().getAttribute("aria-label")).not.toContain("no hour");
+    expect(codex().textContent?.replace(link().textContent ?? "", "")).toBe(before);
+  });
+
   test("stays visible when the balance cannot be read", async () => {
     show(respond({ status: "unavailable", reason: "no-reading", resetDay }));
     await waitFor(() => expect(dueLink().textContent).toMatch(due));
@@ -71,7 +89,7 @@ describe("a Codex reset announced for a day", () => {
   test("ends with the Pacific day", async () => {
     show(respond({ ...balance(40, midnightPacific), resetDay }), midnightPacific);
     await waitFor(() => expect(codex().textContent).toContain("40%"));
-    expect(within(codex()).queryByRole("link")).toBeNull();
+    expect(within(codex()).queryByRole("link", { name: /^Reset/ })).toBeNull();
   });
 
   test.each([
@@ -81,16 +99,16 @@ describe("a Codex reset announced for a day", () => {
   ])("%s is ignored and the balance stays", async (_name, change) => {
     show(respond({ ...balance(40), resetDay: { ...resetDay, ...change } }));
     await waitFor(() => expect(codex().textContent).toContain("40%"));
-    expect(within(codex()).queryByRole("link")).toBeNull();
+    expect(within(codex()).queryByRole("link", { name: /^Reset/ })).toBeNull();
   });
 
   test("leaves a timed announcement as it was", async () => {
     const timed = { ...balance(40), resetOutlook: resetExample(now) };
-    show(respond(timed));
+    show(respond(timed), now, detail);
     await waitFor(() => expect(codex().textContent).toMatch(/Due by|Scheduled for|Announced/));
     const before = codex().textContent ?? "";
     cleanup();
-    show(respond({ ...timed, resetDay }));
+    show(respond({ ...timed, resetDay }), now, detail);
     await waitFor(() => expect(dueLink().textContent).toMatch(due));
     expect(codex().textContent?.replace(dueLink().textContent ?? "", "")).toBe(before);
   });
@@ -103,7 +121,7 @@ describe("a Codex reset that arrived", () => {
     const refilledAt = now - 5 * minute;
     show(respond({ ...balance(100), resetDay, refilledAt }), now, view);
     await waitFor(() => expect(codex().textContent).toContain("Reset 5 min ago"));
-    expect(within(codex()).queryByRole("link")).toBeNull();
+    expect(within(codex()).queryByRole("link", { name: /^Reset/ })).toBeNull();
     expect(bar()?.className).toContain("motion-safe:animate-refill");
   });
 

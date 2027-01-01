@@ -33,6 +33,8 @@ export interface ElicitationCapableServer {
 }
 
 export interface ClientCapabilityRegistry {
+  /** A local directory identified by this transport. Shared servers must omit it. */
+  localWorkspacePath?(): string | undefined;
   hasElicitation(): boolean;
   activeElicitationServer(): ElicitationCapableServer | null;
 }

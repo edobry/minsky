@@ -13,6 +13,7 @@ import {
   type LastBuild,
 } from "../../packages/shared/src/last-build";
 import { buildUntilCurrent } from "../../scripts/build-after-merge";
+import { clockShiftSource } from "../clock-shift";
 
 const REPO = join(import.meta.dir, "../..");
 let root: string;
@@ -129,9 +130,11 @@ test("the build outlives the git command that started it", async () => {
 test("only the local operator sees the build log and diagnostic fields", () => {
   const log = "/Users/invented/private/build.log";
   // Poll in a separate process so requests cannot change this process's watchdog count.
+  // It judges the times written here, so it gets this process's clock.
   const probe = `
-    import "./src/reflect-polyfill";
-    import { mountHealthRoutes } from "./src/cockpit/routes/health";
+    ${clockShiftSource()}
+    await import("./src/reflect-polyfill");
+    const { mountHealthRoutes } = await import("./src/cockpit/routes/health");
     const routes = new Map();
     const root = process.argv.at(-1);
     mountHealthRoutes({ get: (path, handler) => routes.set(path, handler) }, {
@@ -170,7 +173,9 @@ test("only the local operator sees the build log and diagnostic fields", () => {
 
   writeFileSync(lastBuildPath(root), JSON.stringify({ ...failed, commit: null }));
   expect(readHealth()).toMatchObject({ status: "ok" });
-  leave({ ...BUILD, pid: 23, startedAt: new Date(Date.now() - 2 * BUILD_LIMIT_MS).toISOString() });
+  // A process that is alive on every machine, so that only the age can tell the build is over.
+  const startedAt = new Date(Date.now() - 2 * BUILD_LIMIT_MS).toISOString();
+  leave({ ...BUILD, pid: process.pid, startedAt });
   expect(readHealth()).toMatchObject({ page: { buildProblem: "The last build was interrupted." } });
   leave({ ...BUILD, pid: 23, finishedAt: BUILD.startedAt });
   expect(readHealth()).toMatchObject({ page: { buildProblem: null } });

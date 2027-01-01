@@ -19,6 +19,7 @@
 // Nothing here or in what it imports statically needs an installed package, and it writes no
 // fire log. It reads the payload itself, so a payload that cannot be read is still replaced.
 
+import { basename, dirname } from "node:path";
 import {
   MARKER_PREFIXES,
   readCloudMessage,
@@ -151,9 +152,15 @@ async function afterCall(input: Payload, deps: CloudKeyDeps): Promise<HookOutput
 /** What the hook prints, or null when it has nothing to say. */
 export async function cloudKeyTool(
   input: Payload,
-  deps: CloudKeyDeps = realCloudKeyDeps
+  deps: CloudKeyDeps = realCloudKeyDeps,
+  hookDir: string = import.meta.dir
 ): Promise<HookOutput | null> {
   if (typeof input.tool_name !== "string" || !KEY_TOOL.test(input.tool_name)) return null;
+  // Only Claude has the matching reply hook that can keep the key out of the chat.
+  // Never treat a Codex process with inherited Claude variables as that machine.
+  if (basename(dirname(hookDir)) === ".codex") {
+    return input.hook_event_name === "PreToolUse" ? deny(LOCAL_CHAT_REASON) : null;
+  }
   if (input.hook_event_name === "PreToolUse") return beforeCall(input, deps);
   if (input.hook_event_name === "PostToolUse") return afterCall(input, deps);
   return null;

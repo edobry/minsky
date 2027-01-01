@@ -19,6 +19,7 @@ import {
 } from "../derived-conversation-link";
 import { ServerTimingRecorder } from "../server-timing";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
+import { mountCloudWorkerRoutes } from "./cloud-worker";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 
 /**
@@ -171,6 +172,9 @@ export async function resolveWorkspaceConversations(
 
 /** Mount /api/agents/:id and /api/agents/:id/live-tail on `app`. */
 export function mountAgentRoutes(app: express.Express): void {
+  // Here rather than in server.ts, which other open changes hold (mt#7148).
+  mountCloudWorkerRoutes(app);
+
   /**
    * GET /api/agents/:id — workspace-session detail for the drill-down page
    * (mt#1919). Keyed by the MINSKY workspace sessionId (not the harness

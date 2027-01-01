@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { ConductorOutlook } from "./ConductorOutlook";
+import { ConductorFleetPace } from "./ConductorFleetPace";
+import { readFleetPace } from "../lib/conductor-fleet";
 import {
   currentFleet,
   fleetExample,
@@ -31,10 +33,84 @@ function figure() {
 }
 const when = (offset: number) => localDateTime.format(observation + offset * hour);
 
+test("zero accepted jobs does not rule out spending quota on work in progress", () => {
+  const data = readFleetPace(fleetExample(), observation);
+  const active = data?.outlook[0];
+  const rate = data?.history[0]?.observedRate;
+  if (!data || !active || !rate) throw new Error("Expected an observed interval");
+  rate.value = 0;
+  rate.lower = 0;
+  rate.upper = 0;
+  const props = { data, active, now: observation };
+  const { rerender } = render(<ConductorFleetPace {...props} />);
+  const heading = () => within(figure()).getByRole("heading", { level: 1 }).textContent;
+  expect(heading()).toBe("No jobs accepted");
+  expect(figure().textContent).toContain("Work in progress can still use capacity");
+  rerender(<ConductorFleetPace {...props} native={<h1>2h together</h1>} />);
+  expect(heading()).toBe("2h together");
+  expect(figure().textContent).toContain("No jobs accepted in the last interval");
+  expect(figure().textContent).toContain("2h at the set pace");
+  expect(figure().querySelector("[data-constant-use]")).toBeNull();
+});
+
+test("recent work can continue past a shortfall at the chosen pace", () => {
+  const data = fleetExample();
+  const middle = data.outlook[1];
+  if (!middle) throw new Error("Expected a second forecast interval");
+  // The ceiling drops below 6 (the setting) but still carries 5.5 (measured).
+  middle.feasibleCeiling = { ...middle.feasibleCeiling, value: 5.75, lower: 5.75, upper: 5.75 };
+  data.firstUncoveredAt = middle.startAt;
+  show(data);
+  const view = within(figure());
+  expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2h at current pace");
+  expect(figure().textContent).toContain("5.5 jobs/h");
+  expect(figure().textContent).toContain("1h at the set pace");
+  expect(figure().textContent).toContain(when(2));
+  // Keep the measured cutoff in the caption, including for a screen reader.
+  // A tick on the image alone cannot tell us when the shortfall evidence ends.
+  const caption = figure().querySelector("figcaption");
+  const end = caption?.querySelector(
+    'time[datetime="' + new Date(observation + 3 * hour).toISOString() + '"]'
+  );
+  expect(end?.textContent).toBe(when(3));
+  expect(end?.closest('[aria-hidden="true"], [hidden], .sr-only')).toBeNull();
+  expect(end?.closest("p")?.textContent).toContain(
+    "The forecast ends " + when(3) + " with a shortfall. Later coverage is unknown."
+  );
+});
+
+test("a later range or missing interval cannot extend a confirmed shortfall", () => {
+  for (const cause of ["overlap", "gap"]) {
+    const data = fleetExample();
+    const [first, second] = data.outlook;
+    if (!first || !second) throw new Error("Expected the forecast to cross an hour");
+    first.feasibleCeiling = { ...first.feasibleCeiling, value: 4, upper: 4, lower: 4 };
+    if (cause === "overlap") {
+      second.feasibleCeiling = { ...second.feasibleCeiling, value: 5, upper: 7, lower: 4 };
+    } else {
+      second.startAt += hour / 2;
+    }
+    const view = show({ ...data, firstConstraint: null, firstUncoveredAt: null });
+    // Only the first hour is contiguous and proved. The last, low interval
+    // cannot tell us what happened after the first hour.
+    const fills = figure().querySelectorAll('rect[class*="fill-warn-amber"]');
+    expect(fills).toHaveLength(1);
+    expect(fills[0]?.getAttribute("x")).toBe("25");
+    expect(fills[0]?.getAttribute("width")).toBe("25");
+    expect(figure().textContent).toContain("4 of 5.5 jobs/h");
+    expect(figure().textContent).toContain("Projected shortfall through " + when(1));
+    expect(figure().textContent).toContain("Later coverage is unknown");
+    view.unmount();
+  }
+});
+
 test("names the first shortfall and the earlier change that work can absorb", () => {
   show(fleetExample());
   const view = within(figure());
-  expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2h at the set pace");
+  // The primary duration follows measured use. The chosen comparison stays visible.
+  expect(view.getByRole("heading", { level: 1 }).textContent).toBe("2h at current pace");
+  expect(figure().textContent).toContain("2h at the set pace");
+  expect(figure().textContent).toContain("4 of 5.5 jobs/h");
   const text = figure().textContent;
   expect(text).toContain(when(1));
   expect(text).toContain(when(2));
@@ -64,7 +140,16 @@ test("one clock compares capacity, ceiling, setting and strictly historical use"
   expect(graph.querySelectorAll('[data-rate="availableRate"]')).toHaveLength(4);
   const boundary = graph.querySelector("[data-as-of]")?.getAttribute("x1");
   if (!boundary) throw new Error("The chart must mark the end of observed use.");
-  expect(graph.querySelector('[data-rate="observedRate"]')?.getAttribute("x2")).toBe(boundary);
+  const historicalLine = graph.querySelector('[data-rate="observedRate"]');
+  const continuation = graph.querySelector("[data-constant-use]");
+  const height = historicalLine?.getAttribute("y2");
+  if (!historicalLine || !height || !continuation) throw new Error("Missing pace comparison");
+  expect(historicalLine.getAttribute("x2")).toBe(boundary);
+  expect(continuation.getAttribute("x1")).toBe(boundary);
+  expect(continuation.getAttribute("x2")).toBe("75");
+  expect(continuation.getAttribute("y1")).toBe(height);
+  expect(continuation.getAttribute("stroke-dasharray")).toBeTruthy();
+  expect(graph.getAttribute("aria-label")).toContain("if current use continues");
   expect(
     view.getByRole("table", { name: "Pace by interval" }).querySelectorAll("tbody tr")
   ).toHaveLength(4);

@@ -24,10 +24,21 @@ Some posts say “tomorrow” and nothing more. Conductor puts a small “Reset 
 the Codex row that links to the post. It needs two readings that
 agree: “today” or “tomorrow” in the author’s own post, counted from its publication date
 in Los Angeles, and the date [Codex Resets](https://codex-resets.com/) filed for that
-post. The tracker dates such a post to the end of that Pacific day. If the two differ, or
-the post hedges, states a time or is about credits or a promotion, there is no day to show.
+post. The tracker dates such a post to the end of that Pacific day, or to an instant inside
+it once the hour is out. If it files another day, or the post hedges, states a time or is
+about credits or a promotion, there is no day to show.
 
-A day is news. It is not a deadline: it never adds room, changes the pace, moves the
+The author can give the hour later in a separate short post. While a day is current the
+service also reads the [recent public captures](https://resetbeacon.com/api/v1/evidence?limit=20)
+and adds the hour, shown in your local time, when all of these hold: the same author wrote
+the post on or after the announcement, the whole post is a clock time with a Pacific zone
+(“5pm PST”), and that instant equals the one the tracker filed. Anything else leaves the day
+without an hour. A saved hour stays after the post leaves the recent page. It goes when the
+tracker files another instant, or when a later copy of the post is deleted or says something
+else. A general announcement that mentions “your rate limits” or “your usage” is not treated
+as a message to one person; a reply that does still is.
+
+A day is news, with or without an hour. It is not a deadline: it never adds room, changes the pace, moves the
 coverage estimate or confirms that this account was refilled. It ends at midnight
 Pacific. It also disappears when a reset reaches your account, when the tracker withdraws it or when the public reading is
 more than five minutes old. While a day is current the service reads the tracker about
