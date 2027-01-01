@@ -16,7 +16,8 @@
 //     because `inject-dispatch-watchdog.ts` was added after the ADR was
 //     written; see `./registry.ts`'s Phase 2b comment for the full account.)
 // Before any guard it takes the messages Minsky sends a cloud machine
-// (`./cloud-join-message.ts`, mt#7059). For every other one it
+// (`./cloud-join-message.ts`, mt#7059): it blocks them, or lets the one that asks for a
+// change of the environment pass with the text for Claude (mt#7062). For every other one it
 // reads stdin once, resolves shared context once (D6 — including the
 // mt#2637-safe transcript-candidate resolution the Phase 2a detectors need),
 // and runs every matched guard's pure function in process via
@@ -47,13 +48,14 @@ import {
   handleCloudMessage,
   type PromptBlock,
   promptBlock,
+  type PromptContext,
 } from "./cloud-join-message";
 import { readInput, type ToolHookInput } from "./types";
 
 export interface EntryDeps {
   env: CloudMessageDeps["env"];
   readInput(): Promise<ToolHookInput>;
-  handle(input: ToolHookInput): Promise<PromptBlock | null>;
+  handle(input: ToolHookInput): Promise<PromptBlock | PromptContext | null>;
   dispatch(readInputFn: () => Promise<ToolHookInput>): Promise<void>;
   write(text: string): Promise<void>;
 }
@@ -85,17 +87,17 @@ const realEntryDeps: EntryDeps = {
  */
 export async function runUserPromptSubmit(deps: EntryDeps = realEntryDeps): Promise<void> {
   const input = await deps.readInput();
-  let block: PromptBlock | null;
+  let taken: PromptBlock | PromptContext | null;
   try {
-    block = await deps.handle(input);
+    taken = await deps.handle(input);
   } catch {
     // The error is not passed on: it may quote the key. A message with a marker is
     // still blocked, and any other one goes to the guards as before.
     const forThisMachine = cloudMessage(input as { prompt?: unknown }, deps.env).kind !== "none";
-    block = forThisMachine ? promptBlock(BROKE_OFF_REASON) : null;
+    taken = forThisMachine ? promptBlock(BROKE_OFF_REASON) : null;
   }
-  if (block !== null) {
-    await deps.write(JSON.stringify(block));
+  if (taken !== null) {
+    await deps.write(JSON.stringify(taken));
     return;
   }
   await deps.dispatch(async () => input);

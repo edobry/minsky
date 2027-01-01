@@ -244,7 +244,7 @@ class HistoryChangedError extends Error {}
 // three base reads, leaving room for the other widgets in the 15-connection pool.
 const readDeadlineMs = 15_000;
 
-function deadline(ms: number) {
+export function deadline(ms: number) {
   const elapsed = Promise.withResolvers<void>();
   const timer = setTimeout(() => elapsed.resolve(), ms);
   return { elapsed: elapsed.promise, clear: () => clearTimeout(timer) };

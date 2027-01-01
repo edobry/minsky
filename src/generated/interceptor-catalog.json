@@ -1086,6 +1086,38 @@
       "sourceFile": "cloud-key-tool"
     },
     {
+      "guardName": "cloud-reconnect",
+      "description": "In a Claude cloud session, asks Claude to fetch a network key when the person's message arrives on a machine that is not connected to live Minsky.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/cloud-reconnect.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-reconnect"
+    },
+    {
       "guardName": "code-formatting",
       "description": "Runs the formatter over staged files and re-stages the result — auto-fix-and-restage, not detect-and-block.",
       "failureClasses": ["broken-main"],

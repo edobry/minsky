@@ -31,6 +31,7 @@ import {
   needsSharedCommands,
   registrationCommand,
   isHostedMcpServer,
+  commandLineServesStdio,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
@@ -662,5 +663,20 @@ describe("resolveMcpTransport — the single source (mt#4322)", () => {
     expect(isHostedMcpServer({ http: true, hasLocalWorkspace: true })).toBe(false);
     expect(isHostedMcpServer({ localDaemon: true })).toBe(false);
     expect(isHostedMcpServer({ http: true, localDaemon: true })).toBe(false);
+  });
+});
+
+describe("commandLineServesStdio", () => {
+  test.each([
+    [["mcp", "start"], true],
+    [["--any-flag", "mcp", "start", "--repo", "/made-up"], true],
+    [["mcp", "start", "--http", "--port", "3000"], false],
+    [["mcp", "start", "--local-daemon"], false],
+    [["mcp", "start", "--with-inspector"], false],
+    [["mcp", "start", "--help"], false],
+    [["mcp", "status"], false],
+    [["cockpit", "start"], false],
+  ])("%j: %p", (args, expected) => {
+    expect(commandLineServesStdio(["bun", "cli.ts", ...args])).toBe(expected);
   });
 });

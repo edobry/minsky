@@ -2,11 +2,12 @@
 // SessionStart hook: record this conversation's identity, after a compaction
 // hand the chat its goal and limits again, then bootstrap the remote session
 // environment and join it to the private Tailnet (the last two only in
-// remote/web sessions). On a machine with no Tailnet key, the text tells the
-// worker to ask for one through the Minsky connector.
+// remote/web sessions). On a machine with no Tailnet key it says nothing of the
+// connection: the hook for messages asks for one (`cloud-reconnect.ts`).
 
-import { existsSync } from "fs";
+import { dirname, isAbsolute, join } from "path";
 import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
+import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
   resolveHarnessPid,
@@ -94,14 +95,12 @@ async function compactionContext(input: StartInput | null): Promise<string | nul
 }
 
 export interface CloudBootstrapDeps {
-  exists(path: string): boolean;
   exec(command: string[], timeoutMs: number): ExecResult;
   joinTailnet(): Promise<TailnetResult>;
   env: Record<string, string | undefined>;
 }
 
 const realCloudDeps: CloudBootstrapDeps = {
-  exists: existsSync,
   exec: (command, timeout) => execSync(command, { timeout }),
   // Loaded only here: a local start has no use for the Tailnet code.
   joinTailnet: async () =>
@@ -109,15 +108,85 @@ const realCloudDeps: CloudBootstrapDeps = {
   env: process.env,
 };
 
+/**
+ * The Bun that CI uses (`bun-version` in `.github/workflows/ci.yml`, compared by
+ * `session-start.test.ts`), with the checksum of `bun-linux-x64.zip` from the
+ * release's own list, SHASUMS256.txt. Change both together.
+ */
+export const CLOUD_BUN = {
+  version: "1.5.0",
+  sha256: "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+} as const;
+
 // Together with the Tailnet's own limits these stay below the 600 seconds that
 // Claude Code gives this hook, with room for the lookup after a compaction.
 // `claude-tailnet.test.ts` adds them up.
 const BUN_INSTALL_LIMIT_MS = 180_000;
-const GITLEAKS_DOWNLOAD_LIMIT_MS = 30_000;
-const LOCAL_COMMAND_LIMIT_MS = 10_000;
+const DOWNLOAD_LIMIT_MS = 30_000;
+const LOCAL_COMMAND_LIMIT_MS = 5_000;
 
 function outcome(result: ExecResult): string {
   return result.timedOut ? "it reached its time limit" : `exit code ${result.exitCode}`;
+}
+
+interface InstallStep {
+  name: string;
+  command: string[];
+  limitMs?: number;
+  /** Whether the output is right, for a step where a normal exit alone says too little. */
+  accepts?: (stdout: string) => boolean;
+}
+
+/** Runs the steps up to the first that fails, and says which one that was and how it ended. */
+function firstFailure(deps: CloudBootstrapDeps, steps: InstallStep[]): string | null {
+  for (const { name, command, limitMs = LOCAL_COMMAND_LIMIT_MS, accepts } of steps) {
+    const result = deps.exec(command, limitMs);
+    if (result.exitCode !== 0) return `${name}, ${outcome(result)}`;
+    if (accepts?.(result.stdout) === false) return `${name}, unexpected output`;
+  }
+  return null;
+}
+
+/**
+ * Bring Bun to the version that CI uses. The provider's image has a version of its
+ * own, and with an older one tests fail that pass in CI, so every push is refused.
+ */
+function bunFailure(deps: CloudBootstrapDeps): string | null {
+  const { version, sha256 } = CLOUD_BUN;
+  const printed = (command: string[]) => deps.exec(command, LOCAL_COMMAND_LIMIT_MS).stdout.trim();
+  if (printed(["bun", "--version"]) === version) return null;
+
+  const missing = (reason: string) => `Bun ${version} is missing (${reason}). Pushes may fail.`;
+  const present = printed(["which", "bun"]);
+  if (!isAbsolute(present)) return missing("no place found for it");
+
+  // Unpacked beside the present one, so that the last step is a rename: a program that starts
+  // meanwhile finds the old Bun or the new one, never a part of a file.
+  const folder = join(dirname(present), `.bun-${version}`);
+  const archive = join(folder, "bun.zip");
+  const program = join(folder, "bun");
+  const url = `https://github.com/oven-sh/bun/releases/download/bun-v${version}/bun-linux-x64.zip`;
+  const failure = firstFailure(deps, [
+    {
+      name: "download",
+      command: ["curl", "-fsSL", "--create-dirs", "-o", archive, url],
+      limitMs: DOWNLOAD_LIMIT_MS,
+    },
+    {
+      name: "checksum",
+      command: ["sha256sum", archive],
+      accepts: (stdout) => stdout.startsWith(`${sha256} `),
+    },
+    { name: "unpack", command: ["unzip", "-qjo", archive, "bun-linux-x64/bun", "-d", folder] },
+    {
+      name: "first run",
+      command: [program, "--version"],
+      accepts: (stdout) => stdout.trim() === version,
+    },
+    { name: "install", command: ["mv", "-f", program, present] },
+  ]);
+  deps.exec(["rm", "-rf", folder], LOCAL_COMMAND_LIMIT_MS);
+  return failure === null ? null : missing(failure);
 }
 
 /** Install Gitleaks for secret scanning (the pre-commit hook needs it). */
@@ -126,37 +195,18 @@ function gitleaksFailure(deps: CloudBootstrapDeps): string | null {
   const GITLEAKS_VERSION = "8.21.2";
   const url = `https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz`;
   const archive = "/tmp/gitleaks.tar.gz";
-  const steps: [string, string[], number][] = [
-    ["download", ["curl", "-fsSL", "-o", archive, url], GITLEAKS_DOWNLOAD_LIMIT_MS],
-    ["unpack", ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"], LOCAL_COMMAND_LIMIT_MS],
-    ["install", ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"], LOCAL_COMMAND_LIMIT_MS],
-  ];
-  let failure: string | null = null;
-  for (const [step, command, limit] of steps) {
-    const result = deps.exec(command, limit);
-    if (result.exitCode === 0) continue;
-    failure = `Gitleaks could not be installed (${step}, ${outcome(result)}). The commit hook needs it.`;
-    break;
-  }
+  const failure = firstFailure(deps, [
+    {
+      name: "download",
+      command: ["curl", "-fsSL", "-o", archive, url],
+      limitMs: DOWNLOAD_LIMIT_MS,
+    },
+    { name: "unpack", command: ["tar", "xzf", archive, "-C", "/tmp", "gitleaks"] },
+    { name: "install", command: ["mv", "/tmp/gitleaks", "/usr/local/bin/gitleaks"] },
+  ]);
   deps.exec(["rm", "-f", archive], LOCAL_COMMAND_LIMIT_MS);
-  return failure;
-}
-
-/**
- * For a machine that started without a key: the worker asks for one itself, through the
- * Minsky connector, and `cloud-key-tool.ts` takes the answer. Nothing is asked from here.
- */
-function callTheKeyTool(cloudSession: string): string {
-  return (
-    "When this machine started, it was not connected to live Minsky. Before you work on the " +
-    "request (in plan mode: once the plan is approved), call the Minsky connector's tool " +
-    "`session_tailnet_key` once, with `cloudSession` " +
-    `set to \`${cloudSession}\` (if it is not loaded, look for it among your tools by that ` +
-    "name). Its answer says whether the machine is connected; on a fresh machine it can take a " +
-    "few minutes. If there is no such tool, or it fails, go on without it and try no other way. " +
-    "Minsky may also have connected this machine meanwhile: then " +
-    '`curl -s --proxy http://127.0.0.1:1055 "$MINSKY_CLOUD_COCKPIT_URL/api/health"` answers.'
-  );
+  if (failure === null) return null;
+  return `Gitleaks could not be installed (${failure}). The commit hook needs it.`;
 }
 
 /**
@@ -169,13 +219,18 @@ export async function bootstrapCloudMachine(
 ): Promise<string> {
   const lines: string[] = [];
 
-  // Install Node dependencies if node_modules is missing or incomplete
-  // Uses bun install (not bun install --frozen-lockfile) to leverage cached container state
-  if (!deps.exists("node_modules") || !deps.exists("node_modules/winston")) {
-    const result = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
-    if (result.exitCode !== 0) {
-      lines.push(`\`bun install\` failed (${outcome(result)}). Tests and commit hooks need it.`);
-    }
+  // First, because everything below runs with it.
+  const bun = bunFailure(deps);
+  if (bun !== null) lines.push(bun);
+
+  // At every start, because a machine may start from an older saved state than its checkout. The
+  // packages are then behind, and so are the generated files that are not in Git (`.agents/`),
+  // which the commit hook refuses. The install's `prepare` script makes those again.
+  const install = deps.exec(["bun", "install"], BUN_INSTALL_LIMIT_MS);
+  if (install.exitCode !== 0) {
+    lines.push(`\`bun install\` failed (${outcome(install)}). Tests and commit hooks need it.`);
+  } else if (!`${install.stdout}${install.stderr}`.includes(GENERATED_FILES_CURRENT)) {
+    lines.push("`bun install` left generated files old. Commits may fail.");
   }
 
   const gitleaks = gitleaksFailure(deps);
@@ -184,7 +239,8 @@ export async function bootstrapCloudMachine(
   try {
     const tailnet = await deps.joinTailnet();
     const id = deps.env["CLAUDE_CODE_REMOTE_SESSION_ID"];
-    lines.push(tailnet.status === "no-key" && id ? callTheKeyTool(id) : tailnet.message);
+    // Without a key the hook for messages asks Claude to fetch one (`cloud-reconnect.ts`).
+    if (tailnet.status !== "no-key" || !id) lines.push(tailnet.message);
   } catch {
     // The error is not passed on: this step works with a key.
     lines.push("The Tailnet step broke off with an error, so live Minsky is not available.");

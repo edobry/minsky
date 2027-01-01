@@ -40,7 +40,7 @@ function Details({ row, close, id }: { row: RecordRow; close: () => void; id: st
     "Timing model": row.model,
     Execution: seconds(row.executionMs),
     Findings: quantity(row.findings),
-    "Estimated USD": estimate(row.estimatedUsd),
+    "Estimated USD at API list prices": estimate(row.estimatedUsd),
     "Input tokens": quantity(row.inputTokens),
     "Output tokens": quantity(row.outputTokens),
     "Cached tokens": quantity(row.cachedTokens),

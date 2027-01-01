@@ -455,37 +455,61 @@ received counts cannot tell you how many messages failed.
 
 ## Driven sessions (`/driven/:id`)
 
-The drive surface of the harness-host ladder: the cockpit
-daemon spawns a genuine `claude` binary as a managed child and the SPA renders
-its live stream with an input composer. **Local daemon only** — never mounted on
-the public (Railway) deployment; the invariant is genuine binary + the
-operator's own credentials + the operator's own machine.
+Cockpit starts a drive on the local daemon using your signed-in Claude Code
+or Codex client. Your conversation opens at `/driven/:id`. This feature is
+unavailable on the public deployment.
 
 ### Launching
 
-- **From a task** — the task detail page (`/tasks/:id`) shows a **Start
-  session** button for tasks in a startable (non-terminal) status. One click
-  binds-or-creates the task's workspace via the real `session_start` machinery,
-  spawns the driven session with the workspace as its working directory, and
-  lands you in the live view at `/driven/:id`.
-- **Scratch** — the Agents page (`/agents`) has a **Start scratch session**
-  button: an untasked session in the daemon's own repo directory, clearly
-  labeled `Scratch:` in the run list.
-- Both launch buttons name the permission mode in their tooltip. The default is
-  `bypassPermissions` (headless print-mode sessions have no prompt UI to answer
-  with); for task-bound sessions the isolated workspace clone is the
-  containment.
-- **Model** — each task-detail launch control carries a model picker
-  beside the button. It defaults to **Sonnet** and offers the dispatch tiers
-  (Sonnet / Opus / Haiku / Fable) from the registry in
-  `packages/domain/src/ai/dispatch-models.ts`; the selection is passed to the
-  spawned binary as `--model` with the tier's full model name (for example
-  `claude-sonnet-5-6`), never a short alias. It is a defaulted-with-visible-override
-  control, not a required per-launch choice — leaving it untouched reproduces
-  the default behavior exactly. Reach for a stronger tier when the task
-  warrants it (e.g. "this one needs Fable").
-- **MCP tools** — a driven session is provisioned with the `minsky`
-  MCP server explicitly, via `--mcp-config` plus `--strict-mcp-config`, so the
+- **New conversation** in the navigation rail or on **Agents** starts Claude
+  Code in the daemon's repository. The shortcut **⌘⇧O** does the same.
+  Use the adjacent arrow and choose **Codex** to use your ChatGPT subscription.
+  You can also open the command palette with **⌘K** and choose
+  **New conversation with Codex**.
+- **Task detail** shows a launch action when the task's status allows it.
+  For example, a ready task offers **Start session**. Launching reuses or
+  creates the task's workspace and runs the client in that clone. Existing
+  workspace and drive links keep their destinations.
+  The model menu next to the launch button defaults to Sonnet. For Claude Code it offers Sonnet,
+  Opus, Haiku and Fable from `packages/domain/src/ai/dispatch-models.ts`.
+  Cockpit passes the full Claude model name to `--model`.
+  Choose **Codex · ChatGPT** to let Codex select its model. **Plan in session**
+  sends the planning command as soon as the conversation opens.
+- The choice applies to this drive. On reopen, Cockpit uses the saved
+  provider and billing mode. Check the label above the conversation. If
+  Cockpit cannot verify your subscription, check the local client sign-in
+  and the original account. Cockpit does not retry with a paid API key.
+- Drives ignore gateway and cloud settings in the Cockpit service's environment:
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They would change who bills the
+  drive.
+- A subscription drive never uses an API key, also when the service's environment has one.
+  A drive with explicit API access uses the configured key of its provider. `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY` in the service's environment supplies that key and wins over a config file.
+- **Permissions** are separate from billing. Claude Code starts with
+  `bypassPermissions` by default, so it can act without interactive approval.
+  A scratch drive works directly in the daemon's repository. Codex keeps its
+  own approval settings. Cockpit routes Codex permission requests to Asks and
+  refuses them if the ask store is unavailable.
+- **Codex sign-in** requires Bun on the Cockpit service PATH and a private
+  file-based ChatGPT sign-in. An installed adapter must be
+  `@agentclientprotocol/codex-acp` 1.8.0 with a Codex CLI `^0.152.0`, in Minsky’s own
+  dependencies or the service account’s Bun global installation. The service account must own
+  those files, and no other account may have write access to them. Another project’s package
+  cannot be used. The refusal says which of these is not met.
+  When the service has no installed Codex adapter, starting or reopening a drive requires package registry access. Cockpit
+  prepares the pinned adapter privately without provider credentials.
+  Cockpit compares the login reported by Codex
+  with the verified email and workspace in that sign-in. On reopen it also
+  checks the saved conversation's owner. A token that Codex renews by itself does
+  not interrupt the drive. If another account or workspace signs in while the drive
+  is running, the next message is refused and the drive stops. Sign in to the original
+  account and reload the page to resume. If that fails, correct the reported cause
+  and reload again.
+- **A failed reply** shows its reason next to the drive's status. The drive stays
+  open, so you can send the message again.
+- **MCP tools** — Claude Code receives the `minsky`
+  MCP server via `--mcp-config` plus `--strict-mcp-config`, so the
   agent has the `mcp__minsky__*` toolset rather than shelling out to the CLI.
   This is required because the child's working directory is a workspace clone,
   and Claude Code resolves MCP servers per-project: the operator's `.mcp.json`
@@ -494,7 +518,7 @@ operator's own credentials + the operator's own machine.
   connectors and plugins the operator happens to have configured. Each session
   costs one additional `minsky mcp start` process (~57 MB RSS); if concurrent driven sessions routinely exceed ~4, revisit
   against the hosted-HTTP server option.
-- **Which servers** — `cockpit.drivenSession.mcpServers` selects the
+- **Which servers** — For Claude Code, `cockpit.drivenSession.mcpServers` selects the
   set, resolved by name against the operator's `.mcp.json` in the **daemon's**
   checkout (not the session clone, which never has one) and copied verbatim.
   Default `["minsky", "github"]`; override with
@@ -504,7 +528,7 @@ operator's own credentials + the operator's own machine.
   it.
 
   Two exclusions are deliberate. **`supabase` is resolvable but not a default**:
-  driven sessions run under `bypassPermissions` and can be triggered from a phone
+  Claude Code drives default to `bypassPermissions` and can run from a phone
   unattended, and that server carries `execute_sql` / `apply_migration` against
   the production project — adding it is an explicit operator decision.
   **Remote/OAuth servers are refused outright**, with a log line naming the
@@ -803,17 +827,24 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 | `{ "cwd": "/abs/dir" }` | Explicit-directory launch (the original shape).                                            |
 | `{}`                    | Scratch: cwd defaults to the daemon's own working directory; no task binding.              |
 
-Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
-`"model"` — a dispatch-model id from
+Any shape accepts `permissionMode` (`bypassPermissions` or `default`). Claude Code
+uses subscription access by default. For Codex, include
+`{"harnessKind":"codex","authMode":"subscription"}` and omit `model`.
+Explicit API access requires `authMode: "api-key"` and the matching configured key.
+See [drive authentication](architecture/cockpit.md) for supported combinations.
+
+For Claude Code, `model` accepts a dispatch-model id from
 `packages/domain/src/ai/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
 `"fable"`. When present it is resolved to a full model name (for example `"opus"` to
 `claude-opus-5-6`) and passed as the spawned binary's `--model` argument; an unrecognized id
 is rejected with `400` rather than silently falling back to the default. Omit it to inherit
 the CLI's own default model.
-Returns `201` with `{ sessionId, harnessSessionId, cwd, taskId,
+Returns `201` with `{ sessionId, harnessSessionId, harnessKind, authMode, cwd, taskId,
 minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
-per-session WebSocket. Companions: `POST /api/driven-session/:id/stop`
+per-session WebSocket. A Codex drive that cannot start returns `503` with `{ error }`, which
+names the cause. Correct it and send the request again. A Claude Code drive that cannot start
+still returns `201`, with `status: "unrecoverable"`. Companions: `POST /api/driven-session/:id/stop`
 (graceful stop), `GET /api/driven-session` (registry snapshot, same row
 shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart

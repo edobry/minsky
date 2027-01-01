@@ -22,6 +22,8 @@ import {
 
 /** The host's fourth terminal frame (mt#3038 R1 delta #2). */
 const UNRECOVERABLE_EVENT_TYPE = "minsky_unrecoverable";
+const SESSION_NEW = "minsky_acp_session_new";
+const SESSION_RESUMED = "minsky_acp_session_resumed";
 
 function fold(
   state: DrivenAccumulatorState,
@@ -582,4 +584,236 @@ describe("foldDrivenSessionEvent — the model the run reports (mt#5990)", () =>
     expect(fold(init, reply("claude-haiku-5-5", "toolu_1")).reportedModel).toBe("claude-opus-5-6");
     expect(fold(init, reply("<synthetic>")).reportedModel).toBe("claude-opus-5-6");
   });
+});
+
+// ---------------------------------------------------------------------------
+// Codex over ACP (mt#6900): raw session/update payloads and the host's own frames
+// ---------------------------------------------------------------------------
+
+const acpText = (text: string, messageId?: string) => ({
+  sessionUpdate: "agent_message_chunk",
+  content: { type: "text", text },
+  ...(messageId ? { messageId } : {}),
+});
+const acpResult = (stopReason: string, error?: string) => ({
+  type: "minsky_acp_prompt_result",
+  stopReason,
+  ...(error ? { error } : {}),
+});
+const operator = (text: string) => ({ type: "minsky_operator_input", text });
+const TOOL_UPDATE = "tool_call_update";
+const contents = (state: DrivenAccumulatorState) =>
+  state.blocks.map((block) => (block.content as { content: unknown }).content);
+
+describe("ACP drives", () => {
+  test.each([SESSION_NEW, SESSION_RESUMED])(
+    "%s names the conversation, so a crash keeps the transcript",
+    (type) => {
+      const state = fold(
+        createInitialDrivenAccumulatorState(),
+        { type, sessionId: "codex-1" },
+        operator("hi"),
+        acpText("hello"),
+        { type: "minsky_error", message: "sign-in changed" }
+      );
+      expect(state.harnessSessionId).toBe("codex-1");
+      expect(state.runStatus).toBe("crashed");
+      expect(state.blocks).toHaveLength(2);
+      expect(fold(createInitialDrivenAccumulatorState(), { type, sessionId: "x" }).runStatus).toBe(
+        "running"
+      );
+    }
+  );
+
+  test("a failed prompt shows its reason, reopens the composer and keeps the next reply apart", () => {
+    const failed = fold(
+      createInitialDrivenAccumulatorState(),
+      operator("one"),
+      acpText("partial"),
+      acpResult("error", "Codex could not finish this reply.")
+    );
+    expect(failed.interactionState).toBe("awaiting-input");
+    expect(failed.resultSummary).toEqual({ subtype: "error", isError: true });
+    expect(failed.errorMessage).toBe("Codex could not finish this reply.");
+    const next = fold(failed, operator("two"));
+    expect(next.errorMessage).toBeNull();
+    const done = fold(next, acpText("answer"), acpResult("end_turn"));
+    expect(contents(done)).toEqual([
+      [{ type: "text", text: "one" }],
+      [{ type: "text", text: "partial" }],
+      [{ type: "text", text: "two" }],
+      [{ type: "text", text: "answer" }],
+    ]);
+  });
+
+  test("tool activity stays between the messages around it", () => {
+    const state = fold(
+      createInitialDrivenAccumulatorState(),
+      operator("check"),
+      acpText("I'll check ", "m1"),
+      acpText("the file.", "m1"),
+      acpText("One moment.", "m2"),
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "cat a.txt",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "cat a.txt" },
+      },
+      { sessionUpdate: TOOL_UPDATE, toolCallId: "t1", status: "in_progress" },
+      {
+        sessionUpdate: TOOL_UPDATE,
+        toolCallId: "t1",
+        status: "failed",
+        rawOutput: { formatted_output: "no such file", exit_code: 1 },
+      },
+      acpText("Done.", "m3"),
+      acpResult("end_turn")
+    );
+    expect(contents(state)).toEqual([
+      [{ type: "text", text: "check" }],
+      [
+        { type: "text", text: "I'll check the file." },
+        { type: "text", text: "One moment." },
+        { type: "tool_use", id: "t1", name: "cat a.txt", input: { command: "cat a.txt" } },
+      ],
+      [{ type: "tool_result", tool_use_id: "t1", content: "no such file", is_error: true }],
+      [{ type: "text", text: "Done." }],
+    ]);
+    // A repeated or late tool update adds nothing and does not reopen the turn.
+    const late = fold(state, {
+      sessionUpdate: TOOL_UPDATE,
+      toolCallId: "t1",
+      status: "completed",
+    });
+    expect(late.blocks).toHaveLength(state.blocks.length);
+    expect(late.interactionState).toBe("awaiting-input");
+  });
+});
+
+describe("ACP updates after a reply has ended", () => {
+  const open = [{ type: SESSION_NEW, sessionId: "codex-1" }, operator("one")];
+  const ended = (openTurns: number) => ({ ...acpResult("end_turn"), openTurns });
+  const lateTool = { sessionUpdate: "tool_call", toolCallId: "late", title: "ls" };
+
+  // Codex reports an error that follows the reply as one more piece of text.
+  test.each([
+    ["text", acpText("late error")],
+    ["a tool call", lateTool],
+  ])("late %s is shown, and the drive still waits for the operator", (_name, late) => {
+    const state = fold(
+      createInitialDrivenAccumulatorState(),
+      ...open,
+      acpText("answer"),
+      ended(0),
+      late
+    );
+    expect(state.blocks).toHaveLength(3);
+    expect(state.interactionState).toBe("awaiting-input");
+    // The next reply does not continue the late block above the new message.
+    const next = fold(state, operator("two"), acpText("second"));
+    expect(next.interactionState).toBe("streaming");
+    expect(contents(next).slice(-2)).toEqual([
+      [{ type: "text", text: "two" }],
+      [{ type: "text", text: "second" }],
+    ]);
+  });
+
+  test("a reply is still expected while another message is open", () => {
+    const state = fold(createInitialDrivenAccumulatorState(), ...open, operator("two"), ended(1));
+    expect(state.interactionState).toBe("streaming");
+    expect(fold(state, acpText("second"), ended(0)).interactionState).toBe("awaiting-input");
+  });
+
+  test("a reply that no shown message asked for still counts as one", () => {
+    // After a resume the host can send a notice that the view does not show as a message.
+    const resumed = { type: SESSION_RESUMED, sessionId: "codex-1" };
+    const state = fold(createInitialDrivenAccumulatorState(), resumed, acpText("continuing"));
+    expect(state.interactionState).toBe("streaming");
+  });
+});
+
+describe("ACP frames after a drive has ended", () => {
+  const terminal: Record<string, Record<string, unknown>> = {
+    minsky_error: { type: "minsky_error", message: "why it ended" },
+    "minsky_exit (crashed)": { type: "minsky_exit", status: "crashed", error: "why it ended" },
+    "minsky_exit (exited)": { type: "minsky_exit", status: "exited" },
+    minsky_unrecoverable: { type: "minsky_unrecoverable", reason: "why it ended" },
+  };
+  const late: Record<string, Record<string, unknown>> = {
+    text: acpText("late"),
+    "a tool call": { sessionUpdate: "tool_call", toolCallId: "new", title: "ls" },
+    "a finished tool call": {
+      sessionUpdate: "tool_call",
+      toolCallId: "new",
+      title: "ls",
+      status: "completed",
+    },
+    "a tool result": { sessionUpdate: TOOL_UPDATE, toolCallId: "open", status: "completed" },
+    "other metadata": { sessionUpdate: "session_info_update", title: "x" },
+    "a new conversation": { type: SESSION_NEW, sessionId: "codex-1" },
+    "a resumed conversation": { type: SESSION_RESUMED, sessionId: "codex-1" },
+    "a reply's end": acpResult("end_turn"),
+    "a failed reply's end": acpResult("error", "another reason"),
+    "one of several ends": { ...acpResult("end_turn"), openTurns: 1 },
+  };
+  const table = Object.keys(terminal).flatMap((end) =>
+    Object.keys(late).map((kind) => [end, kind])
+  );
+
+  test.each(table)("after %s, %s leaves the drive ended", (end, kind) => {
+    const ended = fold(
+      createInitialDrivenAccumulatorState(),
+      operator("go"),
+      acpText("working"),
+      { sessionUpdate: "tool_call", toolCallId: "open", title: "cat" },
+      terminal[end] ?? {}
+    );
+    const after = fold(ended, late[kind] ?? {});
+    const status = (s: DrivenAccumulatorState) => [s.runStatus, s.interactionState, s.errorMessage];
+    expect(status(after)).toEqual(status(ended));
+    // What did arrive is still shown.
+    if (kind === "text") expect(JSON.stringify(after.blocks)).toContain("late");
+    // The next reply's text cannot reopen it either.
+    expect(status(fold(after, acpText("more")))).toEqual(status(ended));
+  });
+});
+
+test("a Codex file edit names its files", () => {
+  // codex-acp sends an edit as diff items, without rawInput, and ends it without any content.
+  const state = fold(
+    createInitialDrivenAccumulatorState(),
+    {
+      sessionUpdate: "tool_call",
+      toolCallId: "edit",
+      title: "Editing files",
+      kind: "edit",
+      content: [
+        { type: "diff", path: "/w/a.ts", oldText: "a", newText: "b" },
+        { type: "diff", path: "/w/b.ts", oldText: null, newText: "c" },
+      ],
+    },
+    { sessionUpdate: TOOL_UPDATE, toolCallId: "edit", status: "completed" }
+  );
+  expect(contents(state)[0]).toEqual([
+    {
+      type: "tool_use",
+      id: "edit",
+      name: "Editing files",
+      input: { files: ["/w/a.ts", "/w/b.ts"] },
+    },
+  ]);
+});
+
+test("a message that could not be delivered stays on the page, marked as not sent", () => {
+  const crashed = fold(createInitialDrivenAccumulatorState(), {
+    type: "minsky_error",
+    message: "sign-in changed",
+  });
+  const state = fold(crashed, { type: "minsky_input_refused", text: "my long message" });
+  expect(contents(state)).toEqual([[{ type: "text", text: "[Not sent] my long message" }]]);
+  expect(state.blocks[0]?.type).toBe("user-prompt");
+  expect([state.runStatus, state.interactionState]).toEqual(["crashed", "exited"]);
+  expect(state.errorMessage).toBe("sign-in changed");
 });

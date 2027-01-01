@@ -18,8 +18,11 @@
  * rationale as `migration-guard-detector.ts`).
  */
 
+import { readFile } from "fs/promises";
+import { join } from "path";
 import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
+import { isCompileCheckInput } from "./compile-check-inputs";
 import { readStagedFileContent } from "./staged-file-reader";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
@@ -32,6 +35,12 @@ export const WATCHED_GENERATED_FILES: readonly string[] = [
   "CLAUDE.md",
   "src/generated/completion-manifest.json",
 ];
+
+/**
+ * Monolithic compiled markdown outputs that may be gitignored and regenerated
+ * on disk by `runCompileCheck` immediately before this check runs (mt#7032).
+ */
+const MONOLITHIC_ON_DISK_FILES: readonly string[] = ["AGENTS.md", "CLAUDE.md"];
 
 /** Watched directory prefix — every compiled skill file underneath. */
 export const WATCHED_SKILLS_DIR_PREFIX = ".claude/skills/";
@@ -275,7 +284,24 @@ export async function runDuplicateGeneratedContentCheck(
     );
     const records = parseNameStatusZ(result.stdout.toString());
     const stagedTargets = filterStagedWatchedFiles(records);
-    if (stagedTargets.length === 0) {
+
+    // mt#7032: CLAUDE.md and AGENTS.md are gitignored and regenerated on disk
+    // by `runCompileCheck` immediately before this step. When staged files can
+    // affect compiled outputs, scan the freshly generated on-disk copies too.
+    const stagedInputsResult = await execGitWithTimeout(
+      "diff",
+      "diff --cached --name-only --no-renames -z",
+      { workdir: projectRoot, timeout: 5000 }
+    );
+    const commitAffectsCompiledOutputs = stagedInputsResult.stdout
+      .toString()
+      .split("\0")
+      .some(isCompileCheckInput);
+    const onDiskTargets = commitAffectsCompiledOutputs
+      ? MONOLITHIC_ON_DISK_FILES.filter((filePath) => !stagedTargets.includes(filePath))
+      : [];
+
+    if (stagedTargets.length === 0 && onDiskTargets.length === 0) {
       return {
         success: true,
         message: "Duplicate-generated-content check passed (n/a)",
@@ -286,6 +312,16 @@ export async function runDuplicateGeneratedContentCheck(
     const allViolations: DuplicateContentViolation[] = [];
     for (const filePath of stagedTargets) {
       const content = await readStagedFileContent(projectRoot, filePath);
+      allViolations.push(...detectDuplicateGeneratedContent(filePath, content));
+    }
+    for (const filePath of onDiskTargets) {
+      let content: string;
+      try {
+        content = await readFile(join(projectRoot, filePath), "utf-8");
+      } catch (error) {
+        if ((error as { code?: string }).code === "ENOENT") continue;
+        throw error;
+      }
       allViolations.push(...detectDuplicateGeneratedContent(filePath, content));
     }
     if (allViolations.length === 0) {

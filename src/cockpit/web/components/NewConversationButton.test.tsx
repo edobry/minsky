@@ -76,6 +76,16 @@ describe("NewConversationButton", () => {
     expect(screen.getByText("⌘⇧O")).toBeDefined();
   });
 
+  test("choosing Codex starts one untasked subscription drive", async () => {
+    mockLaunch(async () => okResponse());
+    renderButtons();
+    fireEvent.click(screen.getByRole("button", { name: "Choose subscription" }));
+    expect(launches).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await waitFor(() => expect(launches).toHaveLength(1));
+    expect(JSON.parse(launches[0]!)).toEqual({ harnessKind: "codex", authMode: "subscription" });
+  });
+
   test("clicking launches an UNTASKED conversation (empty body — no taskId, no cwd)", async () => {
     mockLaunch(async () => okResponse());
     renderButtons();
@@ -95,7 +105,7 @@ describe("NewConversationButton", () => {
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByText("Starting…")).toBeDefined());
 
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(button);
     expect(launches.length).toBe(1);
   });
 
@@ -106,7 +116,10 @@ describe("NewConversationButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
 
     await waitFor(() => expect(screen.getByText("Starting…")).toBeDefined());
-    expect((screen.getByRole("button") as HTMLButtonElement).disabled).toBe(true);
+    // Both halves launch through the same mutation.
+    for (const name of ["Starting…", "Choose subscription"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
   });
 
   test("a failed launch surfaces the server's message in an alert — never silent", async () => {

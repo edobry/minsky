@@ -107,10 +107,11 @@ def hook_entries(listed, root, box):
     return {event: recorder.get(event, []) + listed.get(event, []) for event in dict.fromkeys([*RECORDED, *listed])}
 
 
-def prepare(d, root, model, effort, box, path, allowed, refused=(), client_path=None):
+def prepare(d, root, model, effort, box, path, allowed, refused=(), client_path=None, own=()):
     """Write the session's Codex home, settings and hooks, and return the command that starts it, without the
     request. ALLOWED are the server's tools a session is given, REFUSED those of them (and of the client's own)
-    that this situation takes away; without the client's `Edit` the checkout can't be written."""
+    that this situation takes away; without the client's `Edit` the checkout can't be written. OWN are entries of
+    the situation itself, run before a tool beside the project's."""
     for name in (HOME, WORKSPACES, TMP):
         (root / name).mkdir(mode=0o700, parents=True, exist_ok=name == WORKSPACES)
     server = ['/usr/bin/env', 'HOME=' + str(root / 'minsky-home'), *box, *path]
@@ -118,7 +119,9 @@ def prepare(d, root, model, effort, box, path, allowed, refused=(), client_path=
     settings = settings_of(d, root, model, effort, server, approved, read_only='Edit' in refused)
     (root / HOME / 'config.toml').write_text(tables(settings) + '\n')
     (d / '.codex').mkdir(exist_ok=True)
-    (d / '.codex/hooks.json').write_text(json.dumps(dict(hooks=hook_entries(client.codex_hooks()['hooks'], root, box))))
+    listed = client.codex_hooks()['hooks']
+    listed = dict(listed, PreToolUse=[*listed.get('PreToolUse', []), *own])
+    (d / '.codex/hooks.json').write_text(json.dumps(dict(hooks=hook_entries(listed, root, box))))
     # The hooks are this checkout's own, staged above; Codex asks a person to trust them once per folder.
     return [str(client_path or shutil.which('codex')), 'exec', '--strict-config', '--json', '--color', 'never',
             '--dangerously-bypass-hook-trust', '-m', model]
