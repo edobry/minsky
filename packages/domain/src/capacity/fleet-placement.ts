@@ -12,6 +12,8 @@ export interface PlacementInput {
   readonly offers: readonly {
     id: string;
     machine: string;
+    /** A protected offer must draw on every required slot, including its named machine. */
+    slots?: readonly string[];
     rate: number;
     eligible: readonly WorkRoute[];
   }[];
@@ -131,17 +133,46 @@ function offerEntries(routes: Map<WorkRoute, Vertex>, { rows, key }: Limits) {
   return entries;
 }
 
+// Every listed pool is required. Send work from the broadest pool
+// through nested pools to its offer. As with joint provider limits,
+// crossing requirements cannot be represented by a single path.
+function machineEntries(input: PlacementInput, start: Vertex) {
+  const pools = new Map<string, { rate: number; members: Set<string>; node: Vertex }>();
+  for (const { id, rate } of input.machines) {
+    if (!id || pools.has(id) || !usable(rate)) return null;
+    pools.set(id, { rate, members: new Set(), node: vertex() });
+  }
+  for (const { id, machine, slots = [machine] } of input.offers) {
+    if (!slots.includes(machine)) return null;
+    for (const slot of slots) {
+      const pool = pools.get(slot);
+      if (!pool || pool.members.has(id)) return null;
+      pool.members.add(id);
+    }
+  }
+  const groups = [...pools.values()].filter((g) => g.members.size > 0);
+  groups.sort((a, b) => a.members.size - b.members.size);
+  const entries = new Map<string, Vertex>();
+  for (const [index, pool] of groups.entries()) {
+    const members = [...pool.members];
+    let parent: Vertex | undefined;
+    for (const candidate of groups.slice(index + 1)) {
+      if (!members.some((id) => candidate.members.has(id))) continue;
+      if (!members.every((id) => candidate.members.has(id))) return null;
+      parent ??= candidate.node;
+    }
+    link(parent ?? start, pool.node, pool.rate);
+    for (const id of members) if (!entries.has(id)) entries.set(id, pool.node);
+  }
+  return entries;
+}
+
 function solve(input: PlacementInput, unpriced: readonly WorkRoute[], limits?: Limits) {
   const start = vertex();
   const end = vertex();
-  const machines = new Map<string, Vertex>();
+  const machines = machineEntries(input, start);
+  if (!machines) return null;
   const routes = new Map<WorkRoute, Vertex>();
-  for (const { id, rate } of input.machines) {
-    if (!id || machines.has(id) || !usable(rate)) return null;
-    const node = vertex();
-    machines.set(id, node);
-    link(start, node, rate);
-  }
   for (const { route, rate } of input.routes) {
     if (routes.has(route) || !usable(rate)) return null;
     routes.set(route, vertex());
@@ -158,8 +189,8 @@ function solve(input: PlacementInput, unpriced: readonly WorkRoute[], limits?: L
   if (entries === null) return null;
   const offers = new Set<string>();
   const choices: { offer: string; route: WorkRoute; from: Vertex; to: Vertex }[] = [];
-  for (const { id, machine, rate, eligible } of input.offers) {
-    const pool = machines.get(machine);
+  for (const { id, rate, eligible } of input.offers) {
+    const pool = machines.get(id);
     if (!id || !pool || offers.has(id) || !usable(rate)) return null;
     offers.add(id);
     const from = vertex();

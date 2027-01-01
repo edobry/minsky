@@ -211,6 +211,49 @@ test("protect exempt use once while applying an ordinary limit to the other prov
   expect(result.point?.feasibleCeiling?.value).toBe(0.875);
 });
 
+test("waiting jobs also share their secondary machine pools", async () => {
+  const rates: (number | null)[] = [];
+  for (const limit of [1, 0, null, 2, "crossing"] as const) {
+    const result = await compareChangedWork((work, authority) => {
+      const { queue, forecast } = work;
+      const job = queue.input.jobs[0];
+      const requirement = queue.requirements[0];
+      const offer = forecast?.demand?.offers[0];
+      if (!job || !requirement || !offer || !forecast?.demand)
+        throw new Error("Missing machine evidence");
+      const crossing = limit === "crossing";
+      const names = crossing ? ["a", "b", "c"] : ["a", "b"];
+      const jobs = names.map((jobId) => ({ ...job, jobId }));
+      const requirements = names.map((jobId) => ({
+        ...requirement,
+        jobId,
+        slots: [
+          jobId,
+          ...(jobId === "c" ? [] : ["pool"]),
+          ...(crossing && jobId !== "a" ? ["pair"] : []),
+        ],
+      }));
+      const offers = names.map((id) => ({ ...offer, id, machine: id, rate: 1 }));
+      const machines = names.map((id) => ({ id, rate: 1, occupied: 0 }));
+      if (limit !== null)
+        machines.push({ id: "pool", rate: limit === "crossing" ? 1 : limit, occupied: 0 });
+      if (crossing) machines.push({ id: "pair", rate: 1, occupied: 0 });
+      const demand = { ...forecast.demand, offers, machines };
+      return {
+        authority,
+        work: {
+          ...work,
+          queue: { ...queue, requirements, input: { ...queue.input, jobs } },
+          forecast: { ...forecast, demand },
+        },
+      };
+    });
+    expect(result.point?.availableRate?.value).toBe(1.5);
+    rates.push(result.point?.feasibleCeiling?.value ?? null);
+  }
+  expect(rates).toEqual([1, 0, null, 1.375, null]);
+});
+
 test("the waiting job needs a slot on the forecast machine", async () => {
   const comparisons: (number | null)[] = [];
   for (const slots of [["required-machine"], [], ["shared", "private-machine"]]) {
@@ -335,6 +378,7 @@ test("running work needs a started reservation for the same class on the funded 
   const useId = "running-review";
   const rate = { lower: 0.01, value: 0.01, upper: 0.01 };
   const machine = "busy";
+  const insufficientPool = "insufficient-pool";
   const unbound: unknown[] = [];
   for (const mode of [
     "matched",
@@ -343,6 +387,8 @@ test("running work needs a started reservation for the same class on the funded 
     "absent",
     "wrong-machine",
     "off-host",
+    "missing-pool",
+    insufficientPool,
   ] as const) {
     const result = await compareChangedWork((work, authority) => {
       if (!work.forecast?.demand) throw new Error("Expected placement demand");
@@ -377,7 +423,18 @@ test("running work needs a started reservation for the same class on the funded 
       const demand = {
         ...work.forecast.demand,
         offers: [],
-        machines: [{ id: machine, rate: 1, occupied: rate.value }],
+        machines: [
+          { id: machine, rate: 1, occupied: rate.value },
+          ...(mode === "missing-pool"
+            ? []
+            : [
+                {
+                  id: "shared-limit",
+                  rate: 1,
+                  occupied: mode === insufficientPool ? 0 : rate.value,
+                },
+              ]),
+        ],
         active: [{ id: useId, route: "claude", eligible: ["claude"], machine, rate }],
       } as const;
       return {
@@ -386,7 +443,12 @@ test("running work needs a started reservation for the same class on the funded 
       };
     });
     expect(result.point?.availableRate?.value).toBe(1.5);
-    if (mode === "wrong-machine" || mode === "off-host") {
+    if (
+      mode === "wrong-machine" ||
+      mode === "off-host" ||
+      mode === "missing-pool" ||
+      mode === insufficientPool
+    ) {
       unbound.push(result.point?.feasibleCeiling);
       continue;
     }
@@ -394,7 +456,7 @@ test("running work needs a started reservation for the same class on the funded 
       mode === "matched" ? rate.value : null
     );
   }
-  expect(unbound).toEqual([null, null]);
+  expect(unbound).toEqual([null, null, null, null]);
 });
 
 test("the advisory proposal ends at the earlier queue or appointment deadline", async () => {

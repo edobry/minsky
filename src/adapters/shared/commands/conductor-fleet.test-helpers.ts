@@ -410,7 +410,12 @@ export async function matchedHost() {
           demand: {
             ...timing,
             active: [],
-            machines: [{ id: "private-machine", rate: 3, occupied: 0 }],
+            // The slot-comparison cases bind these secondary pools explicitly.
+            machines: ["private-machine", "shared", "busy", "free"].map((id) => ({
+              id,
+              rate: 3,
+              occupied: 0,
+            })),
             offers: [
               { id: "ready", machine: "private-machine", rate: 2, eligible: ["codex", "claude"] },
             ],

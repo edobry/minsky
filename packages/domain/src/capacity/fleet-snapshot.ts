@@ -564,11 +564,21 @@ function matchesPlacementMix(
   // A running item's ID names its charge, not a new offer. A charge alone
   // cannot establish either a physical start or the class of work it funds.
   const uses = new Map(work.journal.state.uses.map((use) => [use.useId, use]));
-  return demand.active.every(({ id, route, machine }) => {
+  const occupied = new Map(demand.machines.map((m) => [m.id, m.occupied]));
+  return demand.active.every(({ id, route, machine, rate }) => {
     const use = uses.get(id);
     const source = work.routes.find((r) => r.route === route);
+    if (use?.status !== "started") return false;
+    // The promise must fit all occupied pools at once. The placement
+    // solver separately accounts for the funded part on the named machine.
+    const slots = use.requirement.slots;
+    if (new Set(slots).size !== slots.length) return false;
+    for (const slot of slots) {
+      const left = (occupied.get(slot) ?? -1) - rate.upper;
+      if (!Number.isFinite(left) || left < 0) return false;
+      occupied.set(slot, left);
+    }
     return (
-      use?.status === "started" &&
       use.requirement.jobId === use.proposal.jobId &&
       // Occupancy alone can belong to another job. Off-host reservations
       // have no local slot and cannot supply a running machine here.
@@ -645,6 +655,7 @@ function projection(
     let matched = true;
     const offers = demand.offers.map((offer) => ({
       ...offer,
+      slots: unique(work.queue.requirements, (r) => r.jobId === offer.id)?.slots ?? [],
       eligible: [...new Set(offer.eligible)].filter((name) => {
         const route = work.routes.find((r) => r.route === name);
         const match = route && assess(offer.id, route.resourceId, route.model);
