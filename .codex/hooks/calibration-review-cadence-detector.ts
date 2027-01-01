@@ -207,6 +207,44 @@ export interface LastWarnedRecord {
 }
 export type LastWarnedStore = Record<string, LastWarnedRecord>;
 
+interface CadenceInputs {
+  now(): number;
+  readWarned(): LastWarnedStore;
+}
+
+export async function sweepPromptLogs(
+  entries: Parameters<typeof runSweep>[0],
+  readContent: Parameters<typeof runSweep>[1],
+  watermarks: WatermarkStore,
+  inputs: CadenceInputs
+) {
+  // Only logs still cooling down can be skipped. Pending dispositions use
+  // different, per-conversation rules. Keep them even after a recent warning.
+  const before = inputs.now();
+  const initial = recordsSinceReview(inputs.readWarned(), watermarks);
+  const selected = entries.filter(
+    (entry) => watermarks[entry.path]?.openAskId || shouldReWarn(entry, initial, before)
+  );
+  let results = await runSweep(selected, readContent, watermarks);
+  let now = inputs.now();
+  let lastWarned = inputs.readWarned();
+
+  // Recheck at the original decision point. A cooldown can expire while
+  // reading or another conversation can replace the warning store. In either
+  // case fall back to the complete sweep, preserving its original tie order.
+  if (selected.length !== entries.length) {
+    const current = recordsSinceReview(lastWarned, watermarks);
+    const covered = new Set(selected);
+    if (entries.some((entry) => !covered.has(entry) && shouldReWarn(entry, current, now))) {
+      results = await runSweep(entries, readContent, watermarks);
+      now = inputs.now();
+      lastWarned = inputs.readWarned();
+    }
+  }
+  const due = computeReviewDueLogs(results, watermarks, now);
+  return { due, lastWarned, now };
+}
+
 /** How many chats the pending-ask line remembers per log and ask; keeps the state file small. */
 const PENDING_ASK_SESSION_MEMORY = 500;
 
@@ -219,7 +257,7 @@ const PENDING_ASK_SESSION_MEMORY = 500;
  * openAskId logs to the "disposition pending" line instead.
  */
 export function shouldReWarn(
-  due: ReviewDueLog,
+  due: Pick<ReviewDueLog, "path">,
   lastWarned: LastWarnedStore,
   nowMs: number,
   cooldownMs: number = COOLDOWN_MS
@@ -644,8 +682,8 @@ export function resolveAskStates(
 
 /**
  * `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the
- * line. A Claude app chat or a Grok Build Agents Window chat refuses that scheme
- * (mt#5919, mt#6881), so there the full id is given bare, for the agent to look up the web link.
+ * line. A Claude app chat, a Grok Build Agents Window chat, or an Antigravity chat refuses that
+ * scheme (mt#5919, mt#6881, mt#6920), so there the full id is given bare, for the agent to look up the web link.
  */
 function askDeeplink(askId: string, shortId: string | undefined, claudeApp: boolean): string {
   const label = shortId ?? askId.slice(0, 8);
@@ -821,13 +859,11 @@ export async function run(
       getDeclaredCalibrationLogNames(),
       CALIBRATION_LOG_REGISTRY
     );
-    const results = await runSweep(entries, readContent, watermarks);
-
-    const now = Date.now();
-    const due = computeReviewDueLogs(results, watermarks, now);
+    const { due, now, lastWarned } = await sweepPromptLogs(entries, readContent, watermarks, {
+      now: Date.now,
+      readWarned: () => readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {}),
+    });
     if (due.length === 0) return null;
-
-    const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
     const { warning, pending, updated } = planCadence(
       due,
@@ -907,13 +943,11 @@ export async function main(): Promise<void> {
       getDeclaredCalibrationLogNames(),
       CALIBRATION_LOG_REGISTRY
     );
-    const results = await runSweep(entries, readContent, watermarks);
-
-    const now = Date.now();
-    const due = computeReviewDueLogs(results, watermarks, now);
+    const { due, now, lastWarned } = await sweepPromptLogs(entries, readContent, watermarks, {
+      now: Date.now,
+      readWarned: () => readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {}),
+    });
     if (due.length === 0) process.exit(0);
-
-    const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
     const { warning, pending, updated } = planCadence(
       due,

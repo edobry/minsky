@@ -1,5 +1,5 @@
 import { StrictMode } from "react";
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { startFakeClock, stopFakeClock, passTime } from "../test-utils/fake-clock";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +9,9 @@ afterEach(() => {
   cleanup();
   stopFakeClock();
 });
+// Unmount queues async notifications and zero-delay query collection. Let that
+// last timer turn run before the shared leak check without clearing other work.
+afterAll(() => Bun.sleep(1));
 const NOW = Date.parse("2026-12-21T12:00:00Z");
 test("checks separate Antigravity groups automatically once without a manual action", async () => {
   let reads = 0;
@@ -340,7 +343,10 @@ test("puts a work outlook before fixed provider groups without adding unlike poo
   expect(within(outlook).getByText(/Codex has room/)).toBeDefined();
   expect(outlook.textContent).toContain("81%");
   expect(outlook.textContent).not.toContain("16%");
-  expect(outlook.textContent).toContain("Claude is nearly out");
+  // The work outlook names the scarce window, while the other limit stays available.
+  expect(within(outlook).getByRole("row", { name: "Claude" }).textContent).toContain(
+    "Weekly limit nearly reached"
+  );
   expect(outlook.textContent).toContain("Claude");
   expect(outlook.textContent).toContain("5 hours");
   expect(outlook.textContent).toContain("Weekly");
@@ -541,7 +547,10 @@ test("a still-binding Claude exhaustion with a later positive counter never offe
   );
   const overview = screen.getByRole("region", { name: "Work outlook" });
   const details = screen.getByRole("group", { name: "Claude" });
-  expect(overview.textContent).toContain("Claude is out of quota");
+  // A confirmed stop now names the binding week on the matching row.
+  expect(within(overview).getByRole("row", { name: "Claude" }).textContent).toContain(
+    "Weekly limit reached"
+  );
   expect(overview.textContent).not.toContain("Claude has quota");
   expect(overview.textContent).toContain("34%");
   expect(details.textContent).toContain("Claude is out of quota");
@@ -641,7 +650,10 @@ function groupsPage(timing: unknown) {
 test("Antigravity contributes its two independent pace intervals until the earlier limit", async () => {
   const { later } = groupsPage(measured);
   await capacity().findByText("1h together");
-  expect(capacity().getByText("Gemini runs out first")).toBeDefined();
+  // The first change is specific to the short limit and keeps the week separate.
+  const first = capacity().getByText(/Gemini reaches its 5-hour limit/);
+  expect(first.querySelector("time")?.dateTime).toBe(new Date(at(1)).toISOString());
+  expect(capacity().getByText("Other models can continue for 1h more.")).toBeDefined();
   const gemini = capacity().getByRole("row", { name: /Gemini/ });
   expect(gemini.textContent).toContain("5h limit runs out");
   expect(gemini.textContent).toContain("20 pts/h");

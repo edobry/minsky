@@ -34,17 +34,16 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 # Provider -> the adapter class prefix. The class picks the client; the model is a kwarg.
-PROVIDERS = {'claude': 'Haiku', 'codex': 'Luna'}
+PROVIDERS = {'claude': 'Haiku', 'codex': 'Luna', 'gemini': 'Gemini'}
 EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
-           'codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
+           'codex': ('minimal', 'low', 'medium', 'high', 'xhigh'),
+           'gemini': ('low', 'medium', 'high', 'xhigh')}
 ARMS = ('stock', 'minsky')
 CAP = 4  # concurrent sessions per provider subscription
 API_KEY_VARS = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                 'OPENAI_API_KEY', 'CODEX_API_KEY')
-# agent.harness_preflight names checks '<provider>.<check>'; another provider's checks do not gate this one.
-HARNESS_PROVIDERS = ('claude', 'codex')
 # Verification only: these classes run agent/offline.py instead of a model client. See --offline-client.
-OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna + Stock/Minsky
+OFFLINE = 'agent.offline:Offline'  # + Haiku/Luna/Gemini + Stock/Minsky
 
 
 def task_name(t):
@@ -97,21 +96,24 @@ def check_plan(cfg, trials, expected):
     return problems
 
 
-def trial_memory(tasks, dev):
-    """MiB one trial of any of TASKS needs at its peak (mt#5445): its development container's limit or
-    Harbor's grading container's limit, whichever is larger, since the client stops the first before grading."""
+def trial_memory(tasks, dev, arms=ARMS):
+    """MiB one trial of any of TASKS needs at its peak (mt#5445): what runs while the client works, a Minsky arm's
+    database included, or Harbor's grading container's limit, whichever is larger; the client's containers are gone
+    before grading."""
     from agent import capacity, profile as profiles
-    return max(capacity.trial_demand(profiles.task_dev_memory_mb(t) if dev else 0, profiles.task_memory_mb(t))
+    from agent.project import DATABASE_MB
+    database = DATABASE_MB if 'minsky' in arms else 0
+    return max(capacity.trial_demand(profiles.task_dev_memory_mb(t) if dev else 0, profiles.task_memory_mb(t), database)
                for t in tasks)
 
 
-def memory_plan(name, tasks, dev, requested, memory, providers=()):
+def memory_plan(name, tasks, dev, requested, memory, providers=(), arms=ARMS):
     """(effective concurrency, report, blocker or None) for one job against Docker's memory as observed now.
 
     MEMORY returns a capacity.View (Docker and live reservations) or a bare Snapshot."""
     from agent import capacity
     try:
-        demand = trial_memory(tasks, dev)
+        demand = trial_memory(tasks, dev, arms)
         effective, report = capacity.plan(requested, CAP, demand, memory(), providers=providers)
     except Exception as e:  # Docker down, unreadable task.toml, unknown repository: refuse, never guess
         return 0, {'effective': 0, 'error': str(e)[:300]}, f'{name}: Docker memory could not be assessed: {str(e)[:300]}'
@@ -144,6 +146,12 @@ def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
             extra = None
         if extra is not False:
             problems.append(f'Claude extra (paid) usage is not confirmed off: hasExtraUsageEnabled={extra}')
+    elif provider == 'gemini':
+        # Paid credits are switched off in each trial's own settings file, and the client reads it again afterwards.
+        from agent import gemini
+        problems += [f'{v} is set; only plan sign-in may run' for v in gemini.KEY_VARS if env.get(v)]
+        if not gemini.signed_in(dict(env)):
+            problems.append('agy is not signed in with a Google account')
     else:
         try:
             mode = json.loads((home / '.codex/auth.json').read_text()).get('auth_mode')
@@ -169,8 +177,9 @@ def preflight(provider, env=os.environ, home=Path.home(), unmanaged=None):
 # ---------- per-task evidence ----------
 
 def for_provider(reasons, provider):
-    """Drop the other provider's '<provider>.<check>' reasons; keep this provider's and global ones."""
-    others = {p for p in HARNESS_PROVIDERS if p != provider}
+    """Drop the other providers' '<provider>.<check>' reasons (agent.harness_preflight's names); keep this one's and global
+    ones. Gemini's checks have report files of their own (harness_preflight.EXTRA)."""
+    others = {p for p in PROVIDERS if p != provider}
     return [r for r in reasons if r.split('.', 1)[0] not in others]
 
 
@@ -185,8 +194,8 @@ class Evidence:
         self.hashes = hashes or tp.verify_hashes
         self.record = record or hp.record_for
         self.load = load or profiles.load
-        self.harness = harness or (lambda: hp.gate(hp.OUT/'report.json'))
-        self.dev = dev or hp.dev_gate
+        self.harness, self.dev = harness, dev  # None: the report of the provider that is about to run
+        self.hp = hp
         self.controls = controls or (lambda: (REPO/'pilot/dev/verified.log').read_text())
         self.failed, self.unsupported = tp.Failed, profiles.Unsupported
         self.suite_dir = profiles.SUITE
@@ -196,7 +205,8 @@ class Evidence:
         return [] if head == self.suite_commit else [f'suite checkout is at {head or "nothing"}, not the pinned {self.suite_commit}']
 
     def harness_reasons(self, provider):
-        return [f'harness: {r}' for r in for_provider(self.harness(), provider)]
+        found = self.harness() if self.harness else self.hp.gate(self.hp.report_path(provider), provider=provider)
+        return [f'harness: {r}' for r in for_provider(found, provider)]
 
     def task(self, task, provider, dev=True, path=None):
         """Reasons TASK must not run for PROVIDER, and its record (None when there is no usable one).
@@ -224,7 +234,8 @@ class Evidence:
         except (self.unsupported, OSError, ValueError, KeyError) as e:
             reasons.append(f'task preflight record: {e}')
         if record.get('hook_typecheck'):
-            reasons += [f'development harness: {r}' for r in for_provider(self.dev(task), provider)]
+            found = self.dev(task) if self.dev else self.hp.dev_gate(task, provider=provider)
+            reasons += [f'development harness: {r}' for r in for_provider(found, provider)]
             try:
                 verified = 'All controls passed' in self.controls().splitlines()
             except OSError:
@@ -341,6 +352,13 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     bad = [e for e in a.efforts if e not in EFFORTS[a.provider]]
     if bad:
         ap.error(f'{a.provider} efforts are {EFFORTS[a.provider]}; got {bad}')
+    if a.provider == 'gemini' and not a.offline_client:  # agy names a model and an effort together, and not every pair exists
+        from agent import gemini
+        for m, e in ((m, e) for m in a.models for e in a.efforts):
+            try:
+                gemini.model_id(m, e)
+            except ValueError as why:
+                ap.error(str(why))
     arms = tuple(arm for arm in ARMS if arm in a.arms)  # canonical order; duplicates collapse
     dev = not a.source_only
     tasks = a.task or [(REPO / 'task.path').read_text().strip()]
@@ -371,7 +389,7 @@ def main(argv=None, evidence=None, launch=harbor, subscription=preflight, jobs_d
     view = lambda: capacity.observe_view(ledger_(), observe=lambda **k: memory())
     for i, (overlays, group) in enumerate(groups):
         name = job if len(groups) == 1 else f'{job}-{i+1}'
-        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,))
+        effective, mem, refused = memory_plan(name, group, dev, a.concurrency, view, providers=(a.provider,), arms=arms)
         if refused and a.execute and a.wait_s > 0 and 'error' not in mem and \
                 mem['docker_total_mib'] - capacity.HEADROOM_MB >= mem['trial_demand_mib']:
             # Only other launchers' reservations or containers are in the way, and a trial fits this Docker VM:
@@ -445,7 +463,7 @@ def run_jobs(jobs, tasks, a, evidence, dev, memory, launch, jobs_dir, frozen, su
         planned = j['n_concurrent_trials']
         def size(view, group=group, planned=planned):
             # Docker memory and other launchers change while an earlier job runs: only ever lower this job.
-            demand = trial_memory(group, dev)
+            demand = trial_memory(group, dev, a.arms)
             n, report = capacity.plan(planned, CAP, demand, view, providers=(a.provider,))
             return (n * demand if n else None), {a.provider: n}, report
         try:

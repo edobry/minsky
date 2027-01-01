@@ -37,6 +37,7 @@ import { join, basename } from "node:path";
 import { getFileInfo } from "prettier";
 import { makeClaudeSkillsTarget } from "./targets/claude-skills";
 import { checkStaleness } from "./staleness";
+import { VENDORED_SKILL_MARKER } from "./skill-listing-budget";
 import type { MinskyCompileFsDeps } from "./types";
 
 // packages/domain/src/compile → repo root is four levels up.
@@ -72,6 +73,13 @@ const AGENTS_SOURCE_DIR = join(REPO_ROOT, ".minsky", "agents");
  * disagree.
  */
 const MARKDOWN_SOURCE_FILENAMES = ["SKILL.md", "content.md", "prompt.md"];
+
+/**
+ * Formatted provenance markdown files that live beside skill sources under
+ * `.minsky/skills/<name>/` but are NOT compiled verbatim into `.claude/skills/`
+ * (mt#4514). Unlike compile sources, Prettier formats these normally.
+ */
+const FORMATTED_PROVENANCE_FILENAMES: readonly string[] = [VENDORED_SKILL_MARKER];
 
 /**
  * Ask Prettier itself whether it would format this path, using the repo's own ignore files.
@@ -244,10 +252,13 @@ describe("mt#4622 Part 2: markdown compile sources are exempt from Prettier", ()
   });
 
   test("every markdown source under .minsky/skills and .minsky/agents is ignored", async () => {
+    // Updating expectation per mt#4514: `_VENDORED.md` provenance files live under
+    // `.minsky/skills/<name>/` alongside `SKILL.md` but are NOT compiled verbatim;
+    // they are verified formatted by Prettier in the dedicated test below.
     const sources = [
       ...markdownSourcesUnder(SKILLS_SOURCE_DIR),
       ...markdownSourcesUnder(AGENTS_SOURCE_DIR),
-    ];
+    ].filter((p) => !FORMATTED_PROVENANCE_FILENAMES.includes(basename(p)));
 
     const formatted: string[] = [];
     for (const source of sources) {
@@ -259,15 +270,31 @@ describe("mt#4622 Part 2: markdown compile sources are exempt from Prettier", ()
     expect(formatted).toEqual([]);
   });
 
+  test("every _VENDORED.md provenance file under .minsky/skills is formatted by Prettier", async () => {
+    const provenanceFiles = markdownSourcesUnder(SKILLS_SOURCE_DIR).filter((p) =>
+      FORMATTED_PROVENANCE_FILENAMES.includes(basename(p))
+    );
+    // Guard against vacuous pass: all 14 vendored skills carry `_VENDORED.md`.
+    expect(provenanceFiles.length).toBeGreaterThanOrEqual(14);
+
+    const ignored: string[] = [];
+    for (const file of provenanceFiles) {
+      if (await prettierIgnores(file)) ignored.push(file);
+    }
+    expect(ignored).toEqual([]);
+  });
+
   test("no unrecognised markdown has appeared in the source trees", async () => {
     // The other direction of the sync requirement. The census above only proves the
-    // KNOWN filenames are exempt; a new source filename (`body.md`, say) would be
-    // formatted, re-opening this defect, and no assertion above would notice. This one
-    // fails and names it — the signal to update both this list and `.prettierignore`.
+    // KNOWN filenames are exempt (or formatted provenance files like `_VENDORED.md`);
+    // a new source filename (`body.md`, say) would be formatted, re-opening this
+    // defect, and no assertion above would notice. This one fails and names it — the
+    // signal to update both this list and `.prettierignore`.
+    const knownFilenames = [...MARKDOWN_SOURCE_FILENAMES, ...FORMATTED_PROVENANCE_FILENAMES];
     const unrecognised = [
       ...markdownSourcesUnder(SKILLS_SOURCE_DIR),
       ...markdownSourcesUnder(AGENTS_SOURCE_DIR),
-    ].filter((p) => !MARKDOWN_SOURCE_FILENAMES.includes(basename(p)));
+    ].filter((p) => !knownFilenames.includes(basename(p)));
 
     expect(unrecognised).toEqual([]);
   });

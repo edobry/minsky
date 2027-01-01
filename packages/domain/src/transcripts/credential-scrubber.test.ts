@@ -230,6 +230,34 @@ describe("credential-scrubber", () => {
     });
   });
 
+  describe("Tailscale keys", () => {
+    const AUTH_KEY = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly";
+    const CLIENT_SECRET = "tskey-client-kMadeUpCNTRL-InventedForThisTestOnly";
+
+    test("a one-time key and a client secret are both removed", () => {
+      const { text, redactions } = scrubText(
+        `TS_AUTHKEY=${AUTH_KEY} and {"oauthClientSecret":"${CLIENT_SECRET}"}`
+      );
+
+      expect(text).not.toContain("InventedForThisTestOnly");
+      expect(redactions.map((r) => r.shape)).toEqual(["tailscale-key", "tailscale-key"]);
+      expect(text).toEndWith('"}');
+    });
+
+    test("the older form without a kind and a key behind an escape are removed", () => {
+      for (const input of ["tskey-kMadeUpCNTRL-InventedForThisTestOnly", `\\n${AUTH_KEY}`]) {
+        expect(scrubText(input).text).not.toContain("InventedForThisTestOnly");
+      }
+    });
+
+    test.each(["tskey-auth-...", "tskey-client-", "TS_AUTHKEY", "tskey-auth-<key>"])(
+      "a mention without a key stays: %s",
+      (mention) => {
+        expect(scrubText(mention)).toEqual({ text: mention, redactions: [] });
+      }
+    );
+  });
+
   describe("scrubValueDeep", () => {
     test("scrubs string leaves nested inside objects and arrays", () => {
       const input = {
@@ -848,6 +876,7 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
       ["supabase-secret-key", "sb_secret_", "A".repeat(31), "B".repeat(31)],
       ["notion-token", "ntn_", "1".repeat(46), "2".repeat(46)],
       ["braintrust-service-token", "bt-st-", "A".repeat(40), "B".repeat(40)],
+      ["tailscale-key", "tskey-auth-", "A".repeat(50), "B".repeat(50)],
       ["telegram-bot-token", "123456789:A", "A".repeat(34), "B".repeat(34)],
       [
         "railway-token",

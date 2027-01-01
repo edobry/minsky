@@ -6,6 +6,13 @@ import {
   oldResetObservations,
   type ReportIO,
 } from "@minsky/domain/capacity/reset-summary";
+import {
+  codexObservation,
+  recordCodexObservation,
+  type CodexDirect,
+  type CodexObservation,
+  type CodexObservations,
+} from "@minsky/domain/capacity/codex-observation";
 import { reviewBudget, reviewInterval } from "@minsky/domain/capacity/reset-budget";
 import type { ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
 import {
@@ -16,18 +23,19 @@ import {
 import { parseResetJournal, withSupervisorPace } from "@minsky/domain/capacity/reset-journal";
 import { buildResetMeter, currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { RECENT_WINDOW_MS } from "@minsky/domain/capacity/recent-history";
-import type { ResetMeter } from "@minsky/domain/capacity/reset-meters";
 import { resetBinding } from "../src/commands/ops/reset-store";
 
 export interface ResetInputs {
   now(): number;
   source(): Promise<ResetNoticeState | null>;
   owner(): Promise<string | null>;
+  observations: CodexObservations;
   previous(): Promise<ResetJournal | null>;
   reports?: Pick<ReportIO, "book" | "save" | "receipt" | "limit">;
   review?(): Promise<unknown>;
   supervisor?(): Promise<unknown>;
-  direct(key: string): Promise<Omit<ResetMeter, "passive"> | null>;
+  readPlan?(): Promise<string | null>;
+  direct(key: string): Promise<CodexDirect>;
   passive(
     key: string,
     interval?: ReturnType<typeof reviewInterval>
@@ -49,8 +57,7 @@ export async function assessAnnouncedReset(io: ResetInputs) {
   if (!account) throw new Error("Missing signed-in reset account");
   const binding = resetBinding(account);
   const prior = await io.previous();
-  // Terminal observations are durable. No need to wake a client every minute
-  // after confirmation. Keep a dated record of the decision for the owner.
+  // An ended announcement no longer needs corroboration or a new host sample.
   const closed =
     prior?.binding === binding &&
     prior.post === initial.id &&
@@ -67,9 +74,18 @@ export async function assessAnnouncedReset(io: ResetInputs) {
     }
   }
   const interval = reviewInterval(evidence, { now: io.now(), binding, offer: initial });
-  const [direct, history, host] = observe
-    ? await Promise.all([io.direct(account), io.passive(account, interval), io.host()])
-    : ([null, null, null] as const);
+  const [quota, history, host, plan] = observe
+    ? await Promise.all([
+        io.direct(account),
+        io.passive(account, interval),
+        io.host(),
+        io.readPlan?.(),
+      ])
+    : ([null, null, null, null] as const);
+  const direct =
+    quota && !("kind" in quota)
+      ? { ...quota, localPlan: plan === undefined ? quota.localPlan : plan }
+      : null;
   let instruction: unknown = null;
   if (observe && io.supervisor) {
     try {
@@ -98,6 +114,7 @@ export async function assessAnnouncedReset(io: ResetInputs) {
         now,
         binding,
         prior,
+        noticeChanged: changed,
         host,
         rows: history ?? [],
         meter,
@@ -175,6 +192,43 @@ async function closeReports(
   });
 }
 
+/** The enrolled job and the optional announcement share only this invocation's signed read.
+ * A changed sign-in may not relabel an earlier result or trigger a second client request. */
+function singleRead(read: ResetInputs["direct"]): ResetInputs["direct"] {
+  let pending: { account: string; value: ReturnType<typeof read> } | undefined;
+  return async (account) => {
+    pending ??= { account, value: read(account) };
+    if (pending.account !== account) return { kind: "unavailable", reason: "changed" };
+    return pending.value;
+  };
+}
+
+async function observeSubscription(io: ResetInputs) {
+  const account = await io.owner();
+  const previous = await io.observations.read();
+  let sample: CodexObservation;
+  if (!account) {
+    sample = { kind: "unavailable", checkedAt: io.now(), binding: null, reason: "account" };
+  } else {
+    let direct: Awaited<ReturnType<typeof io.direct>> = null;
+    try {
+      direct = await io.direct(account);
+    } catch {
+      // intentional-swallow: client diagnostics may contain personal information.
+    }
+    sample =
+      (await io.owner()) === account
+        ? codexObservation(resetBinding(account), direct, io.now())
+        : { kind: "unavailable", checkedAt: io.now(), binding: null, reason: "changed" };
+  }
+  await recordCodexObservation(io.observations, previous, sample);
+}
+
+async function assessNotice(io: ResetInputs) {
+  await assessAnnouncedReset(io);
+  await closeReports(io);
+}
+
 /** The tray owns enrollment. Accept only its fixed no-argument invocation. */
 export async function runPrivateAssessment(
   ops: string | undefined,
@@ -182,12 +236,8 @@ export async function runPrivateAssessment(
   io: ResetInputs
 ) {
   if (ops !== "1" || args.length !== 0) return 2;
-  try {
-    await assessAnnouncedReset(io);
-    await closeReports(io);
-    return 0;
-  } catch {
-    // intentional-swallow: report failure to Ops by exit status, never relay an identity or path.
-    return 1;
-  }
+  const inputs = { ...io, direct: singleRead(io.direct) };
+  // Finish both writes even when one cache is corrupt. Report errors without client details.
+  const results = await Promise.allSettled([observeSubscription(inputs), assessNotice(inputs)]);
+  return results.some((result) => result.status === "rejected") ? 1 : 0;
 }

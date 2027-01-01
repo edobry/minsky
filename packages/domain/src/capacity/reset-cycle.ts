@@ -9,6 +9,7 @@ import {
 import { matchResetMeters, measuredResetPace, type ResetMeter } from "./reset-meters";
 import type { ResetFrame, ResetInterval, matchResetInterval } from "./reset-interval";
 import type { ResetHistoryReading } from "./reset-history";
+import { comparePeriod, type PeriodEvidence } from "./reset-period";
 import { WEEK_MINUTES } from "./reset-use";
 
 /** Keep both clocks across restarts. A direct read can advance while the
@@ -25,7 +26,7 @@ type PairedFrame = ResetFrame & {
   readonly shorter?: readonly ResetObservation[];
 };
 
-export interface ResetJournal {
+export interface ResetJournal extends PeriodEvidence {
   binding: string;
   post: string | null;
   /** Older journals still supply history but cannot substantiate an active notice. */
@@ -44,6 +45,7 @@ export interface ResetCycleInput {
   now: number;
   binding: string;
   prior: ResetJournal | null;
+  noticeChanged?: boolean;
   offer: ResetOffer | null;
   host: ResetHostSample | null;
   rows: readonly ResetHistoryReading[];
@@ -170,7 +172,7 @@ export function assessResetCycle(
     measured,
     applied: changed ? null : applied,
   });
-  return {
+  const journal: ResetJournal = {
     binding,
     post: offer?.id ?? null,
     noticeStatus: offer?.status ?? null,
@@ -187,4 +189,12 @@ export function assessResetCycle(
     host: input.host,
     decision,
   };
+  const revised =
+    input.noticeChanged ||
+    edited ||
+    (previous &&
+      (previous.noticeStatus !== journal.noticeStatus ||
+        previous.decision.outlook.announcedAt !== decision.outlook.announcedAt));
+  const advanced = !!previous && frames !== previous.frames && !revised;
+  return { ...journal, ...comparePeriod(previous, journal, interval, advanced) };
 }

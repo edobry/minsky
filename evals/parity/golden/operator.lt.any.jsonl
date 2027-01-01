@@ -1,0 +1,127 @@
+{"schema":2,"target":{"module":"operator","fn":"lt"},"source":null,"python":"3.13.18","inputs":"26 hand-picked, then 100 generated (fast-check, seed 615981471)","coverage":null}
+{"args":[[{"i":"1"},{"i":"2"}],[{"i":"1"},{"i":"3"}]],"outcome":{"ok":true,"value":true}}
+{"args":[[{"i":"1"},{"i":"2"}],[{"i":"1"},{"i":"2"},{"i":"0"}]],"outcome":{"ok":true,"value":true}}
+{"args":[[{"i":"1"},{"i":"2"},{"i":"0"}],[{"i":"1"},{"i":"2"}]],"outcome":{"ok":true,"value":false}}
+{"args":[[{"i":"1"},{"i":"2"}],[{"i":"3"}]],"outcome":{"ok":true,"value":true}}
+{"args":[[{"i":"3"}],[{"i":"1"},{"i":"2"}]],"outcome":{"ok":true,"value":false}}
+{"args":[[],[null]],"outcome":{"ok":true,"value":true}}
+{"args":[[null],[null]],"outcome":{"ok":true,"value":false}}
+{"args":[[null],[null,{"i":"1"}]],"outcome":{"ok":true,"value":true}}
+{"args":[[null,{"i":"1"}],[null,"a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"i":"1"}],["a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"i":"1"}],{"t":[{"i":"2"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'list' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[{"i":"1"},"a"]},{"t":[{"f":"1"},"b"]}],"outcome":{"ok":true,"value":true}}
+{"args":[[{"f":"nan"}],[{"f":"nan"}]],"outcome":{"ok":true,"value":false}}
+{"args":[[{"f":"nan"},{"i":"1"}],[{"f":"nan"},{"i":"2"}]],"outcome":{"ok":true,"value":false}}
+{"args":[{"f":"nan"},{"i":"1"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"b":"0102"},{"b":"0103"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":"01"},{"b":"0100"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"1"}]},{"s":[{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"1"},{"i":"2"}]},{"z":[{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"i":"3"}]},{"s":[{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"d":[]},{"d":[["a",{"i":"1"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,{"i":"1"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["a",{"i":"1"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["a",{"b":"61"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[true,{"i":"2"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[true,"b"]},{"t":[true]}],"outcome":{"ok":true,"value":false}}
+{"args":[[{"i":"2"},"b",true,{"i":"1"}],[]],"outcome":{"ok":true,"value":false}}
+{"args":[["a",null],[{"f":"1"},{"f":"1"},"a",{"f":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'float'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[],[[],[true,{"i":"0"}]]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[]},{"t":[true]}],"outcome":{"ok":true,"value":true}}
+{"args":["R@LN","\ud83d\ud83d"],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":"23ab8656e1e9"},{"b":"d966182bb653856575f6"}],"outcome":{"ok":true,"value":true}}
+{"args":[null,{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-3"},{"i":"-3"}],"outcome":{"ok":true,"value":false}}
+{"args":[[],["b",{"i":"2"},{"i":"1"},"a"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[]},{"d":[[{"f":"-inf"},{"d":[]}],[{"b":"b7c50e59082ef6e9fc69"},{"d":[]}],[{"b":"18f96c54bf"},{"t":[{"i":"663"},true,{"d":[]}]}],["\ud99b\udef3\ud82d\udeb0",{"t":[]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'tuple' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"cb0a7d5dc44c40"},{"b":"83b4"}],"outcome":{"ok":true,"value":false}}
+{"args":["\ud801\udd97",""],"outcome":{"ok":true,"value":false}}
+{"args":[{"i":"-712"},{"i":"6"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"d":[]},{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"b8c72878a279b3"},[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'bytes' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"1.7976931348623123e+308"},{"d":[[{"f":"6508"},[{"f":"-93916.03"}]]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\"P","\"P"],"outcome":{"ok":true,"value":false}}
+{"args":[{"b":"3cfd56c0"},{"b":"4f6d39"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":""},{"b":"66348b8ac5fbdc71"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"z":[{"i":"2"}]},{"z":[null,{"f":"2.5"},{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"f":"2.5"}]},{"s":["a",{"i":"2"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"b":"3658fd7169d356d14885"},{"b":"b2a871c12cb7c6"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":"6fe666ba96584e"},{"b":"8e80"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},{"z":["a",null,{"i":"2"}]}],"outcome":{"ok":true,"value":true}}
+{"args":["\ud833\udf7e\ud83d\ude32\u30d8\u309a","28Fup"],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":[{"f":"2.5"}]},{"t":["",{"i":"0"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"73801d26"},{"b":"de8cd122156ed5cc7592"}],"outcome":{"ok":true,"value":true}}
+{"args":[[[],[{"i":"2"},"b",{"f":"2.5"}],["a","a"],[{"i":"0"}]],[[true],[null,{"i":"0"},{"f":"2.5"}],[""],[{"f":"1"},"a",null,"b"]]],"outcome":{"ok":true,"value":true}}
+{"args":[{"t":[{"t":["\u00df",{"i":"793"},{"d":[]},false]}]},[{"d":[[false,{"d":[[{"i":"11"},false]]}]]},{"t":["\ud808\ude00\ud82c\udeb9",null,{"z":[]}]},{"d":[["\uf979\ud800\udf17A\u0307",{"f":"-5098.1171875"}],[null,{"t":[]}],[{"i":"-672"},"f?2\"JUu"],[true,{"t":[{"z":["\uda04\udf62\ud906\udfe6\ud961\ude93",true,{"i":"502323610570"}]},{"s":[{"i":"-779612112736"}]}]}]]},{"s":[{"t":[null]},{"t":[{"f":"-0.0"},{"i":"-385"}]}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'tuple' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\u00df",""],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":[]},{"t":[{"i":"1"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[[[{"i":"2"}],[]],[[null,true]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[[{"i":"-153"},true],[{"i":"9223372036854775808"},{"b":"f090023b31fd276038"}],[null,{"t":["\ud9f1\udf0d\udafe\udc76",[{"b":"8965"}],true,{"d":[[{"t":[{"f":"-1.0253869875563307e+183"}]},"\ud895\udc27\udafd\udcdf\u29c7\udab0\udd18"],[" ",{"i":"-708"}],["\u00a0",{"z":[{"f":"3.3786864261073084e-11"}]}],[false,{"s":["\udb19\udc0b",null,{"i":"3143264630376176794477100611317478348118"}]}]]}]}]]},[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"f":"2.2250738585072014e-308"},{"d":[]},{"d":[[{"f":"-22125.5625"},{"t":[{"i":"400936459295"}]}],[{"b":"73e10f941e162abc"},{"d":[]}],[{"i":"-415"},{"d":[[{"b":"ec1d09082a70b0"},null]]}],[true,{"f":"952.251953125"}]]},{"f":"112006.125"}],true],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'list' and 'bool'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[{"d":[[{"b":"27"},[]],[false,"\ud800\udfb6"],["\ud9bf\udca7",{"z":[{"i":"9007199254740989"},{"t":[{"f":"-0.002148748"},null]}]}]]},{"d":[[{"b":"9a"},{"t":[{"f":"-5772312877026.328"},{"f":"1e+21"},"\udbc6\ude03\ud9be\ude01\u28db\ud95f\udd42\udbcf\udc25"]}],[null,null],[{"f":"1556.0234375"},{"b":"d8242929104ac3ec"}]]}]},{"d":[[null,{"t":[{"d":[["\u0130",{"b":"06ca29c18d"}],[{"i":"455574099123"},true]]}]}],[{"f":"1.5"},{"t":[{"b":"4a1269d50cc6556aa699"},{"b":"a2a0728c"}]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'tuple' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},{"s":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"i":"759"},{"i":"-1000"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"z":[null,{"f":"2.5"}]},{"s":[{"f":"2.5"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[false,{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'bool' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"12"},{"f":"-246161"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":["",true,{"f":"2.5"},"b"]},{"t":[{"i":"1"},{"f":"2.5"},{"f":"2.5"},""]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":""},{"b":"3dbeef"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"z":[false,{"i":"480"}]},{"z":[false,{"i":"480"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[["\ud94c\udd0a\ud8bc\ude40\uda24\udeb7\uda72\udc7e\ud965\ude6e",{"d":[[{"i":"-405214292826"},true],[{"f":"0.1"},{"t":[{"z":["u",false,{"b":"6991"}]}]}],[null,{"i":"645330164187"}]]}],true],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'list' and 'bool'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"0fb7cf1fb03117"},{"b":"dbfe"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"d":[["\u0085","e\u0301"],[{"t":[null]},[]],[true,{"b":"d6af3dc1"}]]},{"d":[["\"zNuV",{"b":"a70c09042d818e49f5"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"45"},{"b":"e25c"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":"c2c0b31c76dd"},{"b":"ce6c242c8d1a1fbaaf30"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"d":[["}_9PE",{"z":["\udb6e\udf6e\udbbc\udec6\ud8c7\udd84\uda59\udeb9\udb32\ude2e\udab1\uddf8",{"i":"-106"},{"t":[true,{"f":"-454383.6"}]}]}]]},[{"d":[]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud83a\udc44\ud807\udf4e","\u0000"],"outcome":{"ok":true,"value":false}}
+{"args":[[{"t":[false,{"s":[false,true,{"i":"-220"}]},{"d":[]}]}],{"i":"9223372036854775807"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'list' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[[],{"d":[[false,null],[{"b":"fa6ef4"},[]]]},{"f":"4848.1875"},{"d":[[{"f":"-2266.15234375"},{"s":["@Q.Ah"]}],[null,{"f":"5.5607311613141395e-102"}]]}]},[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'tuple' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[[{"t":[true,null]},[false,null]],[{"b":"769d643f2e"},["\ud83d\ude00",[],{"d":[]},"\ud8af\udc68\ud9a4\udc12"]],[{"i":"184"},{"d":[[{"f":"-0.008257177"},{"f":"0.08664914"}]]}],[{"i":"240"},{"d":[]}]]},{"i":"9007199254740994"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},[{"z":[null,{"f":"0.5"}]},{"t":[{"f":"-2699.0703125"}]},{"d":[["true",{"s":[]}],[{"t":[{"f":"-0.1714185"}]},[{"f":"0.0001"},true,null]]]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"-7.148681640625"},{"t":[{"d":[["\u007f",{"z":[false,{"f":"-1.59771448837279e-266"},{"i":"-711"}]}],[{"t":[true,true]},{"t":[{"b":"556052ce01851c"},{"s":[null,{"f":"-5454756"},{"t":[null]}]},"+Ov7U:;g"]}]]},[],{"i":"-743"},{"t":[{"d":[]},{"i":"203"},{"b":"c7"},{"d":[[null,{"b":"7fe936afe7"}],[{"i":"-383"},{"b":""}],[{"b":"449fe8"},null]]}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["z%|x|",":"],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"f":"2.5"},{"i":"1"}]},{"s":[null]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"f":"-2"},{"i":"5423739147478304871987406563836264423307"}],"outcome":{"ok":true,"value":true}}
+{"args":[false,null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'bool' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[],["a"]],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"f":"2.5"}]},{"s":["a"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"f":"-53288.625"},true],"outcome":{"ok":true,"value":true}}
+{"args":[{"b":"24e22aabf7"},{"b":"cf7340"}],"outcome":{"ok":true,"value":true}}
+{"args":[false,true],"outcome":{"ok":true,"value":true}}
+{"args":[{"f":"15624.921875"},[{"t":[{"s":[null]},"\ud834\udd57\uda77\udf05\uda18\udfe0\udbad\udffb\udbf5\udc52",false]},{"t":[{"i":"-213728502507"},[]]},{"t":[]},{"d":[["",[]],[{"t":["\u92b4\uda0b\ude33\uda68\udd1f\uda76\udf3d\uda2a\udff9",false]},{"d":[[{"b":"377c35d7e070ba"},{"i":"-786"}],["",{"i":"920662354468"}],[{"t":[null,{"i":"9223372036854775806"}]},{"z":[true,{"f":"1.0691208171282902e+200"}]}],[{"b":""},{"i":"-349"}]]}]]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[["a",null],["a","","b",true]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[{"i":"1"},{"f":"2.5"},"a",""]},{"t":["",true]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":["a",{"f":"1"},{"i":"0"}]},{"t":["b","a"]}],"outcome":{"ok":true,"value":true}}
+{"args":[[],[]],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"f":"2.5"},{"i":"1"},{"i":"2"}]},{"s":["a",{"f":"2.5"},{"i":"2"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"d":[["",{"d":[[{"i":"779"},null],[{"b":"46"},{"z":[null,true]}],[{"i":"-412"},[]]]}],[false,{"t":[null,null]}],[null,{"d":[]}]]},{"t":[[],{"d":[[null,{"t":[]}]]},{"t":[{"z":[true]},{"i":"9223372036854775807"},[],{"t":[]}]},[]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[[{"i":"2"}],[true,"a",{"f":"1"}],[]],[[true],[{"f":"2.5"},"a",{"i":"0"},true],[],[]]],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":[{"t":[]},[[{"f":"1.972113749261107e-34"},{"b":"4d8d"}],{"d":[[{"f":"5.564755497240796e+41"},false],[{"i":"-9007199254740991"},"\uda64\udfcf\ud840\udf1d\uda60\udda6\ud81c\uddcb\ud90d\udf7c\u1f3b"]]},{"f":"384.130859375"}]]},{"t":[{"t":[]},[[{"f":"1.972113749261107e-34"},{"b":"4d8d"}],{"d":[[{"f":"5.564755497240796e+41"},false],[{"i":"-9007199254740991"},"\uda64\udfcf\ud840\udf1d\uda60\udda6\ud81c\uddcb\ud90d\udf7c\u1f3b"]]},{"f":"384.130859375"}]]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"f":"167.350830078125"},false],"outcome":{"ok":true,"value":false}}
+{"args":[[""],[{"i":"1"},"b",true]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[]},{"t":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"i":"-9007199254740993"},{"i":"-9007199254740993"}],"outcome":{"ok":true,"value":false}}
+{"args":[[[{"i":"1"},{"i":"1"},null],["a",{"f":"1"},"b",true]],[["b"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["TIj9>q",""],"outcome":{"ok":true,"value":false}}
+{"args":[{"b":"df"},{"b":"ba420003a400fef8"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"d":[[null,{"d":[[{"t":["\ud8b9\udee5"]},{"t":[]}],[{"i":"-9007199254740994"},",VdtF"],[false,{"d":[[{"t":[]},{"i":"549"}]]}]]}],[{"t":[]},{"d":[[{"f":"9192997"},{"d":[]}],[{"b":"0c16c75c20a576fc4b"},false]]}]]},{"d":[[null,{"d":[[{"t":["\ud8b9\udee5"]},{"t":[]}],[{"i":"-9007199254740994"},",VdtF"],[false,{"d":[[{"t":[]},{"i":"549"}]]}]]}],[{"t":[]},{"d":[[{"f":"9192997"},{"d":[]}],[{"b":"0c16c75c20a576fc4b"},false]]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'dict' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[[],{"d":[[{"b":""},{"f":"3965.1875"}],[{"b":"5ed1d96dacd5ac"},{"i":"-258"}]]},{"t":[{"i":"-9007199254740995"},{"i":"-172"},[],""]}],null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'list' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[{"d":[[{"t":[{"f":"2.2945452723027965e-84"}]},{"d":[[true,null],[{"b":"921b14053a6dae9e"},{"f":"-330.6751"}]]}],[false,{"z":["\udb90\udc12\uda75\udf80",{"b":"3337dc708c00d7d430cb"}]}],[{"f":"0.5"},true]]},{"t":[["n[90X=\"8",{"s":["",{"t":[]}]}],{"t":[{"b":"b8ee9343de95d2"},{"b":"b5f0b573c817a662e214"},"@","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"]},{"s":[]}]}]},[]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'tuple' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"0.003223066"},{"f":"-1.0493943171660061e-30"}],"outcome":{"ok":true,"value":false}}
+{"args":[[{"f":"1"}],[null,"b"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"9223372036854775808"},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'int' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"1099511627771"},false],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":["b","a"]},{"t":[{"i":"0"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[[""]]},{"t":[[""]]}],"outcome":{"ok":true,"value":false}}
+{"args":[[{"i":"0"},{"f":"2.5"}],[]],"outcome":{"ok":true,"value":false}}
+{"args":[[],[]],"outcome":{"ok":true,"value":false}}
+{"args":["\uda08\udf40\ud9ea\uddd0\ud83a\udeed\u3e63\udbec\udce6\uda2d\udfc5","\uda32\ude46\ud8fb\udf4b\udaae\udf34"],"outcome":{"ok":true,"value":true}}
+{"args":[["a",{"f":"2.5"}],[true,null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'bool'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"-0.0"},false],"outcome":{"ok":true,"value":false}}
+{"args":[[[{"f":"1"},"a",{"f":"2.5"},true],[{"i":"1"},{"f":"2.5"},{"i":"2"}],[null]],[[{"i":"1"},{"i":"1"},true,{"f":"1"}],[{"f":"1"},{"i":"0"},{"f":"2.5"}]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"i":"1"},{"i":"0"}],[{"i":"0"},{"i":"2"},null]],"outcome":{"ok":true,"value":false}}
+{"args":[{"t":[{"f":"1"}]},{"t":["a",{"i":"0"},""]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"f":"1"}],[null,{"i":"0"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'float' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}

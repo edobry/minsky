@@ -21,7 +21,7 @@
  *   (or) bun test --preload ./tests/dom-setup.ts --preload ./tests/setup.ts
  *        --timeout=15000 src/cockpit/web/pages/WorkspaceDetailPage.chrome.test.tsx
  */
-import { createTestQueryClient } from "../test-utils/query-client";
+import { createTestQueryScope } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -37,8 +37,11 @@ beforeEach(() => {
   originalFetch = globalThis.fetch;
 });
 
-afterEach(() => {
+const clients = createTestQueryScope();
+
+afterEach(async () => {
   cleanup();
+  await clients.clear();
   globalThis.fetch = originalFetch;
 });
 
@@ -158,7 +161,7 @@ function mockFetches(
  *   TRANSCRIPT tail and therefore only exists on the Conversation tab (mt#3554).
  */
 function renderWorkspaceDetailPage(tab: "" | "/conversation" = "") {
-  const queryClient = createTestQueryClient({ gcTime: 0 });
+  const queryClient = clients.create({ gcTime: 0 });
   return render(
     <MemoryRouter initialEntries={[`/agents/${WORKSPACE_ID}${tab}`]}>
       <QueryClientProvider client={queryClient}>

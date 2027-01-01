@@ -60,6 +60,7 @@ export interface Participant {
 /** Full provenance record as stored in the database. */
 export interface ProvenanceRecord {
   id: string;
+  /** PRs use lowercase host/owner/repo#number. Historical bare numbers lack repository evidence. */
   artifactId: string;
   artifactType: ArtifactType;
   taskId: string | null;
@@ -85,6 +86,7 @@ export interface ProvenanceRecord {
 
 /** Input for creating a provenance record — computed fields omitted. */
 export interface CreateProvenanceInput {
+  /** For PRs use formatPrArtifactId or prArtifactIdFromUrl. */
   artifactId: string;
   artifactType: ArtifactType;
   taskId?: string;

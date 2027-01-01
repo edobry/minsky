@@ -6,7 +6,7 @@ import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { createTestQueryClient, jsonResponse } from "../test-utils/query-client";
+import { createTestQueryScope, jsonResponse } from "../test-utils/query-client";
 import { RunDetail, type RunKeySpace } from "./RunDetail";
 
 const SESSION = "10000000-0000-4000-8000-000000000001";
@@ -70,17 +70,25 @@ beforeEach(() => {
         workspace: resolvedWorkspace,
       });
     }
+    const { pathname, searchParams } = new URL(url, "http://localhost");
+    if (pathname === "/api/cockpit/context-inspector/snapshot") {
+      return jsonResponse({ agentSessionId: searchParams.get("sessionId"), blocks: [] });
+    }
     return jsonResponse({ error: "no fixture" }, false);
   }) as unknown as typeof globalThis.fetch;
 });
 
-afterEach(() => {
+const clients = createTestQueryScope();
+
+afterEach(async () => {
   cleanup();
+  await clients.clear();
   globalThis.fetch = originalFetch;
 });
 
 function renderRun(keySpace: RunKeySpace, id: string, path: string) {
-  const client = createTestQueryClient();
+  // Expiry timers with the default five-minute cache lifetime would outlive the test.
+  const client = clients.create({ gcTime: 0 });
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>

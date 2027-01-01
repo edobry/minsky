@@ -1,40 +1,17 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block session_pr_merge if a PR adds new test files but the PR body
-// lacks an "Execution evidence:" block.
+// PreToolUse on session_pr_merge checks the actual file list and stored PR body.
+// New tests and operational scripts need an execution evidence marker. The marker
+// does not prove a run. Verify passing results and every required branch separately.
+// Only a missing marker on a known file list carries MERGE_EVIDENCE. A separately
+// approved [unverified-tests] title tag requires a follow-up verification task.
 //
-// Rationale: Memory-tier enforcement (`feedback_behavior_detecting_artifacts_need_execution_evidence`)
-// failed 4-for-4 at the mt#1205 workstream. The first live run found 3 real bugs in 326ms,
-// including a production bug that had silently no-op'd `withPgPoolRetry` for ~3 days.
+// The original guidance missed four cases. The first live run found three bugs,
+// including a silent no-op in withPgPoolRetry. See mt#1459, mt#1460 and mt#2776.
 //
-// This hook makes the discipline structural: at the exact tool call boundary where the
-// failure mode occurs (merging a PR that adds tests that have never been run).
-//
-// Two escape hatches:
-//   1. PR title starts with `[unverified-tests]` — allows merge with a warning.
-//      Use when tests cannot be run yet (e.g. infrastructure not deployed) and a
-//      follow-up verification task is filed.
-//   2. PR body contains `Execution evidence:` — evidence paste from actual test run.
-//
-// @see mt#1459 — this hook implementation
-// @see mt#1460 — sibling /prepare-pr skill step (PR-creation-time guard)
-// @see feedback_behavior_detecting_artifacts_need_execution_evidence — four-incident history
-//
-// mt#3033: ADDITIVE acceptance-test cross-reference check. Independent of the
-// file-pattern (test-file / operational-script) triggers above, which remain the
-// deterministic BLOCKING floor and are UNCHANGED by this addition. The AT-cross-
-// reference path resolves the bound task's `## Acceptance Tests`, classifies each
-// as executable-vs-findings-shaped (conservative heuristic), and checks whether the
-// PR body's `Execution evidence:` block addresses each executable AT (by number/
-// keyword reference, or an explicit `[atN-deferred: mt#NNNN]` marker). This is
-// CALIBRATION-FIRST (mt#2263 ladder): it only WARNs (additionalContext + a
-// calibration JSONL line) and NEVER emits `permissionDecision: "deny"` — graduating
-// to a blocking decision is a follow-up once false-positive rate is measured against
-// real merges. Override: `MINSKY_SKIP_AT_COVERAGE=1` skips the check entirely.
-// Graduation (flip WARN -> deny once the calibration FP rate is measured) is tracked
-// as mt#3339 (mt#3059 fixed FP-1/FP-2; mt#3316 fixed FP-3 and discovered FP-4, still
-// open) — this task ships Phase 1 (log-only) only.
-// @see mt#3033 — this addition; mt#2542 (root incident); mt#2263 (calibration ladder)
-// @see mt#3059 / mt#3316 / mt#3339 — graduation lineage (WARN -> deny)
+// Acceptance-test coverage is a separate warning. Match executable criteria by
+// number, keyword or an explicit [atN-deferred: mt#NNNN] record. Findings-shaped
+// cases do not need executions. MINSKY_SKIP_AT_COVERAGE skips only that warning.
+// See mt#3033, mt#2542, mt#2263 and calibration follow-ups mt#3059, mt#3316, mt#3339.
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { execWithPath, findRepoRoot, readInput, writeOutput } from "./types";
@@ -81,7 +58,6 @@ import type {
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
 const GUARD_NAME = "require-execution-evidence-before-merge";
 
-// ---------------------------------------------------------------------------
 // mt#2617: PR-data fetch (repo derivation, PR-number resolution, files/meta
 // fetch) moved to the shared ./pr-context module — consumed by all four
 // session_pr_merge merge gates. Re-exported here VERBATIM so every existing
@@ -89,7 +65,6 @@ const GUARD_NAME = "require-execution-evidence-before-merge";
 // require-deploy-verification-before-merge.ts, and this file's own test
 // suite) keeps importing from "./require-execution-evidence-before-merge"
 // unchanged.
-// ---------------------------------------------------------------------------
 
 export const deriveRepoFromGit = deriveRepoFromGitImpl;
 export const parseGitHubRemoteUrl = parseGitHubRemoteUrlImpl;
@@ -103,6 +78,8 @@ export type FetchPrFilesResult = FetchPrFilesResultImpl;
 export interface ExecutionEvidenceCheckResult {
   /** Whether merge should be blocked */
   blocked: boolean;
+  /** Identifies only a missing marker on a known file list. Never an override. */
+  reasonCode?: "MERGE_EVIDENCE";
   /** Human-readable reason if blocked; undefined if allowed */
   reason?: string;
   /** Any new test files found in the PR diff */
@@ -451,8 +428,9 @@ export function checkExecutionEvidence(
         `script, EACH production branch (dry-run AND a bounded \`--execute\` — single item / ` +
         `\`--limit 1\` / scratch target), not just the safe mode (mt#2776).`
       : "";
+  const reasonCode = "MERGE_EVIDENCE";
   const reason =
-    `Merge blocked: PR adds ${classes.join(" + ")} but PR body has no ` +
+    `[${reasonCode}] Merge blocked: PR adds ${classes.join(" + ")} but PR body has no ` +
     `execution-evidence block.${scriptNote}\n\n` +
     `Accepted marker forms (case-insensitive): \`Execution evidence:\` (plain label, colon ` +
     `required) OR a Markdown heading of any level with an optional trailing colon ` +
@@ -461,14 +439,24 @@ export function checkExecutionEvidence(
     `by a leading Markdown bullet (\`-\`, \`*\`, or \`+\`) — the colon is still required either ` +
     `way.\n\n` +
     `Evidence-requiring files:\n${fileList}\n\n` +
-    `To unblock, choose one of:\n` +
-    `  1. Run the artifact and paste output under an \`Execution evidence\` section ` +
+    `This grants no permission. Verify no effect and unchanged authority, head, owner and inputs.\n` +
+    `Run the artifact and paste passing output under an \`Execution evidence\` section ` +
     `(any accepted form above) in ` +
     `the PR body (use mcp__minsky__session_pr_edit to update the body).\n` +
-    `  2. Prefix the PR title with \`[unverified-tests]\` and file a follow-up ` +
-    `verification task before re-attempting the merge.`;
+    `Read the stored body. With unchanged scope and valid unspent authority, retry without asking and ` +
+    `rerun every original check on fresh facts. Stop on permission denial or doubt. Diagnose repeats. ` +
+    `The separate \`[unverified-tests]\` exception requires permission and a follow-up ` +
+    `verification task.`;
 
-  return { blocked: true, reason, newTestFiles, newScripts, bypassDetected: false, warnings };
+  return {
+    blocked: true,
+    reason,
+    reasonCode,
+    newTestFiles,
+    newScripts,
+    bypassDetected: false,
+    warnings,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,13 +1173,16 @@ function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
   return checkExecutionEvidence([newTest], prTitle, prBody).blocked;
 }
 
+const LOOKUP_RECOVERY =
+  "Reconcile first. Merge again once GitHub answers only if you verify nothing was written, no other " +
+  "effect occurred and authority remains valid and unspent. With unchanged scope, retry without asking " +
+  "and rerun every original check on fresh facts. Stop on permission denial or doubt. Diagnose repeats.";
+
 function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
   return (
     `Merge blocked: the execution-evidence gate could not look at which files PR #${prNumber} ` +
     `changes, so it does not know whether the PR adds tests or scripts.\n\n` +
-    `Reason (asked twice): ${reason}\n\n` +
-    `Merge again once GitHub answers. A PR body with an \`Execution evidence:\` block, or the ` +
-    `\`[unverified-tests]\` title tag with its follow-up task, passes without the list.`
+    `Reason (asked twice): ${reason}\n\n${LOOKUP_RECOVERY}`
   );
 }
 
@@ -1202,7 +1193,7 @@ function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
     `Reason (asked twice): ${reason}\n\n` +
     `The only way through is that GitHub answers: this gate has no override, and it cannot ` +
     `read an \`Execution evidence:\` block or an \`[unverified-tests]\` title tag without the ` +
-    `pull request. Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask).`
+    `pull request. ${LOOKUP_RECOVERY}`
   );
 }
 

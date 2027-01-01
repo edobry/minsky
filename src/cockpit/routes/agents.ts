@@ -19,6 +19,7 @@ import {
 } from "../derived-conversation-link";
 import { ServerTimingRecorder } from "../server-timing";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
+import { mountCloudWorkerRoutes } from "./cloud-worker";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 
 /**
@@ -77,6 +78,7 @@ export async function resolveWorkspaceConversations(
 ): Promise<
   Array<{
     agentSessionId: string;
+    harness: string;
     confidence: number | null;
     startedAt: string | null;
     source: ConversationLinkSource;
@@ -103,6 +105,7 @@ export async function resolveWorkspaceConversations(
     const linkRows = await db
       .select({
         agentSessionId: minskySessionLinksTable.agentSessionId,
+        harness: agentTranscriptsTable.harness,
         confidence: minskySessionLinksTable.confidence,
         startedAt: agentTranscriptsTable.startedAt,
         linkType: minskySessionLinksTable.linkType,
@@ -120,6 +123,7 @@ export async function resolveWorkspaceConversations(
     if (linkRows.length > 0) {
       return linkRows.map((r) => ({
         agentSessionId: r.agentSessionId,
+        harness: r.harness,
         confidence: r.confidence,
         startedAt: r.startedAt instanceof Date ? r.startedAt.toISOString() : null,
         source: "link-row" as const,
@@ -139,6 +143,7 @@ export async function resolveWorkspaceConversations(
     return [
       {
         agentSessionId: derivedLink.agentSessionId,
+        harness: derivedLink.harness,
         // No stamped confidence exists for a derived link; `source` carries
         // the provenance instead, so leave this null rather than inventing a
         // number that would sort against real writer confidences.
@@ -167,6 +172,9 @@ export async function resolveWorkspaceConversations(
 
 /** Mount /api/agents/:id and /api/agents/:id/live-tail on `app`. */
 export function mountAgentRoutes(app: express.Express): void {
+  // Here rather than in server.ts, which other open changes hold (mt#7148).
+  mountCloudWorkerRoutes(app);
+
   /**
    * GET /api/agents/:id — workspace-session detail for the drill-down page
    * (mt#1919). Keyed by the MINSKY workspace sessionId (not the harness
@@ -337,6 +345,7 @@ export function mountAgentRoutes(app: express.Express): void {
         conversation,
         conversations: conversations.map((c) => ({
           agentSessionId: c.agentSessionId,
+          harness: c.harness,
           startedAt: c.startedAt,
           // mt#3529 — provenance, so a consumer can tell a writer-stamped link
           // from one derived from the workspace's own (unforgeable-only-by-
