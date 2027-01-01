@@ -23,7 +23,7 @@ import {
   SESSION_ADDRESS_VARIABLES,
 } from "./database-address";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
-import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
+import { POSTGRES_TLS_DIR_ENV, resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
 // Fully in-memory fixture: no filesystem, no sockets, no real credentials.
 // What a command inherits from a Minsky service: another login on the selected database.
@@ -318,6 +318,66 @@ describe("local CLI selection (mt#5667)", () => {
         { argv: ["tasks", "list", "--local-daemon"] }
       );
       expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+    });
+    test("a marked stdio process consumes the selection before another service inherits it", () => {
+      const argv = ["mcp", "start", "--repo", "/work/checkout"];
+      const deps = fixture(goodSelection, { argv });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+      expect(deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+      const child = fixture(goodSelection, { argv: ["mcp", "start"], env: deps.env });
+      expect(applyLocalCliSelection(child)).toEqual({ status: "bypassed" });
+    });
+
+    for (const argv of [
+      ["ops", "start"],
+      ["--non-interactive", "cockpit", "start"],
+      ["mcp", "start", "--http", "--local-daemon"],
+      ["mcp", "start", "--repo", "/work", "--http"],
+      ["mcp", "start", "--repo", "--http"],
+      ["mcp", "start", "--repo"],
+    ]) {
+      test(`ignores and clears a stray mark for ${argv.join(" ")}`, () => {
+        for (const apply of [applyLocalCliSelection, applyLocalCliSelectionForProgram]) {
+          const deps = fixture(goodSelection, { argv });
+          const original = { ...deps.env };
+          deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+          expect(apply(deps)).toEqual({ status: "bypassed" });
+          expect(deps.env).toEqual(original);
+        }
+      });
+    }
+
+    test("the program entry consumes the mark even with no selection or a hold", () => {
+      const marked = { argv: ["mcp", "start"], env: { MINSKY_HONOR_LOCAL_CLI_SELECTION: "1" } };
+      const absent = fixture(undefined, marked);
+      expect(applyLocalCliSelectionForProgram(absent)).toEqual({ status: "absent" });
+      expect(absent.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+
+      const held = fixture({ version: 1, mode: "hold" }, marked);
+      expect(() => applyLocalCliSelection(held)).toThrow(LocalCliMaintenanceHoldError);
+      expect(held.env.MINSKY_HONOR_LOCAL_CLI_SELECTION).toBeUndefined();
+    });
+
+    test("a one-shot mcp start child honors local CLI selection when marked", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "applied" });
+      expect(deps.env[POSTGRES_TLS_DIR_ENV]).toBe(TLS);
+    });
+    test("applyLocalCliSelectionForProgram honors the one-shot mcp start mark", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      deps.env.MINSKY_HONOR_LOCAL_CLI_SELECTION = "1";
+      // A one-shot child does not inherit a complete service login; otherwise ForProgram
+      // would keep that login even after the native-service bypass is lifted.
+      for (const name of ALL_DATABASE_ADDRESS_VARIABLES) delete deps.env[name];
+      delete deps.env.MINSKY_PERSISTENCE_POSTGRES_TLS_DIR;
+      expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "applied" });
+    });
+    test("an unmarked mcp start still bypasses even when the honor flag is unset", () => {
+      const deps = fixture(goodSelection, { argv: ["mcp", "start"] });
+      expect(applyLocalCliSelection(deps)).toEqual({ status: "bypassed" });
+      expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "bypassed" });
     });
   });
 
