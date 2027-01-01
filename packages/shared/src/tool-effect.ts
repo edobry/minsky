@@ -276,6 +276,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "observability.smoke-test": "mutates", // sends a live event to Braintrust
   "persistence.migrate": "mutates",
   "persistence.check": "reads",
+  "persistence.preview-migrations": "reads",
 
   // --- pr watches / principal ----------------------------------------------
   "pr.watch.create": "mutates",

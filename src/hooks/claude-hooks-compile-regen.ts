@@ -43,6 +43,14 @@ const CODEX_HOOK_LIST_SOURCES = [
   "packages/domain/src/compile/targets/codex-hook-manifest.ts",
 ];
 
+const CURSOR_HOOK_LIST_SOURCES = [
+  ".claude/settings.json",
+  "packages/domain/src/compile/grok-hook-adapter.ts",
+  "packages/domain/src/compile/grok-hook-adapter.txt",
+  "packages/domain/src/compile/targets/cursor-hook-manifest.ts",
+  "packages/domain/src/compile/targets/cursor-hooks.ts",
+];
+
 /**
  * Log which Codex entries this commit switches off. Advisory: a git or parse
  * failure is logged and never fails the commit.
@@ -170,6 +178,11 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
 
   const scriptsAffected = claudeHooksCompileAffected(stagedFiles);
   const listAffected = stagedFiles.some((f) => CODEX_HOOK_LIST_SOURCES.includes(f));
+  const cursorListAffected = stagedFiles.some((f) => CURSOR_HOOK_LIST_SOURCES.includes(f));
+  const exists = deps.exists ?? existsSync;
+  const cursorAdopted =
+    exists(join(projectRoot, ".cursor", "hooks.json")) ||
+    exists(join(projectRoot, ".cursor", "hooks", "grok-hook-adapter.ts"));
 
   // mt#3854: `.codex/hooks/**` is a compile output of the SAME sources, so it
   // must be regenerated and re-staged in the same step — otherwise a hooks
@@ -181,6 +194,9 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   // a clone that never adopted Codex neither pays the compile cost nor gets a
   // harness config it did not ask for.
   const hookTargets = scriptsAffected ? ["claude-hooks"] : [];
+  if ((scriptsAffected || cursorListAffected) && cursorAdopted) {
+    hookTargets.push("cursor-hooks");
+  }
   if (
     (scriptsAffected || listAffected) &&
     (deps.exists ?? existsSync)(join(projectRoot, ".codex"))
@@ -238,7 +254,11 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
       // worse than not regenerating it, because the commit would then carry a
       // dirty worktree the operator did not make.
       ...hookTargets.flatMap((t) =>
-        t === "codex-hooks" ? [".codex/hooks/", ...CODEX_HOOK_LIST_OUTPUTS] : [".claude/hooks/"]
+        t === "codex-hooks"
+          ? [".codex/hooks/", ...CODEX_HOOK_LIST_OUTPUTS]
+          : t === "cursor-hooks"
+            ? [".cursor/hooks.json", ".cursor/hooks/", ".cursor/hooks.withheld.md"]
+            : [".claude/hooks/"]
       ),
     ]);
     const dirty = porcelain

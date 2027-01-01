@@ -91,6 +91,23 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
     ],
   },
   {
+    id: "temporary-mechanism-check",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "git-hook",
+        name: "pre-commit: temporary-mechanism-check",
+        description:
+          "Warn-only pre-commit step that reports added code comments calling a mechanism temporary without naming both a retiring task ID and an escalation limit (count or time window); logs decision=warn and never blocks",
+        notCovered:
+          "only warns and never refuses; only newly added JS/TS comments are checked (old comments, moved lines, and prose in rules/skills/specs/memories are out of scope)",
+        configPath: "src/hooks/pre-commit.ts",
+        pipelineStep: "temporary-mechanism-check",
+        portability: "portable",
+      },
+    ],
+  },
+  {
     id: "testing-standards",
     backs: { rules: ["testing-standards", "tests"] },
     mechanisms: [

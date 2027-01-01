@@ -32,6 +32,7 @@ compile:
     - claude-rules
     - claude-agents
     - claude-hooks
+    - cursor-hooks
     - codex-hooks
     - codex-agents
     - antigravity-rules
