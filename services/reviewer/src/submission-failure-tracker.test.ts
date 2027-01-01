@@ -8,11 +8,17 @@
  */
 
 import { describe, test, expect } from "bun:test";
+import { Database } from "bun:sqlite";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   classifySubmissionError,
   shouldOpenCircuit,
   submissionFailureKey,
   recordSubmissionFailure,
+  recordDiffTooLargeFailure,
+  isDiffTooLargeCircuit,
+  DIFF_TOO_LARGE_ERROR_CLASS,
   clearSubmissionFailures,
   listOpenCircuitsForPRs,
   markCircuitAlerted,
@@ -247,5 +253,100 @@ describe("best-effort persistence (never throws)", () => {
       message: "Line could not be resolved",
     });
     expect(executed).toBe(true);
+  });
+
+  test("a size refusal gets its own alert after a submission alert, only once", async () => {
+    // Exercise the tracker’s actual upsert in memory. Only the parameter and clock
+    // syntax differ here. No service or operator database is involved.
+    const rows = new Database(":memory:");
+    const dialect = new PgDialect();
+    const db = {
+      execute: async (statement: SQL) => {
+        const { sql, params } = dialect.sqlToQuery(statement);
+        rows.run(
+          sql.replace(/\$\d+/g, "?").replaceAll("now()", "CURRENT_TIMESTAMP"),
+          params.map((p) => {
+            if (typeof p === "boolean") return Number(p);
+            if (typeof p === "string" || typeof p === "number" || p === null) return p;
+            throw new Error("Unexpected parameter in the failure upsert");
+          })
+        );
+      },
+    } as unknown as ReviewerDb;
+    try {
+      rows.run(`CREATE TABLE reviewer_submission_failures (
+        owner TEXT, repo TEXT, pr_number INTEGER, head_sha TEXT,
+        error_class TEXT, last_status INTEGER, last_message TEXT,
+        consecutive_count INTEGER, circuit_open INTEGER, alerted INTEGER,
+        first_failure_at TEXT, last_failure_at TEXT,
+        PRIMARY KEY (owner, repo, pr_number, head_sha)
+      )`);
+      const receipt = rows.query(
+        "SELECT error_class, circuit_open, alerted FROM reviewer_submission_failures"
+      );
+      const posting = {
+        ...coords,
+        errorClass: NON_RETRYABLE_4XX,
+        status: 422,
+        message: "bad line",
+      };
+      await recordSubmissionFailure(db, posting);
+      await recordSubmissionFailure(db, posting);
+      rows.run("UPDATE reviewer_submission_failures SET alerted = true");
+      await recordSubmissionFailure(db, posting);
+      expect(receipt.get()).toEqual({
+        error_class: NON_RETRYABLE_4XX,
+        circuit_open: 1,
+        alerted: 1,
+      });
+
+      const size = { ...coords, message: "over cap" };
+      await recordDiffTooLargeFailure(db, size);
+      const opened = { error_class: DIFF_TOO_LARGE_ERROR_CLASS, circuit_open: 1 };
+      expect(receipt.get()).toEqual({ ...opened, alerted: 0 });
+      rows.run("UPDATE reviewer_submission_failures SET alerted = true");
+      await recordDiffTooLargeFailure(db, size);
+      expect(receipt.get()).toEqual({ ...opened, alerted: 1 });
+    } finally {
+      rows.close();
+    }
+  });
+
+  test("recordDiffTooLargeFailure opens circuit on first insert AND on mixed-class conflict (mt#4955)", async () => {
+    expect(isDiffTooLargeCircuit({ errorClass: DIFF_TOO_LARGE_ERROR_CLASS })).toBe(true);
+    expect(isDiffTooLargeCircuit({ errorClass: NON_RETRYABLE_4XX })).toBe(false);
+
+    const capturedQueries: Array<{ chunks: string[]; params: unknown[] }> = [];
+    const db = {
+      execute: (query: { queryChunks?: unknown[] }) => {
+        const chunks: string[] = [];
+        const params: unknown[] = [];
+        for (const chunk of query.queryChunks ?? []) {
+          if (chunk && typeof chunk === "object" && "value" in chunk) {
+            chunks.push(String((chunk as { value: unknown }).value));
+          } else {
+            params.push(chunk);
+          }
+        }
+        capturedQueries.push({ chunks, params });
+        return Promise.resolve([]);
+      },
+    } as unknown as ReviewerDb;
+
+    await recordDiffTooLargeFailure(db, {
+      ...coords,
+      message: "too large to review",
+    });
+
+    expect(capturedQueries).toHaveLength(1);
+    const firstQuery = capturedQueries[0];
+    expect(firstQuery).toBeDefined();
+    const sqlText = firstQuery?.chunks.join("") ?? "";
+    // First insert passes initialOpen=true (limit 1) AND conflict update uses
+    // OR EXCLUDED.circuit_open so a prior different error_class still opens the circuit.
+    expect(firstQuery?.params).toContain(DIFF_TOO_LARGE_ERROR_CLASS);
+    expect(firstQuery?.params).toContain(true);
+    expect(sqlText).toContain("ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE SET");
+    expect(sqlText).toContain("OR EXCLUDED.circuit_open");
   });
 });
