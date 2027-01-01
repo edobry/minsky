@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { codexSkillsTarget } from "../../packages/domain/src/compile/targets/codex-skills";
+import type { MinskyCompileFsDeps } from "../../packages/domain/src/compile/types";
+import { createMockFs } from "../../packages/domain/src/interfaces/mock-fs";
 import { flat, missingFrom, read } from "./always-loaded-text";
 
-const source = read(".minsky/skills/catch-up/SKILL.md");
+const sourcePath = ".minsky/skills/catch-up/SKILL.md";
+const source = read(sourcePath);
 const shipped = read(".claude/skills/catch-up/SKILL.md");
-const codex = read(".agents/skills/catch-up/SKILL.md");
 
 // Independent inventory for the worked example. A correct report of the open
 // review can still omit every merge. A peer wake conveys no human contact.
@@ -46,7 +49,14 @@ describe("catch-up request and coverage", () => {
     expect(() => skillBody("---\nname: catch-up\n---\n  ")).toThrow("Missing skill body");
   });
 
-  test("Codex and Claude deliver the same skill and trigger description", () => {
+  test("Codex and Claude deliver the same skill and trigger description", async () => {
+    // A new checkout has the source but no ignored Codex skills yet.
+    const root = "/workspace";
+    const fs = createMockFs({ [`${root}/${sourcePath}`]: source });
+    const output = `${root}/.agents/skills/catch-up/SKILL.md`;
+    expect(fs.files.has(output)).toBe(false);
+    await codexSkillsTarget.compile({}, root, fs as unknown as MinskyCompileFsDeps);
+    const codex = fs.files.get(output);
     expect(codex).toBe(shipped);
     expect(codex).toContain("name: catch-up");
   });
