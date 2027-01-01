@@ -271,8 +271,12 @@ describe("runReviewerMigrationScript", () => {
 
     expect(exitCode).toBe(1);
     expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain(tailMarker);
-    expect(logged[0].length).toBeGreaterThan(longMessage.length);
+    const loggedLine = logged[0];
+    if (loggedLine === undefined) {
+      throw new Error("expected one log line");
+    }
+    expect(loggedLine).toContain(tailMarker);
+    expect(loggedLine.length).toBeGreaterThan(longMessage.length);
   });
 
   test("preserves exit code 1 when the termination sink fails or throws", async () => {
