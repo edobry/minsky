@@ -32,6 +32,7 @@ import {
 import { sameReceiptScope, type ReceiptScope } from "./receipt-digest";
 import {
   endStaleWait,
+  withoutWaitMarkers,
   metadataAfterEdit,
   keepReceiptMetadata,
   replaceEditableMetadata,
@@ -1655,7 +1656,7 @@ export class DrizzleAskRepository implements AskRepository {
           : {}),
         metadata: sql`${
           fields.metadata === undefined
-            ? sql`(COALESCE(${asksTable.metadata}, '{}'::jsonb) - ${ADOPTED_WAIT_METADATA_KEY}::text)`
+            ? withoutWaitMarkers(sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`)
             : replaceEditableMetadata(fields.metadata, true)
         } || jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${receipt.next}::text)`,
       })

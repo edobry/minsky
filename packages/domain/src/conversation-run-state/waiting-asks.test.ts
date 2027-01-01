@@ -28,6 +28,7 @@ interface StoredAsk {
   /** The marker as JSON text; null when the key is absent. */
   waitMarker: string | null;
   adoptedMarker?: string | null;
+  hasReceipt?: boolean;
 }
 
 function storedAsk(id: string, overrides: Partial<StoredAsk> = {}): StoredAsk {
@@ -68,6 +69,7 @@ function databaseWith(rows: StoredAsk[]) {
         row.state,
         row.waitMarker,
         row.adoptedMarker ?? null,
+        row.hasReceipt ?? false,
       ]),
     };
   }) as unknown as PostgresJsDatabase;
@@ -124,6 +126,22 @@ describe("readConversationWaitingAsks", () => {
           storedAsk("6", { waitMarker: "true", adoptedMarker: "true" }),
         ])
       ).toEqual({ ids: ["1", "2", "6"], incomplete: false });
+    });
+
+    test("an unrecorded foreground wait cannot be distinguished from a receipt alone", async () => {
+      const candidate = { waitMarker: "false", hasReceipt: true };
+      const rows = [storedAsk("1", candidate)];
+      expect(await readIds(rows)).toEqual({ ids: [], incomplete: true });
+      expect(await readIds([...rows, storedAsk("2")])).toEqual({ ids: ["2"], incomplete: true });
+      expect(await readIds([storedAsk("1", { ...candidate, adoptedMarker: "true" })])).toEqual({
+        ids: ["1"],
+        incomplete: false,
+      });
+    });
+
+    test("a receipt on another route cannot become an operator wait", async () => {
+      const row = storedAsk("1", { waitMarker: "false", hasReceipt: true, routingTarget: "peer" });
+      expect(await readIds([row])).toEqual({ ids: [], incomplete: false });
     });
 
     test("false means the create did not block", async () => {
@@ -260,6 +278,7 @@ describe("readConversationWaitingAsks", () => {
           "suspended",
           "conversationWaitAtCreate",
           "conversationWaitAdopted",
+          "blockingWaitDigest",
         ])
       );
       expect(statement?.params).not.toContain("responded");

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { entityToPath } from "../lib/entity-codec";
 import { onlineManager, useQuery } from "@tanstack/react-query";
@@ -101,16 +101,20 @@ type Panel = { askId: string | null } | null;
 export function ConversationWaitingAsks({
   conversationId,
   workspaceId,
+  conversationTab,
   task,
 }: {
   conversationId: string;
   workspaceId: string | null;
+  conversationTab: RefObject<HTMLButtonElement | null>;
   task?: { taskId: string | null; taskTitle: string | null };
 }) {
   const online = useSyncExternalStore(subscribe, connected);
   const query = useQuery({
     queryKey: ["asks", "waiting", conversationId],
     queryFn: ({ signal }) => fetchWaiting(conversationId, signal),
+    // Even a brief disconnect may have hidden a withdrawal or another answer.
+    refetchOnReconnect: "always",
     refetchInterval: refreshMs,
     retry: false,
   });
@@ -214,7 +218,10 @@ export function ConversationWaitingAsks({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              trigger.current?.focus({ preventScroll: true });
+              const target = trigger.current?.isConnected
+                ? trigger.current
+                : conversationTab.current;
+              target?.focus({ preventScroll: true });
             }}
           >
             <SheetHeader>
@@ -267,14 +274,17 @@ export function ConversationWaitingAsks({
                     </section>
                   )}
                 </>
-              ) : selected.routingTarget === "operator" && !stale ? (
+              ) : selected.routingTarget === "operator" ? (
                 <AskResponse
                   key={selected.id}
                   askId={selected.id}
                   embedded
-                  onAnswered={() =>
-                    setPanel((current) => (current?.askId === selected.id ? null : current))
-                  }
+                  lastKnown={stale ? selected : undefined}
+                  onAnswered={() => {
+                    // The panel may close before the list refresh removes the last button.
+                    if (items.length === 1) trigger.current = null;
+                    setPanel((current) => (current?.askId === selected.id ? null : current));
+                  }}
                 />
               ) : (
                 <div className="space-y-3">

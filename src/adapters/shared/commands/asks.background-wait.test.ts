@@ -141,11 +141,40 @@ describe("conversation waiting evidence", () => {
       { expected: digest, next: "replacement", scope: ask }
     );
     expect(replacement?.metadata.conversationWaitAdopted).toBeUndefined();
-    expect(replacement?.metadata.conversationWaitAtCreate).toBe(false);
+    // A new receipt describes a different question. The original choice cannot speak for it.
+    expect(replacement?.metadata.conversationWaitAtCreate).toBeUndefined();
     expect(replacement?.metadata.example).toBe("kept");
     await repo.recordConversationWait(ask, digest);
     expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
   });
+
+  test.each(["edit", "parent", "routing", "receipt"])(
+    "a blocking create cannot survive a changed %s",
+    async (change) => {
+      const repo = new FakeAskRepository();
+      const { ask } = await file(
+        { blocking: true, callerActorId: CLAUDE_CHAT, waiterId: RECEIPT },
+        repo
+      );
+      const digest = String(ask.metadata.blockingWaitDigest);
+      const same = await repo.updateContent(ask.id, { question: ask.question });
+      expect(same.metadata.conversationWaitAtCreate).toBe(true);
+      if (change === "edit") await repo.updateContent(ask.id, { title: "Different decision" });
+      if (change === "parent") await repo.repairGraphFields(ask.id, { parentTaskId: "mt#427" });
+      if (change === "routing") await repo.repairGraphFields(ask.id, { routingTarget: "reviewer" });
+      if (change === "receipt") {
+        await repo.updateContentAndReceipt(
+          ask.id,
+          { question: "Choose again?" },
+          { expected: digest, next: "next", scope: ask }
+        );
+      }
+      const updated = await repo.getById(ask.id);
+      expect(updated?.metadata.conversationWaitAtCreate).toBeUndefined();
+      expect(updated?.metadata.conversationWaitAdopted).toBeUndefined();
+      expect(updated?.metadata.blockingWaitDigest).toBe(change === "receipt" ? "next" : digest);
+    }
+  );
 
   test("an edit by another conversation invalidates a wait on the previous wording", async () => {
     const repo = new FakeAskRepository();

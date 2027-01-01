@@ -34,7 +34,7 @@
  * without measuring. Remounting on `id` change (`<RunDetail key={id} .../>`)
  * resets internal state. Workspace conversation selection follows the URL.
  */
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -559,6 +559,7 @@ export function RunDetail({
   const navigate = useNavigate();
   const base = basePathFor(keySpace, id);
   const tab = tabFromPathname(pathname, base, keySpace);
+  const conversationTab = useRef<HTMLButtonElement>(null);
   /**
    * A turn the URL asked to land on (mt#3791), resolved here because this is the
    * router-aware component — `ConversationView` is rendered by several callers
@@ -772,6 +773,7 @@ export function RunDetail({
             key={activeConversationId}
             conversationId={activeConversationId}
             workspaceId={workspaceSessionId}
+            conversationTab={conversationTab}
             task={workspace?.session}
           />
         ) : (
@@ -805,6 +807,7 @@ export function RunDetail({
             {runTabsFor(keySpace).map((t) => (
               <TabsTrigger
                 key={t}
+                ref={t === "conversation" ? conversationTab : undefined}
                 value={t}
                 className="h-8 px-3 text-xs rounded-none border-b-2 border-transparent capitalize
                   data-[state=active]:border-primary data-[state=active]:bg-transparent

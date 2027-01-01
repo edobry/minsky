@@ -35,6 +35,7 @@ import {
   resolveAsk,
   AskNotFoundError,
   AskActionFailure,
+  AskActionStatus,
   isReplyLost,
   mayHaveBeenRecorded,
   type AskItem,
@@ -104,11 +105,13 @@ export function AskResponse({
   onClose,
   onAnswered,
   embedded = false,
+  lastKnown,
 }: AskPageProps & {
   askId: string;
   onClose?: () => void;
   onAnswered: () => void;
   embedded?: boolean;
+  lastKnown?: Pick<AskItem, "title" | "question">;
 }) {
   const queryClient = useQueryClient();
 
@@ -174,7 +177,7 @@ export function AskResponse({
   /** The one way an answer leaves this page: Send and Confirm both come through
    * here, so a tap on either blocks the other (mt#6017). */
   function sendOnce(send: () => void): void {
-    if (sendingRef.current || (embedded && !onlineManager.isOnline())) return;
+    if (sendingRef.current || lastKnown || (embedded && !onlineManager.isOnline())) return;
     sendingRef.current = true;
     setUnsettled(null);
     send();
@@ -280,6 +283,18 @@ export function AskResponse({
     resolveMutation.isPending && resolveVars ? { optionLetter: resolveVars.optionLetter } : null;
 
   const actionError = resolveMutation.error;
+
+  // Keep observing a submitted answer even when the conversation list goes stale.
+  // Only the last confirmed question and delivery status are safe to show then.
+  if (lastKnown) {
+    return (
+      <div className="space-y-3">
+        <h3 className="font-medium">{lastKnown.title}</h3>
+        <p className="whitespace-pre-wrap">{lastKnown.question}</p>
+        <AskActionStatus acting={acting} error={actionError} />
+      </div>
+    );
+  }
 
   return (
     <div className={embedded ? "min-w-0" : "p-4 max-w-3xl mx-auto w-full"}>

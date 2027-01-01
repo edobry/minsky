@@ -13,7 +13,11 @@ import { CODEX_HARNESS } from "../transcripts/transcript-source";
 import { OPEN_ASK_STATES } from "../ask/state-machine";
 import type { AskKind, AskState } from "../ask/types";
 import { asksTable } from "../storage/schemas/ask-schema";
-import { ADOPTED_WAIT_METADATA_KEY, CONVERSATION_WAIT_METADATA_KEY } from "../ask/edit";
+import {
+  ADOPTED_WAIT_METADATA_KEY,
+  BLOCKING_WAIT_KEY,
+  CONVERSATION_WAIT_METADATA_KEY,
+} from "../ask/edit";
 
 export interface ConversationWaitingAsksTarget {
   /** The transcript's harness-native conversation id. */
@@ -47,6 +51,7 @@ interface CandidateAsk extends ConversationWaitingAsk {
   /** The marker as JSON text, so the string "true" stays distinct from the boolean. */
   waitMarker: string | null;
   adoptedMarker: string | null;
+  hasReceipt: boolean;
 }
 
 /**
@@ -87,7 +92,11 @@ function projectWaitingAsks(
     if (candidate.filedByAgentId !== filer) continue;
     if (candidate.kind === NOTICE_KIND || !UNANSWERED_STATES.includes(candidate.state)) continue;
     const waiting = candidate.adoptedMarker === "true" || candidate.waitMarker === "true";
-    if (!waiting && candidate.waitMarker === "false") continue;
+    // Only an operator receipt can start a later foreground wait. If its marker write
+    // failed, the stored row still looks like an ordinary nonblocking create.
+    // The receipt alone proves neither that a wait started nor that it did not.
+    const canAdopt = candidate.routingTarget === "operator" && candidate.hasReceipt;
+    if (!waiting && candidate.waitMarker === "false" && !canAdopt) continue;
     if (candidate.projectId !== null && candidate.projectId !== projectId) continue;
     if (candidate.projectId === null || !waiting) {
       incomplete = true;
@@ -130,6 +139,7 @@ export async function readConversationWaitingAsks(
       state: asksTable.state,
       waitMarker: sql<string | null>`(${marker})::text`,
       adoptedMarker: sql<string | null>`(${adopted})::text`,
+      hasReceipt: sql<boolean>`(${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY}::text) is not null`,
     })
     .from(asksTable)
     .where(
@@ -137,7 +147,6 @@ export async function readConversationWaitingAsks(
         eq(asksTable.filedByAgentId, filer),
         inArray(asksTable.state, UNANSWERED_STATES),
         ne(asksTable.kind, NOTICE_KIND),
-        or(sql`(${marker}) is distinct from 'false'::jsonb`, sql`(${adopted}) = 'true'::jsonb`),
         or(eq(asksTable.projectId, projectId), isNull(asksTable.projectId))
       )
     )

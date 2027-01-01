@@ -35,8 +35,10 @@ afterEach(async () => {
   globalThis.EventSource = originalEvents;
 });
 
-function openReader(asks = [tax, review]) {
+function openReader(asks = [tax, review], post?: Promise<Response>) {
   const client = queries.create({ gcTime: 0, disableMutationRetry: true });
+  // Match the app cache lifetime so a short outage cannot rely on an already stale result.
+  client.setQueryDefaults(["asks"], { staleTime: 30_000 });
   const workspace = {
     session: { sessionId: "workspace", taskId: "mt#184", taskTitle: "Check the invoice tax" },
   };
@@ -66,6 +68,7 @@ function openReader(asks = [tax, review]) {
     const url = String(input);
     if ((init?.method ?? "GET") !== "GET") {
       writes.push({ url, body: String(init?.body) });
+      if (post) return post;
       state.asks = state.asks.filter((a) => a.id !== tax.id);
       state.answered = true;
       return jsonResponse({});
@@ -213,6 +216,27 @@ describe("waiting Asks in a conversation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  test.each(["answer", "withdrawal"])(
+    "the final Ask returns focus to the conversation tab after %s",
+    async (outcome) => {
+      const { state, writes, refresh } = openReader([tax]);
+      const tab = screen.getByRole("tab", { name: /conversation/i });
+      const send = await choose();
+      send.focus();
+      if (outcome === "answer") {
+        fireEvent.click(send);
+      } else {
+        state.asks = [];
+        await refresh();
+      }
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(screen.queryByText(tax.title)).toBeNull());
+      await waitFor(() => expect(document.activeElement === tab).toBe(true));
+      expect(writes).toHaveLength(outcome === "answer" ? 1 : 0);
+      expect(tab.getAttribute("aria-selected")).toBe("true");
+    }
+  );
+
   test("a second Ask arriving cannot steal keyboard focus from an answer in progress", async () => {
     const { state, writes, refresh } = openReader([tax]);
     const send = await choose();
@@ -257,6 +281,55 @@ describe("waiting Asks in a conversation", () => {
     await waitFor(() => expect(reads).toContain("/api/asks/ask-tax"));
     await screen.findByText(/no longer needs your answer/i);
     expect(screen.queryByRole("radio")).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  test.each(["disconnect", "failed refresh"])(
+    "a lost resolve reply stays visible across a %s and recovery",
+    async (outage) => {
+      const post = Promise.withResolvers<Response>();
+      const { state, writes, refresh } = openReader([tax], post.promise);
+      fireEvent.click(await choose());
+      await waitFor(() => expect(writes).toHaveLength(1));
+      if (outage === "disconnect") act(() => onlineManager.setOnline(false));
+      else {
+        state.unavailable = true;
+        await refresh();
+      }
+      const panel = within(screen.getByRole("dialog"));
+      await panel.findByText(/last known/i);
+      const saving = panel.queryByText("Saving your response…");
+      expect(panel.queryByRole("button", { name: /^Send: / })).toBeNull();
+      post.reject(new TypeError("Failed to fetch"));
+      const uncertain = /It is not known whether your response was saved/;
+      await panel.findByText(uncertain);
+      expect(saving).toBeTruthy();
+      expect(panel.getByText(tax.question)).toBeTruthy();
+      expect(panel.queryByRole("radio")).toBeNull();
+
+      state.unavailable = false;
+      act(() => onlineManager.setOnline(true));
+      await refresh();
+      await panel.findByRole("radio", { name: /Per line/ });
+      expect(panel.getByText(uncertain)).toBeTruthy();
+      expect(writes).toHaveLength(1);
+    }
+  );
+
+  test("reconnecting rechecks a fresh list and dismisses a withdrawn Ask", async () => {
+    const { state, reads, writes } = openReader([tax]);
+    fireEvent.click(await waiting(1));
+    const panel = within(await screen.findByRole("dialog"));
+    const endpoint = `/api/conversation/${reader}/waiting-asks`;
+    const count = () => reads.filter((url) => url === endpoint).length;
+    const before = count();
+    act(() => onlineManager.setOnline(false));
+    await panel.findByText("Offline · last known");
+    state.asks = [];
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(count()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(tax.title)).toBeNull();
     expect(writes).toEqual([]);
   });
 

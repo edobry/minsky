@@ -19,11 +19,12 @@ const RECEIPT_METADATA_KEYS = PROTECTED_WAIT_METADATA_KEYS;
 export function replaceEditableMetadata(metadata: Record<string, unknown>, renewing = false) {
   const editable = { ...metadata };
   // Receipt renewal writes its own history and ends a wait on the old wording.
-  const keptKeys = renewing ? [CONVERSATION_WAIT_METADATA_KEY] : RECEIPT_METADATA_KEYS;
-  for (const key of keptKeys) delete editable[key];
   delete editable[ADOPTED_WAIT_METADATA_KEY];
+  delete editable[CONVERSATION_WAIT_METADATA_KEY];
   delete editable[BLOCKING_WAIT_KEY];
-  const keptFromRow = keptKeys.map(
+  if (renewing) return sql`${JSON.stringify(editable)}::jsonb`;
+  for (const key of RECEIPT_METADATA_KEYS) delete editable[key];
+  const keptFromRow = RECEIPT_METADATA_KEYS.map(
     (key) => sql`CASE
     WHEN ${asksTable.metadata} ? ${key}::text
     THEN jsonb_build_object(${key}::text, ${asksTable.metadata} -> ${key}::text)
@@ -39,16 +40,24 @@ export function keepReceiptMetadata(
   renewing = false
 ): Record<string, unknown> {
   const kept = { ...metadata };
-  if (renewing) delete kept[ADOPTED_WAIT_METADATA_KEY];
-  const keptKeys = renewing ? [CONVERSATION_WAIT_METADATA_KEY] : RECEIPT_METADATA_KEYS;
-  for (const key of keptKeys) {
+  if (renewing) {
+    delete kept[ADOPTED_WAIT_METADATA_KEY];
+    delete kept[CONVERSATION_WAIT_METADATA_KEY];
+    return kept;
+  }
+  for (const key of RECEIPT_METADATA_KEYS) {
     delete kept[key];
     if (key in row) kept[key] = row[key];
   }
   return kept;
 }
 
-/** A changed question or parent ends a later wait even when the editor cannot renew the receipt. */
+/** An earlier wait says nothing about the replacement question. Preserve the receipt itself. */
+export function withoutWaitMarkers(metadata = sql`${asksTable.metadata}`) {
+  return sql`(${metadata}) - ${ADOPTED_WAIT_METADATA_KEY}::text - ${CONVERSATION_WAIT_METADATA_KEY}::text`;
+}
+
+/** The comparison and the edit must see the same row. */
 export function metadataAfterEdit(fields: EditAskFields & RepairAskGraphFields) {
   const changes = or(
     fields.title !== undefined
@@ -74,13 +83,14 @@ export function metadataAfterEdit(fields: EditAskFields & RepairAskGraphFields) 
     fields.metadata === undefined ? undefined : replaceEditableMetadata(fields.metadata);
   if (!changes) return merged;
   const metadata = merged ?? sql`${asksTable.metadata}`;
-  return sql`case when ${changes} then (${metadata}) - ${ADOPTED_WAIT_METADATA_KEY}::text else ${metadata} end`;
+  return sql`case when ${changes} then ${withoutWaitMarkers(metadata)} else ${metadata} end`;
 }
 
 export function endStaleWait(before: Ask, after: Ask) {
   if (before.routingTarget === after.routingTarget && sameReceiptScope(before, after)) return;
   after.metadata = { ...after.metadata };
   delete after.metadata[ADOPTED_WAIT_METADATA_KEY];
+  delete after.metadata[CONVERSATION_WAIT_METADATA_KEY];
 }
 
 // One comparison for the fields a receipt is bound to and an edit or a repair
