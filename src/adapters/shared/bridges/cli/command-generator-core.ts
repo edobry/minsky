@@ -45,7 +45,14 @@ export interface CommandGeneratorDependencies {
   getContainer?: () => import("@minsky/domain/composition/types").AppContainerInterface | undefined;
 }
 
-/** Lint and workspace start can report a failure without throwing. Preserve an earlier exit code. */
+const WORKSPACE_COMMANDS = new Set([
+  "session.start",
+  "session.update",
+  "session.generate_prompt",
+  "tasks.dispatch",
+]);
+
+/** Lint and workspace operations can return failures. Preserve an earlier exit code. */
 export function shouldSetFailureExitCode(
   commandId: string,
   result: unknown,
@@ -53,7 +60,7 @@ export function shouldSetFailureExitCode(
 ): boolean {
   if (current !== undefined && current !== 0 && current !== "0") return false;
   if (typeof result !== "object" || result === null) return false;
-  if (commandId === "session.start") return "success" in result && result.success === false;
+  if (WORKSPACE_COMMANDS.has(commandId)) return "success" in result && result.success === false;
   return commandId === "validate.lint" && "status" in result && result.status === "fail";
 }
 

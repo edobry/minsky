@@ -8,6 +8,7 @@ import {
   OVERRIDE_ENV_VAR,
   run,
 } from "./check-guessed-session-path";
+import { ordinaryDeletionDirectory } from "@minsky/domain/session/clove/workspace-path";
 import type { DispatchContext } from "./registry";
 import type { ToolHookInput } from "./types";
 
@@ -77,6 +78,41 @@ describe("findMissingSessionPaths", () => {
   const reservedId = "d56e2868-c98d-4806-a83e-b5886b5eefff";
   const logicalPath = `${getSessionsDir()}/${reservedId}`;
   const mountPath = `${getMinskyStateDir()}/clove/mounts/${reservedId}/repo`;
+
+  test("a deletion directory needs positive ownership and no managed reservation", () => {
+    const path = `${logicalPath}.deleting`;
+    const sessions = getSessionsDir();
+    const probe = {
+      directoryDevice: () => 4,
+      reserved: (candidate: string, id: string) => candidate !== logicalPath || id !== reservedId,
+      canonical: (candidate: string) => candidate,
+    };
+    expect(ordinaryDeletionDirectory(path, sessions, probe)).toBe(true);
+    expect(ordinaryDeletionDirectory(path, sessions, { ...probe, reserved: () => true })).toBe(
+      false
+    );
+    expect(
+      ordinaryDeletionDirectory(path, sessions, { ...probe, canonical: () => mountPath })
+    ).toBe(false);
+    expect(ordinaryDeletionDirectory(mountPath, sessions, probe)).toBe(false);
+  });
+
+  test("an existing ordinary deletion directory is distinct from an unresolved allocation", () => {
+    const path = `${logicalPath}.deleting`;
+    const inspect = (ordinary: boolean, exists = true) =>
+      findMissingSessionPaths(
+        `ls ${path}`,
+        () => exists,
+        () => undefined,
+        () => false,
+        (candidate) => ordinary && candidate === path
+      );
+    expect(inspect(true)).toEqual([]);
+    expect(inspect(false)).toEqual([
+      { path, sessionId: `${reservedId}.deleting`, reason: "unverified" },
+    ]);
+    expect(inspect(true, false)).toHaveLength(1);
+  });
 
   test.each([logicalPath, mountPath])(
     "directs a reserved workspace with a missing checkout at %s to recovery",

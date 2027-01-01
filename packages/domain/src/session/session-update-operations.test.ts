@@ -394,7 +394,7 @@ describe("managed workspace dependency refresh", () => {
       },
     };
     const finish = beginFallback(sessionId, WORKDIR, files);
-    if (end) finish({ source: "ordinary", ready: false, reason });
+    if (end) finish({ source: "ordinary", ready: reason === "image", reason });
     const target = mock(checkTarget);
     const verify = mock(async () => {});
     deps.isManaged = () => false;
@@ -486,6 +486,46 @@ describe("managed workspace dependency refresh", () => {
     expect((await updateSessionImpl(params, deps)).setup?.ready).toBe(true);
     expect(status()?.ready).toBe(true);
   });
+
+  test.each(["install", "nested", "compile", "refresh", "verification"])(
+    "a ready fallback with a later %s failure stays unavailable until repaired",
+    async (failure) => {
+      const { deps, status, installer } = failedFallback("image");
+      expect(status()?.ready).toBe(true);
+      const refresh = deps.refreshDependencies;
+      const verify = deps.fallback?.verify;
+      let during: boolean | undefined;
+      deps.refreshDependencies = async () => {
+        during = status()?.ready;
+        if (failure === "refresh") throw new Error("Refresh failed");
+        return {
+          checked: true,
+          changed: true,
+          installed: failure !== "install",
+          nestedFailedPaths: failure === "nested" ? [NESTED_REVIEWER_PATH] : undefined,
+        };
+      };
+      if (failure === "verification" && deps.fallback) {
+        deps.fallback.verify = async (...args) => {
+          if (during === false) throw new Error("Verification failed");
+          await verify?.(...args);
+        };
+      }
+      deps.compileCheckout = async () =>
+        failure === "compile" ? { status: "failed" } : { status: "compiled" };
+      const result = await updateSessionImpl(params, deps);
+      expect(during).toBe(false);
+      expect(result.setup).toMatchObject({ source: "ordinary", ready: false, reason: failure });
+      expect(status()?.ready).toBe(false);
+
+      deps.refreshDependencies = refresh;
+      if (verify && deps.fallback) deps.fallback.verify = verify;
+      deps.compileCheckout = async () => ({ status: "compiled" });
+      expect((await updateSessionImpl(params, deps)).setup?.ready).toBe(true);
+      expect(installer.installDependencies).toHaveBeenCalledTimes(1);
+      expect(status()?.ready).toBe(true);
+    }
+  );
 
   test("a failed repair stays unavailable and can be repaired later", async () => {
     const { deps, status } = failedFallback("compile");

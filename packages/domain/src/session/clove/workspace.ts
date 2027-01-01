@@ -102,6 +102,7 @@ export async function selectWorkspace(
   return {
     status: CHECKED_OUT,
     prepare: result.prepare,
+    registered: result.registered,
     async verify() {
       await pilot.verify(identity);
       await result.confirm();

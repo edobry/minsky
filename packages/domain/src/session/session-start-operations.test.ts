@@ -592,6 +592,43 @@ describe("opted-in workspace startup", () => {
     expect(result.setup).toEqual({ source: clove, ready: false, reason: compile });
   });
 
+  it("a fresh ID cannot hide a retained task allocation even with the pilot now off", async () => {
+    const { deps, install } = fixture();
+    const earlier = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const pending = mock((key: string) => (key === task ? earlier : undefined));
+    deps.pendingCloveStart = pending;
+    delete deps.clove;
+    await expect(startSessionImpl(params, deps)).rejects.toThrow(earlier);
+    expect(pending).toHaveBeenCalledWith(task);
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "clears pending ownership only after registration succeeds (%s)",
+    async (fail) => {
+      const { deps, pilot } = fixture();
+      const original = pilot.checkout;
+      const events: string[] = [];
+      pilot.checkout = async (input, ref) => {
+        expect(input.taskId).toBe(task);
+        const value = await original(input, ref);
+        if (value.status !== "checked-out") throw new Error("Missing checkout");
+        return { ...value, registered: () => events.push("clear") };
+      };
+      const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+      deps.sessionDB.addSession = async (record) => {
+        events.push("insert");
+        if (fail) throw new Error("No registration");
+        return add(record);
+      };
+      if (fail) await expect(startSessionImpl(params, deps)).rejects.toThrow("registration");
+      else await startSessionImpl(params, deps);
+      expect(events).toEqual(fail ? ["insert"] : ["insert", "clear"]);
+    }
+  );
+
   it("pins the recovered tip and prepares a private checkout exactly once", async () => {
     const { deps, steps, install, rm, verify } = fixture();
     const result = await startSessionImpl({ ...params, recover: true }, deps);

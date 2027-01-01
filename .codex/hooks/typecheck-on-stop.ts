@@ -26,6 +26,7 @@
 import { createHash } from "node:crypto";
 import { getSessionsDir } from "@minsky/shared/paths";
 import {
+  isCloveMountContainer,
   mapWorkspacePath,
   workspaceWasReleased,
 } from "@minsky/domain/session/clove/workspace-path";
@@ -260,9 +261,15 @@ export function selectRoots(params: {
   tracked: string[];
   retained: string[];
   fallback: string | undefined;
+  sessions?: string;
 }): { roots: string[]; fallbackOrigin: Set<string> } {
-  const fallbackOrigin = new Set(params.retained);
-  if (params.tracked.length === 0 && params.fallback) fallbackOrigin.add(params.fallback);
+  // A no-edit Stop at the mount parent has no project to check. Also retire
+  // old fallback entries for that parent, without dropping any tracked edit.
+  const sessions = params.sessions ?? getSessionsDir();
+  const project = (path: string) => !isCloveMountContainer(path, sessions);
+  const fallbackOrigin = new Set(params.retained.filter(project));
+  if (params.tracked.length === 0 && params.fallback && project(params.fallback))
+    fallbackOrigin.add(params.fallback);
   return { roots: [...new Set([...params.tracked, ...fallbackOrigin])], fallbackOrigin };
 }
 
@@ -319,6 +326,7 @@ async function main(): Promise<void> {
   const pending = trackedProjects(readLines(stateFile), sessions);
   const { roots, fallbackOrigin } = selectRoots({
     tracked: pending.tracked,
+    sessions,
     retained: readLines(retainedFile),
     fallback: input.cwd || process.env.CLAUDE_PROJECT_DIR,
   });

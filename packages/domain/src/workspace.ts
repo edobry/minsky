@@ -55,7 +55,12 @@ export function resolveMainWorkspaceFromRepoUrl(repoUrl: string): string {
  * @returns true if inside a session workspace
  */
 export function isSessionWorkspace(workspacePath: string, map?: WorkspacePathMapper): boolean {
-  return workspaceAt(workspacePath, getSessionsDir(), map) !== undefined;
+  // This predicate guards nested starts. A failed proof cannot authorize a
+  // fresh checkout, nor can it give a read-only caller a workspace identity.
+  const sessions = getSessionsDir();
+  const logical = (map ?? mapWorkspacePath)(workspacePath, sessions);
+  if (!logical) throw new Error("Unable to verify workspace path");
+  return workspaceAt(workspacePath, sessions, () => logical) !== undefined;
 }
 
 /**

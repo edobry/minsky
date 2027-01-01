@@ -240,6 +240,37 @@ function inspectWorkspacePath(
   }
 }
 
+/** A mount container is not a checkout. Its repo child is the project. */
+export function isCloveMountContainer(path: string, sessions: string) {
+  const prefix = `${join(dirname(sessions), CLOVE, "mounts")}/`;
+  return (
+    path.startsWith(prefix) &&
+    workspaceId.safeParse(path.slice(prefix.length).replace(/\/+$/, "")).success
+  );
+}
+
+/** For the guessed-path diagnostic alone. A directory awaiting ordinary cleanup
+ * never becomes a usable workspace identity or authority to remove anything. */
+export function ordinaryDeletionDirectory(
+  path: string,
+  sessions: string,
+  probe: Pick<WorkspacePathProbe, "reserved" | "directoryDevice" | "canonical"> = local
+) {
+  const prefix = `${sessions}/`;
+  if (!path.startsWith(prefix) || !path.endsWith(DELETING_SUFFIX)) return false;
+  const id = path.slice(prefix.length, -DELETING_SUFFIX.length);
+  if (!workspaceId.safeParse(id).success) return false;
+  try {
+    const logical = join(sessions, id);
+    if (probe.reserved(logical, id, dirname(sessions))) return false;
+    probe.directoryDevice(path);
+    return probe.canonical(path) === path;
+  } catch {
+    // intentional-swallow: a missing or redirected directory cannot establish an ordinary path.
+    return false;
+  }
+}
+
 /** Preserve ordinary paths verbatim. Undefined means a managed alias failed proof. */
 export function mapWorkspacePath(
   path: string,

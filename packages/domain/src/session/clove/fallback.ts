@@ -7,6 +7,7 @@ import type { FallbackPin } from "./checkout";
 import { absent, create, owned, read, replaceOwner } from "./host";
 import {
   type compareLiveCloveInputs,
+  compareFallbackInputs,
   confirmFallbackHead,
   confirmFallbackTarget,
   confirmFallbackInputs,
@@ -107,20 +108,23 @@ const checks: FallbackChecks = {
 };
 
 /**
- * Only a known setup failure on an opted-in ordinary clone can be repaired here.
- * The existing update owns the stash, install, nested packages and compile. Reuse
- * its checks even when Git has no changes. A pending start is never taken over.
+ * Claim every opted-in ordinary clone before update, including a previously
+ * healthy one. The existing update owns the stash, installers and compile.
+ * Only a known failure can be repaired. Never take over a pending operation.
  */
 export function fallbackRepair(id: string, dir: string, io: FallbackChecks = checks) {
   const { files } = io;
   const state = readFallbackSetup(id, dir, files);
-  if (!state || state.ready) return;
-  if (!["install", "nested", "compile"].includes(state.reason)) {
+  if (!state) return;
+  if (!state.ready && !["install", "nested", "compile"].includes(state.reason)) {
     throw new Error("Cannot repair an interrupted or unverified fallback workspace");
   }
   const path = marker(dir);
   const previous = { id, ...state };
-  const pending = { ...previous, reason: PENDING };
+  const pending = { ...previous, ready: false, reason: PENDING };
+  // A failed refresh may have partially replaced the private installation.
+  // A retry must install again even if Git reports no new commits.
+  const retry = state.ready ? { ...pending, reason: "install" } : previous;
   function confirm(expected: typeof previous) {
     const raw = files.read(path);
     if (!raw || !Bun.deepEquals(receipt.parse(JSON.parse(raw)), expected)) {
@@ -137,7 +141,7 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
     resume: async () => confirm(previous),
     verifyTarget,
     verifyInputs: async (input: WorkspaceIdentity) => io.verify(dir, input),
-    compare: repairOnly,
+    compare: state.ready ? compareFallbackInputs : repairOnly,
     async begin(input: WorkspaceIdentity) {
       await verifyTarget(input);
       files.replace(path, previous, pending);
@@ -147,8 +151,8 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
         return confirm(pending);
       };
       return {
-        wasReady: false,
-        needsInstall: true as const,
+        wasReady: previous.ready,
+        ...(!previous.ready && { needsInstall: true as const }),
         installedCommit: input.commit,
         confirmOwner,
         release() {
@@ -165,7 +169,7 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
         async finishUnready(commit: string) {
           await confirmOwner();
           await io.verifyHead(dir, { ...input, commit });
-          files.replace(path, pending, previous);
+          files.replace(path, pending, retry);
         },
         async complete(commit: string) {
           await confirmOwner();

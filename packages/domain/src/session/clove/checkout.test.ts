@@ -269,6 +269,34 @@ describe("checkout of a private Clove workspace", () => {
     expect(calls).toEqual([]);
   });
 
+  test("only a successful registration releases a task claim, even after a mount", async () => {
+    for (const fail of [true, false]) {
+      const { deps, calls } = fixture();
+      let pending: string | undefined;
+      deps.reserveStart = (id) => {
+        expect(calls).toEqual([]);
+        pending = id;
+        return () => {
+          pending = undefined;
+        };
+      };
+      if (fail) {
+        deps.restore = async () => {
+          throw new Error("checkout failed after mount");
+        };
+      }
+      const result = await checkoutCloveWorkspace(REQUEST, deps);
+      expect(pending).toBe(ID);
+      if (fail) {
+        expect(result.status).toBe(RETAINED);
+        continue;
+      }
+      if (result.status !== "checked-out") throw new Error("Expected a mounted checkout");
+      result.registered?.();
+      expect(pending).toBeUndefined();
+    }
+  });
+
   test("retains work on a partial reservation or changed published target", async () => {
     const { refs, deps } = fixture();
     deps.restore = async () => {

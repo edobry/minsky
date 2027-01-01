@@ -12,6 +12,18 @@ const FINDING = {
 };
 
 describe("CLI exit status from a returned command result", () => {
+  test.each(["tasks.dispatch", "session.update", "session.generate_prompt"])(
+    "%s reports a returned workspace failure to the shell",
+    (id) => {
+      const result = { success: false, reason: "verification" };
+      expect(shouldSetFailureExitCode(id, result, undefined)).toBe(true);
+      expect(shouldSetFailureExitCode(id, result, "0")).toBe(true);
+      expect(shouldSetFailureExitCode(id, result, 4)).toBe(false);
+      expect(shouldSetFailureExitCode(id, { success: true }, 0)).toBe(false);
+      expect(shouldSetFailureExitCode(id, { reason: "verification" }, 0)).toBe(false);
+    }
+  );
+
   test("signals failure when lint returns findings without throwing", () => {
     expect(shouldSetFailureExitCode(LINT, FINDING, undefined)).toBe(true);
   });

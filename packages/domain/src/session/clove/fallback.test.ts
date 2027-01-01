@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  compareFallbackInputs,
   confirmFallbackHead,
   confirmFallbackInputs,
   confirmFallbackTarget,
@@ -46,6 +47,20 @@ describe("ordinary fallback setup", () => {
       verify: confirmFallbackInputs,
     });
     expect(await repair?.compare(dir, "a".repeat(40), "b".repeat(40))).toBe("unsupported-install");
+  });
+
+  test("source-only updates can reuse an ordinary install without trusting an image", async () => {
+    const from = "a".repeat(40);
+    const to = "b".repeat(40);
+    const changes = async (paths: string) =>
+      compareFallbackInputs(dir, from, to, async (...args) => {
+        expect(args).toEqual(["diff", "--no-renames", "--name-only", "-z", from, to, "--"]);
+        return paths;
+      });
+    expect(await changes("src/index.ts\0")).toBe("matching-inputs");
+    expect(await changes("README.md\0packages/ui/package.json\0")).toBe("inputs-changed");
+    expect(await changes("bun.lock\0")).toBe("inputs-changed");
+    await expect(changes("incomplete")).rejects.toThrow();
   });
 
   test("a retry sees only the recorded outcome for its own copy", () => {

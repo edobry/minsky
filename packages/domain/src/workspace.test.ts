@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
 import {
   getCurrentSessionContext,
+  isSessionWorkspace,
   getSessionFromWorkspace,
   resolveMainWorkspaceFromRepoUrl,
   resolveWorkspacePath,
@@ -91,6 +92,14 @@ describe("getSessionFromWorkspace", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
     taskId: "mt#123",
   };
+
+  it("refuses to classify an unverified checkout as outside a workspace", () => {
+    for (const path of [logical, physical]) {
+      expect(() => isSessionWorkspace(path, () => undefined)).toThrow("verify workspace");
+      expect(isSessionWorkspace(path, map)).toBe(true);
+    }
+    expect(isSessionWorkspace("/ordinary/project", map)).toBe(false);
+  });
 
   it("uses the same verification for paths returned to callers and rejects an ambiguous mapping", async () => {
     const options = { sessionWorkspace: physical };

@@ -17,6 +17,7 @@ import {
   createLocalCloveHost,
   lockProfile,
   mutationPath,
+  completeMutation,
   owned,
   read,
   replaceOwner,
@@ -34,7 +35,16 @@ import {
   readCompletion,
 } from "./completion";
 import type { WorkspaceIdentity } from "./workspace";
-import { BUN_VERSION, checkTree, decode, GIT, runBounded, runChecked, safePath } from "./seed";
+import {
+  BUN_VERSION,
+  checkTree,
+  decode,
+  digest,
+  GIT,
+  runBounded,
+  runChecked,
+  safePath,
+} from "./seed";
 import { checkAlternate, checkOwner, verifyMountedCopy } from "./storage";
 import { ownerPath, workspaceId, type CloveVolume } from "./volume";
 
@@ -55,6 +65,7 @@ const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"
 const SMOKE = /^\/private\/tmp\/minsky-clove-smoke-[A-Za-z0-9]+$/;
 
 export interface LocalCheckoutRequest extends CheckoutRequest {
+  taskId?: string;
   logicalPath: string;
   skipInstall?: boolean;
   packageManager?: string;
@@ -184,11 +195,24 @@ function referenceObjects(repo: string) {
   return objects;
 }
 
+// A fresh workspace UUID does not identify a retry. Keep the normalized task
+// reserved across mount, history restoration and database registration.
+const startKey = (taskId: string) => `start-${digest(taskId)}`;
+
+export function pendingCloveStart(taskId: string, state = getMinskyStateDir()) {
+  const root = join(state, CLOVE);
+  const path = mutationPath(root, startKey(taskId));
+  if (absent(path)) return;
+  owned(root, "dir");
+  return workspaceId.parse(read(path));
+}
+
 function localProvider(
   options: LocalCheckoutOptions,
   bunBinary: string,
   state: string,
-  fixture: boolean
+  fixture: boolean,
+  taskId?: string
 ): CheckoutDependencies {
   const repo = safePath(options.trustedRepository);
   const host = createLocalCloveHost({
@@ -217,13 +241,21 @@ function localProvider(
   };
   return {
     host,
+    reserveStart: taskId
+      ? (id) => {
+          const key = startKey(taskId);
+          create(mutationPath(root, key), id);
+          return () => completeMutation(root, key, id);
+        }
+      : undefined,
     async unreserved(id) {
       const logical = join(state, SESSIONS, id);
       const mutation = mutationPath(root, host.profile);
       return (
         absent(logical) &&
         !isManagedPath(logical, id, localProbe(state)) &&
-        (absent(mutation) || read(mutation) !== id)
+        absent(mutation) &&
+        (!taskId || !pendingCloveStart(taskId, state))
       );
     },
     async advertised(request) {
@@ -600,7 +632,7 @@ async function start(
       }
     }
     owned(executable);
-    const deps = localProvider(options, executable, state, fixture);
+    const deps = localProvider(options, executable, state, fixture, input.taskId);
     // Do not catch provider errors as preflight errors once allocation is possible.
     return checkoutCloveWorkspace(input, deps);
   } catch {

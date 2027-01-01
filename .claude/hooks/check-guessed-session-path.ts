@@ -35,6 +35,7 @@ import { existsSync } from "node:fs";
 import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 import {
   mapWorkspacePath,
+  ordinaryDeletionDirectory,
   workspaceWasReleased,
   type WorkspacePathMapper,
 } from "@minsky/domain/session/clove/workspace-path";
@@ -98,7 +99,8 @@ export function findMissingSessionPaths(
   text: string,
   exists: (p: string) => boolean = existsSync,
   map: WorkspacePathMapper = mapWorkspacePath,
-  released: (path: string, sessions: string) => boolean = workspaceWasReleased
+  released: (path: string, sessions: string) => boolean = workspaceWasReleased,
+  ordinaryDeletion: (path: string, sessions: string) => boolean = ordinaryDeletionDirectory
 ): MissingSessionRef[] {
   const missing: MissingSessionRef[] = [];
   if (!text.includes("/minsky/")) return missing;
@@ -129,6 +131,7 @@ export function findMissingSessionPaths(
       if (seen.has(fullPath)) continue;
       seen.add(fullPath);
       const present = exists(fullPath);
+      if (present && root === logicalRoot && ordinaryDeletion(fullPath, sessions)) continue;
       const logical = `${logicalRoot}${sessionId}`;
       // A reservation can precede either path. Mapping the logical name checks the owner
       // even then. A missing physical path alone cannot distinguish a guess from an owner.

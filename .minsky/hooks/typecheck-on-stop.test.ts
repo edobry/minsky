@@ -66,6 +66,20 @@ describe("rootsToRetain", () => {
 });
 
 describe("selectRoots", () => {
+  test("a mount container cannot become a failing fallback root between edits", () => {
+    const container = "/state/clove/mounts/d56e2868-c98d-4806-a83e-b5886b5eefff";
+    const repo = `${container}/repo`;
+    const options = { sessions: "/state/sessions", tracked: [], retained: [container, repo] };
+    const result = selectRoots({ ...options, fallback: container });
+    expect(result.roots).toEqual([repo]);
+    expect([...result.fallbackOrigin]).toEqual([repo]);
+    expect(selectRoots({ ...options, tracked: [container], fallback: undefined }).roots).toEqual([
+      container,
+      repo,
+    ]);
+    expect(selectRoots({ ...options, retained: [], fallback: repo }).roots).toEqual([repo]);
+  });
+
   test("edit-tracked roots suppress the current fallback but not retained fallback roots", () => {
     const { roots, fallbackOrigin } = selectRoots({
       tracked: ["/t"],

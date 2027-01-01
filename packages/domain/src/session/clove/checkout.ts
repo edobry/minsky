@@ -39,6 +39,8 @@ export interface CheckoutDependencies {
   host: CloveHost;
   /** False includes a previous allocation. Throw if the ownership check is inconclusive. */
   unreserved(id: string): Promise<boolean>;
+  /** Claim this task before the first disk reservation. Clear it only after database insertion. */
+  reserveStart?(id: string): () => void;
   advertised(request: CheckoutRequest): Promise<{
     origin: string;
     main: string;
@@ -64,6 +66,7 @@ export type CheckoutResult =
   | {
       status: "checked-out";
       volume: CloveVolume;
+      registered?: () => void;
       target: PinnedTarget;
       prepare(): Promise<{ status: "prepared" } | Retained>;
       /** Re-read ownership and the advertised refs after nested install and compile. */
@@ -110,6 +113,7 @@ export async function checkoutCloveWorkspace(
   const retained = (reason: string): Retained => ({ status: RETAINED, id, reason });
   const { host } = deps;
   let reserved = false;
+  let registered: (() => void) | undefined;
   let reason = "ownership";
   let eligibleForFallback: FallbackPin | undefined;
   const ordinary = async (pin: FallbackPin): Promise<CheckoutResult> => {
@@ -168,6 +172,7 @@ export async function checkoutCloveWorkspace(
       save(record) {
         reserved = true;
         reason = "allocation";
+        if (record.state === "reserved") registered = deps.reserveStart?.(id);
         host.save(record);
       },
       build: (seed) => host.build(seed),
@@ -194,6 +199,7 @@ export async function checkoutCloveWorkspace(
       status: "checked-out",
       volume,
       target,
+      registered,
       async confirm() {
         if (!prepared) throw new Error("Incomplete private installation");
         await verify("prepared");

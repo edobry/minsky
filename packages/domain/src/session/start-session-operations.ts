@@ -37,6 +37,7 @@ import {
 } from "./clove/workspace";
 import { beginFallback, confirmFallbackPin, type FallbackFiles } from "./clove/fallback";
 import { commitId } from "./clove/volume";
+import { pendingCloveStart } from "./clove/local";
 import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
@@ -110,6 +111,7 @@ export type SessionStartResult = Session & {
 export interface StartSessionDependencies {
   isManaged?: ManagedPathCheck;
   clove?: ClovePilot;
+  pendingCloveStart?: (taskId: string) => string | undefined;
   fallbackFiles?: FallbackFiles;
   workspacePath?: typeof getSessionDir;
   installNestedDependencies?: typeof installNestedDependencies;
@@ -606,6 +608,12 @@ Navigate to your main workspace and try again:
   const branchName = branch || (taskId ? taskIdToBranchName(taskId) : sessionId);
 
   // Check if session already exists
+  if (taskId) {
+    // An earlier start can leave a private copy without a database row.
+    // Check before stale-record recovery, even when opting out on this attempt.
+    const owner = (deps.pendingCloveStart ?? pendingCloveStart)(taskId);
+    if (owner) throw new CloveStartError(owner, "retained", "registration");
+  }
   const existingSession = await deps.sessionDB.getSession(sessionId);
   if (existingSession) {
     throw new MinskyError(`Session '${sessionId}' already exists`);
@@ -985,6 +993,7 @@ async function executeMutations(
     deps.clove,
     {
       id: sessionId,
+      taskId,
       logicalPath: sessionDir,
       repository: cloneSource,
       branchName,
@@ -1028,6 +1037,7 @@ async function executeMutations(
     // A reservation survives a failed insert. The ordinary rollback cannot own its cleanup.
     try {
       await deps.sessionDB.addSession(sessionRecord);
+      managed.registered?.();
     } catch {
       throw new CloveStartError(sessionId, "retained", "registration");
     }

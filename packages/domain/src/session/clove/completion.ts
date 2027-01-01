@@ -191,6 +191,29 @@ export async function confirmUpdateTarget(
 
 // Rolling back to a known failure may span a merge conflict. It still requires
 // the same branch, origin and exact HEAD, and can never mark a workspace ready.
+/** A fallback can use another package manager or contain source symlinks.
+ * Check the ordinary install inputs in both revisions, including removed paths. */
+export async function compareFallbackInputs(
+  repo: string,
+  before: string,
+  after: string,
+  git = readGit(repo)
+) {
+  const paths = await git(
+    "diff",
+    "--no-renames",
+    "--name-only",
+    "-z",
+    commitId.parse(before),
+    commitId.parse(after),
+    "--"
+  );
+  if (paths && !paths.endsWith("\0")) throw new Error("Incomplete fallback input comparison");
+  return paths.split("\0").some((path) => path && isWorkspaceInstallInput(path))
+    ? ("inputs-changed" as const)
+    : ("matching-inputs" as const);
+}
+
 export async function confirmFallbackHead(
   repo: string,
   input: WorkspaceIdentity,
