@@ -61,8 +61,8 @@ import {
   type ChatLines,
 } from "@minsky/domain/request-audit/messages";
 import {
-  hasCodexPeerDelivery,
-  isCodexAuditQuestion,
+  codexAuditEvidence,
+  type CodexAuditEvidence,
   isCodexRollout,
 } from "@minsky/domain/transcripts/codex-rollout";
 import { claudeChatFiles } from "@minsky/domain/principal-words/chat-file";
@@ -216,7 +216,7 @@ function findChat(
 function* openChats(
   chats: readonly OrdinaryChat[],
   io: AuditIo,
-  peerEvidence: Map<string, boolean>,
+  codexInputs: Map<string, CodexAuditEvidence>,
   previous: ReadonlyMap<string, CodexPart[]>,
   current: Map<string, CodexPart[]>
 ): Generator<ChatLines> {
@@ -269,12 +269,16 @@ function* openChats(
     if (matched !== expected.length)
       throw new AuditInputError(`Missing or changed Codex continuation for ${id}.`);
     if (parts.length) current.set(id, parts);
-    if (codex) peerEvidence.set(id, !unbound && hasCodexPeerDelivery(lines));
-    // A continued Codex chat can include a rollout with only metadata. Check
-    // for real messages across that chat, never across different chats.
+    const evidence = codex ? codexAuditEvidence(lines) : undefined;
+    if (codex) {
+      if (!evidence) throw new AuditInputError(`Malformed Codex message for ${id}.`);
+      if (unbound) evidence.supported = false;
+      codexInputs.set(id, evidence);
+    }
+    // A question or delivery can stand in for an ordinary message only
+    // when we understand every record across this chat's continuations.
     if (
-      !peerEvidence.get(id) &&
-      !(codex && !unbound && lines.some(isCodexAuditQuestion)) &&
+      !(evidence?.supported && (evidence.delivered || evidence.question)) &&
       !lines.some(
         (row) =>
           row?.type === "user" ||
@@ -309,9 +313,9 @@ function readMessages(
   }
   // Each Codex chat must supply its own evidence. Claude and Antigravity
   // retain their own checks. Forked copies are already counted in the chain.
-  const peerEvidence = new Map<string, boolean>();
+  const codexInputs = new Map<string, CodexAuditEvidence>();
   const current = new Map<string, CodexPart[]>();
-  const found: Found = readChats(openChats(ordinary, io, peerEvidence, previous, current));
+  const found: Found = readChats(openChats(ordinary, io, codexInputs, previous, current));
   for (const id of previous.keys()) {
     if (!current.has(id)) throw new AuditInputError(`Missing Codex conversation ${id}.`);
   }
@@ -320,11 +324,18 @@ function readMessages(
     if (parts) chat.codexParts = parts;
   }
   const represented = new Set(found.messages.map((message) => message.chat));
-  for (const { id, leftOut } of found.chats) {
-    if (!represented.has(id) && !leftOut.copy && peerEvidence.get(id) === false)
-      throw new AuditInputError(`Unverified peer input for ${id}.`);
+  const disputed = new Set(
+    found.messages.filter((message) => message.from === "unverified").map((message) => message.chat)
+  );
+  for (const { id, his, leftOut } of found.chats) {
+    const evidence = codexInputs.get(id);
+    // A projected question is not a personal message. It cannot vouch for
+    // an unknown record, even after the question itself has been judged.
+    if (!evidence || his || leftOut.copy || disputed.has(id)) continue;
+    if (!evidence.supported || (!evidence.delivered && !represented.has(id)))
+      throw new AuditInputError(`Unverified input for ${id}.`);
   }
-  if (found.messages.length === 0 && ordinary.some(({ id }) => !peerEvidence.get(id)))
+  if (found.messages.length === 0 && ordinary.some(({ id }) => !codexInputs.get(id)?.delivered))
     throw new AuditInputError(
       "These chats hold no message to or from him. Either the ids are wrong or the transcript format has changed."
     );

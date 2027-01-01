@@ -420,6 +420,46 @@ describe("Codex audits without personal input", () => {
     expect(await audit.check()).toBe(1);
   });
 
+  const unreadable = { type: "event_msg", payload: { type: "unknown_event", text: choice } };
+  const malformed = (part: unknown) => ({
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [part] },
+  });
+  test.each([
+    ["a question with an unknown event", [card, unreadable]],
+    ["an unknown event after a delivery and a question", [peer(), card, unreadable]],
+    ["a null part", [peer(), malformed(null)]],
+    ["a malformed text part", [peer(), malformed({ type: "input_text", text: 4 })]],
+    ["an unsupported part beside a question", [peer(), card, malformed({ type: "new" })]],
+    [
+      "a text part disguised as an image",
+      [peer(), malformed({ type: "input_image", text: choice })],
+    ],
+  ] as const)("rejects %s on extract and check", async (_, records) => {
+    const raw = jsonl(meta, ...records.slice(0, -1));
+    const fake = fakeIo({ [CODEX_PATH]: raw });
+    const audit = await extract(fake, CODEX_CHAT);
+    const path = `${audit.folder}/messages.json`;
+    const before = fake.disk.get(path);
+    if (!before) throw new Error("Expected an audit before appending unreadable input.");
+    fake.disk.set(CODEX_PATH, jsonl(meta, ...records));
+    const check = await audit.check();
+    const fresh = fakeIo({ [CODEX_PATH]: jsonl(meta, ...records) });
+    const start = await runRequestAudit(["extract", CODEX_CHAT], fresh.io);
+    expect({ start, check }).toEqual({ start: 2, check: 2 });
+    expect(fake.disk.get(path)).toBe(before);
+  });
+
+  test("a supported image marker is a personal input, even without a URL", async () => {
+    // The existing reader accepts redacted image markers and keeps them for judgment.
+    const image = codexTyped("image-one", choice);
+    const row = { ...image, payload: { ...image.payload, content: [{ type: "input_image" }] } };
+    const fake = fakeIo({ [CODEX_PATH]: jsonl(meta, peer(), row) });
+    const audit = await extract(fake, CODEX_CHAT);
+    expect(audit.listed).toMatchObject([{ from: "him", text: "[image]" }]);
+    expect(await audit.check()).toBe(1);
+  });
+
   test("unknown events and responses cannot hide behind a recognized delivery", async () => {
     const raw = jsonl(meta, peer(), { type: "event_msg", payload: { type: "token_count" } });
     const fake = fakeIo({ [CODEX_PATH]: raw });

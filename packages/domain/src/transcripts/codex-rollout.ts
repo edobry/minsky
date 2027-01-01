@@ -213,7 +213,7 @@ function publicQuestion(input: unknown) {
 }
 
 /** Only a supported, complete question can stand in for a message row. */
-export function isCodexAuditQuestion(record: unknown): boolean {
+function isCodexAuditQuestion(record: unknown): boolean {
   const payload = readField(record, "payload");
   if (
     readField(record, "type") !== "response_item" ||
@@ -263,46 +263,81 @@ function nonInputEvent(payload: unknown): boolean {
   }
 }
 
-/** For a zero count, account for every record as well as finding a delivery.
- * This narrow allowlist does not change which personal messages we collect. */
-export function hasCodexPeerDelivery(records: readonly unknown[]): boolean {
-  let delivered = false;
+/** Validate before projection: toBlocks treats every non-text part as an image.
+ * Codex can redact the image itself, leaving just the input_image marker. */
+function readableMessage(payload: unknown): boolean {
+  const role = readField(payload, "role");
+  if (role !== "developer" && role !== "system" && role !== "user" && role !== "assistant")
+    return false;
+  const content = readField(payload, "content");
+  if (typeof content === "string") return content.trim() !== "";
+  if (!Array.isArray(content) || !content.length) return false;
+  return content.every((part) => {
+    const type = readField(part, "type");
+    const text = readField(part, "text");
+    if (role === "user" && type === "input_image") return text === undefined;
+    return (
+      type === (role === "assistant" ? "output_text" : "input_text") &&
+      typeof text === "string" &&
+      text.trim() !== ""
+    );
+  });
+}
+
+export interface CodexAuditEvidence {
+  supported: boolean;
+  delivered: boolean;
+  question: boolean;
+}
+
+/** Inspect every record, even after finding a delivery or question. A malformed
+ * user message cannot be projected at all. Unknown events cannot prove a zero count. */
+export function codexAuditEvidence(records: readonly unknown[]): CodexAuditEvidence | undefined {
+  const evidence = { supported: true, delivered: false, question: false };
   for (const record of records) {
     const kind = readField(record, "type");
     const payload = readField(record, "payload");
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
-    if (kind === "session_meta" || kind === "turn_context" || kind === "compacted") continue;
-    if (kind === "event_msg") {
-      if (!nonInputEvent(payload)) return false;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      evidence.supported = false;
       continue;
     }
-    if (kind !== "response_item") return false;
+    if (kind === "session_meta" || kind === "turn_context" || kind === "compacted") continue;
+    if (kind === "event_msg") {
+      if (!nonInputEvent(payload)) evidence.supported = false;
+      continue;
+    }
+    if (kind !== "response_item") {
+      evidence.supported = false;
+      continue;
+    }
     const tool = readField(payload, "name");
     switch (readField(payload, "type")) {
-      case "message": {
-        const role = readField(payload, "role");
-        if (role !== "developer" && role !== "system" && role !== "user" && role !== "assistant")
-          return false;
-        if (!partsOf(payload).length) return false;
+      case "message":
+        if (!readableMessage(payload)) {
+          if (readField(payload, "role") === "user") return undefined;
+          evidence.supported = false;
+        }
         break;
-      }
       case "function_call":
         if (
           typeof tool !== "string" ||
           !tool ||
           typeof readField(payload, "arguments") !== "string"
-        )
-          return false;
-        if (tool === CODEX_QUESTION_TOOL && !isCodexAuditQuestion(record)) return false;
+        ) {
+          evidence.supported = false;
+        } else if (tool === CODEX_QUESTION_TOOL) {
+          if (!isCodexAuditQuestion(record)) return undefined;
+          evidence.question = true;
+        }
         break;
       case "function_call_output": {
         const output = readField(payload, "output");
         if (TOOLS_OF_OTHER_CHATS.includes(tool)) {
           if (typeof output !== "string" || !PEER_ENVELOPE.test(output) || !peerText(output))
-            return false;
-          delivered = true;
+            evidence.supported = false;
+          else evidence.delivered = true;
         } else if (typeof readField(payload, "call_id") !== "string" || output === undefined) {
-          return false;
+          evidence.supported = false;
         }
         break;
       }
@@ -315,10 +350,10 @@ export function hasCodexPeerDelivery(records: readonly unknown[]): boolean {
       case "web_search_call":
         break;
       default:
-        return false;
+        evidence.supported = false;
     }
   }
-  return delivered;
+  return evidence;
 }
 
 /** One parsed rollout file. The caller supplies parts in their original order. */
