@@ -25,10 +25,13 @@
  * project-scoped in lockstep (mt#4731) so neither can show the other
  * project's asks under the operator's current selection.
  */
+import type { ReactNode } from "react";
+import { ChevronRight, CircleCheck, KeyRound, ListChecks, MessageSquareText } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
-import { useProject } from "../lib/project-context";
+import { projectLabelById, shouldShowProjectIndicator, useProject } from "../lib/project-context";
+import { answerModeFor } from "../lib/ask-groups";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 import { filterParamKey } from "../lib/useListControls";
 
@@ -91,12 +94,17 @@ export interface KindGroup {
   tier: DisplayTier;
   count: number;
   oldestCreatedAt: string;
+  overdueCount: number;
+  nextDeadline?: string;
 }
 
 /** Flood-mode grouping: one summary row per kind, ranked like the rows. */
 export function groupByKind(asks: AskItem[]): KindGroup[] {
   const groups = new Map<string, KindGroup>();
   for (const ask of asks) {
+    const remaining = formatDeadlineRemaining(ask.deadline);
+    const overdue = remaining === "overdue";
+    const upcoming = remaining && !overdue ? ask.deadline : undefined;
     const existing = groups.get(ask.kind);
     if (!existing) {
       groups.set(ask.kind, {
@@ -104,9 +112,17 @@ export function groupByKind(asks: AskItem[]): KindGroup[] {
         tier: displayTier(ask),
         count: 1,
         oldestCreatedAt: ask.createdAt,
+        overdueCount: overdue ? 1 : 0,
+        nextDeadline: upcoming,
       });
     } else {
       existing.count += 1;
+      if (overdue) existing.overdueCount += 1;
+      if (
+        upcoming &&
+        (!existing.nextDeadline || Date.parse(upcoming) < Date.parse(existing.nextDeadline))
+      )
+        existing.nextDeadline = upcoming;
       if (new Date(ask.createdAt) < new Date(existing.oldestCreatedAt)) {
         existing.oldestCreatedAt = ask.createdAt;
       }
@@ -134,38 +150,78 @@ function TierBadge({ tier }: { tier: DisplayTier }) {
   );
 }
 
-function TriageRow({ ask }: { ask: AskItem }) {
-  const deadlineStr = formatDeadlineRemaining(ask.deadline);
-  const isOverdue = deadlineStr === "overdue";
+type LinkedWork = (workspaceId: string) => ReactNode;
+
+function decisionAction(ask: AskItem) {
+  switch (answerModeFor(ask)) {
+    case "panel":
+      return { icon: KeyRound, label: "Review access" };
+    case "options":
+      return { icon: ListChecks, label: "Choose an option" };
+    case "default":
+      return {
+        icon: CircleCheck,
+        label: ask.kind === "quality.review" ? "Approve or request changes" : "Approve or deny",
+      };
+    case "words":
+      return { icon: MessageSquareText, label: "Write a reply" };
+  }
+}
+
+function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
+  const deadline = formatDeadlineRemaining(ask.deadline);
+  const { projects, selectedSlug } = useProject();
+  const project = shouldShowProjectIndicator(projects, selectedSlug)
+    ? projectLabelById(projects, ask.projectId ?? null)
+    : null;
+  const { icon: Icon, label } = decisionAction(ask);
   return (
     <Link
       to={`/ask/${encodeURIComponent(ask.id)}`}
-      className="flex items-center gap-2 rounded border border-border bg-card/50 px-2.5 py-1.5 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+      className="group block min-w-0 rounded-xl border border-border bg-card px-3 py-3 transition-colors hover:border-muted-foreground/60 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <TierBadge tier={displayTier(ask)} />
-      <div className="flex-1 min-w-0">
-        <p className="text-xs font-medium text-foreground truncate">{ask.title}</p>
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs text-muted-foreground truncate">{ask.kind}</span>
-          {ask.parentTaskId && (
-            <span className="text-xs font-mono text-muted-foreground flex-shrink-0">
-              {ask.parentTaskId}
+      <div className="flex items-start gap-2.5">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warn-amber/10 text-warn-amber">
+          <Icon className="size-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start gap-1.5">
+            <p className="min-w-0 flex-1 text-sm font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">
+              {ask.title}
+            </p>
+            <ChevronRight
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+            />
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+            <span className="font-medium text-foreground" title={ask.kind}>
+              {label}
             </span>
-          )}
+            {deadline && (
+              <span
+                className={
+                  deadline === "overdue"
+                    ? "font-medium text-destructive"
+                    : "font-medium tabular-nums text-warn-amber"
+                }
+              >
+                {deadline}
+              </span>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            <TierBadge tier={displayTier(ask)} />
+            {project && <span>{project}</span>}
+            {ask.shortId && <span className="font-mono">{ask.shortId}</span>}
+            {ask.parentTaskId && <span className="font-mono">{ask.parentTaskId}</span>}
+            <time className="ml-auto tabular-nums" dateTime={ask.createdAt}>
+              {formatRelative(ask.createdAt)}
+            </time>
+          </div>
+          {ask.parentSessionId && linkedWork?.(ask.parentSessionId)}
         </div>
       </div>
-      {deadlineStr && (
-        <span
-          className={`text-xs flex-shrink-0 tabular-nums ${
-            isOverdue ? "text-destructive font-medium" : "text-muted-foreground"
-          }`}
-        >
-          {deadlineStr}
-        </span>
-      )}
-      <span className="text-xs text-muted-foreground flex-shrink-0 tabular-nums">
-        {formatRelative(ask.createdAt)}
-      </span>
     </Link>
   );
 }
@@ -180,12 +236,21 @@ function FloodRow({ group }: { group: KindGroup }) {
   return (
     <Link
       to={asksOfKindPath(group.kind)}
-      className="flex items-center gap-2 rounded border border-border bg-card/50 px-2.5 py-1.5 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
+      className="flex min-h-12 flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
     >
       <TierBadge tier={group.tier} />
-      <span className="flex-1 min-w-0 truncate text-xs font-medium text-foreground">
+      <span className="flex-1 basis-36 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
         {group.count} × {group.kind}
       </span>
+      {group.overdueCount > 0 ? (
+        <span className="text-xs font-medium text-destructive">{group.overdueCount} overdue</span>
+      ) : (
+        group.nextDeadline && (
+          <span className="text-xs tabular-nums text-warn-amber">
+            {formatDeadlineRemaining(group.nextDeadline)}
+          </span>
+        )
+      )}
       <span className="text-xs text-muted-foreground flex-shrink-0 tabular-nums">
         oldest {formatRelative(group.oldestCreatedAt)}
       </span>
@@ -197,7 +262,7 @@ function FloodRow({ group }: { group: KindGroup }) {
 // Band
 // ---------------------------------------------------------------------------
 
-export function TriageBand() {
+export function TriageBand({ linkedWork }: { linkedWork?: LinkedWork } = {}) {
   const { selectedSlug, queryParam } = useProject();
   const query = useQuery<AsksListResponse, Error>({
     queryKey: ["asks", selectedSlug],
@@ -213,18 +278,19 @@ export function TriageBand() {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 
-  const asks = query.data.asks ?? [];
-
+  const asks = query.data.asks;
+  if (!Array.isArray(asks)) {
+    return <p className="text-sm text-muted-foreground">Ask queue unavailable</p>;
+  }
   if (asks.length === 0) {
-    // The desirable state — render it honestly and calmly, never filled with
-    // receipts (/product-thinking: anomaly over inventory).
     return (
-      <div className="py-4 text-center">
-        <p className="text-sm font-medium text-foreground">Nothing needs you</p>
-        <p className="mt-0.5 font-warm-mono italic text-xs text-muted-foreground">
-          queue empty — no pending asks
-        </p>
-      </div>
+      <Link
+        to="/asks"
+        className="flex min-h-12 items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <CircleCheck className="size-4" aria-hidden="true" /> No pending Asks
+        <ChevronRight className="ml-auto size-4" aria-hidden="true" />
+      </Link>
     );
   }
 
@@ -236,11 +302,11 @@ export function TriageBand() {
   const flood = ranked.length > FLOOD_THRESHOLD;
 
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <Link
           to="/asks"
-          className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+          className="inline-flex min-h-9 items-center text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
         >
           {ranked.length} pending →
         </Link>
@@ -258,7 +324,7 @@ export function TriageBand() {
 
       {flood
         ? groupByKind(ranked).map((g) => <FloodRow key={g.kind} group={g} />)
-        : ranked.map((ask) => <TriageRow key={ask.id} ask={ask} />)}
+        : ranked.map((ask) => <TriageRow key={ask.id} ask={ask} linkedWork={linkedWork} />)}
     </div>
   );
 }

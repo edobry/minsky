@@ -1,0 +1,193 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ProjectProvider } from "../lib/project-context";
+import { PEEZOMBIE_PROJECT, requestUrl, stubProjectsRoute } from "../lib/test-support/projects";
+import { HomePage } from "./HomePage";
+
+const savedFetch = globalThis.fetch;
+const projectKey = "cockpit.project.v1";
+const minute = 60_000;
+
+function run(id: string, title: string, liveness: string, age: number | null) {
+  return {
+    kind: "dispatched-agent",
+    sessionId: id,
+    title: "branch-" + id,
+    taskTitle: title,
+    shortId: "ws#" + id,
+    liveness,
+    lastActivityAt: age === null ? null : new Date(Date.now() - age * minute).toISOString(),
+  };
+}
+
+interface Sample {
+  agents?: unknown;
+  events?: unknown;
+  parent?: string;
+  project?: boolean;
+  broken?: "agents" | "activity";
+}
+
+function show({ agents = [], events = [], parent, project, broken }: Sample) {
+  if (project) localStorage.setItem(projectKey, PEEZOMBIE_PROJECT.slug);
+  const requests: URL[] = [];
+  const now = Date.now();
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(requestUrl(input)), "https://fixture.invalid");
+    requests.push(url);
+    const path = url.pathname;
+    const ok = (payload: unknown) => Response.json({ state: "ok", payload });
+    if (path === "/api/asks")
+      return Response.json({
+        asks: parent
+          ? [
+              {
+                id: "q",
+                kind: "direction.decide",
+                state: "routed",
+                title: "Which plan?",
+                createdAt: new Date(now - minute).toISOString(),
+                parentSessionId: parent,
+                parentTaskId: "mt#42",
+                metadata: {},
+              },
+            ]
+          : [],
+      });
+    if (path === "/api/standing-goals")
+      return Response.json({ now, list: null, staleAfterMs: minute });
+    if (path === "/api/widget/attention/data") return ok({ totalPending: parent ? 1 : 0 });
+    if (path === "/api/widget/agents/data")
+      return broken === "agents" ? new Response("", { status: 503 }) : ok({ agents });
+    if (path === "/api/activity")
+      return broken === "activity"
+        ? new Response("", { status: 503 })
+        : Response.json({ events, limit: 100 });
+    if (path.startsWith("/api/widget/")) return ok({});
+    throw Error("Unexpected route " + path);
+  }) as typeof fetch;
+  stubProjectsRoute();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ProjectProvider>
+          <HomePage />
+        </ProjectProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  return requests;
+}
+
+function fleet() {
+  return within(screen.getByRole("region", { name: "Fleet" }));
+}
+
+afterEach(() => {
+  cleanup();
+  globalThis.fetch = savedFetch;
+  localStorage.removeItem(projectKey);
+});
+
+describe("Home decisions and workspace activity", () => {
+  test("opens the named recent stale workspace, excluding older and future readings", async () => {
+    show({
+      agents: [
+        run("a/b", "Import receipts", "stale", 47),
+        run("2", "Old importer", "stale", 1500),
+        run("3", "Clock skew", "stale", -30),
+      ],
+    });
+    const row = await fleet().findByRole("link", { name: /Import receipts/ });
+    expect(row.getAttribute("href")).toBe("/agents/a%2Fb");
+    expect(row.textContent).toContain("Check workspace");
+    expect(row.textContent).not.toMatch(/stopped|finished/);
+    expect(fleet().getByLabelText("Fleet status — open agents").getAttribute("href")).toBe(
+      "/agents"
+    );
+    expect(fleet().queryByText("Old importer")).toBeNull();
+    expect(fleet().queryByText("Clock skew")).toBeNull();
+  });
+  test("uses one scoped feed, with only time marks tied to this workspace", async () => {
+    const event = (id: string, age: number) => ({
+      id: id + "-" + age,
+      relatedSessionId: id,
+      createdAt: new Date(Date.now() - age * minute).toISOString(),
+    });
+    const views = show({
+      project: true,
+      agents: [run("1", "Search index", "healthy", 1), run("2", "Edit copy", "idle", 24)],
+      events: [
+        event("1", 45),
+        event("1", 95),
+        event("1", -10),
+        event("3", 15),
+        { relatedSessionId: "1", createdAt: "bad" },
+      ],
+    });
+    const first = await fleet().findByRole("link", { name: /Search index/ });
+    await waitFor(() => expect(first.querySelectorAll("[data-event-mark]")).toHaveLength(1));
+    expect(first.querySelector("[data-event-mark]")?.getAttribute("x1")).toBe("50");
+    expect(first.textContent).not.toContain("%");
+    expect(first.querySelector('[role="img"]')?.getAttribute("aria-label")).toContain("1 event");
+    expect(
+      fleet()
+        .getByRole("link", { name: /Edit copy/ })
+        .querySelectorAll("[data-event-mark]")
+    ).toHaveLength(0);
+    const calls = views.filter((x) => x.pathname === "/api/activity");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.searchParams.get("project")).toBe(PEEZOMBIE_PROJECT.slug);
+    expect(calls[0]?.searchParams.get("limit")).toBe("100");
+  });
+  test("names the linked workspace without turning it into a second Ask target", async () => {
+    show({
+      parent: "2",
+      agents: [
+        { ...run("1", "Unrelated", "healthy", 4), taskId: "mt#42" },
+        run("2", "Export invoices", "idle", 28),
+      ],
+    });
+    const ask = await screen.findByRole("link", { name: /Which plan/ });
+    await waitFor(() => expect(ask.textContent).toContain("Export invoices"));
+    expect(ask.textContent).not.toContain("Unrelated");
+    expect(ask.getAttribute("href")).toBe("/ask/q");
+    expect(ask.querySelector("a,button")).toBeNull();
+  });
+  test("keeps names and links when history and last activity are missing", async () => {
+    show({ agents: [run("1", "Adjust forms", "healthy", null)], broken: "activity" });
+    // The SVG title and visible legend both describe the missing feed.
+    await fleet().findByText("Activity unavailable", { selector: "span" });
+    expect(fleet().getByRole("img", { name: "Activity unavailable" })).toBeDefined();
+    const row = fleet().getByRole("link", { name: /Adjust forms/ });
+    expect(row.getAttribute("href")).toBe("/agents/1");
+    expect(row.textContent).toContain("Time unknown");
+    expect(row.querySelector("[data-event-mark]")).toBeNull();
+  });
+  test("distinguishes an empty fleet from lost readings", async () => {
+    show({ agents: [] });
+    await fleet().findByText("No recent agent work");
+    expect(fleet().queryByText("Activity unavailable")).toBeNull();
+  });
+  test("does not report idle for an invalid fleet payload", async () => {
+    show({ agents: null });
+    await fleet().findByText("Agent status unavailable");
+    expect(fleet().queryByText("No recent agent work")).toBeNull();
+  });
+  test("reveals more work without losing stale rows or inventing progress", async () => {
+    const list = Array.from({ length: 8 }, (_, i) =>
+      run(String(i), "Section " + i, "healthy", i + 2)
+    );
+    show({ agents: [...list, run("late", "Check archive", "stale", 61)] });
+    const more = await fleet().findByRole("button", { name: /Show .*more/ });
+    expect(fleet().getByRole("link", { name: /Check archive/ })).toBeDefined();
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(more);
+    expect(fleet().getByText("Section 7")).toBeDefined();
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(fleet().queryByRole("progressbar")).toBeNull();
+  });
+});

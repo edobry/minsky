@@ -1,0 +1,159 @@
+import { useQuery } from "@tanstack/react-query";
+import { apiFetchJson } from "../lib/api-client";
+import { useProject } from "../lib/project-context";
+import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
+import type { SystemEvent } from "./ActivityPage";
+
+export const STALE_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const HISTORY_MINUTES = 90;
+const HISTORY_MS = HISTORY_MINUTES * 60_000;
+
+type State = "working" | "idle" | "stale";
+type Counts = Record<State | "total", number>;
+export interface Work {
+  id: string;
+  name: string;
+  ref: string | null;
+  state: State;
+  last: number | null;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function time(value: unknown, now: number) {
+  const stamp = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(stamp) && stamp <= now ? stamp : null;
+}
+
+// Match the existing fleet totals. Other row types (conversations, drives,
+// grouped children) are not workspaces and have different detail routes.
+function fleetReading(data: WidgetData | undefined, now: number) {
+  if (data?.state !== "ok") return null;
+  const payload = data.payload;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    !("agents" in payload) ||
+    !Array.isArray(payload.agents)
+  )
+    return null;
+  const counts: Counts = { working: 0, idle: 0, stale: 0, total: 0 };
+  const rows: Work[] = [];
+  let unknown = 0;
+  for (const agent of payload.agents) {
+    if (!agent || typeof agent !== "object") {
+      unknown++;
+      continue;
+    }
+    if (agent.kind && agent.kind !== "dispatched-agent") continue;
+    const last = time(agent.lastActivityAt, now);
+    let state: State;
+    if (agent.liveness === "healthy") state = "working";
+    else if (agent.liveness === "idle") state = "idle";
+    else if (agent.liveness === "stale") {
+      if (last === null) {
+        unknown++;
+        continue;
+      }
+      if (now - last > STALE_RECENCY_WINDOW_MS) continue;
+      state = "stale";
+    } else {
+      if (
+        agent.kind === "dispatched-agent" &&
+        agent.liveness !== "orphaned" &&
+        agent.liveness !== "exited"
+      )
+        unknown++;
+      continue;
+    }
+    counts[state]++;
+    counts.total++;
+    const id = text(agent.sessionId);
+    if (!id || id !== agent.sessionId || agent.kind !== "dispatched-agent") {
+      unknown++;
+      continue;
+    }
+    const ref = text(agent.taskId) ?? text(agent.shortId);
+    rows.push({
+      id,
+      name: text(agent.taskTitle) ?? text(agent.title) ?? ref ?? "Workspace",
+      ref,
+      state,
+      last,
+    });
+  }
+  rows.sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+  return { counts, rows, unknown };
+}
+
+export function countFleet(data: WidgetData | undefined, now = Date.now()) {
+  return fleetReading(data, now)?.counts ?? null;
+}
+
+/** Percentage along the time axis only. An old or unknown observation is
+ * never pinned to either end and cannot be mistaken for a recent event. */
+export function position(stamp: number | null, now: number) {
+  if (stamp === null || stamp < now - HISTORY_MS || stamp > now) return null;
+  return Math.round((1 - (now - stamp) / HISTORY_MS) * 1000) / 10;
+}
+
+function marks(events: SystemEvent[] | undefined, now: number) {
+  if (!Array.isArray(events)) return null;
+  const byWorkspace = new Map<string, number[]>();
+  for (const event of events) {
+    const id = event?.relatedSessionId;
+    if (typeof id !== "string" || !id) continue;
+    const x = position(time(event.createdAt, now), now);
+    if (x === null) continue;
+    const existing = byWorkspace.get(id);
+    if (existing) existing.push(x);
+    else byWorkspace.set(id, [x]);
+  }
+  return byWorkspace;
+}
+
+export function useHomeFleet() {
+  const { selectedSlug, queryParam } = useProject();
+  const agents = useQuery({
+    queryKey: ["agents", selectedSlug],
+    queryFn: () => fetchWidgetData("agents", queryParam),
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+  });
+  // Subscribe to timestamps too. Identical data on a later poll still moves
+  // the clock and may age work out of the window.
+  const now = agents.dataUpdatedAt;
+  const fleet =
+    agents.isError || agents.isPaused || agents.failureCount
+      ? null
+      : fleetReading(agents.data, now);
+  const history = useQuery({
+    // One bounded feed shared with Activity's all-events view. Absence from
+    // the latest 100 records doesn't establish that a workspace was inactive.
+    queryKey: ["activity", "all", true, selectedSlug],
+    queryFn: () =>
+      apiFetchJson<{ events: SystemEvent[]; total: number; limit: number }>("/api/activity", {
+        limit: "100",
+        ...queryParam,
+      }),
+    enabled: Boolean(fleet?.rows.length),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
+  const clock = Math.max(now, history.dataUpdatedAt);
+  const events =
+    history.isError || history.isPaused || history.failureCount
+      ? null
+      : marks(history.data?.events, clock);
+  return {
+    fleet,
+    now: clock,
+    events,
+    loading: agents.isLoading,
+    loadingHistory: history.isLoading,
+    project: selectedSlug,
+  };
+}
+export type HomeFleetReading = ReturnType<typeof useHomeFleet>;

@@ -142,10 +142,73 @@ describe("TriageBand component", () => {
     expect(links[1]).toBe("/ask/low-new");
   });
 
+  test("keeps distinct decisions for one task and identifies the action for each", async () => {
+    stubAsks([
+      { ...HIGH_OLD, parentTaskId: "mt#42", shortId: "ask#1" },
+      {
+        ...MEDIUM,
+        parentTaskId: "mt#42",
+        shortId: "ask#2",
+        options: [
+          { label: "Blue", value: "blue" },
+          { label: "Green", value: "green" },
+        ],
+      },
+      { ...LOW_NEW, shortId: "ask#3" },
+    ]);
+    renderBand();
+    const first = await screen.findByText("Ask high-old");
+    expect(first.closest("a")?.textContent).toContain("Approve or deny");
+    const next = screen.getByText("Ask medium").closest("a");
+    expect(next?.getAttribute("href")).toBe("/ask/medium");
+    expect(next?.textContent).toContain("Choose an option");
+    expect(next?.textContent).toContain("ask#2");
+    expect(screen.getByText("Ask low-new").closest("a")?.textContent).toContain("Write a reply");
+    expect(screen.getAllByText("mt#42")).toHaveLength(2);
+  });
+
+  test("shows both the age and the remaining time or missed deadline", async () => {
+    const time = Date.now();
+    stubAsks([
+      {
+        ...HIGH_OLD,
+        deadline: new Date(time - 60000).toISOString(),
+        createdAt: new Date(time - 90 * 60000).toISOString(),
+      },
+      {
+        ...MEDIUM,
+        deadline: new Date(time + 600000).toISOString(),
+        createdAt: new Date(time - 120000).toISOString(),
+      },
+    ]);
+    renderBand();
+    const past = (await screen.findByText("Ask high-old")).closest("a");
+    expect(past?.textContent).toContain("overdue");
+    expect(past?.textContent).toContain("1h ago");
+    const next = screen.getByText("Ask medium").closest("a");
+    expect(next?.textContent).toMatch(/\dm left|10m left/);
+    expect(next?.textContent).toContain("2m ago");
+  });
+
+  test("a grouped queue keeps overdue decisions visible", async () => {
+    const items = Array.from({ length: FLOOD_THRESHOLD + 1 }, (_, i) => ({
+      ...MEDIUM,
+      id: "decision-" + i,
+      deadline: new Date(Date.now() + (i === 0 ? -60000 : 600000)).toISOString(),
+    }));
+    stubAsks(items);
+    renderBand();
+    const label = await screen.findByText("11 × direction.decide");
+    expect(label.closest("a")?.textContent).toContain("1 overdue");
+    expect(label.closest("a")?.getAttribute("href")).toContain("direction.decide");
+  });
+
   test("renders the honest empty state when nothing is pending", async () => {
     stubAsks([]);
     renderBand();
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    // The Ask queue cannot speak for fleet or service alarms elsewhere on Home.
+    await screen.findByText("No pending Asks");
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
   });
 
   test("collapses to per-kind flood rows above the threshold", async () => {
