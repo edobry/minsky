@@ -29,6 +29,7 @@ import {
 import { loadEnvironmentConfiguration } from "../../packages/domain/src/configuration/sources/environment";
 import {
   createPostgresClientWithOptionalTls,
+  resolvePostgresTlsConnection,
   POSTGRES_TLS_DIR_ENV,
   type PostgresTlsConnection,
 } from "../../packages/domain/src/persistence/postgres-tls";
@@ -184,6 +185,22 @@ async function sealForMachine(
     { nowMs: FIXED_NOW_MS }
   );
   return { binding, sealed: serializePostgresClientPackage(pkg) };
+}
+
+function initialRequest(
+  homeDir: string,
+  checkoutDir: string,
+  expectedBinding: PostgresClientBinding,
+  sealedPackage: string
+) {
+  return {
+    homeDir,
+    checkoutDir,
+    expectedBinding,
+    expectedEndpoint: { database: "minsky", port: 51282 },
+    sealedPackage,
+    privateKey: machineA.privateKey,
+  };
 }
 
 async function freshRequest(provider: CloudProvider) {
@@ -432,14 +449,7 @@ test("a wrong replacement endpoint leaves the earlier selection and client files
   const { homeDir, checkoutDir } = createDisposableHome();
   const first = await sealForMachine("codex-cloud", machineA, basePayload);
   const initial = await installPostgresClientFiles(
-    {
-      homeDir,
-      checkoutDir,
-      expectedBinding: first.binding,
-      expectedEndpoint: { database: "minsky", port: 51282 },
-      sealedPackage: first.sealed,
-      privateKey: machineA.privateKey,
-    },
+    initialRequest(homeDir, checkoutDir, first.binding, first.sealed),
     { nowMs: FIXED_NOW_MS }
   );
   expect(initial.status).toBe("installed");
@@ -657,14 +667,7 @@ test("publication rechecks the selection after staging and preserves a concurren
   const selector = join(homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH);
   const hold = JSON.stringify({ hold: true });
   const result = await installPostgresClientFiles(
-    {
-      homeDir,
-      checkoutDir,
-      expectedEndpoint: { database: "minsky", port: 51282 },
-      expectedBinding: binding,
-      sealedPackage: sealed,
-      privateKey: machineA.privateKey,
-    },
+    initialRequest(homeDir, checkoutDir, binding, sealed),
     {
       nowMs: FIXED_NOW_MS,
       fs: {
@@ -692,14 +695,7 @@ test("a hold created after the final absent read wins the first publication", as
   let staged = false;
   let intervened = false;
   const result = await installPostgresClientFiles(
-    {
-      homeDir,
-      checkoutDir,
-      expectedEndpoint: { database: "minsky", port: 51282 },
-      expectedBinding: binding,
-      sealedPackage: sealed,
-      privateKey: machineA.privateKey,
-    },
+    initialRequest(homeDir, checkoutDir, binding, sealed),
     {
       nowMs: FIXED_NOW_MS,
       fs: {
@@ -859,14 +855,7 @@ describe("AT1: real disposable test home installation and CLI/hook client resolu
     const { binding, sealed } = await sealForMachine("codex-cloud", machineA, basePayload);
 
     const installed = await installPostgresClientFiles(
-      {
-        expectedEndpoint: { database: "minsky", port: 51282 },
-        expectedBinding: binding,
-        sealedPackage: sealed,
-        privateKey: machineA.privateKey,
-        homeDir,
-        checkoutDir,
-      },
+      initialRequest(homeDir, checkoutDir, binding, sealed),
       { nowMs: FIXED_NOW_MS }
     );
 
@@ -938,14 +927,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
     let writes = 0;
 
     const result = await installPostgresClientFiles(
-      {
-        expectedEndpoint: { database: "minsky", port: 51282 },
-        expectedBinding: binding,
-        sealedPackage: sealed,
-        privateKey: machineA.privateKey,
-        homeDir,
-        checkoutDir,
-      },
+      initialRequest(homeDir, checkoutDir, binding, sealed),
       {
         nowMs: FIXED_NOW_MS,
         fs: {
@@ -978,9 +960,12 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
     expect(env[POSTGRES_TLS_DIR_ENV]).toBeUndefined();
   });
 
-  test.each(["rename", "ca.crt", "tls.crt", "tls.key", "password", "read", "hold", "success"])(
+  const faults = ["rename", "ca.crt", "tls.crt", "tls.key", "password", "read", "hold", "success"];
+  test.each([...faults, "rotate-rename", "rotate-read", "rotate-success"])(
     "protects the previous login through replacement and final validation (%s)",
-    async (fault) => {
+    async (scenario) => {
+      const rotate = scenario.startsWith("rotate-");
+      const fault = scenario.replace(/^rotate-/, "");
       const first = await freshRequest("codex-cloud");
       const { homeDir, checkoutDir } = first;
       const deps = { nowMs: FIXED_NOW_MS };
@@ -992,11 +977,21 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       const root = join(homeDir, POSTGRES_CLIENT_STATE_DIR_RELATIVE, POSTGRES_CLIENT_DIR_NAME);
       const real = realPostgresClientFs();
       const hold = JSON.stringify({ version: 1, mode: "hold" });
-      const { binding, sealed } = await sealForMachine("codex-cloud", machineB, replacementPayload);
+      const port = rotate ? basePayload.port : replacementPayload.port;
+      const { binding, sealed } = await sealForMachine("codex-cloud", machineB, {
+        ...replacementPayload,
+        port,
+      });
+      const passwordMatches = (dir: string, password: string) => {
+        const url = `postgresql://minsky_cli@127.0.0.1:${port}/minsky?sslmode=verify-full`;
+        const env = { [POSTGRES_TLS_DIR_ENV]: dir };
+        return resolvePostgresTlsConnection(url, { env })?.password === password;
+      };
+      if (rotate) expect(passwordMatches(initial.tlsDir, INVENTED_PASSWORD)).toBe(true);
       const request = {
         homeDir,
         checkoutDir,
-        assignment: { ...binding, database: "minsky", port: 51283 },
+        assignment: { ...binding, database: "minsky", port },
         requestFreshDelivery: async () => ({
           expectedBinding: binding,
           sealedPackage: sealed,
@@ -1062,8 +1057,15 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
         },
       });
       assertNoSecretLeaked(JSON.stringify(result));
+      // Check the live process before any helper resets or reapplies the selection.
+      if (rotate && result.status === "failed") {
+        expect(passwordMatches(initial.tlsDir, INVENTED_PASSWORD)).toBe(true);
+      }
       if (fault === "success") {
         expect(result.status).toBe("installed");
+        if (rotate && result.status === "installed") {
+          expect(passwordMatches(result.tlsDir, INVENTED_PASSWORD_2)).toBe(true);
+        }
         expect(lockedAtCheck).toBe(true);
         if (result.status === "installed") expect(launches).toEqual([result.tlsDir]);
         expect(readdirSync(root)).toEqual([`install-${binding.exchangeId}`]);
@@ -1224,14 +1226,7 @@ describe("AT2: interrupted installs, incompatible paths, preservation and no fal
       const { homeDir, checkoutDir } = createDisposableHome();
       const first = await sealForMachine("claude-cloud", machineA, basePayload);
       const initial = await installPostgresClientFiles(
-        {
-          expectedEndpoint: { database: "minsky", port: 51282 },
-          expectedBinding: first.binding,
-          sealedPackage: first.sealed,
-          privateKey: machineA.privateKey,
-          homeDir,
-          checkoutDir,
-        },
+        initialRequest(homeDir, checkoutDir, first.binding, first.sealed),
         { nowMs: FIXED_NOW_MS }
       );
       expect(initial.status).toBe("installed");

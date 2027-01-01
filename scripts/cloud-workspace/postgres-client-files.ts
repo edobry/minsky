@@ -642,13 +642,15 @@ function selectAssignedLogin(
   selectionPath: string,
   sourcePath: string,
   expected: WorkerLogin,
-  material: ReadonlyMap<string, string>
+  material: ReadonlyMap<string, string>,
+  registerPassword = true
 ): void {
   const result = applyLocalCliSelection({
     env,
     argv: ["tasks", "list"],
     uid,
     configurationInitialized: false,
+    registerPassword,
     stat: (path) => fs.lstat(path === selectionPath ? sourcePath : path),
     readFile: (path) => {
       if (path !== selectionPath) {
@@ -806,7 +808,8 @@ function inspectForReuse(
       paths.selectionPath,
       paths.selectionPath,
       selection,
-      material
+      material,
+      false
     );
   } catch {
     // intentional-swallow: invalid/expired/corrupted files require fresh delivery without echoing content.
@@ -1013,7 +1016,8 @@ async function installAndSelect(
       paths.selectionPath,
       tempSelectionPath,
       staged,
-      material
+      material,
+      false
     );
 
     step = "publish";
@@ -1065,12 +1069,23 @@ async function installAndSelect(
         paths.selectionPath,
         paths.selectionPath,
         staged,
-        material
+        material,
+        false
       );
       verifyFiles();
       if (!ownsSelection()) throw new InstallFailure("validate", "published selection changed");
       // Unlink is the commit point. Until it succeeds the old generation is still needed.
       if (existing.state === "managed") resolved.fs.unlink(backup);
+      selectAssignedLogin(
+        resolved.fs,
+        resolved.uid,
+        env,
+        paths.selectionPath,
+        paths.selectionPath,
+        staged,
+        material,
+        true
+      );
     } catch {
       // All normal publishers use the same directory lock. If a different file appeared,
       // preserve it and the generations it may reference. Never quote a reader error.
