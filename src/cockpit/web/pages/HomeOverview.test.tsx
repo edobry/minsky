@@ -143,6 +143,34 @@ describe("Home decisions and workspace activity", () => {
     expect(calls[0]?.searchParams.get("project")).toBe(PEEZOMBIE_PROJECT.slug);
     expect(calls[0]?.searchParams.get("limit")).toBe("100");
   });
+  test("marks a project's partial history even when the task-scoped feed has no matches", async () => {
+    // The server drops workspace events with no project task. No matching
+    // event in the response is not evidence that this workspace was silent.
+    const views = show({ project: true, agents: [run("7", "Check invoices", "healthy", 3)] });
+    const row = await fleet().findByRole("link", { name: /Check invoices/ });
+    await fleet().findByText("Partial history · events with a project task only");
+    expect(within(row).getByRole("img").getAttribute("aria-label")).toMatch(
+      /partial.*no matching events/i
+    );
+    expect(
+      views.filter((x) => x.pathname === "/api/activity").map((x) => x.searchParams.get("project"))
+    ).toEqual([PEEZOMBIE_PROJECT.slug]);
+  });
+
+  test("announces individual event positions separately from the last-seen reading", async () => {
+    const events = [84, 6].map((age) => ({
+      relatedSessionId: "1",
+      createdAt: new Date(Date.now() - age * minute).toISOString(),
+    }));
+    show({ agents: [run("1", "Index updates", "idle", 2)], events });
+    const row = await fleet().findByRole("link", { name: /Index updates/ });
+    await waitFor(() => expect(row.querySelectorAll("[data-event-mark]")).toHaveLength(2));
+    const label = within(row).getByRole("img").getAttribute("aria-label");
+    expect(label).toContain("84 minutes ago");
+    expect(label).toContain("6 minutes ago");
+    expect(label).not.toMatch(/partial|2 minutes ago/i);
+  });
+
   test("names the linked workspace without turning it into a second Ask target", async () => {
     show({
       parent: "2",

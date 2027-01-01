@@ -101,15 +101,18 @@ export function position(stamp: number | null, now: number) {
 
 function marks(events: SystemEvent[] | undefined, now: number) {
   if (!Array.isArray(events)) return null;
-  const byWorkspace = new Map<string, number[]>();
+  const byWorkspace = new Map<string, { x: number; age: number }[]>();
   for (const event of events) {
     const id = event?.relatedSessionId;
     if (typeof id !== "string" || !id) continue;
-    const x = position(time(event.createdAt, now), now);
+    const at = time(event.createdAt, now);
+    if (at === null) continue;
+    const x = position(at, now);
     if (x === null) continue;
+    const mark = { x, age: Math.floor((now - at) / 60_000) };
     const existing = byWorkspace.get(id);
-    if (existing) existing.push(x);
-    else byWorkspace.set(id, [x]);
+    if (existing) existing.push(mark);
+    else byWorkspace.set(id, [mark]);
   }
   return byWorkspace;
 }
@@ -132,6 +135,8 @@ export function useHomeFleet() {
   const history = useQuery({
     // One bounded feed shared with Activity's all-events view. Absence from
     // the latest 100 records doesn't establish that a workspace was inactive.
+    // Project scope also drops events without a matching task. Keep that
+    // filter and identify the partial reading in the legend and on each track.
     queryKey: ["activity", "all", true, selectedSlug],
     queryFn: () =>
       apiFetchJson<{ events: SystemEvent[]; total: number; limit: number }>("/api/activity", {

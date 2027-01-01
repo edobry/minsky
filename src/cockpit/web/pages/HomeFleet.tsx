@@ -23,12 +23,22 @@ function seen(work: Work) {
   return work.last === null ? "Time unknown" : formatRelative(new Date(work.last).toISOString());
 }
 
+function eventTime(minutes: number) {
+  if (minutes < 1) return "less than a minute ago";
+  return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
+}
+
 function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
   const { events, now } = reading;
   const points = events?.get(work.id) ?? [];
   const last = position(work.last, now);
+  const scope = reading.project ? "Partial history, events with a project task only. " : "";
+  const count = points.length
+    ? `${points.length} ${points.length === 1 ? "event" : "events"}`
+    : "No matching events";
+  const positions = points.map(({ age }) => eventTime(age)).join(", ");
   const summary = events
-    ? `${points.length} ${points.length === 1 ? "event" : "events"} in the latest 100 over ${HISTORY_MINUTES} minutes`
+    ? `${scope}${count} in the latest 100 over ${HISTORY_MINUTES} minutes.${positions ? " " + positions : ""}`
     : reading.loadingHistory
       ? "Loading activity"
       : "Activity unavailable";
@@ -48,7 +58,7 @@ function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
         className="text-muted-foreground/35"
         fill="none"
       />
-      {points.map((x, index) => (
+      {points.map(({ x }, index) => (
         <line
           key={index}
           data-event-mark=""
@@ -240,6 +250,9 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
           <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />
           Last seen
         </span>
+        {events && reading.project && (
+          <span className="basis-full">Partial history · events with a project task only</span>
+        )}
         {unknown > 0 && <span>{unknown} unavailable</span>}
       </div>
     </div>
