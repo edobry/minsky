@@ -97,7 +97,7 @@ export function registerTaskTools(
         description: `Get a specific task by ID. See modelView. ${MANY_TO_READ}`,
         modelView: {
           description:
-            "Keep spec with includeSpec. Replace the exact message copy if unambiguous. Omit modelView for message only.",
+            "With includeSpec and modelView true, read spec. Replace exact message copy if unambiguous. Omit modelView for message only.",
           project: taskGetModelView,
         },
       },

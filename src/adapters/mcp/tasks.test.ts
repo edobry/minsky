@@ -114,9 +114,9 @@ describe("tasks.get model view", () => {
     expect(description).toContain("tasks_bulk-edit");
     const option = (schema as { properties: { modelView: { description: string } } }).properties
       .modelView.description;
-    expect(option).toContain("Keep spec with includeSpec.");
+    expect(option).toContain("With includeSpec and modelView true, read spec.");
     // Ambiguous messages are left intact, so the option cannot promise a single copy.
-    expect(option).toContain("Replace the exact message copy if unambiguous.");
+    expect(option).toContain("Replace exact message copy if unambiguous.");
     expect(option).toContain("Omit modelView for message only.");
     // The combined UTF-8 size of the two descriptions before the guidance changed.
     const previousBytes = 246;
