@@ -1872,9 +1872,9 @@ describe("fetchPullRequestContext — too-large diff (mt#4434)", () => {
   });
 
   test("fails loudly when BOTH paths are unavailable", async () => {
-    // Diff refused AND no per-file patches (fetchListFiles returns [] on error
-    // and above MAX_FILES_FETCHED). An empty diff would reach the model as a PR
-    // with no changes — indistinguishable from "nothing to review".
+    // Diff refused AND no per-file patches (empty successful listing). An empty
+    // diff would reach the model as a PR with no changes — indistinguishable from
+    // "nothing to review".
     const octokit = buildContextOctokit(async () => {
       throw tooLargeError();
     }, []);

@@ -86,6 +86,7 @@ import { asksRepairParams, buildRepairDeps } from "./asks-repair";
 import { PACKAGING_REMINDER, packagingReminderFor } from "./asks-packaging-reminder";
 import {
   ASKS_WAIT_DESCRIPTION,
+  READ_FULL_ANSWER,
   asksWaitParams,
   mayActOnRead,
   runAsksWait,
@@ -1655,7 +1656,9 @@ export function formatAskWaitMessage(result: AskWaitForResponseResult): string {
       : `✓ Ask resolved (${result.state}) by ${result.response.responder} ` +
         `after ${secs}s / ${result.pollCount} poll(s)`;
     const note = result.response.note;
-    const context = note ? ["", "Note from the operator", note] : [];
+    const heading =
+      result.response.responder === "operator" ? "Note from the operator" : "Responder note";
+    const context = note ? ["", heading, note] : [];
     return [headline, "", payloadStr, ...context].join("\n");
   }
   if (result.terminal) {
@@ -2092,15 +2095,16 @@ export function registerAsksCommands(
       id: "asks.get",
       category: CommandCategory.TOOLS,
       name: "get",
-      description:
-        "Fetch a single full Ask record by id — the ergonomic path for inspecting a " +
-        "specific Ask without pulling a whole `asks_list` page (mt#2748). `id` accepts a " +
-        "full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id " +
-        "(mt#2965). Use `asks_list` with `summary: true` to browse/filter across many Asks " +
-        "instead.",
+      description: [
+        "Fetch a single full Ask record by id. This read does not claim an answer.",
+        READ_FULL_ANSWER,
+        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
+          "or an `ask#N` short id (mt#2965). Use `asks_list` with `summary: true` " +
+          "to browse/filter across many Asks instead (mt#2748).",
+      ].join(" "),
       requiresSetup: true,
       parameters: asksGetParams,
-      execute: async (params): Promise<Ask & { mayAct?: string }> => {
+      execute: async (params): Promise<Ask & { mayAct?: string; answerGuidance?: string }> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.get"));
 
         const rawId = params.id as string;
@@ -2112,6 +2116,10 @@ export function registerAsksCommands(
         // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
         const linked = withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
         const mayAct = mayActOnRead(ask);
+        if (ask.response?.responder === "operator") {
+          const read = { answerGuidance: READ_FULL_ANSWER, ...linked };
+          return mayAct ? { mayAct, ...read } : read;
+        }
         return mayAct ? { ...linked, mayAct } : linked;
       },
     })

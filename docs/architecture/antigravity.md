@@ -53,6 +53,17 @@ as a system message, once. It is the lookup Claude Code chats get (`memory-searc
 neither does the same text sent twice in a row. The other notes Claude Code adds to a message are not
 given here.
 
+The local memory lookup log (`memory-search/diagnostics.jsonl` under the Minsky state directory)
+records the configured route as `client`. Count `antigravity` and `claude-code` separately. Count
+`unknown`, unrecognized values and older rows with no field as unknown, even if the backend or
+conversation ID looks familiar. Version 4 describes the lookup behavior and can appear with or
+without this field. Include skipped and failed calls when comparing the routes.
+
+Only the Claude prompt command carries `--minsky-claude-entry`. Compiled commands for other clients
+omit it. Antigravity labels its own lookup and sends no external measurement. The label establishes
+neither caller identity nor what reached the model. Assess whether the memory changed a decision
+using separate observations of receipt and action.
+
 **Rules** (`antigravity-file-rules.ts`). After `read_file`, `write_file` and `edit_file` the rules whose
 `paths` match the file stand below the result. The choice, the limit of 8,000 characters for a rule and
 the switch that turns it off are those of Minsky's own file tools
