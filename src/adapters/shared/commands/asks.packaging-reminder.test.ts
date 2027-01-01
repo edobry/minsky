@@ -1,6 +1,7 @@
 /** Filing or editing an ask answers with the packaging reminder (mt#5923). */
 import { afterAll, describe, expect, test } from "bun:test";
 import { FakeAskRepository, respondAndCloseAsk } from "@minsky/domain/ask/repository";
+import { ServerRestart } from "@minsky/domain/utils/server-restart";
 import { sharedCommandRegistry } from "../command-registry";
 import { PACKAGING_REMINDER, registerAsksCommands } from "./asks";
 import { packagingReminderFor } from "./asks-packaging-reminder";
@@ -8,11 +9,26 @@ import { packagingReminderFor } from "./asks-packaging-reminder";
 const context = { interface: "mcp", workspacePath: "/__nonexistent_dir_for_reminder__" };
 const DIRECTION_KIND = "direction.decide";
 const CHAT_PROMPT_PREFIX = "While the principal is replying";
+const SECOND_FORM = "second input form";
 
-async function run(id: string, params: Record<string, unknown>) {
+const EXPECTED_PENDING = `${PACKAGING_REMINDER} Check by ID that this Ask is still open. If unsure, do not prompt. Use ordinary prose and the original live link within the repeat limits. Do not open a second input form. Keep the receipt and renew the original wait.`;
+
+function expectPresentation(text: string) {
+  expect(text).toContain("by ID");
+  expect(text).toContain("still open");
+  expect(text).toContain("ordinary prose");
+  expect(text).toContain("live link");
+  expect(text).toContain(SECOND_FORM);
+  expect(text).toContain("renew the original wait");
+}
+
+async function run<T = { id?: string; packagingReminder?: string }>(
+  id: string,
+  params: Record<string, unknown>
+) {
   const command = sharedCommandRegistry.getCommand(id);
   if (!command) throw new Error(`${id} is not registered`);
-  return (await command.execute(params, context)) as { id?: string; packagingReminder?: string };
+  return (await command.execute(params, context)) as T;
 }
 
 /** The registry is shared by every test file in the process, so leave no asks commands behind. */
@@ -75,11 +91,19 @@ describe("asks packaging reminder", () => {
     expect(edited.packagingReminder).toBe(PACKAGING_REMINDER);
   });
 
-  test("for an open Ask, reminds to verify state, keep one live link in prose, and not open a second form", () => {
-    expect(PACKAGING_REMINDER).toContain("still open");
-    expect(PACKAGING_REMINDER).toContain("live link");
-    expect(PACKAGING_REMINDER).toContain("second input form");
-    expect(PACKAGING_REMINDER).toContain("renew the original wait");
+  // Standalone replies and edits keep their original reminder. Only a verified
+  // pending blocking wait can instruct the caller about presenting it again.
+  test("the extra presentation steps belong only to a pending blocking wait", () => {
+    const ask = { kind: DIRECTION_KIND, state: "suspended" as const, routingTarget: "operator" };
+    const pending = packagingReminderFor(ask, { status: "pending" });
+    expect(pending).toContain(PACKAGING_REMINDER);
+    expect(pending.length).toBeLessThanOrEqual(1100);
+    expectPresentation(pending);
+    expect(packagingReminderFor(ask)).toBe(PACKAGING_REMINDER);
+    expect(PACKAGING_REMINDER).toEndWith("plain lines under their question.");
+    expect(
+      packagingReminderFor({ ...ask, routingTarget: "reviewer" }, { status: "pending" })
+    ).not.toContain("still open");
   });
 
   test("a blocking wait that is no longer pending never returns a stale presentation reminder", () => {
@@ -95,7 +119,7 @@ describe("asks packaging reminder", () => {
       expect(reminder).not.toContain("write the whole question");
     }
 
-    expect(packagingReminderFor(snapshot, { status: "pending" })).toBe(PACKAGING_REMINDER);
+    expect(packagingReminderFor(snapshot, { status: "pending" })).toBe(EXPECTED_PENDING);
   });
 
   test("a restart leaves the wait pending without inviting a new answer", () => {
@@ -108,8 +132,8 @@ describe("asks packaging reminder", () => {
     const restart = { id: ask.id, status: "pending", notFinished: "server restarts" };
     const message = packagingReminderFor(ask, restart);
     expect(message).not.toContain(CHAT_PROMPT_PREFIX);
-    expect(message).not.toContain("second input form");
-    expect(packagingReminderFor(ask, { status: "pending" })).toBe(PACKAGING_REMINDER);
+    expect(message).not.toContain(SECOND_FORM);
+    expect(packagingReminderFor(ask, { status: "pending" })).toBe(EXPECTED_PENDING);
   });
 
   test("two-Ask blocking create control: resolved Ask suppresses stale presentation while open Ask keeps it", async () => {
@@ -198,6 +222,38 @@ describe("asks packaging reminder", () => {
     };
 
     expect(openCreate.wait).toMatchObject({ status: "pending", waiterId: receiptB });
-    expect(openCreate.packagingReminder).toBe(PACKAGING_REMINDER);
+
+    // Recovery locates the filing but cannot tell us whether to present it.
+    const found = await run<{ recovery: string; asks: { id: string }[] }>("asks.list", {
+      waiterId: receiptB,
+      callerActorId: owner,
+    });
+    expect(found).toEqual({ recovery: "matched", asks: [{ id: openCreate.id }] });
+    const waitParams = {
+      id: found.asks[0]?.id,
+      waiterId: receiptB,
+      callerActorId: owner,
+    };
+    const restart = new ServerRestart();
+    restart.announce();
+    const interrupted = await restart.run(() =>
+      run<{ next: string; notFinished?: string }>("asks.wait-for-response", waitParams)
+    );
+    expect(interrupted.notFinished).toContain("restarts");
+    expect(interrupted.next).not.toContain("still open");
+    expect(interrupted.next).not.toContain(SECOND_FORM);
+
+    const renewed = await run<{ next: string }>("asks.wait-for-response", waitParams);
+    expect(renewed).toMatchObject({
+      id: openCreate.id,
+      waiterId: receiptB,
+      status: "pending",
+      approved: false,
+    });
+    expect(renewed.next).toContain("asks_wait_for_response");
+    expectPresentation(renewed.next);
+    expect(openCreate.packagingReminder).toBe(EXPECTED_PENDING);
+    expectPresentation(openCreate.packagingReminder ?? "");
+    expect(renewed).not.toHaveProperty("response");
   });
 });

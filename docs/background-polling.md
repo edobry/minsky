@@ -439,6 +439,21 @@ and `waiterId` on every `pending` result. Renewals return the wait object direct
 Each call renews three 15-second polling windows, with progress where supported.
 This bounds the sleep budget even for clients without progress support.
 
+At the end of the last interval, Minsky reads the same Ask again and checks its owner,
+route, question and receipt. An operator answer can now be `ready` even if it arrived
+during the last sleep. On a server restart, a `pending` result with `notFinished` can
+precede this check. Keep the receipt, follow the restart instructions and do not ask again.
+A recovered filing identifies the original Ask. Renew its wait to learn the current outcome.
+
+An ordinary `pending` result can go stale after the last read. Before presenting anything,
+check the exact ID again. If the same question still needs an answer and the repeat rules
+allow it, explain it in ordinary prose with its original live link. Never open a second
+response form. If the state is uncertain or the question has been resolved, do not prompt
+even in plain text. Check each Ask independently. Minsky cannot dismiss a native form
+already shown by the client. A late reply cannot reopen a closed Ask. Follow
+[the refusal notice](asks-mutation-command-reference.md) if a typed reply crosses an edit
+or answer. Another edit can still occur between the final lookup and the write.
+
 Polling never consumes a decision, even when a client times out and the server
 keeps polling. On `ready`, immediately repeat the wait with `claim: true` to
 take the decision. Only an `answered` result carries a recorded operator response. Check the exact

@@ -24,6 +24,7 @@ import type { Ask } from "@minsky/domain/ask/types";
 import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
+import { PENDING_PRESENTATION } from "./asks-packaging-reminder";
 
 export const ASKS_WAIT_DESCRIPTION =
   "Block until an Ask reaches responded/closed (returns the response payload), " +
@@ -245,12 +246,16 @@ async function waitForAsk(
     return waitUntilAnswered(id, waiterId, { ...deps, onProgress: (line) => log.cliWarn(line) });
   }
   if (waiterId) {
-    return waitForBlockingAsk(id, waiterId, {
+    const wait = await waitForBlockingAsk(id, waiterId, {
       ...deps,
       claim: params.claim,
       callerActorId: params.callerActorId,
       onProgress: ctx.onProgress,
     });
+    // Creation has a packaging reminder. Renewal, including after recovery,
+    // returns just this wait. A restart can cut it short before the last read.
+    if (wait.status !== "pending" || wait.notFinished !== undefined) return wait;
+    return { ...wait, next: `${wait.next} ${PENDING_PRESENTATION}` };
   }
   return askWaitForResponse(
     { id, timeoutSeconds: params.timeoutSeconds, intervalSeconds: params.intervalSeconds },

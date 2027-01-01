@@ -498,14 +498,22 @@ export function respondFromStoredCodex(
   );
 }
 
+export type ChatLookup = Pick<TypedAnswerDeps, "readChat" | "sleep">;
+
 export async function respondFromTranscript(
   repo: AskRepository,
   params: RecordedWords,
   db: PostgresJsDatabase | null,
-  synchronize?: SynchronizeCodex
+  synchronize?: SynchronizeCodex,
+  lookup?: ChatLookup
 ) {
   const stored = db ? await respondFromStoredCodex(db, params, synchronize) : null;
-  return stored ?? respondWithTypedWords(repo, params, machineTypedAnswerDeps());
+  if (stored) return stored;
+  // File readers supply only the transcript and clock. The store owns Codex evidence.
+  const deps = lookup
+    ? { readChat: lookup.readChat, sleep: lookup.sleep }
+    : machineTypedAnswerDeps();
+  return respondWithTypedWords(repo, params, deps);
 }
 
 /**

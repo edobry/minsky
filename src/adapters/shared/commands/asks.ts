@@ -129,6 +129,7 @@ import {
   respondAsCaller,
   respondFromTranscript,
   typedWordsParams,
+  type ChatLookup,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -1998,6 +1999,7 @@ export function registerAsksCommands(
   container?: AppContainerInterface,
   workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
     answerSinks?: AnsweredAskSinks;
+    typedChat?: ChatLookup;
   },
   synchronizeCodex?: SynchronizeCodex
 ): void {
@@ -2202,7 +2204,8 @@ export function registerAsksCommands(
                 recordedBy: source.responder,
               },
               await getAskDb(container),
-              synchronizeCodex
+              synchronizeCodex,
+              workflow?.typedChat
             )
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 

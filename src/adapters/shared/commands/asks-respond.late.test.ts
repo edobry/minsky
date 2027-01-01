@@ -237,6 +237,78 @@ describe("late typed replies after Cockpit resolution (mt#6916)", () => {
     );
   }
 
+  test.each([
+    ["yes, approve", "approve"],
+    ["no, decline", "decline"],
+  ])("registered command sends no event or wake on a crossed %s", async (quote, option) => {
+    const repo = new FakeAskRepository();
+    const ask = await fileSuspendedAsk(repo);
+    // A colon makes this synthetic source ineligible for the machine's file reader.
+    const chat = "fixture:registered-late";
+    const events: unknown[] = [];
+    const wakes: unknown[] = [];
+    let reply: ReturnType<typeof secondsAfter> | undefined;
+    let reads = 0;
+    unregisterAsks();
+    try {
+      registerAsksCommands(undefined, {
+        repo,
+        typedChat: {
+          readChat: (id: string) => {
+            if (id !== chat) return null;
+            reads += 1;
+            return reply ? [[OPENING, reply]] : [[OPENING]];
+          },
+          sleep: async () => {
+            await resolveInCockpit(repo, ask.id);
+            reply = secondsAfter(ask, 45, fromApp(quote, 0));
+          },
+        },
+        answerSinks: {
+          emitEvent: async (event) => {
+            events.push(event);
+          },
+          buildWakeSink: async () => ({
+            emit: async (wake) => {
+              wakes.push(wake);
+            },
+          }),
+        },
+      });
+      const command = sharedCommandRegistry.getCommand("asks.respond");
+      if (!command) throw new Error("asks.respond not registered");
+      const send = (id: string, words: string, choice: string) =>
+        command.execute(
+          { id, chat, quote: words, option: choice, callerActorId: OWNER },
+          { interface: "mcp" }
+        );
+      const late = await send(ask.id, quote, option);
+      expect(late).toMatchObject({
+        recorded: false,
+        refusal: "ask-changed",
+        ask: {
+          id: ask.id,
+          state: "closed",
+          response: { responder: OPERATOR, answeredVia: "cockpit-local", note: COCKPIT_NOTE },
+        },
+      });
+      expect(reads).toBe(2);
+      expect(events).toEqual([]);
+      expect(wakes).toEqual([]);
+
+      // The same command and both sinks still deliver a real winning write in the fake repo.
+      const control = await fileSuspendedAsk(repo, CONTROL_RECEIPT);
+      reply = secondsAfter(control, 45, fromApp("yes, approve", 0));
+      expect(await send(control.id, "yes, approve", "approve")).toMatchObject({
+        ask: { id: control.id, state: "closed", response: { answeredVia: "chat" } },
+      });
+      expect(events).toMatchObject([{ eventType: "ask.answered", payload: { askId: control.id } }]);
+      expect(wakes).toMatchObject([{ kind: "ask.answered", askId: control.id }]);
+    } finally {
+      unregisterAsks();
+    }
+  });
+
   test("an unreadable Ask state after lookup is never described as open", async () => {
     const repo = new FakeAskRepository();
     const ask = await fileSuspendedAsk(repo);

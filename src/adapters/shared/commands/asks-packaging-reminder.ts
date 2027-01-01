@@ -21,9 +21,13 @@ export const PACKAGING_REMINDER =
   "the rest in one line. Four lines each, outside the report budget. Several questions in one " +
   "message go into ONE numbered list: each number is one question with its own ask, named by " +
   "its link. No second numbered list (options, steps) in that message; options are lettered or " +
-  "plain lines under their question. " +
-  "Check by ID that this Ask is still open before presenting it. Use ordinary prose with its live link. " +
-  "Do not open a second input form. For a pending wait, renew the original wait.";
+  "plain lines under their question.";
+
+/** Only a blocking wait that finished its last check can give this instruction. */
+export const PENDING_PRESENTATION =
+  "Check by ID that this Ask is still open. If unsure, do not prompt. Use ordinary prose and the " +
+  "original live link within the repeat limits. Do not open a second input form. Keep the receipt " +
+  "and renew the original wait.";
 
 const SETTLED_WAIT_REMINDER =
   "Follow the wait result. Do not present, repeat or refile this question.";
@@ -49,5 +53,6 @@ export function packagingReminderFor(
     ask.state !== "responded" &&
     !isTerminal(ask.state) &&
     (!ask.routingTarget || ask.routingTarget === "operator");
-  return forTheChat ? PACKAGING_REMINDER : PACKAGING_FORM_REMINDER;
+  if (!forTheChat) return PACKAGING_FORM_REMINDER;
+  return wait ? `${PACKAGING_REMINDER} ${PENDING_PRESENTATION}` : PACKAGING_REMINDER;
 }
