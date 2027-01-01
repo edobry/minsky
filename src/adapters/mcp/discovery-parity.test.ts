@@ -28,12 +28,19 @@ function fixture() {
   return { server, mapper, registry };
 }
 
-async function connect(server: ReturnType<typeof createTestServer>, name: string) {
+type TestServer = ReturnType<typeof createTestServer>;
+type Transport = Parameters<TestServer["connectTransport"]>[0];
+
+async function connect(
+  server: TestServer,
+  name: string,
+  decorate: (remote: InMemoryTransport) => Transport = (remote) => remote
+) {
   const [local, remote] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name, version: "1.0.0" });
-  await server.connectTransport(remote);
+  await server.connectTransport(decorate(remote));
   await client.connect(local);
-  return { client, remote };
+  return { client };
 }
 
 async function report(client: Client, name = listId) {
@@ -109,6 +116,12 @@ test("MCP lists accepted definitions once, while CLI includes hidden shared comm
       tools.delete(nativeId);
       tools.delete(nativeAlias);
       expect((await report(client)).methods).not.toContain(nativeId);
+      // Listing and dispatch are separate. A stale alias could still resolve the lazy handler.
+      for (const name of [hiddenId, "session_inspect", nativeId, nativeAlias]) {
+        await expect(client.callTool({ name, arguments: {} })).rejects.toThrow(
+          `Tool '${name}' not found`
+        );
+      }
       expect(loaded).toBe(0);
     } finally {
       await client.close();
@@ -129,10 +142,20 @@ test("two clients sharing a daemon see independent scopes and recheck use after 
   const { mapper, server, registry } = fixture();
   const contexts: Record<string, unknown>[] = [];
   let calls = 0;
-  const bind = (remote: InMemoryTransport, binding: Binding) => {
-    const receive = remote.onmessage?.bind(remote);
-    if (!receive) throw new Error("Expected a connected transport");
-    remote.onmessage = (...message) => caller.run(binding, () => receive(...message));
+  const bind = (binding: Binding) => (remote: InMemoryTransport) => {
+    const transport: Transport = {
+      start: () => remote.start(),
+      send: (message, options) => remote.send(message, options),
+      close: () => remote.close(),
+    };
+    remote.onmessage = (...message) => caller.run(binding, () => transport.onmessage?.(...message));
+    remote.onclose = () => transport.onclose?.();
+    remote.onerror = (error) => transport.onerror?.(error);
+    return transport;
+  };
+  const probe = () => {
+    calls += 1;
+    return { ok: true };
   };
   try {
     registerSharedCommandsWithMcp(mapper, {
@@ -147,32 +170,32 @@ test("two clients sharing a daemon see independent scopes and recheck use after 
       description: "Guarded fixture",
       handler: async () => {
         if (!current()?.has(nativeId)) throw new Error(deniedMessage);
-        calls += 1;
-        return { ok: true };
+        return probe();
       },
     });
     const broad: Binding = { allowed: new Set([listId, nativeId, "not.registered"]) };
     const narrow: Binding = { allowed: new Set([listId]) };
-    const one = await connect(server, "test-client");
-    const two = await connect(server, "claude-desktop");
+    const one = await connect(server, "test-client", bind(broad));
+    const two = await connect(server, "claude-desktop", bind(narrow));
     try {
-      bind(one.remote, broad);
-      bind(two.remote, narrow);
       const [left, right] = await Promise.all([report(one.client), report(two.client, listAlias)]);
       expect(left.methods).toEqual([listId, nativeId]);
       expect(right.methods).toEqual([listId]);
       for (const name of [nativeId, nativeAlias]) {
+        const before = calls;
         // A thrown guard refusal crosses this transport as an SDK protocol error.
         await expect(two.client.callTool({ name, arguments: {} })).rejects.toThrow(deniedMessage);
+        expect(calls).toBe(before);
         const allowed = await one.client.callTool({ name, arguments: {} });
         expect(allowed.isError).not.toBe(true);
+        expect(calls).toBe(before + 1);
       }
       expect(calls).toBe(2);
       broad.stale = true;
-      await expect(one.client.callTool({ name: nativeId, arguments: {} })).rejects.toThrow(
-        deniedMessage
-      );
-      expect(calls).toBe(2);
+      for (const name of [nativeId, nativeAlias]) {
+        await expect(one.client.callTool({ name, arguments: {} })).rejects.toThrow(deniedMessage);
+        expect(calls).toBe(2);
+      }
       expect((await report(one.client)).methods).toEqual([]);
       narrow.allowed = new Set();
       expect((await report(two.client)).methods).toEqual([]);
