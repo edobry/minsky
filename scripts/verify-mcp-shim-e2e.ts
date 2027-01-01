@@ -35,8 +35,9 @@
  *                      case 2 supplies structurally: the env var is the ONLY
  *                      source, so its absence necessarily produces no stamp
  *                      at all rather than some ambient fallback identity).
- *   2. hookless:       env var absent -> tools/call forwarded with NO
- *                      _meta["io.minsky/agent_id"] key at all (AT3).
+ *   2. hookless:       env var absent, isolated HOME -> tools/call carries
+ *                      exactly _meta["io.minsky/process_agent_id"] =
+ *                      unknown:hash:<16 lowercase hex> (mt#5446 / mt#7232).
  *   3. already-set:    an inbound tools/call already carrying agent_id in
  *                      _meta passes through UNCHANGED (AT2).
  *   4. cold-start:     daemon stopped mid-conversation, restarted on the
@@ -54,6 +55,8 @@
 import { sleep } from "@minsky/shared/sleep";
 import { spawn, type ChildProcess } from "child_process";
 import { randomUUID } from "crypto";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import { createInterface } from "readline";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -69,6 +72,34 @@ const EXPECTED_AGENT_ID = `com.anthropic.claude-code:conv:${TEST_UUID}`;
 const EXPECTED_BAGGAGE = `${GEN_AI_CONVERSATION_ID_KEY}=${TEST_UUID}`;
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const CLI_ENTRY = join(SCRIPT_DIR, "cli-entry.ts");
+const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";
+const PROCESS_ONLY_ID = /^unknown:hash:[0-9a-f]{16}$/;
+
+/**
+ * Hookless tools/call must carry only the Layer-1 process key. A missing,
+ * malformed, declared, baggage, or extra field is a failure (mt#7232).
+ */
+export function assertHooklessProcessOnlyMeta(receivedMeta: unknown): string | null {
+  if (receivedMeta === null || receivedMeta === undefined) {
+    return "missing _meta: expected exactly io.minsky/process_agent_id";
+  }
+  if (typeof receivedMeta !== "object" || Array.isArray(receivedMeta)) {
+    return `malformed _meta: expected an object, got ${JSON.stringify(receivedMeta)}`;
+  }
+
+  const meta = receivedMeta as Record<string, unknown>;
+  const keys = Object.keys(meta);
+  if (keys.length !== 1 || keys[0] !== PROCESS_AGENT_ID_META_KEY) {
+    return `expected exactly {${PROCESS_AGENT_ID_META_KEY}}, got: ${JSON.stringify(meta)}`;
+  }
+
+  const processId = meta[PROCESS_AGENT_ID_META_KEY];
+  if (typeof processId !== "string" || !PROCESS_ONLY_ID.test(processId)) {
+    return `expected ${PROCESS_AGENT_ID_META_KEY} to be unknown:hash:<16 lowercase hex>, got: ${JSON.stringify(processId)}`;
+  }
+
+  return null;
+}
 
 interface JsonRpcLine {
   jsonrpc?: string;
@@ -159,8 +190,15 @@ interface ShimHandle {
 }
 
 function spawnShim(daemonUrl: string, env: Record<string, string | undefined>): ShimHandle {
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...process.env, ...env })) {
+    if (value !== undefined) childEnv[key] = value;
+  }
+  if (env["CLAUDE_CODE_SESSION_ID"] === undefined && "CLAUDE_CODE_SESSION_ID" in env) {
+    delete childEnv["CLAUDE_CODE_SESSION_ID"];
+  }
   const child = spawn("bun", [CLI_ENTRY, "mcp", "shim", "--url", daemonUrl], {
-    env: { ...process.env, ...env },
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -531,29 +569,32 @@ async function main(): Promise<void> {
     })
   );
 
-  if (ambientLiveId) {
-    // A hookless environment is one with NO identity source at all. Where a live
-    // mapping exists it is a real source, so the condition cannot be simulated
-    // by unsetting the env var — the shim correctly stamps the mapped id, and
-    // asserting "no _meta" here would be asserting the defect. Reported as a
-    // skip rather than quietly dropped.
-    results.push({
-      name: "hookless: absent env forwards tools/call without _meta agent_id key (AT3)",
-      pass: true,
-      detail: `SKIP: cannot simulate hookless — a live mapping exists for harness pid ${ambientHarnessPid}, which is itself a valid identity source`,
+  // Isolated HOME keeps a live mapping on this machine from becoming an
+  // identity source. The case always runs; a skip here would hide the wire.
+  const isolatedHome = mkdtempSync(join(tmpdir(), "minsky-shim-hookless-"));
+  try {
+    const hookless = await runIdentityCase({
+      name: "hookless: isolated home forwards tools/call with process identity only (AT3)",
+      env: {
+        HOME: isolatedHome,
+        XDG_STATE_HOME: join(isolatedHome, ".local", "state"),
+        CLAUDE_CODE_SESSION_ID: undefined,
+      },
+      assert: (toolResp) => {
+        const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
+          ?.receivedMeta;
+        return assertHooklessProcessOnlyMeta(receivedMeta);
+      },
     });
-  } else {
-    results.push(
-      await runIdentityCase({
-        name: "hookless: absent env forwards tools/call without _meta agent_id key (AT3)",
-        env: { CLAUDE_CODE_SESSION_ID: undefined },
-        assert: (toolResp) => {
-          const receivedMeta = (toolResp.result as { receivedMeta?: unknown } | undefined)
-            ?.receivedMeta;
-          return receivedMeta ? `unexpected _meta present: ${JSON.stringify(receivedMeta)}` : null;
-        },
-      })
-    );
+    results.push({
+      ...hookless,
+      detail:
+        hookless.detail === "ok"
+          ? `ok: isolated HOME ${isolatedHome}; process identity only`
+          : hookless.detail,
+    });
+  } finally {
+    rmSync(isolatedHome, { recursive: true, force: true });
   }
 
   results.push(await runAlreadySetCase(expectedActiveBaggage));
@@ -567,4 +608,6 @@ async function main(): Promise<void> {
   process.exit(pass ? 0 : 1);
 }
 
-await main();
+if (import.meta.main) {
+  await main();
+}
