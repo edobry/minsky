@@ -981,6 +981,47 @@ test("a personal grant cannot follow a changed destination during channel resolu
   outbox.close();
 });
 
+test.each(["retry", "deferred"] as const)(
+  "a released attempt cannot act on the next connection's claim after %s",
+  async (release) => {
+    const isolated = createIsolatedServices();
+    try {
+      const file = join(isolated.place().cwd, "released-notices.sqlite");
+      using first = new Database(file);
+      using second = new Database(file);
+      const sender = noticeOutbox(first);
+      const replacement = noticeOutbox(second);
+      const { records, source, now } = privateHistory();
+      await sendNotices(sender, channel(delivered).deps, now, source);
+      records.push(sample(NOW + MINUTE, 1));
+      const verify = { ...source, now, maxPages: 3, scheduled: { allowsPersonal: () => true } };
+      expect(await sender.codex.record(verify)).toMatchObject({ state: "current", recorded: 1 });
+      const old = sender.claim(now());
+      if (!old) throw new Error("Expected an initial scheduled claim");
+      sender.settle(old.key, release, old);
+      expect(await replacement.codex.record(verify)).toMatchObject({ state: "current" });
+      const current = replacement.claim(now());
+      if (!current) throw new Error("Expected a claim on the other connection");
+      expect(current.key).toBe(old.key);
+      expect(current.sentAt).toBe(old.sentAt);
+
+      const allowed = () => true;
+      const start = async () => true;
+      const stale = sender.startCodex(old, allowed, start);
+      for (const result of ["sent", "retry", "deferred", "unconfirmed"] as const) {
+        sender.settle(old.key, result, old);
+        expect(replacement.codex.since(0)).toMatchObject([{ requestId, personal: "sending" }]);
+      }
+      expect(stale).toBeUndefined();
+      expect(await replacement.startCodex(current, allowed, start)).toBe(true);
+      replacement.settle(current.key, "sent", current);
+      expect(sender.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
+    } finally {
+      await isolated.stop();
+    }
+  }
+);
+
 const foreignSettlement = "foreign settlement";
 test.each(["recover", foreignSettlement, "recover after start", "reclaim"] as const)(
   "the sending connection must still own a Codex notice during setup (%s)",

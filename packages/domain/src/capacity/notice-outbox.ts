@@ -504,22 +504,30 @@ export function noticeOutbox(db: Database): NoticeOutbox {
     },
 
     settle(key, result, claim) {
+      let settled = false;
       db.transaction(() => {
         const row = state.get(key);
-        if (row?.kind === "codex-change" && (row.outcome !== "sending" || !owns(key, claim)))
-          return;
+        if (!row) return;
+        if (row.kind === "codex-change" && (row.outcome !== "sending" || !owns(key, claim))) return;
         if (result === "retry" || result === "deferred") {
           if (result === "deferred") keep("codex-deferred", key);
           db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
-          return;
+        } else {
+          db.run("UPDATE notice SET outcome = ? WHERE key = ?", [result, key]);
+          db.run(
+            `UPDATE notice SET outcome = 'covered'
+             WHERE outcome IS NULL AND key = (SELECT covers FROM notice WHERE key = ?)`,
+            [key]
+          );
         }
-        db.run("UPDATE notice SET outcome = ? WHERE key = ?", [result, key]);
-        db.run(
-          `UPDATE notice SET outcome = 'covered'
-           WHERE outcome IS NULL AND key = (SELECT covers FROM notice WHERE key = ?)`,
-          [key]
-        );
+        settled = row.kind === "codex-change";
       }).immediate();
+      // After release another connection can own the same key at the same time.
+      // A rejected settlement must leave the current attempt intact.
+      if (settled) {
+        owned = null;
+        legacyRaw = false;
+      }
     },
 
     since(at) {
