@@ -179,6 +179,8 @@ describe("which changes make the server stale", () => {
     // Without another call: on a quiet machine there may be none.
     expect(told).toBe(1);
     expect(detector.isCurrentlyStale()).toBe(true);
+    // Even if the exit fails, another request is no longer needed to discover the move.
+    expect(detector.restartWait(FIRST_CHECK_MS + 610_000)).toBeUndefined();
     expect(detector.getStaleWarning(FIRST_CHECK_MS + MINUTE_MS + 1)).toContain("now at movedhea");
     expect(told).toBe(1);
   });

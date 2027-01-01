@@ -5,6 +5,7 @@
  * this process's MCP transports — is injected, so nothing here reads a real
  * client file, spawns a process or touches storage.
  */
+import { setup as setupRecommendation } from "./capacity-recommend-fixtures";
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
@@ -27,8 +28,10 @@ import {
 import { createHash } from "node:crypto";
 import type { ResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import type { SpentOffer } from "@minsky/domain/capacity/reset-offers";
-import type { McpServerTransport } from "../../../mcp/transport-locality";
+import { EventEmitter } from "node:events";
+import { withDaemonHostReads, type McpServerTransport } from "../../../mcp/transport-locality";
 
+const UNTRUSTED_CALLER = "untrusted-caller";
 const SESSION_UUID = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 
@@ -160,7 +163,7 @@ describe("createVersionRunner", () => {
     const fake = heldOpenProcess();
     const timer = immediateDeadline();
     const run = createVersionRunner(() => fake.process, 64, timer.deadline);
-    expect(await run()).toEqual({ exitCode: null, stdout: "" });
+    expect(await run()).toEqual({ exitCode: null, stdout: "", failure: "timeout" });
     expect(timer.requested).toEqual([2_000]);
     expect(fake.kills()).toBe(1);
     expect(fake.cancels()).toBe(1);
@@ -189,7 +192,26 @@ describe("createVersionRunner", () => {
     expect(timer).toEqual({ requested: 1, cleared: 1 });
   });
 
-  test("an assessment with a hung probe returns an explicit unknown", async () => {
+  test("a version timeout marks Claude unavailable without claiming a missing client", async () => {
+    const { command, requests } = setupRecommendation({
+      claudeVersion: () =>
+        readClaudeVersion(async () => ({
+          exitCode: null,
+          stdout: "",
+          failure: "timeout" as const,
+        })),
+    });
+    const result = await command.execute({ demand: { "all/300": 1 } }, { interface: "cli" });
+    expect(result).toMatchObject({
+      unassessed: expect.arrayContaining([
+        { account: "claude", provider: "anthropic", reason: "provider-unavailable" },
+      ]),
+    });
+    expect(requests).toEqual([]);
+  });
+
+  // A deadline is evidence about the probe, never about the user’s sign-in.
+  test("an assessment with a hung version probe reports its timeout", async () => {
     const fake = heldOpenProcess();
     const run = createVersionRunner(() => fake.process, 64, immediateDeadline().deadline);
     const registry = createSharedCommandRegistry();
@@ -204,7 +226,11 @@ describe("createVersionRunner", () => {
     }));
     const command = registry.getCommand(CAPACITY_ASSESS_COMMAND_ID);
     const result = await command?.execute({ provider: "anthropic" }, { interface: "cli" });
-    expect(result).toMatchObject({ kind: "unknown", reason: "identity-unavailable" });
+    expect(result).toMatchObject({
+      kind: "unknown",
+      reason: "version-timeout",
+      explanation: expect.stringMatching(/Claude Code version .*timed out/i),
+    });
   });
 });
 
@@ -233,6 +259,35 @@ describe("capacity.assess registration", () => {
     return { command, requests, builtCount: () => built };
   }
 
+  test("a missing executable still reports unavailable identity without collection", async () => {
+    const { command, requests } = setup({
+      claudeVersion: () =>
+        readClaudeVersion(async () => {
+          throw new Error("ENOENT");
+        }),
+    });
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({ kind: "unknown", reason: "identity-unavailable" });
+    expect(requests).toEqual([]);
+  });
+
+  test("a killed version probe does not imply a missing client or a known timeout", async () => {
+    const run = createVersionRunner(() => ({
+      stdout: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+      exited: Promise.resolve(137),
+      signalCode: "SIGKILL",
+      kill: () => {},
+    }));
+    const { command, requests } = setup({ claudeVersion: () => readClaudeVersion(run) });
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({
+      kind: "unknown",
+      reason: "version-interrupted",
+      explanation: expect.stringMatching(/Claude Code version .*interrupted/i),
+    });
+    expect(requests).toEqual([]);
+  });
+
   test("registers under observability as a non-mutating read", () => {
     const { command, builtCount } = setup();
     expect(command.category).toBe(CommandCategory.OBSERVABILITY);
@@ -252,7 +307,39 @@ describe("capacity.assess registration", () => {
   test("an MCP call in a process serving HTTP is refused without collection", async () => {
     const { command, requests } = setup({ transports: transports("http") });
     const result = await command.execute({ provider: "anthropic" }, { interface: "mcp" });
-    expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+    expect(result).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
+    expect(requests).toEqual([]);
+  });
+
+  test.each(["finish", "close"])(
+    "a response %s ends access for work inherited by a request",
+    async (event) => {
+      const { command, requests } = setup({ transports: transports("http") });
+      const response = new EventEmitter();
+      const released = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<unknown>();
+      const read = () => command.execute({ provider: "anthropic" }, { interface: "mcp" });
+      const initial = Promise.withResolvers<unknown>();
+      withDaemonHostReads(response, () => {
+        initial.resolve(read());
+        late.resolve(released.promise.then(read));
+      });
+      await initial.promise;
+      expect(requests).toHaveLength(1);
+      response.emit(event);
+      released.resolve();
+      expect(await late.promise).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
+      expect(requests).toHaveLength(1);
+    }
+  );
+
+  test("a personal daemon read still refuses a mixed transport process", async () => {
+    const { command, requests } = setup({ transports: transports("http", "stdio") });
+    const answer = Promise.withResolvers<unknown>();
+    withDaemonHostReads(new EventEmitter(), () => {
+      answer.resolve(command.execute({ provider: "anthropic" }, { interface: "mcp" }));
+    });
+    expect(await answer.promise).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
     expect(requests).toEqual([]);
   });
 
@@ -412,7 +499,7 @@ describe("capacity.assess registration", () => {
         transports: transports("http"),
       });
       const result = await command.execute(params, { interface: "mcp" });
-      expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+      expect(result).toMatchObject({ kind: "unknown", reason: UNTRUSTED_CALLER });
       expect(JSON.stringify(result)).not.toContain("resets");
       expect(requests).toEqual([]);
     });

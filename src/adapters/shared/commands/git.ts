@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import {
-  sharedCommandRegistry,
+  sharedCommandRegistry as defaultRegistry,
   CommandCategory,
   type CommandParameterMap,
 } from "../command-registry";
@@ -1141,10 +1141,23 @@ async function resolveSessionToRepo(
   return repo;
 }
 
-/**
- * Register the git commands in the shared command registry
- */
-export function registerGitCommands(container?: AppContainerInterface): void {
+function requireMergeTarget(target: string | undefined): asserts target is string {
+  if (!target?.trim()) {
+    throw new ValidationError("Name the repository to merge in: pass --repo or --session.");
+  }
+}
+
+type GitWriteCommands = Pick<
+  typeof import("@minsky/domain/git"),
+  "commitChangesFromParams" | "pushFromParamsWithConfirmation" | "mergeFromParams"
+>;
+
+/** Register the git commands without loading domain operations until execution. */
+export function registerGitCommands(
+  container?: AppContainerInterface,
+  sharedCommandRegistry = defaultRegistry,
+  loadCommands: () => Promise<GitWriteCommands> = () => import("@minsky/domain/git")
+): void {
   // Register git commit command
   sharedCommandRegistry.registerCommand({
     id: "git.commit",
@@ -1154,7 +1167,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     parameters: commitCommandParams,
     execute: async (params, context) => {
       log.debug("Executing git.commit command", { params });
-      const { commitChangesFromParams } = await import("@minsky/domain/git");
+      const { commitChangesFromParams } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
@@ -1191,7 +1204,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       // comment in push-operations.ts for the root-cause context (a direct
       // git_push call hanging the full ~1800s MCP-transport idle-timeout
       // while the underlying push had already landed server-side).
-      const { pushFromParamsWithConfirmation } = await import("@minsky/domain/git");
+      const { pushFromParamsWithConfirmation } = await loadCommands();
 
       const repo = await resolveSessionToRepo(params.session, params.repo, container);
 
@@ -1284,14 +1297,18 @@ export function registerGitCommands(container?: AppContainerInterface): void {
     id: "git.merge",
     category: CommandCategory.GIT,
     name: "merge",
-    description: "Merge a branch with conflict detection",
+    description:
+      "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
     parameters: mergeCommandParams,
+    validate: async (params) => {
+      requireMergeTarget(params.repo ?? params.session);
+    },
     execute: async (params, context) => {
       log.debug("Executing git.merge command", { params });
-      const { mergeFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
+      const repo = await resolveSessionToRepo(params.session?.trim(), params.repo, container);
+      // A valid selector can still resolve to an absent workspace.
+      requireMergeTarget(repo);
+      const { mergeFromParams } = await loadCommands();
       const result = await mergeFromParams({
         sourceBranch: params.branch,
         repo,

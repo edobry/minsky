@@ -100,6 +100,10 @@ function makeDb(opts: {
   // Track which select query is being built so we can route to the right data.
   // We use a marker object approach: track what table was passed to from().
   const db = {
+    transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
+      return run(this);
+    },
+    execute: async () => [],
     select(_fields?: Record<string, unknown>) {
       const selectedFields = _fields ?? {};
       if (opts.counts) opts.counts.statements++;
@@ -146,6 +150,7 @@ function makeDb(opts: {
               },
             }),
             where: (_condition: unknown) => {
+              if ("turnIndex" in selectedFields) return Promise.resolve(turnRows);
               if ("parentToolUseId" in selectedFields) {
                 return opts.failStoredSpawnsQuery
                   ? Promise.reject(new Error("simulated stored-spawns read failure"))

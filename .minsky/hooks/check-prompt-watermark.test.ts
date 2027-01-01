@@ -1,14 +1,18 @@
 import { describe, test, expect } from "bun:test";
+import { markPrompt } from "@minsky/shared/prompt-watermark";
 import {
   isSessionWork,
-  hasWatermark,
   isReadOnlySubagentType,
   shouldDeny,
+  refusalReason,
   SESSION_WRITE_TOOLS,
 } from "./check-prompt-watermark";
 
 /** Shared fixture: a prompt referencing a session workspace path (no watermark). */
 const SESSION_WORK_PROMPT = "cd /Users/x/.local/state/minsky/sessions/abc-123 && ls";
+
+/** The same session work as the generator would hand it out, with its checksum marker. */
+const GENERATED_PROMPT = markPrompt(SESSION_WORK_PROMPT, "session");
 
 // ---------------------------------------------------------------------------
 // mt#2653: import.meta.main guard regression check
@@ -56,20 +60,6 @@ describe("isSessionWork", () => {
 });
 
 // ---------------------------------------------------------------------------
-// hasWatermark
-// ---------------------------------------------------------------------------
-
-describe("hasWatermark", () => {
-  test("detects the watermark string", () => {
-    expect(hasWatermark("<!-- minsky:prompt:v1 -->\nDo the work.")).toBe(true);
-  });
-
-  test("returns false when watermark is absent", () => {
-    expect(hasWatermark("Do the work.")).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // isReadOnlySubagentType
 // ---------------------------------------------------------------------------
 
@@ -94,10 +84,15 @@ describe("shouldDeny", () => {
     expect(shouldDeny(SESSION_WORK_PROMPT, "general-purpose")).toBe(true);
   });
 
-  test("permits session work WITH watermark", () => {
-    expect(shouldDeny(`<!-- minsky:prompt:v1 -->\n${SESSION_WORK_PROMPT}`, "general-purpose")).toBe(
-      false
-    );
+  test("denies a hand-written prompt with a legacy marker in either position", () => {
+    // Legacy watermarks still classify transcripts but cannot authorize new dispatches.
+    const legacy = "<!-- minsky:prompt:v1 -->";
+    for (const prompt of [
+      `${legacy}\n${SESSION_WORK_PROMPT}`,
+      `${SESSION_WORK_PROMPT}\n${legacy}`,
+    ]) {
+      expect(shouldDeny(prompt, "general-purpose")).toBe(true);
+    }
   });
 
   test("permits non-session prompts", () => {
@@ -106,5 +101,72 @@ describe("shouldDeny", () => {
 
   test("permits session work for a read-only subagent type even without watermark", () => {
     expect(shouldDeny(SESSION_WORK_PROMPT, "Explore")).toBe(false);
+  });
+
+  // An Agent call whose prompt ends one newline later than the generator wrote it
+  test("permits a generated prompt that only gained a line break after its marker", () => {
+    expect(shouldDeny(`${GENERATED_PROMPT}\n`, "general-purpose")).toBe(false);
+  });
+
+  test("denies a generated prompt with text added after its marker", () => {
+    expect(shouldDeny(`${GENERATED_PROMPT}\n\nAlso do this.`, "general-purpose")).toBe(true);
+  });
+
+  test("denies a generated prompt with one changed character", () => {
+    const changed = GENERATED_PROMPT.replace("abc-123", "abc-124");
+    expect(shouldDeny(changed, "general-purpose")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// refusalReason: the refusal names the kind of difference
+// ---------------------------------------------------------------------------
+
+describe("refusalReason", () => {
+  const reasonFor = (prompt: string) => refusalReason(prompt, "general-purpose");
+  const changed = GENERATED_PROMPT.replace("abc-123", "abc-124");
+
+  test("is null when the call may go ahead", () => {
+    expect(reasonFor(`${GENERATED_PROMPT}\n`)).toBeNull();
+    expect(reasonFor("Summarize this file.")).toBeNull();
+    expect(refusalReason(SESSION_WORK_PROMPT, "Explore")).toBeNull();
+  });
+
+  test("says that there is no marker", () => {
+    expect(reasonFor(SESSION_WORK_PROMPT)).toContain("no complete checksum marker");
+  });
+
+  test("says that text follows the marker, and quotes it", () => {
+    const reason = reasonFor(`${GENERATED_PROMPT}\n\nAlso do this.`);
+    expect(reason).toContain("Text follows the checksum marker");
+    expect(reason).toContain("Also do this.");
+  });
+
+  test("quotes only the start of a long addition, and counts all of it", () => {
+    const added = `\n\nAlso ${"x".repeat(60)} END`;
+    const reason = reasonFor(`${GENERATED_PROMPT}${added}`);
+    const excerpt = `starting "\\n\\nAlso ${"x".repeat(33)}")`;
+    expect(reason).toContain(`(${added.length} characters, ${excerpt}`);
+    expect(reason).not.toContain("END");
+  });
+
+  // Nobody can see these by reading the two texts side by side
+  test.each([
+    ["a zero-width space", "\u200b", "\\u{200b}"],
+    ["a non-breaking space", "\u00a0", "\\u{a0}"],
+  ])("writes out %s after the marker", (_name, character, written) => {
+    expect(reasonFor(`${GENERATED_PROMPT}${character}`)).toContain(written);
+  });
+
+  test("says that the text before the marker changed", () => {
+    const reason = reasonFor(changed);
+    expect(reason).toContain("changed before its checksum marker");
+    expect(reason).not.toContain("follows the marker");
+  });
+
+  test("names both when the body changed and text follows", () => {
+    const reason = reasonFor(`${changed}\nAlso do this.`);
+    expect(reason).toContain("changed before its checksum marker");
+    expect(reason).toContain("Text also follows the marker");
   });
 });

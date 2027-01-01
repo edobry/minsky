@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { DAY_LIMIT } from "@minsky/domain/capacity/claude-refresh";
+import {
+  createVisitRefresh,
+  createVisitRequest,
+  visitTiming,
+  type VisitHost,
+} from "./conductor-claude-refresh";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources";
 import { accountBindingFor, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import {
   assessProviderCapacity,
+  ClaudeVersionProbeError,
   type ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
@@ -18,11 +26,16 @@ import {
   type ConductorAccessRequest,
   type PromotionNoticeDeps,
 } from "./conductor-claude-reading";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { createVersionRunner, readClaudeVersion } from "../adapters/shared/commands/capacity";
+import { createCachedVersionReader } from "./conductor-claude-version";
 import {
   markTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
 
+const COLLECTOR_FAILED = "collector-failed";
+const VERSION_INTERRUPTED = "version-interrupted";
 const JSON_TYPE = "application/json";
 const LOGIN_HEADER = "tailscale-user-login";
 const MAIN_PORT = 3737;
@@ -298,8 +311,10 @@ describe("projectClaudeReading", () => {
     ["identity-conflict", "not-signed-in"],
     ["unknown-account", "not-signed-in"],
     ["no-reading", "no-reading"],
-    ["collector-failed", "unavailable"],
+    [COLLECTOR_FAILED, "unavailable"],
     ["timeout", "unavailable"],
+    ["version-timeout", "unavailable"],
+    [VERSION_INTERRUPTED, "unavailable"],
   ] as const)("maps unknown reason %s to %s without echoing text", (reason, expected) => {
     const result = projectClaudeReading({
       kind: "unknown",
@@ -439,17 +454,20 @@ describe("handler", () => {
     expect(out.body).toEqual({ status: "unavailable", reason: "not-signed-in" });
   });
 
-  test("a thrown error never leaks its message", async () => {
+  test("a thrown error never leaks its message or name", async () => {
+    const events: unknown[] = [];
     const handler = createConductorClaudeReadingHandler({
+      onFailure: (event) => events.push(event),
       mainPort: MAIN_PORT,
       identityPolicy: policy,
       assess: async () => {
-        throw new Error("token sk-secret at /Users/x");
+        throw Object.assign(new Error("token sk-secret at /Users/x"), { name: "private" });
       },
     });
     const { res, out } = fakeRes();
     await handler(localReq() as never, res);
     expect(out.status).toBe(500);
+    expect(events).toEqual([{ stage: "unexpected" }]);
     expect(JSON.stringify(out.body)).not.toContain("sk-secret");
     expect(out.body).toEqual({ status: "unavailable", reason: "unavailable" });
   });
@@ -480,7 +498,7 @@ const UNEXPECTED = "unexpected-command" as const;
 const NOW = Date.UTC(2026, 11, 21, 22, 40, 0);
 const OWNER = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
 const OTHER = "0193a3b4-5c6d-7e8f-9a0b-000000000000";
-function collect(account: string) {
+function collect(account: string, fetchedAt?: number, observedAt = NOW - 3 * 3_600_000) {
   return async (request: CapacityCollectRequest): Promise<CapacitySnapshot> => {
     const readings = [
       {
@@ -491,10 +509,10 @@ function collect(account: string) {
         durationMinutes: 10_080,
         source: CLAUDE_USAGE_SOURCE,
         usedPercent: 20,
-        // Old evidence: an enabled state must not imply a fresh reading.
-        observedAt: NOW - 3 * 3_600_000,
+        // Default to old evidence: an enabled state must not imply a fresh reading.
+        observedAt,
         resetAt: NOW + 48 * 3_600_000,
-        receivedAt: NOW - 3 * 3_600_000,
+        receivedAt: observedAt,
         share: null,
         epoch: 0,
       },
@@ -503,6 +521,7 @@ function collect(account: string) {
       kind: "collected",
       provider: request.provider,
       accountRef: account,
+      ...(fetchedAt === undefined ? {} : { liveFetch: { workerPath: true, fetchedAt } }),
       readings,
       accountState: { latestAnswer: answerOf(readings), boundaries: {} },
     };
@@ -525,7 +544,9 @@ function ledger(over: Partial<RefreshPolicyState> = {}): RefreshPolicyState {
 
 function assessWith(
   state: RefreshPolicyState | "unreadable" | null | (() => never),
-  signedIn = OWNER
+  signedIn = OWNER,
+  fetchedAt?: number,
+  observedAt?: number
 ): () => Promise<ProviderAssessment> {
   return () =>
     assessProviderCapacity(
@@ -533,7 +554,7 @@ function assessWith(
       {
         caller: { kind: "local", env: {} },
         claudeVersion: async () => "2.1.353",
-        collect: collect(signedIn),
+        collect: collect(signedIn, fetchedAt, observedAt),
         refreshPolicy: async () => (typeof state === "function" ? state() : state),
         now: () => NOW,
       }
@@ -547,6 +568,401 @@ async function checksFor(
   const result = projectClaudeReading(await assessWith(state, signedIn)());
   return result.status === "ok" ? result.automaticChecks : `unavailable:${result.reason}`;
 }
+
+describe("private Claude availability", () => {
+  const version = "2.1.353";
+  const timeout = "version-timeout";
+  const unavailable = { status: "unavailable", reason: "unavailable" };
+
+  function fixture(readVersion: () => Promise<string | null>) {
+    const claudeVersion = createCachedVersionReader({
+      locate: () => "/bin/claude",
+      identify: () => "one-stamp",
+      readVersion,
+    });
+    const failures: unknown[] = [];
+    let collections = 0;
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      onFailure: (event) => failures.push(event),
+      assess: () =>
+        assessProviderCapacity(
+          { provider: "anthropic", model: "fable" },
+          {
+            caller: { kind: "local", env: {} },
+            claudeVersion,
+            collect: (request) => {
+              collections++;
+              return collect(OWNER)(request);
+            },
+            refreshPolicy: async () => ledger({ halted: "incomplete" }),
+            now: () => NOW,
+          }
+        ),
+    });
+    const request = async (req: ConductorAccessRequest) => {
+      const { res, out } = fakeRes();
+      await handler(req, res);
+      return out;
+    };
+    return { request, failures, collections: () => collections };
+  }
+
+  /** Model a single busy startup resource. Every process does the same work.
+   * Only the production runner can decide that a process has timed out. */
+  async function concurrentReads(serviceMs: number, share: boolean) {
+    clock.useFakeTimers();
+    try {
+      let free = Promise.resolve();
+      let probes = 0;
+      let killed = 0;
+      const run = createVersionRunner(() => {
+        probes++;
+        const exit = Promise.withResolvers<number>();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelled = false;
+        const stdout = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const start = free;
+            free = exit.promise.then(() => undefined);
+            void start.then(() => {
+              if (cancelled) return;
+              timer = setTimeout(() => {
+                controller.enqueue(new TextEncoder().encode(version));
+                controller.close();
+                exit.resolve(0);
+              }, serviceMs);
+            });
+          },
+        });
+        return {
+          stdout,
+          exited: exit.promise,
+          kill() {
+            cancelled = true;
+            killed++;
+            if (timer !== undefined) clearTimeout(timer);
+            exit.resolve(1);
+          },
+        };
+      });
+      const read = () => readClaudeVersion(run);
+      const local = fixture(read);
+      const remote = share ? local : fixture(read);
+      const reads = Promise.all([local.request(localReq()), remote.request(remoteReq())]);
+      // Advance through both possible completions and the real two-second deadline.
+      await pass(2_500, { stepMs: 100 });
+      return {
+        statuses: (await reads).map((r) => r.status),
+        failures: share ? local.failures : [...local.failures, ...remote.failures],
+        collections: local.collections() + (share ? 0 : remote.collections()),
+        probes,
+        killed,
+      };
+    } finally {
+      clock.useRealTimers();
+    }
+  }
+
+  test("two independent cold probes can finish when both fit the deadline", async () => {
+    expect(await concurrentReads(800, false)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 2,
+      killed: 0,
+    });
+  });
+
+  test("two serialized 1.2s startups exceed the probe deadline while either alone fits", async () => {
+    expect(await concurrentReads(1_200, false)).toEqual({
+      statuses: [200, 503],
+      failures: [{ stage: timeout }],
+      collections: 1,
+      probes: 2,
+      killed: 1,
+    });
+  });
+
+  test("simultaneous owners share a cold probe and each verifies the account", async () => {
+    expect(await concurrentReads(1_200, true)).toEqual({
+      statuses: [200, 200],
+      failures: [],
+      collections: 2,
+      probes: 1,
+      killed: 0,
+    });
+  });
+
+  test("a shared timeout reports the stage privately and the next owner read recovers", async () => {
+    let probes = 0;
+    const { request, failures, collections } = fixture(async () => {
+      if (++probes === 1) throw new ClaudeVersionProbeError(timeout);
+      return version;
+    });
+
+    const reads = await Promise.all([request(remoteReq()), request(localReq())]);
+
+    for (const read of reads) {
+      expect(read.status).toBe(503);
+      expect(read.body).toEqual(unavailable);
+    }
+    expect(collections()).toBe(0);
+    expect(await request(remoteReq())).toMatchObject({
+      status: 200,
+      body: { status: "ok", automaticChecks: "stopped" },
+    });
+    expect(collections()).toBe(1);
+    expect(probes).toBe(2);
+    expect(failures).toEqual([{ stage: timeout }, { stage: timeout }]);
+  });
+
+  test.each([
+    [VERSION_INTERRUPTED, VERSION_INTERRUPTED],
+    ["unsupported-version", "unsupported-version"],
+    ["store-unavailable", "store-unavailable"],
+    ["timeout", "collection-timeout"],
+    ["malformed", "local-source"],
+    [COLLECTOR_FAILED, COLLECTOR_FAILED],
+    ["private unknown reason", "assessment"],
+  ])("records only a closed failure stage for %s", async (reason, stage) => {
+    const events: unknown[] = [];
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      assess: async () => assessment({ kind: "unknown", reason, explanation: "private text" }),
+      onFailure: (event) => events.push(event),
+    });
+    const { res, out } = fakeRes();
+
+    await handler(localReq(), res);
+
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual(unavailable);
+    expect(events).toEqual([{ stage }]);
+  });
+});
+
+describe("eligibility for a fresh Claude reading on a visit", () => {
+  const minute = 60_000;
+  const later = (minutes: number) => ({
+    state: "waiting" as const,
+    earliestAt: NOW + minutes * minute,
+  });
+  const noCheck = () => {
+    throw new Error("unexpected check");
+  };
+  const blocked = createVisitRefresh(noCheck, noCheck);
+  async function from(state: RefreshPolicyState | "unreadable" | null) {
+    const fetchedAt = NOW - 3 * 3_600_000;
+    return visitTiming(await assessWith(state, OWNER, fetchedAt)(), state, fetchedAt);
+  }
+
+  test("a newer worker cache fetch delays a visit even when the displayed model is old", async () => {
+    const state = ledger({ attempts: [] });
+    const fetchedAt = NOW - 2 * minute;
+    const assessment = await assessWith(state, OWNER, fetchedAt)();
+    expect(blocked(visitTiming(assessment, state, fetchedAt), true)).toEqual(later(3));
+  });
+
+  test("reports the next possible request, respecting attempts, backoff and daily cap", async () => {
+    expect(blocked(await from(ledger()), true)).toEqual(later(4));
+    expect(blocked(await from(ledger({ failures: 2 })), true)).toEqual(later(19));
+    const attempts = Array.from({ length: DAY_LIMIT }, (_, i) => NOW - (DAY_LIMIT - i) * minute);
+    expect(blocked(await from(ledger({ attempts })), true)).toEqual(later(24 * 60 - DAY_LIMIT));
+  });
+
+  test("does not use another login, disabled checks, unreadable state or a missing enrollment", async () => {
+    const unverified = visitTiming(await assessWith(ledger())(), ledger(), null);
+    expect(blocked(unverified, true)).toEqual({ state: "unavailable", earliestAt: null });
+    for (const state of [
+      ledger({ account: OTHER }),
+      ledger({ enabled: false }),
+      ledger({ enrolled: false }),
+      ledger({ halted: UNEXPECTED }),
+      "unreadable" as const,
+      null,
+    ]) {
+      expect(blocked(await from(state), true)).toEqual({ state: "unavailable", earliestAt: null });
+    }
+  });
+
+  test("only a live bounded reservation changes the private display during a check", async () => {
+    const start = NOW - 1_000;
+    const active = ledger({ halted: "incomplete", checkedAt: start, attempts: [start] });
+    const payload = (over: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        ...active,
+        enrolled: undefined,
+        pin: ["/fixture/claude", "file", "2.1.353"],
+        outcome: "refreshed",
+        gate: "wait",
+        clientPid: 71521,
+        ...over,
+      });
+    let probes = 0;
+    const reading = async (
+      state: RefreshPolicyState,
+      raw: string,
+      signedIn = OWNER,
+      alive = true
+    ) =>
+      visitTiming(await assessWith(state, signedIn, NOW - 1000)(), state, NOW - 1000, {
+        raw,
+        alive: (pid) => {
+          probes++;
+          return pid === 71521 && alive;
+        },
+      });
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      assess: () => reading(active, payload()),
+      requestRefresh: noCheck,
+    });
+    const owner = fakeRes();
+    await handler(remoteReq() as never, owner.res);
+    expect(owner.out.status).toBe(200);
+    expect(owner.out.body).toMatchObject({
+      status: "ok",
+      automaticChecks: "unknown",
+      refresh: { state: "updating", earliestAt: null },
+    });
+    expect(JSON.stringify(owner.out.body)).not.toMatch(
+      /71521|clientPid|incomplete|attempts|fixture|0193a3b4/
+    );
+    expect(probes).toBe(1);
+    const denied = fakeRes();
+    await handler(
+      remoteReq({
+        headers: { ...remoteReq().headers, [LOGIN_HEADER]: "stranger@example.com" },
+      }) as never,
+      denied.res
+    );
+    expect(denied.out.status).toBe(403);
+    expect(probes).toBe(1);
+    const stale = NOW - 3600_000;
+    for (const [state, raw, who] of [
+      [active, "{", OWNER],
+      [active, payload({ clientPid: undefined }), OWNER],
+      [active, payload({ account: OTHER }), OWNER],
+      [active, payload(), OTHER],
+      [{ ...active, enabled: false }, payload({ enabled: false }), OWNER],
+      [{ ...active, enrolled: false }, payload(), OWNER],
+      [ledger({ halted: "auth" }), payload({ halted: "auth" }), OWNER],
+      [active, payload({ checkedAt: NOW - 2000 }), OWNER],
+      [
+        { ...active, attempts: [stale], checkedAt: stale },
+        payload({ attempts: [stale], checkedAt: stale }),
+        OWNER,
+      ],
+      [
+        { ...active, attempts: [NOW + 1], checkedAt: NOW + 1 },
+        payload({ attempts: [NOW + 1], checkedAt: NOW + 1 }),
+        OWNER,
+      ],
+    ] as const) {
+      const result = await reading(state, raw, who);
+      expect(blocked(result, true).state).toBe("unavailable");
+    }
+    expect(probes).toBe(1);
+    const ended = await reading(active, payload(), OWNER, false);
+    expect(projectClaudeReading(ended)).toMatchObject({ automaticChecks: "stopped" });
+    expect(blocked(ended, true).state).toBe("unavailable");
+    expect(probes).toBe(2);
+    expect(active.halted).toBe("incomplete");
+    // A new fetch time alone does not make the original three-hour-old counter fresh.
+    expect(blocked(await reading(ledger(), payload({ halted: null })), false).state).toBe(
+      "waiting"
+    );
+    const fresh = ledger({ observedAt: NOW - 1000 });
+    const assessment = await assessWith(fresh, OWNER, NOW - 1000, NOW - 1000)();
+    expect(blocked(visitTiming(assessment, fresh, NOW - 1000), false).state).toBe("current");
+  });
+
+  // mt#6546: a source-shaped directory can lack the collector or run inside a bundle.
+  const bun = "/opt/bin/bun";
+  const helper = "/checkout/scripts/refresh-claude-usage.ts";
+  function launchFixture(overrides: Partial<VisitHost>) {
+    const launches: string[][] = [];
+    const start = createVisitRequest({
+      directory: "/checkout/src/cockpit",
+      execPath: bun,
+      bunVersion: "1.5.0",
+      lstat: (path) => ({ isFile: () => path === helper }),
+      requireReadable: (path) => {
+        if (path !== helper) throw new Error("wrong helper");
+      },
+      run: async (argv) => {
+        launches.push(argv);
+        return 0;
+      },
+      ...overrides,
+    });
+    return { request: createVisitRefresh(start, () => {}), launches };
+  }
+
+  const fileError = (code: string) => (): never => {
+    throw new Error(code);
+  };
+  const unsupported: [string, Partial<VisitHost>][] = [
+    ["missing helper", { lstat: fileError("ENOENT") }],
+    ["non-regular helper", { lstat: () => ({ isFile: () => false }) }],
+    ["unreadable helper", { requireReadable: fileError("EACCES") }],
+    ["non-Bun runtime", { bunVersion: undefined }],
+    ["bundled executable", { execPath: "/opt/bin/minsky" }],
+    ["relative executable", { execPath: "bun" }],
+    ["non-source layout", { directory: "/checkout/dist" }],
+  ];
+
+  test.each(unsupported)("%s leaves the visit unavailable without spawning", async (_, host) => {
+    const { request, launches } = launchFixture(host);
+    const reading = await from(ledger({ attempts: [] }));
+
+    const refresh = request(reading, true);
+
+    expect({ refresh, launches }).toEqual({
+      refresh: { state: "unavailable", earliestAt: null },
+      launches: [],
+    });
+  });
+
+  test("a supported checkout requests only the fixed helper and coalesces visits", async () => {
+    const { request, launches } = launchFixture({});
+    const reading = await from(ledger({ attempts: [] }));
+
+    expect(request(reading, true).state).toBe("updating");
+    expect(request(reading, true).state).toBe("updating");
+    expect(launches).toEqual([[bun, "--no-env-file", helper, "--request"]]);
+  });
+
+  test("an interrupted or failed launch releases the guard and never updates the old evidence", async () => {
+    let attempts = 0;
+    let failures = 0;
+    const failure = new Error("fake private detail");
+    const rejected = Promise.withResolvers<void>();
+    const request = createVisitRefresh(
+      () => {
+        attempts++;
+        if (attempts === 1) throw failure;
+        if (attempts === 2) return rejected.promise;
+        return Promise.resolve();
+      },
+      () => {
+        failures++;
+      }
+    );
+    const reading = await from(ledger({ attempts: [NOW - 5 * minute] }));
+    const previous = JSON.stringify(reading);
+    expect(request(reading, true)).toEqual({ state: "unavailable", earliestAt: null });
+    expect(request(reading, true).state).toBe("updating");
+    rejected.reject(failure);
+    await expect(rejected.promise).rejects.toThrow(failure);
+    expect(request(reading, false)).toEqual(later(0));
+    expect(request(reading, true).state).toBe("updating");
+    expect(attempts).toBe(3);
+    expect(failures).toBe(2);
+    expect(JSON.stringify(reading)).toBe(previous);
+  });
+});
 
 describe("automaticChecks on the Cockpit Claude reading", () => {
   test("halted with an earlier refreshed outcome reads stopped", async () => {

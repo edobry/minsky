@@ -7,6 +7,7 @@
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import type { AdvancedResolutionStrategy, ConflictFile } from "./conflict-detection-types";
+import { doubleDeletionRecovery } from "./conflict-resolution-strategies";
 import { FileConflictStatus } from "./conflict-detection-types";
 
 /**
@@ -282,6 +283,12 @@ export async function generateAdvancedResolutionStrategiesImpl(
     // No conflicts, no strategies needed
     if (conflictFiles.length === 0) {
       return strategies;
+    }
+
+    // A removed source path cannot be edited even if its extension suggests a strategy.
+    const deletion = doubleDeletionRecovery(conflictFiles);
+    if (deletion) {
+      return [{ ...deletion, type: "user_preference", confidence: 1, applicableFileTypes: ["*"] }];
     }
 
     // Group files by type for specialized handling

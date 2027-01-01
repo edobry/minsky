@@ -7,6 +7,7 @@ import {
   ALWAYS_SHOWN,
   TEXT_LIMIT,
   afterCompactionText,
+  codexContactAfterCheck,
   sectionMarks,
   unchangedSince,
   type AfterCompactionInput,
@@ -81,6 +82,42 @@ const shown = (changes: Partial<AfterCompactionInput> = {}) =>
 const many = (word: string, count: number) =>
   Array.from({ length: count }, (_, n) => `- ${word} ${n}, as said.`).join("\n");
 const bytesOf = (text: string) => Buffer.byteLength(text, "utf8");
+
+describe("Codex advice within the opening", () => {
+  test("requires a prior check with matching completion, even across unrelated turns", () => {
+    const event = (type: string, turn_id: string, turn_trigger?: string) =>
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type, turn_id, turn_attribution: { turn_trigger } },
+      });
+    const started = "task_started";
+    const complete = "task_complete";
+    const check = event(started, "a", "automation_heartbeat_scheduled");
+    const finished = event(complete, "a");
+    const contact = event(started, "c", "app_tool_send_message");
+    const read = (...rows: string[]) => codexContactAfterCheck([...rows, contact].join("\n"));
+
+    expect(read()).toBe(false);
+    expect(read(check)).toBe(false);
+    expect(read(check, event(complete, "b"))).toBe(false);
+    expect(read(check, finished, event(started, "b", "queue"), event(complete, "b"))).toBe(true);
+  });
+
+  test("preserves the first steps, limits, and newer instructions within the byte ceiling", () => {
+    const result = shown({
+      contactAfterCheck: true,
+      note: noteWith({ [GOAL]: "日".repeat(TEXT_LIMIT) }),
+      typed: typed(line(20, SHED)),
+    });
+
+    const opening = result.text.slice(0, ALWAYS_SHOWN);
+    expect(opening).toContain("A message started this turn");
+    expect(opening).toContain(STEP);
+    expect(result.text).toContain(NO_RED);
+    expect(result.text).toContain(SHED);
+    expect(bytesOf(result.text)).toBeLessThanOrEqual(TEXT_LIMIT);
+  });
+});
 
 describe("a chat with a note", () => {
   test("is shown the note's path, its goal and its limits word for word", () => {

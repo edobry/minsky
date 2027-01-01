@@ -23,6 +23,7 @@
 
 import { z } from "zod";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import type { UsageOperation } from "@minsky/domain/ai/internal-usage";
 
 /**
  * Budget for the whole confirm round-trip.
@@ -98,6 +99,7 @@ export interface ConfirmResult {
  */
 export interface ConfirmCompletionPort {
   generateObject(params: {
+    operation?: UsageOperation;
     messages: { role: "system" | "user"; content: string }[];
     schema: z.ZodTypeAny;
     model: string;
@@ -251,6 +253,7 @@ export async function confirmNominations(
   try {
     const raced = await Promise.race([
       deps.completionService.generateObject({
+        operation: "detector-confirm",
         messages: [
           { role: "system", content: profile.systemPrompt },
           { role: "user", content: buildUserPrompt(turnText, candidates, profile) },

@@ -7,9 +7,9 @@
  */
 import { existsSync } from "node:fs";
 import { rename } from "node:fs/promises";
+import { DELETING_SUFFIX, isManagedPath } from "./managed-workspace-path";
 
-/** Marks a directory that is being deleted, or that an interrupted delete left behind. */
-export const DELETING_SUFFIX = ".deleting";
+export { DELETING_SUFFIX };
 
 /** Where `directory` is moved while its contents are deleted. */
 export function deletingPath(directory: string): string {
@@ -25,22 +25,25 @@ export function directoryRemains(
 }
 
 export interface RemoveDirectoryFs {
+  isManaged: (path: string) => boolean;
   rename: (from: string, to: string) => Promise<void>;
   /** Delete a tree. Not an error when it is absent. */
   removeTree: (path: string) => Promise<void>;
 }
 
-/**
- * Its own process, not `fs.rm`: the server restarts whenever its code changes, and gives running
- * calls 30 seconds. On a busy machine a workspace takes longer. This process outlives the server
- * and finishes; `fs.rm` would stop half way and leave gigabytes behind.
- */
+export function deletionCommand(path: string) {
+  return {
+    cmd: ["rm", "-rf", "--", path],
+    // The tray stops the server's whole process group. Let rm finish in its own group.
+    detached: true,
+    stdin: "ignore" as const,
+    stdout: "ignore" as const,
+    stderr: "pipe" as const,
+  };
+}
+
 async function removeTree(path: string): Promise<void> {
-  const child = Bun.spawn(["rm", "-rf", "--", path], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "pipe",
-  });
+  const child = Bun.spawn(deletionCommand(path));
   const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
   if (exitCode !== 0) throw new Error(`rm failed (exit code ${exitCode}): ${stderr.trim()}`);
 }
@@ -53,24 +56,32 @@ async function removeTree(path: string): Promise<void> {
  */
 export function removeDirectory(
   directory: string,
-  fs: RemoveDirectoryFs = { rename, removeTree }
+  fs: RemoveDirectoryFs = { rename, removeTree, isManaged: isManagedPath }
 ): Promise<void> {
-  if (directory.endsWith(DELETING_SUFFIX)) {
-    // The remains themselves, found by a cleanup: already out of the way.
-    return runInDirectoryOrder(directory.slice(0, -DELETING_SUFFIX.length), () =>
-      fs.removeTree(directory)
-    );
+  const remains = directory.endsWith(DELETING_SUFFIX);
+  const base = remains ? directory.slice(0, -DELETING_SUFFIX.length) : directory;
+  const doomed = deletingPath(base);
+
+  // Ownership can change while waiting in the queue or during an earlier
+  // filesystem operation. Check both names immediately before each mutation.
+  function check() {
+    if (fs.isManaged(doomed)) {
+      throw new Error(`Refusing recursive deletion of managed workspace: ${directory}`);
+    }
   }
-  return runInDirectoryOrder(directory, async () => {
-    const doomed = deletingPath(directory);
-    // Remains of an interrupted delete would make the rename fail.
+
+  return runInDirectoryOrder(base, async () => {
+    check();
     await fs.removeTree(doomed);
+    if (remains) return;
+    check();
     try {
-      await fs.rename(directory, doomed);
+      await fs.rename(base, doomed);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+    check();
     await fs.removeTree(doomed);
   });
 }

@@ -68,6 +68,29 @@ It reads the command text only.
   reading starts there, so `--repo git minikube delete` passes as text.
 - A program name held in a variable, or a shell alias.
 - A container or volume given to Docker as a variable, an id, or a list on standard input.
-- Other ways to lose the data: `kubectl delete`, `minikube stop`, `minikube ssh`, `minikube kubectl`,
-  `docker exec`, `docker network rm`, `docker update`, and deleting the cluster's folder.
+- Other ways to lose the data: `minikube stop`, `minikube ssh`, `docker exec`,
+  `docker network rm`, `docker update`, and deleting the cluster's folder.
+- Deletions through `kubectl` or `minikube kubectl`. The cluster refuses some of them itself, see
+  below.
 - A chat whose harness does not load this project's hooks, and Codex.
+
+## What the cluster refuses itself
+
+`deploy/minikube/keep-live-data.ts` puts a `ValidatingAdmissionPolicy` and its binding, both named
+`keep-live-data`, into the cluster. The API server then refuses to delete the namespace
+`local-minsky`, in it every StatefulSet, volume claim and Secret, and every volume that belongs to
+a claim in it. This holds for whoever asks: a chat, Codex, a script or a person's terminal. A bulk
+deletion with `kubectl` is refused object by object. Objects outside that list, in the same
+command, are still deleted.
+
+The deliberate way around it is to delete the binding. The refusal names that command, with the
+installation's own kubeconfig. `bun deploy/minikube/install.ts install --execute` puts it back.
+It takes a moment to count, under a second in the test cluster.
+
+It does not cover:
+
+- SQL in the database.
+- Removing the node's container or volume in Docker.
+- `minikube ssh` and files on the node.
+- An edit that empties a Secret or the StatefulSet's command.
+- Somebody who deletes the binding or the policy first.

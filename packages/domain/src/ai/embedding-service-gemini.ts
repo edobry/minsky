@@ -4,11 +4,13 @@ import {
   describeCodes,
   readEmbeddingBody,
   refusalCodes,
-  sendEmbeddingRequest,
+  createEmbeddingRequestDeps,
+  type EmbeddingRequestDeps,
   statusLine,
 } from "./embedding-request";
 import { resolveProviderKey } from "./provider-connection";
 import type { EmbeddingService } from "./embeddings/types";
+import type { UsageOperation } from "@minsky/domain/ai/internal-usage";
 import { truncateEmbeddingInput } from "./embeddings/truncate-input";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
 import { IntelligentRetryService } from "./intelligent-retry-service";
@@ -23,6 +25,7 @@ const GEMINI_EMBEDDING_MODEL = "gemini-embedding-001";
 const GEMINI_EMBEDDING_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_EMBEDDING_MODEL}`;
 
 interface GeminiEmbeddingResponse {
+  usageMetadata?: { promptTokenCount?: number; totalTokenCount?: number };
   embedding?: { values: number[] };
   embeddings?: Array<{ values: number[] }>;
 }
@@ -45,7 +48,8 @@ export class GeminiEmbeddingService implements EmbeddingService {
     apiKey: string,
     outputDimensionality = 1536,
     requestTimeoutMs: number = REQUEST_TIMEOUT_MS,
-    retryService: IntelligentRetryService = sharedRetryService
+    retryService: IntelligentRetryService = sharedRetryService,
+    private readonly io: EmbeddingRequestDeps = createEmbeddingRequestDeps()
   ) {
     this.retryService = retryService;
     this.apiKey = apiKey;
@@ -71,30 +75,50 @@ export class GeminiEmbeddingService implements EmbeddingService {
     return new GeminiEmbeddingService(apiKey, dimension);
   }
 
-  async generateEmbedding(content: string): Promise<number[]> {
+  async generateEmbedding(content: string, operation?: UsageOperation): Promise<number[]> {
     // `generateEmbeddings` below delegates here per input, so bounding this one
     // method covers both entry points.
     const bounded = await truncateEmbeddingInput(content, GEMINI_EMBEDDING_MODEL, "google");
-    const resp = await this.requestWithRetry([bounded]);
+    const resp = await this.requestWithRetry([bounded], operation);
     if (resp.embedding?.values) return resp.embedding.values;
     if (resp.embeddings?.[0]?.values) return resp.embeddings[0].values;
     throw new Error("Invalid Gemini embedding response");
   }
 
-  async generateEmbeddings(contents: string[]): Promise<number[][]> {
+  async generateEmbeddings(contents: string[], operation?: UsageOperation): Promise<number[][]> {
     const results: number[][] = [];
     for (const content of contents) {
-      results.push(await this.generateEmbedding(content));
+      results.push(await this.generateEmbedding(content, operation));
     }
     return results;
   }
 
-  private async requestWithRetry(inputs: string[]) {
+  private async requestWithRetry(inputs: string[], operation?: UsageOperation) {
+    const finish = this.io.meter.recorder({
+      operation,
+      kind: "embedding",
+      provider: "google",
+      model: GEMINI_EMBEDDING_MODEL,
+      inputs: inputs.length,
+    });
     try {
       const input = inputs[0];
       if (!input) throw new Error("No input provided for embedding");
       const result = await this.retryService.execute(
-        async () => this.request(input),
+        async () => {
+          try {
+            const response = await this.request(input);
+            const values = response?.embedding?.values ?? response?.embeddings?.[0]?.values;
+            finish(Array.isArray(values), {
+              inputTokens: response?.usageMetadata?.promptTokenCount,
+              totalTokens: response?.usageMetadata?.totalTokenCount,
+            });
+            return response;
+          } catch (error) {
+            finish(false);
+            throw error;
+          }
+        },
         isRetryableAIError,
         "gemini-embeddings"
       );
@@ -122,7 +146,7 @@ export class GeminiEmbeddingService implements EmbeddingService {
   private async request(content: string): Promise<GeminiEmbeddingResponse> {
     const url = `${GEMINI_EMBEDDING_URL}:embedContent`;
     const label = "Gemini embedding request failed";
-    const res = await sendEmbeddingRequest(label, this.apiKey, url, {
+    const res = await this.io.send(label, this.apiKey, url, {
       method: "POST",
       // The header Google documents for API keys (ai.google.dev/gemini-api/docs/embeddings):
       // an address can end up in logs.

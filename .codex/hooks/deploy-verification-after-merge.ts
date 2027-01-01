@@ -35,8 +35,8 @@
 // @see drive-pr-to-convergence.ts — architectural template (PostToolUse injection)
 // @see /implement-task §10 — the discipline-tier step this hook reinforces
 
-import { readInput } from "./types";
-import type { ToolHookInput, HookOutput } from "./types";
+import { DEFAULT_FS, findRepoRoot, isRepoRootCandidate, readInput } from "./types";
+import type { ToolHookInput, HookOutput, MergeDetectFs } from "./types";
 import { recordFireLogEntry } from "./fire-log";
 
 /** This guard's fire-log identifier (mt#5081). */
@@ -393,19 +393,26 @@ function buildUnreadListReminder(prNumber: number, reason: string): string {
   );
 }
 
+/** findRepoRoot returns the starting directory on a miss, even after workspace cleanup. */
+export function resolveDeployRoot(cwd: string, fs: MergeDetectFs = DEFAULT_FS): string | null {
+  const root = findRepoRoot(cwd, fs);
+  return isRepoRootCandidate(root, fs) ? root : null;
+}
+
 export interface PostMergeDeps {
+  repoRoot: string | null;
   deriveRepo: (cwd: string) => string | null;
   fetchPrFiles: (
     repo: string,
     prNumber: number
   ) => { files: PrFile[]; warning?: string; failure?: string };
   /**
-   * Services that have a `deploy.config.ts` under `<cwd>/services/` (mt#5002).
+   * Services that have a `deploy.config.ts` under `<repoRoot>/services/` (mt#5002).
    * Injected rather than read inside `decideDeployReminder` so the decision stays
    * unit-testable without a services/ tree on disk; production wires
    * `listServicesWithDeployConfig`.
    */
-  listAvailableServices: (cwd: string) => readonly string[];
+  listAvailableServices: (repoRoot: string) => readonly string[];
   /**
    * For a service whose `deploy.config.ts` declares `platform: "local"`, how it
    * is restarted and whether it restarts itself; undefined otherwise (mt#5327).
@@ -416,7 +423,7 @@ export interface PostMergeDeps {
    * The services on this machine that restart for these files, with the files each
    * of them loads. Absent: none of the available services runs on this machine.
    */
-  servicesThatRestart?: (files: readonly string[]) => ServiceRestarts;
+  servicesThatRestart?: (files: readonly string[], repoRoot: string) => ServiceRestarts;
 }
 
 /**
@@ -452,12 +459,21 @@ export function decideDeployReminder(
   if (railwayFiles.length === 0 && trayFiles.length === 0) return unread[0] ?? null;
 
   const sections: string[] = [...unread];
-  if (railwayFiles.length > 0) {
+  if (railwayFiles.length > 0 && deps.repoRoot === null) {
+    sections.push(
+      [
+        "DEPLOY-SURFACE MERGE — could not determine the affected services.",
+        "The repository root could not be located. Check these changes from a valid checkout",
+        "and verify the affected deployments before reporting completion.",
+        ...railwayFiles.map((file) => `  - ${file}`),
+      ].join("\n")
+    );
+  } else if (railwayFiles.length > 0 && deps.repoRoot !== null) {
     // mt#5002: name the services rather than leaving the agent to pick one. The
     // available-services read is injected (see `PostMergeDeps`); a failure there
     // is caught by `main()`'s outer try and goes silent, matching every other
     // failure mode of this informational hook.
-    const available = deps.listAvailableServices(input.cwd);
+    const available = deps.listAvailableServices(deps.repoRoot);
     const hints: Record<string, LocalTargetHint> = {};
     for (const svc of available) {
       const hint = deps.localRestartHint?.(svc);
@@ -468,7 +484,7 @@ export function decideDeployReminder(
       previous_filename ? [filename, previous_filename] : [filename]
     );
     // A file that only changes a service's image restarts nothing here, and still concerns it.
-    const restarts = new Map(deps.servicesThatRestart?.(changedFiles) ?? []);
+    const restarts = new Map(deps.servicesThatRestart?.(changedFiles, deps.repoRoot) ?? []);
     for (const [svc, { imageFiles = [] }] of Object.entries(hints)) {
       const built = changedFiles.filter((file) => imageFiles.includes(file));
       if (built.length > 0) restarts.set(svc, [...(restarts.get(svc) ?? []), ...built]);
@@ -560,20 +576,23 @@ async function main(): Promise<void> {
     );
   }
 
-  const localHints =
-    input.tool_name === TARGET_TOOL_NAME ? await loadLocalRestartHints(input.cwd) : {};
+  const repoRoot = input.tool_name === TARGET_TOOL_NAME ? resolveDeployRoot(input.cwd) : null;
+  const localHints = repoRoot === null ? {} : await loadLocalRestartHints(repoRoot);
   // No second ask here: two asks of 15s each do not fit in this hook's 30s.
   let listUnread = false;
   const deps: PostMergeDeps = {
+    repoRoot,
     deriveRepo: deriveRepoFromGit,
     fetchPrFiles: (repo, prNumber) => {
-      const result = makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber);
+      // GitHub gets an explicit repo. Give the subprocess an existing directory even
+      // after cleanup, without using the hook's checkout to infer affected services.
+      const result = makeProdPrDeps(repoRoot ?? import.meta.dir).fetchPrFiles(repo, prNumber);
       listUnread = result.failure !== undefined;
       return result;
     },
-    listAvailableServices: (cwd) => listDeployableServices(cwd),
+    listAvailableServices: listDeployableServices,
     localRestartHint: (service) => localHints[service],
-    servicesThatRestart: (changedFiles) => servicesThatRestart(changedFiles, input.cwd),
+    servicesThatRestart,
   };
 
   let reminder: string | null = null;

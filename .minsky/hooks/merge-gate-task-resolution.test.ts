@@ -32,7 +32,15 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- real-subprocess integration test by design (see module comment): the spawned gate processes read a real git repo and write a real fire log, neither of which a mock fs can provide. Same justification as merge-gates-git-path-regression.test.ts.
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+} from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir, not a mock path, is required for the real subprocess spawns below
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,6 +133,8 @@ function hookInput(toolInput: Record<string, unknown>, cwd: string): ToolHookInp
 
 let taskBranchRepo: string;
 let shellRepo: string;
+let templateRoot: string;
+const workspaceTemplates = new Map<string, string>();
 let mainBranchRepo: string;
 let nonGitDir: string;
 /** A fake `MINSKY_STATE_DIR` whose `sessions/<CAPTURED sessionId>` is a task-branch repo. */
@@ -218,6 +228,7 @@ beforeAll(() => {
   taskBranchRepo = initRepo(TASK_BRANCH);
   shellRepo = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
   addMeasuredCommits(shellRepo);
+  templateRoot = mkdtempSync(join(tmpdir(), "mt3355-templates-"));
   mainBranchRepo = initRepo("main");
 
   nonGitDir = mkdtempSync(join(tmpdir(), "mt3355-nogit-"));
@@ -240,6 +251,7 @@ afterAll(() => {
   for (const d of [
     taskBranchRepo,
     shellRepo,
+    templateRoot,
     mainBranchRepo,
     nonGitDir,
     stateDirWithSession,
@@ -681,6 +693,30 @@ interface GateRun {
   stateDir: string;
 }
 
+function cloneWorkspace(source: string, branch: string, workspace: string): void {
+  git(source, "clone", "-q", source, workspace);
+  git(workspace, "checkout", "-qb", branch);
+  git(workspace, "remote", "set-url", "origin", FIXTURE_REMOTE);
+}
+
+// Only shellRepo is fixed after beforeAll. Other sources can have a different history or
+// no compiler, even for the same branch. Always clone those from the caller's repository.
+function prepareWorkspace(source: string, branch: string, workspace: string): void {
+  if (source !== shellRepo) {
+    cloneWorkspace(source, branch, workspace);
+    return;
+  }
+
+  let template = workspaceTemplates.get(branch);
+  if (!template) {
+    template = mkdtempSync(join(templateRoot, "repo-"));
+    cloneWorkspace(source, branch, template);
+    workspaceTemplates.set(branch, template);
+  }
+  // The gate only sees its own copy, including the Git refs, index and objects.
+  cpSync(template, workspace, { recursive: true });
+}
+
 /**
  * Run one gate as its own process against an isolated state dir. With `branch`, that state dir
  * holds a workspace for the captured `sessionId`, checked out on it and cloned from `source`.
@@ -695,9 +731,7 @@ function runGate(
   try {
     if (branch) {
       const workspace = join(stateDir, "sessions", CAPTURED_SESSION_ID);
-      git(source, "clone", "-q", source, workspace);
-      git(workspace, "checkout", "-qb", branch);
-      git(workspace, "remote", "set-url", "origin", FIXTURE_REMOTE);
+      prepareWorkspace(source, branch, workspace);
     }
     const result = Bun.spawnSync(
       [

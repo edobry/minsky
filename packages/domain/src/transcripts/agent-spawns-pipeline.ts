@@ -49,6 +49,7 @@ import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
 import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
 import { SUBAGENT_SPAWN_LINK_TYPE, writeSpawnLinks } from "./spawn-link-writer";
+import { lockChat } from "./stored-transcript";
 import { CHILD_AGENT_SESSION_ID_KEY } from "./turn-extractor";
 import {
   findAgentToolCall,
@@ -471,7 +472,10 @@ export class AgentSpawnsPipeline {
       const spawns = [...new Map(derived.map((spawn) => [spawn.parentToolUseId, spawn])).values()];
       await this.upsertSpawns(
         parentAgentSessionId,
-        spawns.filter((spawn) => !isStoredAlready(spawn, stored?.spawns.get(spawn.parentToolUseId)))
+        spawns.filter(
+          (spawn) => !isStoredAlready(spawn, stored?.spawns.get(spawn.parentToolUseId))
+        ),
+        turns
       );
 
       result.spawnsWritten += spawns.length;
@@ -509,7 +513,11 @@ export class AgentSpawnsPipeline {
   }
 
   /** Upsert into agent_spawns, keyed by the Agent call's tool_use id. */
-  private async upsertSpawns(parentAgentSessionId: string, spawns: DerivedSpawn[]): Promise<void> {
+  private async upsertSpawns(
+    parentAgentSessionId: string,
+    spawns: DerivedSpawn[],
+    turns: SpawnTurn[]
+  ): Promise<void> {
     if (spawns.length === 0) return;
     const rows = spawns.map(({ prompt: _prompt, linkSource: _linkSource, ...spawn }) => ({
       parentAgentSessionId,
@@ -525,14 +533,48 @@ export class AgentSpawnsPipeline {
     // link, once found, survives; mt#3702 only ever adds to it.
     const child = agentSpawnsTable.childAgentSessionId;
     const keptChild = sql`COALESCE(EXCLUDED.child_agent_session_id, ${child})`;
-    await this.db
-      .insert(agentSpawnsTable)
-      .values(rows)
-      .onConflictDoUpdate({
-        target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
-        set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },
-        setWhere: sql`${anyExcludedDiffers(SPAWN_DERIVED_COLUMNS)} OR ${child} IS DISTINCT FROM ${keptChild}`,
-      });
+    // Both sweep and targeted runs can derive positions before a restore.
+    // Re-read the affected turns under its lock before publishing any change.
+    await this.db.transaction(async (tx) => {
+      await lockChat(tx, parentAgentSessionId);
+      const source = agentTranscriptTurnsTable;
+      const indexes = [...new Set(rows.map((row) => row.parentTurnIndex))];
+      const current = await tx
+        .select({
+          turnIndex: source.turnIndex,
+          toolCalls: source.toolCalls,
+          endedAt: source.endedAt,
+        })
+        .from(source)
+        .where(
+          and(
+            eq(source.agentSessionId, parentAgentSessionId as ConversationId),
+            inArray(source.turnIndex, indexes),
+            eq(source.isSpawnBoundary, true)
+          )
+        );
+      const actual = new Map(current.map((turn) => [turn.turnIndex, turn]));
+      const prior = new Map(turns.map((turn) => [turn.turnIndex, turn]));
+      for (const index of indexes) {
+        const now = actual.get(index);
+        const before = prior.get(index);
+        if (
+          !now ||
+          !before ||
+          !Bun.deepEquals(now.toolCalls, before.toolCalls) ||
+          !Bun.deepEquals(now.endedAt, before.endedAt)
+        )
+          throw new Error("Spawn source changed before write");
+      }
+      await tx
+        .insert(agentSpawnsTable)
+        .values(rows)
+        .onConflictDoUpdate({
+          target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
+          set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },
+          setWhere: sql`${anyExcludedDiffers(SPAWN_DERIVED_COLUMNS)} OR ${child} IS DISTINCT FROM ${keptChild}`,
+        });
+    });
   }
 
   /**

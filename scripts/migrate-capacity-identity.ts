@@ -52,7 +52,7 @@ async function run() {
     }
   }
   const db = postgres({
-    ...localHistoryOptions(await configuredUrl()),
+    ...localHistoryOptions(await configuredUrl(), undefined, "migration"),
     max: 1,
     connect_timeout: 5,
     onnotice: () => {},

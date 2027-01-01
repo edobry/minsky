@@ -4,15 +4,25 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the step reads the staged set from a real git index and compares real files; a per-test mkdtemp keeps the rule's fixed-path race from applying. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
 import { PreCommitHook, type HookResult } from "./pre-commit";
 import {
   allTargetsUpToDate,
+  assertStagedCompileInputsMatchWorktree,
   commitCanChangeOutputs,
   isCompileCheckInput,
+  partitionIgnoredUntrackedTargets,
 } from "./compile-check-scope";
 
 type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
@@ -21,6 +31,7 @@ type ExecResult = { stdout: string; stderr: string };
 const REPO = join(import.meta.dir, "..", "..");
 const RULE = ".minsky/rules/demo.mdc";
 const RULE_OUTPUT = ".claude/rules/demo.md";
+const CURSOR_RULE_OUTPUT = ".cursor/rules/demo.mdc";
 const COMPILER = "packages/domain/src/compile/compile.ts";
 const CONFIG = ".minsky/config.yaml";
 
@@ -66,35 +77,119 @@ describe("runCompileCheck", () => {
   });
 
   /**
-   * Stands in for `bun run src/cli.ts compile --check [--target x]`: the real compile check over
-   * the fixture, reported in the command's own words, without loading the CLI for each case.
+   * Stands in for `bun run src/cli.ts compile [--check] [--target x]`: runs the real compiler
+   * over the fixture, reported in the command's own words, without loading the CLI for each case.
    */
-  function compileCli(commands: string[]): Exec {
+  function compileCli(commands: string[], opts?: { failBudgetTarget?: string }): Exec {
     return (async (command: string): Promise<ExecResult> => {
       commands.push(command);
+      const check = command.includes("--check");
       const target = command.split("--target ")[1];
-      const result = await runMinskyCompile({ check: true, target, workspacePath: root });
-      const stdout = (result.targets ?? [{ ...result, target: target ?? "" }])
-        .map((r) =>
-          r.stale
-            ? `[compile --check] Target "${r.target}" is STALE`
-            : `[compile] Target "${r.target}": ${r.filesWritten.length} file(s) written`
-        )
-        .join("\n");
-      if (result.stale) throw Object.assign(new Error("Command failed"), { stdout, stderr: "" });
+      const result = await runMinskyCompile({ check, target, workspacePath: root });
+      const entries = result.targets ?? [{ ...result, target: target ?? "" }];
+      const lines: string[] = [];
+      let failed = false;
+      for (const r of entries) {
+        if (check && r.stale) {
+          lines.push(`[compile --check] Target "${r.target}" is STALE`);
+          if (r.staleFile) lines.push(`  Stale file: ${r.staleFile}`);
+          lines.push(`  Run "minsky compile --target ${r.target}" to regenerate.`);
+          failed = true;
+        } else if (check && opts?.failBudgetTarget === r.target) {
+          lines.push(`[compile] Target "${r.target}" output size: 145000 chars`);
+          lines.push(`[compile --check] Target "${r.target}" EXCEEDS SIZE BUDGET`);
+          lines.push(`  Size: 145000 chars (fail threshold: 140000 chars)`);
+          failed = true;
+        } else {
+          lines.push(`[compile] Target "${r.target}": ${r.filesWritten.length} file(s) written`);
+        }
+      }
+      const stdout = lines.join("\n");
+      if (failed) throw Object.assign(new Error("Command failed"), { stdout, stderr: "" });
       return { stdout, stderr: "" };
     }) as unknown as Exec;
   }
 
-  async function runStep(): Promise<{ result: HookResult; commands: string[] }> {
+  async function runStep(opts?: {
+    failBudgetTarget?: string;
+  }): Promise<{ result: HookResult; commands: string[] }> {
     const commands: string[] = [];
-    const hook = new PreCommitHook(root, compileCli(commands)) as unknown as {
+    const hook = new PreCommitHook(root, compileCli(commands, opts)) as unknown as {
       runCompileCheck: () => Promise<HookResult>;
     };
     return { result: await hook.runCompileCheck(), commands };
   }
 
   const refused = { success: false, message: expect.stringContaining("is stale") };
+
+  const skillPath = ".minsky/skills/demo/SKILL.md";
+  const skill = "---\nname: demo\ndescription: A demo.\n---\n\nFirst.\n";
+  function stageSkill(ignore = ".agents/\n") {
+    write(CONFIG, "compile:\n  targets: [claude-skills, codex-skills]\n");
+    write(".gitignore", ignore);
+    write(skillPath, skill);
+    git("add", CONFIG, ".gitignore", skillPath);
+  }
+
+  test("a fresh clone needs only the tracked skill when ignored outputs have never existed", async () => {
+    stageSkill();
+    expect((await runStep()).result).toMatchObject(refused);
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result.success).toBe(true);
+  });
+
+  test("missing non-ignored Codex outputs still block a commit", async () => {
+    stageSkill("");
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a recovery copy identifies a previously generated tree even if its outputs vanished", async () => {
+    stageSkill();
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    write(".agents/.minsky-skills/demo.md", "Saved copy.");
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("an existing ignored Codex skill must still be current", async () => {
+    stageSkill();
+    await runMinskyCompile({ workspacePath: root });
+    write(skillPath, skill.replace("First.", "Second."));
+    git("add", skillPath);
+    await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  for (const action of ["edit", "delete", "index-only edit", "index-only deletion", "refresh"]) {
+    test(`a staged ${action} of just the tracked Codex skill runs the check`, async () => {
+      const output = ".agents/skills/demo/SKILL.md";
+      stageSkill(".agents/skills/\n");
+      await runMinskyCompile({ workspacePath: root, target: "claude-skills" });
+      const compiled = String(readFileSync(join(root, ".claude/skills/demo/SKILL.md")));
+      write(output, compiled);
+      git("add", "--force", output);
+      git("commit", "--quiet", "--message", "tracked skill");
+      if (action === "refresh") {
+        write(output, compiled.replace("First.", "Changed."));
+        git("add", "--update");
+        git("commit", "--quiet", "--message", "old skill");
+        write(output, compiled);
+        git("add", "--update");
+      } else if (action === "edit" || action === "index-only edit") {
+        write(output, compiled.replace("First.", "Changed."));
+        git("add", "--update");
+        if (action === "index-only edit") write(output, compiled);
+      } else if (action === "index-only deletion") {
+        git("rm", "--cached", "--quiet", output);
+      } else {
+        git("rm", "--quiet", output);
+      }
+      expect(git("diff", "--cached", "--name-only").trim()).toBe(output);
+      expect((await runStep()).result).toMatchObject(
+        action === "refresh" ? { success: true } : refused
+      );
+    });
+  }
 
   test("a source staged without its output is refused", async () => {
     write(RULE, ruleText("Second."));
@@ -165,6 +260,254 @@ describe("runCompileCheck", () => {
 
     expect(result.success).toBe(true);
     expect(commands).toEqual(["bun run src/cli.ts compile --check"]);
+  });
+
+  describe("ignored untracked rules/agent targets compile in place (mt#7032)", () => {
+    const RULES_GITIGNORE = [
+      "/CLAUDE.md",
+      "/AGENTS.md",
+      ".claude/rules/",
+      ".claude/agents/",
+      ".cursor/rules/*.mdc",
+      "",
+    ].join("\n");
+
+    function untrackRulesOutputs(): void {
+      write(".cursor/rules/README.md", "# Cursor rules\n");
+      write(
+        CONFIG,
+        'compile:\n  targets: ["cursor-rules-ts", "claude.md", "agents.md", "claude-rules"]\n'
+      );
+      write(".gitignore", RULES_GITIGNORE);
+      git("rm", "--cached", "--quiet", "--ignore-unmatch", "CLAUDE.md", "AGENTS.md");
+      git("rm", "--cached", "-r", "--quiet", "--ignore-unmatch", ".claude/rules", ".cursor/rules");
+      git("add", ".gitignore", CONFIG, ".cursor/rules/README.md");
+      git("commit", "--quiet", "--message", "untrack rules outputs");
+    }
+
+    test("compiles ignored rule outputs in place without staging them", async () => {
+      const updatedBody = "Updated in source.";
+      untrackRulesOutputs();
+      write(RULE, ruleText(updatedBody));
+      git("add", RULE);
+
+      const { result } = await runStep();
+
+      expect(result.success).toBe(true);
+      expect(String(readFileSync(join(root, RULE_OUTPUT)))).toContain(updatedBody);
+      expect(String(readFileSync(join(root, CURSOR_RULE_OUTPUT)))).toContain(updatedBody);
+      expect(git("diff", "--cached", "--name-only").trim()).toBe(RULE);
+      expect(git("status", "--short").trim()).toBe(`M  ${RULE}`);
+    });
+
+    test("rejects partially staged rule edits instead of validating unstaged bytes", async () => {
+      untrackRulesOutputs();
+      write(RULE, "---\ndescription: [broken\n---\n");
+      git("add", RULE);
+      // Fix unstaged in the working tree — must still be rejected.
+      write(RULE, ruleText("Fixed only unstaged."));
+
+      const { result, commands } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(RULE);
+      expect(commands).toEqual([]);
+    });
+
+    test("rejects index-only deletion of a rule source that still sits on disk", async () => {
+      untrackRulesOutputs();
+      git("rm", "--cached", "--quiet", RULE);
+
+      const { result, commands } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(RULE);
+      expect(commands).toEqual([]);
+    });
+
+    test("rejects unstaged edits to sibling rule files when a rule is staged", async () => {
+      const siblingRule = ".minsky/rules/sibling.mdc";
+      write(siblingRule, ruleText("Sibling v1."));
+      git("add", siblingRule);
+      git("commit", "--quiet", "--message", "add sibling");
+      untrackRulesOutputs();
+
+      write(RULE, ruleText("Staged update."));
+      git("add", RULE);
+      write(siblingRule, ruleText("Unstaged trim."));
+
+      const { result, commands } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(siblingRule);
+      expect(commands).toEqual([]);
+    });
+
+    test("fails closed on unreadable rule sources even when outputs are ignored", async () => {
+      untrackRulesOutputs();
+      write(".minsky/rules/broken.mdc", "---\ndescription: [unterminated\n---\n");
+      git("add", ".minsky/rules/broken.mdc");
+
+      const { result } = await runStep();
+
+      expect(result.success).toBe(false);
+      // Confirm failure is caused by the unreadable rule source (mt#6318), not merely missing disk writes.
+      const check = await runMinskyCompile({
+        check: true,
+        target: "cursor-rules-ts",
+        workspacePath: root,
+      });
+      expect(check.stale).toBe(true);
+      expect(check.staleFile).toContain("broken");
+    });
+
+    test("blocks size-budget breaches unless MINSKY_SKIP_SIZE_BUDGET=1 is set", async () => {
+      const skipBudgetEnv = "MINSKY_SKIP_SIZE_BUDGET";
+      untrackRulesOutputs();
+      write(RULE, ruleText("Over budget."));
+      git("add", RULE);
+
+      const prev = process.env[skipBudgetEnv];
+      delete process.env[skipBudgetEnv];
+      try {
+        const blocked = await runStep({ failBudgetTarget: "claude.md" });
+        expect(blocked.result.success).toBe(false);
+        expect(blocked.result.message).toContain("size budget");
+
+        process.env[skipBudgetEnv] = "1";
+        const allowed = await runStep({ failBudgetTarget: "claude.md" });
+        expect(allowed.result.success).toBe(true);
+        expect(allowed.result.overridden).toBe(true);
+      } finally {
+        if (prev === undefined) delete process.env[skipBudgetEnv];
+        else process.env[skipBudgetEnv] = prev;
+      }
+    });
+
+    test("keeps strict staleness enforcement for still-tracked targets alongside ignored rules", async () => {
+      untrackRulesOutputs();
+      write(
+        CONFIG,
+        'compile:\n  targets: ["claude-skills", "cursor-rules-ts", "claude.md", "agents.md", "claude-rules"]\n'
+      );
+      write(skillPath, skill);
+      git("add", CONFIG, skillPath);
+
+      const { result } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("claude-skills");
+    });
+
+    test("retires obsolete path-scoped rule outputs even when monolithic outputs are unchanged", async () => {
+      // Keep an alwaysApply rule alongside the path-scoped RULE so deleting RULE leaves
+      // .minsky/rules/ present and monolithic CLAUDE.md/AGENTS.md unchanged.
+      write(
+        ".minsky/rules/always.mdc",
+        "---\ndescription: Always\nalwaysApply: true\n---\n\n# Always\n\nAlways on.\n"
+      );
+      await runMinskyCompile({ workspacePath: root });
+      git("add", "--all");
+      git("commit", "--quiet", "--message", "add always rule");
+      untrackRulesOutputs();
+
+      expect(existsSync(join(root, RULE_OUTPUT))).toBe(true);
+      expect(existsSync(join(root, CURSOR_RULE_OUTPUT))).toBe(true);
+      git("rm", "--quiet", RULE);
+
+      const { result } = await runStep();
+
+      expect(result.success).toBe(true);
+      expect(existsSync(join(root, RULE_OUTPUT))).toBe(false);
+      expect(existsSync(join(root, CURSOR_RULE_OUTPUT))).toBe(false);
+    });
+
+    test("rejects unstaged .minsky/config.yaml changes when a rule source is staged", async () => {
+      untrackRulesOutputs();
+      write(RULE, "---\ndescription: [broken\n---\n");
+      git("add", RULE);
+      // Unstaged config change attempting to drop rules targets from compile.targets.
+      write(CONFIG, 'compile:\n  targets: ["claude-skills"]\n');
+
+      const { result, commands } = await runStep();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain(CONFIG);
+      expect(commands).toEqual([]);
+    });
+
+    test("fails closed in pre-commit when agent source discovery throws an EACCES error", async () => {
+      untrackRulesOutputs();
+      write(
+        CONFIG,
+        'compile:\n  targets: ["cursor-rules-ts", "claude.md", "agents.md", "claude-rules", "claude-agents"]\n'
+      );
+      write(".minsky/agents/demo/agent.ts", "export default {};\n");
+      git("add", CONFIG, ".minsky/agents/demo/agent.ts");
+
+      const failingExec = (async (command: string): Promise<ExecResult> => {
+        if (command.includes("claude-agents")) {
+          throw Object.assign(new Error("Command failed"), {
+            stdout: "",
+            stderr: "Failed to read agent source directory .minsky/agents: EACCES",
+          });
+        }
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const hook = new PreCommitHook(root, failingExec) as unknown as {
+        runCompileCheck: () => Promise<HookResult>;
+      };
+
+      const result = await hook.runCompileCheck();
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain("claude-agents");
+    });
+  });
+});
+
+describe("partitionIgnoredUntrackedTargets & assertStagedCompileInputsMatchWorktree", () => {
+  test("classifies cursor-rules-ts as ignored+untracked even while README.md is tracked", async () => {
+    const runGit = async (args: string[]): Promise<string> => {
+      if (args[0] === "check-ignore") return `${args[args.length - 1]}\n`;
+      if (args[0] === "ls-files") return "";
+      return "";
+    };
+    const { inPlaceTargets, checkedTargets } = await partitionIgnoredUntrackedTargets(
+      ["claude-skills", "cursor-rules-ts", "claude.md", "claude-rules", "claude-agents"],
+      runGit
+    );
+    expect(inPlaceTargets).toEqual([
+      "cursor-rules-ts",
+      "claude.md",
+      "claude-rules",
+      "claude-agents",
+    ]);
+    expect(checkedTargets).toEqual(["claude-skills"]);
+  });
+
+  test("keeps a force-staged CLAUDE.md out of inPlaceTargets", async () => {
+    const runGit = async (args: string[]): Promise<string> => {
+      if (args[0] === "check-ignore") return `${args[args.length - 1]}\n`;
+      if (args[0] === "ls-files" && args[args.length - 1] === "CLAUDE.md") return "CLAUDE.md\n";
+      return "";
+    };
+    const { inPlaceTargets, checkedTargets } = await partitionIgnoredUntrackedTargets(
+      ["claude.md", "agents.md"],
+      runGit
+    );
+    expect(inPlaceTargets).toEqual(["agents.md"]);
+    expect(checkedTargets).toEqual(["claude.md"]);
+  });
+
+  test("allows clean staged rule inputs matching the working tree", async () => {
+    const runGit = async (args: string[]): Promise<string> => {
+      if (args[0] === "diff" && args[1] === "--cached") return `M\0.minsky/rules/demo.mdc\0`;
+      return "";
+    };
+    await expect(
+      assertStagedCompileInputsMatchWorktree(async () => undefined, runGit)
+    ).resolves.toBeUndefined();
   });
 });
 

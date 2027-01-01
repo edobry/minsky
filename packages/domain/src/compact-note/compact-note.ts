@@ -12,6 +12,7 @@ import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 import { readChats, type AuditMessage } from "../request-audit/messages";
+import { codexRolloutLines } from "../transcripts/codex-rollout";
 import { readPeerMessageOrigin } from "../transcripts/peer-message-origin";
 import { parseJsonlLine, readField } from "../transcripts/transcript-line-fields";
 import {
@@ -19,6 +20,7 @@ import {
   HARNESS_META_ORIGIN,
   OTHER_CHAT_ORIGIN,
   classifyUserLineOrigin,
+  isMarkedAsSentByAPerson,
 } from "../transcripts/user-line-origin";
 
 export type CompactNote =
@@ -70,6 +72,48 @@ export function typedMessages(chatId: string, transcript: string): AuditMessage[
     .filter((line) => line.includes('"user"') || line.includes('"queued_command"'))
     .map(parseJsonlLine);
   return readChats([{ id: chatId, lines }]).messages.filter((message) => message.from === "him");
+}
+
+/**
+ * Only positively attributed parts of a validated Codex rollout can become
+ * directions. Return null for an invalid file, distinct from a quiet chat.
+ */
+export function codexTypedMessages(chat: string, transcript: string): AuditMessage[] | null {
+  const records = transcript
+    .split("\n")
+    .filter((line) => line.trim())
+    .map(parseJsonlLine);
+  if (records.includes(null)) return null;
+  const header = readField(records[0], "payload");
+  if (readField(header, "id") !== chat || readField(records[0], "type") !== "session_meta")
+    return null;
+  let source: unknown;
+  const messages: AuditMessage[] = [];
+  for (const record of records) {
+    const payload = readField(record, "payload");
+    if (readField(record, "type") === "session_meta") {
+      if (readField(payload, "id") !== chat) return null;
+      source = readField(payload, "source") ?? source;
+      continue;
+    }
+    if (readField(payload, "role") !== "user") continue;
+    const timestamp = readField(record, "timestamp");
+    if (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))) continue;
+    // Storage can split one send around an unmarked part. Rejoin only the
+    // person's blocks from this response item, never across two sends.
+    const content = Array.from(codexRolloutLines([record], { initialSource: source }))
+      .filter(isMarkedAsSentByAPerson)
+      .flatMap((line) => {
+        const blocks = readField(readField(line, "message"), "content");
+        return Array.isArray(blocks) ? blocks : [];
+      });
+    if (!content.length) continue;
+    const line = { type: "user", origin: { kind: "human" }, timestamp, message: { content } };
+    // Audit one send at a time so two identical sends at the same instant survive.
+    const audit = readChats([{ id: chat, lines: [line] }]);
+    messages.push(...audit.messages.filter((message) => message.from === "him"));
+  }
+  return messages;
 }
 
 /**
@@ -439,13 +483,31 @@ export function withTypedMessages(
     line: typedEntry(message),
     message,
   }));
-  const noteKeys = new Set(inNote.map(entryKey));
-  const fileKeys = new Set(inFile.map(entryKey));
-  const kept = inNote.filter((entry) => !fileKeys.has(entryKey(entry)));
+  // Match occurrences one for one. The note records only minute precision,
+  // so repeated sends can share a key even with different timestamps.
+  const unmatched = new Map<string, number>();
+  for (const entry of inNote) {
+    const key = entryKey(entry);
+    unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
+  }
+  const added: AuditMessage[] = [];
+  for (const entry of inFile) {
+    const key = entryKey(entry);
+    const count = unmatched.get(key) ?? 0;
+    if (count) unmatched.set(key, count - 1);
+    else added.push(entry.message);
+  }
+  const kept = inNote.filter((entry) => {
+    const key = entryKey(entry);
+    const count = unmatched.get(key) ?? 0;
+    if (!count) return false;
+    unmatched.set(key, count - 1);
+    return true;
+  });
   const all = [...kept, ...inFile].sort((a, b) => a.time.localeCompare(b.time));
   const typed = {
     messages: all.map((entry) => entry.message),
-    added: inFile.filter((entry) => !noteKeys.has(entryKey(entry))).map((entry) => entry.message),
+    added,
     onlyInNote: kept.length,
   };
 

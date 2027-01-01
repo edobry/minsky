@@ -420,6 +420,18 @@ describe("classifyUserLineOrigin — dispatch_brief (mt#4401)", () => {
     expect(classifyUserLineOrigin(dispatchBriefLine)).toBe(DISPATCH_BRIEF_ORIGIN);
   });
 
+  test("hashed dispatches still classify, but human task prompts do not", () => {
+    const line = (marker: string) => ({
+      ...dispatchBriefLine,
+      message: {
+        role: "user",
+        content: `Do this.\n<!-- minsky:${marker}:v1 sha256=0123456789abcdef -->`,
+      },
+    });
+    expect(classifyUserLineOrigin(line("prompt"))).toBe(DISPATCH_BRIEF_ORIGIN);
+    expect(classifyUserLineOrigin(line("task-prompt"))).not.toBe(DISPATCH_BRIEF_ORIGIN);
+  });
+
   test("either marker alone is sufficient", () => {
     const promptOnly = {
       type: "user",

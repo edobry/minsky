@@ -340,6 +340,16 @@ describe("every test runs when the selection cannot be sure", () => {
     });
   });
 
+  test("a comma between arguments does not name a file and suppress the full run", () => {
+    const file = "src/,";
+    const files = { ...FILES, [file]: "", [READS]: 'spawn(["sh","fixture.sh"])' };
+    const selection = select([file], { files });
+    expect(selection.everything).toEqual([
+      `${file} changed, and no code names it: a test may still read it`,
+    ]);
+    expect(selection.tests.toSorted()).toEqual(all.toSorted());
+  });
+
   test("a file that is no code and that nothing names", () => {
     const selection = select(["data/unnamed.yaml"]);
     expect(selection.everything).toEqual([

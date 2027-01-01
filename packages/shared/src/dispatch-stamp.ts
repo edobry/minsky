@@ -22,6 +22,17 @@
 
 /** Stamp version marker. Bump ONLY on a breaking format change. */
 export const DISPATCH_STAMP_VERSION = "minsky:dispatch:v1";
+export const PROMPT_VERSION = "minsky:prompt:v1";
+export const DIGEST_LENGTH = 16;
+
+// Transcript readers recognize both generations without needing Bun in the browser.
+// The dispatch guard separately checks the digest against the actual prompt.
+const SESSION_MARKER = `${PROMPT_VERSION}(?: sha256=[a-f0-9]{${DIGEST_LENGTH}})?`;
+const SESSION_COMMENT = new RegExp(`<!--\\s*${SESSION_MARKER}\\s*-->`);
+
+export function hasSessionPromptMarker(text: string): boolean {
+  return SESSION_COMMENT.test(text);
+}
 
 /**
  * Matches a stamp anywhere in a body of text.
@@ -77,7 +88,7 @@ export function parseDispatchStamp(text: string | undefined | null): DispatchSta
  * should be stripped or relabeled.
  */
 const PROMPT_MARKER_PATTERN = new RegExp(
-  `[ \\t]*<!--\\s*(?:minsky:prompt:v1|${DISPATCH_STAMP_VERSION}[^>]*?)\\s*-->[ \\t]*\\n?`,
+  `[ \\t]*<!--\\s*(?:${SESSION_MARKER}|${DISPATCH_STAMP_VERSION}[^>]*?)\\s*-->[ \\t]*\\n?`,
   "g"
 );
 

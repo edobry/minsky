@@ -35,8 +35,12 @@ function makeStalenessDetector(stale: boolean) {
  * Create a MinskyMCPServer with a controlled staleness detector.
  * We bypass the real filesystem-based detector by assigning our fake after construction.
  */
-async function makeTestServer(stale: boolean): Promise<MinskyMCPServer> {
+async function makeTestServer(
+  stale: boolean,
+  exit?: (code: number) => void
+): Promise<MinskyMCPServer> {
   const server = createTestServer({
+    ...(exit ? { exit } : {}),
     name: "Drift Gate Test Server",
     version: "1.0.0",
     projectContext: { repositoryPath: "/mock/test-repo" },
@@ -334,7 +338,8 @@ describe("Drift gate — dispatcher integration (gate is wired into the request 
   //   - the gate fires (drift error thrown)
   //   - the registered tool's handler is NOT called
   test("CallToolRequestSchema dispatcher invokes checkDriftGate before tool.handler", async () => {
-    const server = await makeTestServer(true);
+    const exited = Promise.withResolvers<number>();
+    const server = await makeTestServer(true, exited.resolve);
 
     let toolHandlerCalled = false;
     server.addTool({
@@ -373,6 +378,10 @@ describe("Drift gate — dispatcher integration (gate is wired into the request 
     expect(threw).toBe(true);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(toolHandlerCalled).toBe(false);
+
+    // The refusal schedules a restart after the call drains. Wait for its
+    // flush timer to deliver the injected exit before the next file starts.
+    expect(await exited.promise).toBe(0);
   });
 
   test("dispatcher allows mutating tool through when fresh", async () => {
@@ -455,7 +464,9 @@ describe("Drift gate — the mt#3924 refusal set", () => {
    * `tasks.status.set` / `session.write_file` are reversible single-record writes on
    * the hottest agent path. `session.pr.drive` writes nothing at all: it waits for a
    * review and checks, and leaves merging to `session.pr.merge` so the harness merge
-   * gates still fire.
+   * gates still fire. `session.tailnet_key` makes one key that ends after 15 minutes; a
+   * cloud machine asks for it once, so a refusal leaves that machine without live Minsky
+   * until its next start (mt#7137).
    */
   const DELIBERATELY_UNGATED: readonly string[] = [
     "tasks.create",
@@ -463,6 +474,7 @@ describe("Drift gate — the mt#3924 refusal set", () => {
     "tasks.status.set",
     "session.write_file",
     "session.pr.drive",
+    "session.tailnet_key",
   ];
 
   test("every command mt#3924 gated is refused when stale, permitted when fresh", async () => {

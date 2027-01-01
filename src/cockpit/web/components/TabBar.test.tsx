@@ -14,12 +14,20 @@
  *
  * Run via: bun run test:components
  */
-import { describe, test, expect, afterEach, beforeEach } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { TabBar, countHiddenTabs, resolveKindIcon } from "./TabBar";
-import { TabsProvider, MAX_OPEN_TABS, evictToCap, type EntityTab } from "../lib/tabs";
+import {
+  TabsProvider,
+  MAX_OPEN_TABS,
+  evictToCap,
+  matchEntityRoute,
+  type EntityTab,
+} from "../lib/tabs";
+import { TASK_INDEX_QUERY_KEY } from "../lib/entity-labels";
+import { createTestQueryClient, jsonResponse } from "../test-utils/query-client";
 
 const STORAGE_KEY = "cockpit.tabs.v1"; // gitleaks:allow
 
@@ -38,8 +46,12 @@ function seedTabs(count: number): EntityTab[] {
   return tabs;
 }
 
-function renderTabBar(initialPath: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+// Each render gets its own client. Avoid leaving cache eviction timers after unmount.
+function tabClient() {
+  return createTestQueryClient({ gcTime: Infinity });
+}
+
+function renderTabBar(initialPath: string, client = tabClient()) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialPath]}>
@@ -146,6 +158,108 @@ describe("TabBar overflow control (mt#3252)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Open entities/ }));
     const menu = within(screen.getByRole("dialog"));
     expect(menu.getByRole("link", { name: "mt#3" }).getAttribute("href")).toBe("/tasks/mt%233");
+  });
+});
+
+describe("TabBar overflow labels", () => {
+  function linksIn(role: "dialog" | "navigation") {
+    return within(screen.getByRole(role))
+      .getAllByRole("link")
+      .map((link) => [link.getAttribute("href"), link.textContent]);
+  }
+
+  test("matches the strip's names and destinations for every tab kind", () => {
+    const expected: [string, string][] = [
+      ["/tasks/mt%231", "mt#1 · Repair fountain"],
+      ["/conversation/chat", "Garden plan"],
+      ["/agents/bench", "Build bench"],
+      ["/driven/hose", "Water lawn"],
+      ["/ask/shed", "Which shed?"],
+      ["/memory/seeds", "Seed list"],
+      ["/changeset/7", "#7 · Fix gate"],
+      ["/interceptors/garden-check", "garden-check"],
+    ];
+    const tabs = expected.map(([path]) => matchEntityRoute(path));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tabs));
+    const client = tabClient();
+    const widget = (payload: unknown) => ({ state: "ok", payload });
+    client.setQueryData(TASK_INDEX_QUERY_KEY, [{ id: "mt#1", title: "Repair fountain" }]);
+    client.setQueryData(
+      ["context-inspector", "sessions"],
+      widget({ sessions: [{ agentSessionId: "chat", label: "Garden plan" }] })
+    );
+    client.setQueryData(
+      ["agents"],
+      widget({
+        agents: [
+          { sessionId: "bench", taskTitle: "Build bench" },
+          { sessionId: "hose", taskTitle: "Water lawn" },
+        ],
+      })
+    );
+    client.setQueryData(["attention"], widget({ cohort: [{ id: "shed", title: "Which shed?" }] }));
+    client.setQueryData(
+      ["widget", "memories-list", "", "", true],
+      widget({ records: [{ id: "seeds", name: "Seed list" }] })
+    );
+    client.setQueryData(["changeset-label-index"], [{ number: 7, title: "Fix gate" }]);
+
+    renderTabBar("/", client);
+    fireEvent.click(screen.getByRole("button", { name: /Open entities/ }));
+
+    expect(linksIn("navigation")).toEqual(expected);
+    expect(linksIn("dialog")).toEqual(expected);
+    const garden = { name: "Garden plan" };
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("link", garden));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("link", garden).getAttribute("aria-current")).toBe("location");
+  });
+
+  test("tracks title changes without refetching stale tasks when reopened", async () => {
+    const tasks = seedTabs(2);
+    const client = tabClient();
+    const reply = Promise.withResolvers<Response>();
+    const fetchLabels = mock(() => reply.promise);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchLabels as unknown as typeof fetch;
+    try {
+      renderTabBar("/", client);
+      const trigger = screen.getByRole("button", { name: /Open entities/ });
+      const strip = within(screen.getByRole("navigation"));
+      const expectTitle = async (name: string) => {
+        await strip.findByRole("link", { name });
+        expect(linksIn("dialog")).toEqual(linksIn("navigation"));
+      };
+      expect(fetchLabels).toHaveBeenCalledTimes(1);
+      fireEvent.click(trigger);
+      expect(linksIn("dialog")).toEqual(tasks.map((tab) => [tab.path, tab.label]));
+
+      reply.resolve(jsonResponse({ tasks: [{ id: "mt#2", title: "Prune trees" }] }));
+      await expectTitle("mt#2 · Prune trees");
+
+      const longTitle = "Plant trees along the east boundary beyond the old garden gate";
+      const fullLabel = `mt#2 · ${longTitle}`;
+      client.setQueryData(TASK_INDEX_QUERY_KEY, [{ id: "mt#2", title: longTitle }]);
+      await expectTitle(fullLabel);
+      const menu = within(screen.getByRole("dialog"));
+      expect(menu.getByRole("link", { name: fullLabel }).getAttribute("title")).toBe(fullLabel);
+
+      // A new query observer would fetch on mount once the cache is stale.
+      await client.invalidateQueries({ queryKey: TASK_INDEX_QUERY_KEY, refetchType: "none" });
+      for (let i = 0; i < 2; i++) {
+        fireEvent.click(trigger);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        fireEvent.click(trigger);
+        expect(linksIn("dialog")).toEqual(linksIn("navigation"));
+      }
+      expect(fetchLabels).toHaveBeenCalledTimes(1);
+
+      // A task leaving the index must lose its old title in both places.
+      client.setQueryData(TASK_INDEX_QUERY_KEY, []);
+      await expectTitle("mt#2");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 

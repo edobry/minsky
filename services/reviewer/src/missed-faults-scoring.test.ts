@@ -20,6 +20,8 @@ import { memoryStore } from "./test-helpers/memory-replay-store";
 const AT = "2026-01-02T03:04:05.000Z";
 const SERIOUS = "REAL-SERIOUS";
 const FILE = "src/a.ts";
+const SERIOUS_MATCHES = "Location matches for serious faults";
+const MATCH_LIMIT = "Neither width sets a lower or upper bound on actual detection.";
 
 function rowOf(
   prNumber: number,
@@ -111,7 +113,7 @@ describe("matchWidth", () => {
 });
 
 describe("scoreReplay", () => {
-  test("tells a fault found at the narrow width, only at the wide one, and not at all", () => {
+  test("distinguishes narrow, wide-only and absent location matches", () => {
     const rows = [rowOf(1), rowOf(2), rowOf(3)];
     const score = scoreReplay(rows, [
       reviewed(1, [findingAt(103)]),
@@ -125,7 +127,7 @@ describe("scoreReplay", () => {
     expect(score.blockingWithoutRow).toEqual({ narrow: 2, wide: 1 });
   });
 
-  test("counts a remark as found, but not as blocking", () => {
+  test("counts a remark as a location match, but not as blocking", () => {
     const score = scoreReplay(
       [rowOf(1)],
       [reviewed(1, [findingAt(100, { severity: "NON-BLOCKING" })])]
@@ -137,12 +139,26 @@ describe("scoreReplay", () => {
     expect(score.blockingFindings).toBe(0);
   });
 
-  test("counts a repeated false claim apart from the faults", () => {
-    const rows = [rowOf(1, { verdict: "FALSE" }), rowOf(2, { verdict: "FALSE" })];
-    const score = scoreReplay(rows, [reviewed(1, [findingAt(100)]), reviewed(2, [])]);
+  test("counts an unrelated finding near a false claim only as a location match", () => {
+    const row = rowOf(1, { verdict: "FALSE" });
+    const claim = { ...row, finding: { ...row.finding, summary: "The sort loses duplicates" } };
+    const rows = [claim, rowOf(2, { verdict: "FALSE" })];
+    const unrelated = findingAt(103, { summary: "This loop opens a connection per row" });
+
+    const score = scoreReplay(rows, [reviewed(1, [unrelated]), reviewed(2, [])]);
+    const empty = scoreReplay(rows, [reviewed(1, []), reviewed(2, [])]);
+    const single = formatScore(score);
+    const paired = formatComparison(compareReplays(score, empty), { first: "old", second: "new" });
+
+    // Proximity alone cannot establish that the reviewer repeated the claim.
     expect(tallyRows(score.rows, "narrow", "FALSE")).toMatchObject({ found: 1, scored: 2 });
     expect(tallyRows(score.rows, "narrow", SERIOUS)).toMatchObject({ found: 0, scored: 0 });
-    expect(formatScore(score)).toContain("false claims repeated: 1 of 2");
+    expect(single).toContain("Location matches for false claims: 1 of 2");
+    expect(paired).toContain("Location matches for false claims: old 1, new 0, of 2");
+    for (const report of [single, paired]) {
+      expect(report).toContain(MATCH_LIMIT);
+      expect(report).not.toContain("claims repeated");
+    }
   });
 
   test("keeps failed, left-out and unstarted reviews out of every denominator, and lists them", () => {
@@ -163,7 +179,7 @@ describe("scoreReplay", () => {
       });
     }
     const text = formatScore(score);
-    expect(text).toContain("serious faults found: 0 of 1 (0 as blocking, 3 of 4 not scored)");
+    expect(text).toContain(`${SERIOUS_MATCHES}: 0 of 1 (0 as blocking, 3 of 4 not scored)`);
     expect(text).toContain("#2 pr-2-mf2-100 (REAL-SERIOUS): failed, the call timed out");
     expect(text).toContain("#3 pr-3-mf3-100 (REAL-SERIOUS): left-out, not reviewed: too large");
   });
@@ -179,8 +195,8 @@ describe("scoreReplay", () => {
   test("splits the figures by the model of the first review", () => {
     const rows = [rowOf(1, { model: "model-a" }), rowOf(2, { model: "model-b" })];
     const text = formatScore(scoreReplay(rows, [reviewed(1, [findingAt(100)]), reviewed(2, [])]));
-    expect(text).toContain("first review by model-a:\n    serious faults found: 1 of 1");
-    expect(text).toContain("first review by model-b:\n    serious faults found: 0 of 1");
+    expect(text).toContain(`first review by model-a:\n    ${SERIOUS_MATCHES}: 1 of 1`);
+    expect(text).toContain(`first review by model-b:\n    ${SERIOUS_MATCHES}: 0 of 1`);
   });
 });
 
@@ -201,7 +217,7 @@ describe("compareReplays", () => {
   const comparison = compareReplays(first, second);
   const ids = (found: MissedFaultRow[]) => found.map((row) => row.prNumber);
 
-  test("names the faults that only one run found, at each width", () => {
+  test("names rows with location matches in only one run at each width", () => {
     const narrow = foundByOneOnly(comparison, "narrow");
     expect(ids(narrow.onlyFirst)).toEqual([1]);
     expect(ids(narrow.onlySecond)).toEqual([2]);
@@ -213,7 +229,7 @@ describe("compareReplays", () => {
   test("compares only what both runs scored, and lists the rest", () => {
     const text = formatComparison(comparison, { first: "old", second: "new" });
     expect(text).toContain("Rows scored in both runs: 3");
-    expect(text).toContain("serious faults found: old 2, new 2, of 3");
+    expect(text).toContain(`${SERIOUS_MATCHES}: old 2, new 2, of 3`);
     expect(text).toContain("pr-4-mf4-100: old failed, new scored");
   });
 });

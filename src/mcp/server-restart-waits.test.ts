@@ -101,13 +101,25 @@ function createServer() {
     [QUICK]: async () => "ok",
   };
   for (const [name, handler] of Object.entries(tools)) {
-    server.addTool({ name, description: name, handler });
+    server.addTool({
+      name,
+      description: name,
+      handler: async (args, progress) => {
+        if (name !== DRIVE || !args.postMerge) return handler();
+        const seconds = Number(args.deployTimeoutSeconds ?? 600);
+        for (const service of (args.services ?? ["a", "b", "c", "d"]) as string[]) {
+          progress?.(`Waiting for deployment of ${service}`);
+          await new Promise((done) => setTimeout(done, seconds * SECOND));
+        }
+        return "deployed";
+      },
+    });
   }
 
   const handle = getToolsCallHandler((server as unknown as { server: unknown }).server);
-  const call = (name: string) => {
+  const call = (name: string, args = {}) => {
     const state: { reply?: string; failed?: string } = {};
-    handle({ method: "tools/call", params: { name, arguments: {} } }, {}).then(
+    handle({ method: "tools/call", params: { name, arguments: args } }, {}).then(
       (result) => (state.reply = (result as { content: { text: string }[] }).content[0]?.text),
       (error: unknown) => (state.failed = String(error))
     );
@@ -141,6 +153,31 @@ const NOT_FINISHED = {
 };
 
 describe("a server that has to restart ends its waits (mt#6021)", () => {
+  test.each([
+    [4, 600],
+    [3, HALF_AN_HOUR],
+  ])(
+    "%i sequential waits of %i seconds survive a restart hold without a client token",
+    async (count, seconds) => {
+      const { call, exits, becomeStale } = createServer();
+      const state = call(
+        DRIVE,
+        seconds === HALF_AN_HOUR
+          ? { postMerge: true, services: ["a", "b", "c"], deployTimeoutSeconds: seconds }
+          : { postMerge: true }
+      );
+      await pass(SECOND);
+      becomeStale();
+      await pass((count * seconds - 2) * SECOND);
+      expect(exits).toEqual([]);
+      await pass(2 * SECOND);
+      expect(state.reply).toBe("deployed");
+      // Let the restart poll observe completion and flush the reply.
+      await pass(SECOND);
+      expect(exits).toEqual([0]);
+    }
+  );
+
   test("running waits return at once, a commit finishes, then the server restarts", async () => {
     const { call, exits, becomeStale } = createServer();
     const waits = [CHECKS, REVIEW, DRIVE, ASK].map((name) => ({ name, ...{ state: call(name) } }));

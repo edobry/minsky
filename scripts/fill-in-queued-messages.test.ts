@@ -6,7 +6,87 @@ import { describe, expect, test } from "bun:test";
 
 import type { RawTurnLine } from "@minsky/domain/transcripts/transcript-source";
 
-import { planChat, type AttachedLine } from "./fill-in-queued-messages";
+import { readWorkerLaunch } from "@minsky/domain/transcripts/user-line-origin";
+import {
+  loadWorkerLaunches,
+  runFillIn,
+  planChat,
+  type AttachedLine,
+} from "./fill-in-queued-messages";
+
+const CONFIGURED = "--configured";
+describe("loadWorkerLaunches", () => {
+  test("propagates lookup failure even when the last chat is the only worker", async () => {
+    const failure = new Error("unavailable launch records");
+    await expect(
+      loadWorkerLaunches(["regular", "agent-last"], async () => {
+        throw failure;
+      })
+    ).rejects.toBe(failure);
+  });
+
+  test("uses a complete spawn first and an invocation for a missing spawn", async () => {
+    const launches = await loadWorkerLaunches(
+      ["agent-first", "agent-last", "agent-missing"],
+      async () => [
+        {
+          chat: "agent-first",
+          spawnParent: "first",
+          spawnTool: "one",
+          hookParent: "stale",
+          hookTool: "old",
+        },
+        {
+          chat: "agent-last",
+          spawnParent: null,
+          spawnTool: null,
+          hookParent: "last",
+          hookTool: "two",
+        },
+        {
+          chat: "agent-missing",
+          spawnParent: null,
+          spawnTool: null,
+          hookParent: null,
+          hookTool: null,
+        },
+      ]
+    );
+    expect([...launches]).toEqual([
+      ["agent-first", { parentAgentSessionId: "first", parentToolUseId: "one" }],
+      ["agent-last", { parentAgentSessionId: "last", parentToolUseId: "two" }],
+    ]);
+  });
+});
+
+describe("runFillIn", () => {
+  test("reports the destination alone even if opening the connection fails", async () => {
+    const output: string[] = [];
+    const address = "postgres://tester:synthetic@localhost:5433/sample?connect_timeout=bad";
+    const code = await runFillIn(
+      [CONFIGURED],
+      async () => address,
+      (line) => output.push(line),
+      async () => {
+        throw new Error(address);
+      }
+    );
+    expect(code).toBe(1);
+    expect(output[0]).toBe("Database: localhost:5433/sample");
+    expect(output.join(" ")).not.toMatch(/tester|synthetic|postgres:|connect_timeout/);
+  });
+
+  test("rejects ambiguous targets before resolving either", async () => {
+    const code = await runFillIn(
+      [CONFIGURED, "--database-url", "invalid"],
+      async () => {
+        throw new Error("unexpected lookup");
+      },
+      () => {}
+    );
+    expect(code).toBe(2);
+  });
+});
 
 const at = (second: number): string => `2026-01-01T10:00:${String(second).padStart(2, "0")}.000Z`;
 
@@ -53,6 +133,32 @@ const uuids = (lines: RawTurnLine[]) => lines.map((line) => line.uuid);
 const NOWHERE = { queued: [] as AttachedLine[], parents: new Map<string, string | null>() };
 
 describe("planChat", () => {
+  test("counts newly queued messages joined to the brief individually, excluding later turns", () => {
+    const brief: RawTurnLine[] = [
+      { type: "user", uuid: "u0", message: { role: "user", content: "build" } },
+      queued("existing", "use blue"),
+      says("a0", "yes", 4),
+    ];
+    const plan = planChat(
+      brief,
+      new Map([
+        ["u0", 0],
+        ["existing", 1],
+        ["a0", 4],
+      ]),
+      [
+        { place: 2, line: queued("q1", "use blue") },
+        { place: 3, line: queued("q2", "use blue") },
+        { place: 5, line: queued("q3", "use blue") },
+      ],
+      NOWHERE,
+      { parentAgentSessionId: "parent", parentToolUseId: "toolu_1" }
+    );
+
+    expect(readWorkerLaunch(plan.transcript[0])).toBeUndefined();
+    expect(plan).toMatchObject({ linesToInsert: 3, linesJoinedToBrief: 2 });
+  });
+
   test("puts a captured line after the last stored line that stands before it in the file", () => {
     const plan = planChat(stored(), places, [
       { place: 3, line: queued("q1", "use blue") },

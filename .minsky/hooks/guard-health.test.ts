@@ -129,6 +129,29 @@ describe("recordGuardError", () => {
 });
 
 describe("recordGuardCheckSkip", () => {
+  test("the original skip diagnostic stays independent of one-use result records", () => {
+    const storage = { fs: makeInMemoryFs(), logPath: LOG_PATH };
+    recordGuardCheckSkip(
+      {
+        guardName: "standalone-duplicate-matcher",
+        event: "PreToolUse",
+        reason: "probe unavailable",
+        causeClass: "infra",
+        subject: "Identical title",
+      },
+      { ...storage, now: () => new Date("2026-07-14T00:00:00.000Z") }
+    );
+    expect(readGuardHealthEvents(storage)).toEqual([
+      expect.objectContaining({
+        kind: "check-skip",
+        message: "probe unavailable",
+        causeClass: "infra",
+        subject: "Identical title",
+      }),
+    ]);
+    expect(readGuardHealthEvents(storage)[0]).not.toHaveProperty("callDigest");
+  });
+
   test("appends a check-skip event distinct from an error event", () => {
     const fs = makeInMemoryFs();
     recordGuardCheckSkip(

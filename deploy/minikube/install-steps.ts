@@ -1,4 +1,5 @@
 /** What `install.ts install` sets up, step by step. Each step first looks whether it is done. */
+import { keepLiveData } from "./keep-live-data";
 import { migration } from "./migration";
 import type { Mac } from "./mac";
 
@@ -86,7 +87,7 @@ export const LOGINS = [
   "minsky_backup",
 ] as const;
 export type Login = (typeof LOGINS)[number];
-/** `migrate` belongs to the Reviewer's first container, which applies its migrations. */
+/** `migrate` belongs to the Jobs that apply database changes (`migration-job.ts`). */
 const APPS = { reviewer: "minsky_reviewer", ops: "minsky_ops", migrate: "minsky_migrate" } as const;
 const REVIEWER_ENV = "reviewer-env";
 const URL_KEY = "MINSKY_PERSISTENCE_POSTGRES_URL";
@@ -763,6 +764,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
     certificates(mac, settings),
     backupKey(mac, settings),
     ...cluster(mac, settings),
+    keepLiveData(mac, kubectl, NAMESPACE),
     {
       name: "Images of the database, the Reviewer and Ops, marked so that the node keeps them",
       done: allPinned,

@@ -75,13 +75,9 @@
  * `missing-decision-options` fires when a decision-shaped ask
  * (`direction.decide`) is created with no options — absent array or empty
  * array alike. It skips the calibration-first ladder the sixth check is on,
- * for two reasons. First, it has no false-positive class to calibrate: an
- * optionless `direction.decide` renders zero response buttons by
- * construction (`AskDetail.tsx` derives `optionCount` from the options array
- * and supplies a kind-based fallback only for `authorization.approve` /
- * `quality.review`), so the defect is structural rather than a judgment call
- * about wording — unlike `missing-force-immediate`, whose `production`
- * keyword carries a documented elevated FP risk. Second, the escalation
+ * for two reasons. First, it checks for an options array, which supplies the
+ * buttons for known alternatives. When the array is absent, the question's
+ * page accepts an answer in words. Second, the escalation
  * threshold the family set for itself has already been met: mem#760 records
  * "a third form-failure incident in this family within 30 days means the
  * manual discipline has failed and the ask-form-lint detector must gain a
@@ -399,24 +395,14 @@ export const SEVERITY_TRANSPORT_CHECK_KINDS: readonly AskKind[] = [
 ];
 
 /**
- * The AskKinds that cannot be answered without options, and so must carry
- * them (mt#3477).
+ * Ask kinds that need an options array to present their known alternatives
+ * as choices (mt#3477).
  *
- * Derived from two facts, not from an intuition about which kinds "feel"
- * decision-shaped — the criterion is: the ask resolves by SELECTING among
- * enumerable alternatives, AND the surface offers no built-in affordance for
- * that selection.
- *
- * - `direction.decide` — `types.ts`'s kind table defines it as a
- *   "Preference-bound choice — architectural, scope-level", so its resolution
- *   IS a selection; and `AskDetail.tsx`'s `hasOptions` is false for it without
- *   an options array, so the surface renders `No response options —
- *   defer/escalate or resolve via CLI.` instead of buttons. Both hold, so it
- *   is listed.
- * - `authorization.approve` and `quality.review` resolve by selection too, but
- *   `AskDetail.tsx` admits both to `hasOptions` unconditionally and renders two
- *   built-in buttons (Approve/Deny, Approve/Request-changes) when options are
- *   absent. They are answerable without options, so they are NOT listed.
+ * - `direction.decide` describes a preference-bound choice. Its options array
+ *   supplies the buttons for those alternatives. Without an array the
+ *   question's page accepts an answer in words.
+ * - `authorization.approve` and `quality.review` already provide two built-in
+ *   choices (Approve/Deny, Approve/Request changes) when the array is absent.
  * - `capability.escalate`, `information.retrieve` and `stuck.unblock` resolve
  *   by supplying an ARTIFACT or an ANSWER (a bigger model's output, a fact, an
  *   unblock), not by picking from a list; `coordination.notify` is
@@ -872,10 +858,9 @@ export function computeFormLintMatches(input: FormLintInput): FormLintMatch[] {
     matches.push({
       check: "missing-decision-options",
       message:
-        "a decision-shaped ask with no response options — the surface renders " +
-        "no buttons, so the principal cannot answer it without dropping to the " +
-        "CLI; supply an options array with one entry per choice, rather than " +
-        "writing the choices as [a]/[b]/[c] prose in the question body " +
+        "a decision-shaped ask with no response options. For a choice among known answers, " +
+        "supply an options array with one entry per choice and use the question body for context. " +
+        "Without options, the principal answers in their own words on the question's page. " +
         "(humility.mdc Escalation packaging, Form rule 6: options are the buttons)",
     });
   }

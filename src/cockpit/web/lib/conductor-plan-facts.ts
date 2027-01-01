@@ -4,13 +4,14 @@
  * the point the picture labels, and the limit for today is the plan's course value for today.
  */
 import {
+  resetPending,
   scenarioOf,
   type LevelBlock,
   type LevelId,
   type PaceRead,
   type WhenAt,
 } from "./conductor-plan";
-import { midOf } from "./conductor-plan-format";
+import { midOf, num, pct } from "./conductor-plan-format";
 
 export { resetPending, scenarioOf } from "./conductor-plan";
 
@@ -23,6 +24,15 @@ export function readLevel(read: PaceRead, id: LevelId): ReadLevel | null {
   const level = levelOf(read, id);
   return level?.state === "read" ? level : null;
 }
+
+/** The reset is still due and the read says one is available. */
+export function resetIsLeft(read: PaceRead): boolean {
+  const { reset } = read;
+  return reset.state !== "none" && reset.left.known && reset.left.value > 0 && resetPending(read);
+}
+
+export const assumesNoReset = (read: PaceRead, level: ReadLevel) =>
+  level.level !== "five-hour" && level.emptyAtForecast === "without-reset" && resetIsLeft(read);
 
 /** When usage was last read, over all levels. */
 export function lastReadAt(read: PaceRead): number | null {
@@ -90,14 +100,26 @@ export type VerdictPoint =
       level: LevelId;
       at: number;
       range: WhenAt;
+      assumesNoReset?: true;
+      /** The measured forecast includes the reset. */
+      usesReset?: true;
       /** The range has no real latest time; `at` is then its earliest. */
       open: boolean;
     }
-  | { kind: "renews-with"; at: number; percent: number; planPercent: number }
+  | {
+      kind: "renews-with";
+      at: number;
+      percent: number;
+      planPercent: number;
+      usedRange: string;
+      leftRange: string;
+    }
   | { kind: "paused-until"; at: number }
   | { kind: "last-reading"; at: number; percent: number };
 
-const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
+export type RunOutPoint = Extract<VerdictPoint, { kind: "runs-out" }>;
+
+const runsOut = (level: LevelId, range: WhenAt): RunOutPoint => ({
   kind: "runs-out",
   level,
   at: range.open ? range.earliest : midOf(range),
@@ -105,20 +127,37 @@ const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
   open: range.open,
 });
 
+/** The preferred run-out for this level, carrying the condition of its own forecast. */
+export function runOutForLevel(read: PaceRead, id: LevelId): RunOutPoint | null {
+  if (id === "shared-week") {
+    // The measured scenario takes precedence, even if its times equal the level's own range.
+    const forecast = scenarioOf(read).empty;
+    if (forecast.state === "at") {
+      const point = runsOut(id, forecast);
+      return resetPending(read) ? { ...point, usesReset: true } : point;
+    }
+  }
+  const level = readLevel(read, id);
+  if (level?.emptyAt.state !== "at") return null;
+  const point = runsOut(id, level.emptyAt);
+  return assumesNoReset(read, level) ? { ...point, assumesNoReset: true } : point;
+}
+
 function firstRunOut(read: PaceRead): VerdictPoint | null {
-  const first = read.endsFirst.known ? read.endsFirst.value : null;
-  const own = first ? readLevel(read, first)?.emptyAt : undefined;
-  if (first && first !== "shared-week" && own?.state === "at") return runsOut(first, own);
-  // The shared week, also once the level that ends first is already empty.
-  const forecast = scenarioOf(read).empty;
-  const weekEnds = forecast.state === "at" ? forecast : readLevel(read, "shared-week")?.emptyAt;
-  return weekEnds?.state === "at" ? runsOut("shared-week", weekEnds) : null;
+  const first = read.endsFirst.known ? read.endsFirst.value : "shared-week";
+  const firstPoint = runOutForLevel(read, first);
+  // The shared week is the fallback when the first level has no forecast of its own.
+  return firstPoint ?? (first === "shared-week" ? null : runOutForLevel(read, "shared-week"));
+}
+
+function percentageRange(low: number, high: number) {
+  return num(low) === num(high) ? pct(low) : `${num(low)}–${pct(high)}`;
 }
 
 export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const { verdict } = read;
   const shared = readLevel(read, "shared-week");
-  if (verdict.value === "unknown") {
+  if (verdict.value === "unknown" || verdict.value === "no-pace-target") {
     return shared ? { kind: "last-reading", at: shared.readAt, percent: shared.usedPercent } : null;
   }
   if (verdict.value === "paused-by-five-hour-window") {
@@ -127,10 +166,17 @@ export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const planEnd = planEndPercent(read);
   if (verdict.value === "behind" && read.behindPlan.known && planEnd !== null && shared) {
     const { leastPoints, mostPoints } = read.behindPlan.value;
+    const low = planEnd - mostPoints;
+    const high = planEnd - leastPoints;
+    if (!(low >= 0 && low <= high && high <= 100 && leastPoints >= 0 && planEnd <= 100))
+      return null;
     return {
       kind: "renews-with",
       at: shared.renewsAt,
-      percent: Math.round(planEnd - (leastPoints + mostPoints) / 2),
+      // Anchor the annotation between the two curves. Label the range, never this midpoint.
+      percent: (low + high) / 2,
+      usedRange: percentageRange(low, high),
+      leftRange: percentageRange(100 - high, 100 - low),
       planPercent: planEnd,
     };
   }

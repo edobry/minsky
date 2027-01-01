@@ -130,7 +130,7 @@ async function bootstrapMinsky() {
         workspacePath: process.cwd(),
         persistenceProvider: persistence,
       });
-    return { createSessionDbAdapter, createTaskService };
+    return { createSessionDbAdapter, createTaskService, persistenceProvider: persistence };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(
@@ -257,7 +257,8 @@ interface SessionRepairResult {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const { createSessionDbAdapter, createTaskService } = await bootstrapMinsky();
+  const { createSessionDbAdapter, createTaskService, persistenceProvider } =
+    await bootstrapMinsky();
 
   // Initialize session DB
   let sessionDB: Awaited<ReturnType<typeof createSessionDbAdapter>>;
@@ -433,7 +434,7 @@ async function main() {
           cleanupSession: true,
           trigger: "repair_pass",
         },
-        { sessionDB, taskService }
+        { sessionDB, taskService, persistenceProvider }
       );
 
       const result: SessionRepairResult = {

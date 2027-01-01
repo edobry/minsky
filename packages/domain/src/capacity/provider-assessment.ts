@@ -7,14 +7,14 @@
  *
  * Trust boundary: the input names a provider, an optional model and optional
  * estimates — never an account, path, credential or clock. Identity comes from
- * the caller's own trusted local context: the Codex session id from its
- * environment, the Claude version from a fixed local probe. A caller the adapter
+ * the caller's own trusted local context: the signed-in Codex app server and any named conversation, the Claude version from a fixed local probe. A caller the adapter
  * could not establish as local is refused before any probe or read.
  *
  * Output is an allowlist: allowance keys are reduced to limit, scope and window,
  * and the account reference and fingerprint are dropped, so no identity-derived
  * value leaves this function. Error text is never surfaced.
  */
+import { collectCodexQuota, type CodexClient, type CodexQuota } from "./codex-quota";
 import { isNearLimit } from "./claude-refresh";
 import type { CapacityCollectRequest, CapacitySnapshot, CollectFailure } from "./collector";
 import {
@@ -90,6 +90,7 @@ export interface AssessmentInput {
 }
 
 export interface AssessmentDeps {
+  readonly codexClient?: CodexClient;
   readonly caller: CallerTrust;
   /** Locally reported Claude Code version, or null when it cannot be read. */
   readonly claudeVersion: () => Promise<string | null>;
@@ -135,7 +136,15 @@ export interface ObservationSummary {
   readonly gaps: readonly GapReason[];
 }
 
+/** Only the fixed failure code crosses the local client boundary. */
+export class ClaudeVersionProbeError extends Error {
+  constructor(readonly reason: "version-timeout" | "version-interrupted") {
+    super(reason);
+  }
+}
+
 export type AssessmentUnknownReason =
+  | ClaudeVersionProbeError["reason"]
   | "untrusted-caller"
   | "identity-unavailable"
   | "invalid-request"
@@ -175,7 +184,8 @@ export type ProviderAssessment =
        * The plan the provider last reported, when it reported one. Observational only: not an
        * entitlement, not a forecast input and not a change time. Absent means unknown.
        */
-      readonly plan?: { readonly observed: PlanType; readonly observedAt: number };
+      readonly availableResetCredits?: number | null;
+      readonly plan?: { readonly observed: PlanType | "promax"; readonly observedAt: number };
       /**
        * Claude only, when a refresh ledger reader was supplied: whether the signed-in
        * account's automatic checks are configured. Not health or freshness.
@@ -193,6 +203,9 @@ export type ProviderAssessment =
 const UNKNOWN_TEXT: Readonly<Record<AssessmentUnknownReason, string>> = {
   "untrusted-caller":
     "Capacity is only assessed for a local CLI or a local stdio MCP caller; this caller is not one.",
+  "version-timeout": "The Claude Code version check timed out before capacity could be read.",
+  "version-interrupted":
+    "The Claude Code version check was interrupted before capacity could be read.",
   "identity-unavailable":
     "No signed-in local client could be identified (Codex: no session in the environment; " +
     "Claude: version unreadable).",
@@ -275,23 +288,39 @@ function demandOf(input: AssessmentInput): DemandEntry[] | undefined | null {
   return demand;
 }
 
-async function requestOf(
+type LocalCollection =
+  | { request: CapacityCollectRequest; snapshot: CapacitySnapshot }
+  | { request: null; snapshot: CodexQuota };
+
+export async function collectForCaller(
   provider: Provider,
   caller: Extract<CallerTrust, { kind: "local" }>,
-  deps: AssessmentDeps
-): Promise<CapacityCollectRequest | null | "conflict"> {
+  deps: Pick<AssessmentDeps, "codexClient" | "claudeVersion" | "collect" | "now">
+): Promise<LocalCollection | null | "conflict"> {
+  const collect = async (request: CapacityCollectRequest) => ({
+    request,
+    snapshot: await deps.collect(request),
+  });
   if (provider === "openai") {
     const sessionId = codexSessionOf(caller.env);
     if (sessionId === "conflict") return "conflict";
-    return sessionId === null ? null : { provider, sessionId };
+    if (deps.codexClient) {
+      return {
+        request: null,
+        snapshot: await collectCodexQuota(deps.codexClient, sessionId, deps.now),
+      };
+    }
+    return sessionId === null ? null : collect({ provider, sessionId });
   }
   let version: string | null;
   try {
     version = await deps.claudeVersion();
-  } catch {
+  } catch (error) {
+    // Recommendations treat probe failure as provider unavailability, not a missing client.
+    if (error instanceof ClaudeVersionProbeError) throw error;
     return null;
   }
-  return version === null ? null : { provider, claudeVersion: version };
+  return version === null ? null : collect({ provider, claudeVersion: version });
 }
 
 const allowanceOf = (key: AllowanceKey): AllowanceRef => ({
@@ -314,7 +343,8 @@ async function nextCheckFor(
   deps: AssessmentDeps,
   nearLimit = false
 ): Promise<{ nextCheck: NextCheck; automaticChecks?: AutomaticChecks }> {
-  if (provider === "openai") return { nextCheck: { kind: "passive" } };
+  if (provider === "openai")
+    return { nextCheck: { kind: deps.codexClient ? "on-demand" : "passive" } };
   let state: RefreshPolicyState | "unreadable" | null;
   try {
     state = deps.refreshPolicy === undefined ? null : await deps.refreshPolicy();
@@ -365,16 +395,16 @@ export async function assessProviderCapacity(
     resetDemand = parsed.data;
   }
 
-  const request = await requestOf(provider, deps.caller, deps);
-  if (request === "conflict") return unknown("identity-conflict");
-  if (request === null) return unknown("identity-unavailable");
-
-  let snapshot: CapacitySnapshot;
+  let collectionResult;
   try {
-    snapshot = await deps.collect(request);
-  } catch {
+    collectionResult = await collectForCaller(provider, deps.caller, deps);
+  } catch (error) {
+    if (error instanceof ClaudeVersionProbeError) return unknown(error.reason);
     return unknown("collector-failed");
   }
+  if (collectionResult === "conflict") return unknown("identity-conflict");
+  if (collectionResult === null) return unknown("identity-unavailable");
+  const { snapshot } = collectionResult;
   if (snapshot.kind === "unknown") return unknown(snapshot.reason);
 
   // Read after collection: evidence received during it must not count as future.
@@ -519,6 +549,9 @@ export async function assessProviderCapacity(
     assessedAt,
     horizon: { ms: ASSESSMENT_HORIZON_MS, provisional: true },
     collection,
+    ...("availableResetCredits" in snapshot
+      ? { availableResetCredits: snapshot.availableResetCredits }
+      : {}),
     observations,
     freshness: explainFreshness({ observations, collection, nextCheck, assessedAt }),
     scenario: {
@@ -539,6 +572,7 @@ export async function assessProviderCapacity(
     action: advice.action,
     ...(resets === undefined ? {} : { resets }),
     ...(plan === null ? {} : { plan: { observed: plan.planType, observedAt: plan.observedAt } }),
+    ...("livePlan" in snapshot && snapshot.livePlan ? { plan: snapshot.livePlan } : {}),
     ...(automaticChecks === undefined ? {} : { automaticChecks }),
   };
 }

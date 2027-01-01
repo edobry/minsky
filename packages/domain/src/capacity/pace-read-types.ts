@@ -145,6 +145,8 @@ export type PlanBlock =
     };
 
 export interface PlanSummary {
+  /** A note on this plan only. Never the standing area ranking. */
+  readonly priority?: readonly string[];
   readonly name: string;
   readonly strategy: PaceStrategy;
   readonly setBy: string;
@@ -183,6 +185,8 @@ export type Verdict =
       readonly usedPercent: number;
       readonly until: number;
     }
+  /** Current assignment with a known balance and no shared-week pace to compare it to. */
+  | { readonly value: "no-pace-target"; readonly usedPercent: number }
   | { readonly value: "no-plan"; readonly planState: "none" | "ended" }
   | {
       readonly value: "unknown";

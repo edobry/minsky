@@ -49,6 +49,8 @@ describe("a run-out that the plan aims at, against the plan's time", () => {
   const sentences = (intent: string) => `${intent} ${AFTER} ${NUMBERS}`;
   const subOf = (read: PaceRead) => view(read, BEFORE.now).sub;
   const PLANNED = "That is planned.";
+  // Was "That is planned."; a time inside a closed range is now said (mt#6410).
+  const INSIDE = "The plan sets that for 12:00 PM, inside these times.";
 
   test("a range wholly before the time says how much earlier", () => {
     expect(subOf(BEFORE.read)).toBe(
@@ -64,14 +66,30 @@ describe("a run-out that the plan aims at, against the plan's time", () => {
     );
   });
 
-  test("a range around the time says only that it is planned", () => {
-    expect(subOf(rangeFixtures["full-around-target"].read)).toBe(sentences(PLANNED));
+  test("a range around the time says that the time is inside it", () => {
+    expect(subOf(rangeFixtures["full-around-target"].read)).toBe(sentences(INSIDE));
   });
 
   test("a range that ends in the minute of the time is not called earlier", () => {
     const { read } = BEFORE;
     const emptyAt = p.range(at(2, 9, 8), at(2, 12) + 20_000);
-    expect(subOf(withWeekEnd(read, emptyAt))).toBe(sentences(PLANNED));
+    expect(subOf(withWeekEnd(read, emptyAt))).toBe(sentences(INSIDE));
+  });
+
+  test("a target seconds before the range in the same displayed minute stays planned", () => {
+    const noon = at(2, 12);
+    const emptyAt = p.range(noon + 5_000, at(2, 13));
+    expect(subOf(withWeekEnd(BEFORE.read, emptyAt))).toBe(sentences(PLANNED));
+  });
+
+  test("a target seconds after the range in the same displayed minute stays planned", () => {
+    const { read } = BEFORE;
+    if (!("targets" in read.plan)) throw new Error("fixture");
+    const noon = at(2, 12);
+    const targets = [{ level: "shared-week" as const, percent: 100, at: noon + 45_000 }];
+    const emptyAt = p.range(at(2, 11), noon + 5_000);
+    const reading = withWeekEnd({ ...read, plan: { ...read.plan, targets } }, emptyAt);
+    expect(subOf(reading)).toBe(sentences(PLANNED));
   });
 
   test("a gap that both ends give alike is said once", () => {
@@ -140,9 +158,10 @@ describe("a run-out the plan aims at, when the two weeks' ranges overlap", () =>
     );
   });
 
-  test("a range around the time says only that it is planned", () => {
+  test("a range around the time says that the time is inside it", () => {
+    // Was "That is planned."; a time inside a closed range is now said (mt#6410).
     expect(subOf(rangeFixtures["overlap-around-target"].read)).toBe(
-      `That is planned. ${BOTH("today between 10:40 AM and 1:20 PM")} ${NUMBERS}`
+      `The plan sets that for 12:00 PM, inside these times. ${BOTH("today between 10:40 AM and 1:20 PM")} ${NUMBERS}`
     );
   });
 

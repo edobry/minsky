@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 repo=$PWD
-root=$(mktemp -d /tmp/capacity-enroll.XXXXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/capacity-enroll.XXXXXXXX")
 . scripts/lib/throwaway-postgres.sh
 cd "$root"
 start_throwaway_postgres smoke-capacity-subscriptions smoke
@@ -31,7 +31,7 @@ cat >.claude.json <<JSON
 {"credential":"never-print","oauthAccount":{"accountUuid":"$account"},"cachedUsageUtilization":{"accountUuid":"$account","fetchedAtMs":${now}000,"utilization":{"limits":[{"kind":"session","percent":6,"resets_at":"$(date -u -r "$reset" +%FT%TZ)","scope_key":null}]}}}
 JSON
 run() {
-  env -i PATH="$PATH" HOME="$root" CODEX_THREAD_ID="$id" MINSKY_PERSISTENCE_BACKEND=postgres \
+  env -i PATH="$PATH" HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 CODEX_THREAD_ID="$id" MINSKY_PERSISTENCE_BACKEND=postgres \
     MINSKY_POSTGRES_URL="postgres://smoke@127.0.0.1:$port/postgres" bun --no-env-file "$@"
 }
 touch binary

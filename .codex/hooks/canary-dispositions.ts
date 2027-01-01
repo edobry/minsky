@@ -28,7 +28,7 @@
  * ## Why this is its own module
  *
  * `interceptor-descriptions.ts` is the natural home by subject, and it is
- * already 1690 lines — past the 1500-line error ceiling in `CLAUDE.md §Code
+ * already 1690 lines — past the 1500-line error ceiling in `code-style.mdc §Code
  * Style`. It also holds the "dependency-free leaf" property
  * (`known-guard-names.ts`'s convention), so it may not import this data. The
  * TYPES therefore live there and the DATA lives here, importing them; the
@@ -224,6 +224,10 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ["bridge-memory-retirement", pending()],
   ["deploy-verification-after-merge", pending()],
   ["drive-pr-to-convergence", pending()],
+  [
+    "duplicate-check-result",
+    pending("Exercise the result observer with a synthetic one-use skip record."),
+  ],
   ["guard-events-ingest-on-session-end", pending()],
   ["inject-success-criteria", pending()],
   ["post-merge-pull", pending()],
@@ -235,6 +239,10 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ],
   ["record-agent-launch", pending()],
   ["compose-step", pending()],
+  [
+    "cloud-key-tool",
+    pending("Drive the exported decision function with a synthetic cloud payload."),
+  ],
   ["record-connector-call", pending()],
   ["record-subagent-invocation", pending()],
   [
@@ -243,6 +251,18 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
       "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a " +
         "`GuardRegistration` with no `canary`, so the registry canary path applies directly and " +
         "no extraction is needed."
+    ),
+  ],
+  [
+    "retrospective-trigger-confirm",
+    infeasible(
+      "Confirmation health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
+    ),
+  ],
+  [
+    "retrospective-trigger-nomination",
+    infeasible(
+      "Nomination health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload."
     ),
   ],
   ["session-start", pending()],

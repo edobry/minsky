@@ -8,9 +8,48 @@ import {
   ConflictFile,
   ConflictType,
   ConflictSeverity,
+  FileConflictStatus,
   ResolutionStrategy,
 } from "./conflict-detection-types";
 import { safeShellQuote } from "@minsky/shared/exec";
+
+/**
+ * Both sides removed the original path, often by choosing different rename destinations.
+ * Never stage those destinations, other conflicts or unrelated changes as a side effect.
+ */
+export function doubleDeletionRecovery(files: ConflictFile[]): ResolutionStrategy | undefined {
+  const deleted = files.filter((file) => file.status === FileConflictStatus.DELETED_BOTH);
+  if (deleted.length === 0) return undefined;
+
+  const commands = [
+    "git status",
+    "# To accept removal of the original paths after checking both sides:",
+    ...deleted.map((file) => `git --literal-pathspecs rm -- ${safeShellQuote(file.path)}`),
+  ];
+  for (const file of files) {
+    if (file.status === FileConflictStatus.DELETED_BOTH) continue;
+    const name = file.path.replace(/[\r\n]/g, " ");
+    if (
+      file.status === FileConflictStatus.MODIFIED_BOTH ||
+      file.status === FileConflictStatus.ADDED_BOTH
+    ) {
+      commands.push(
+        `# Edit: ${name}`,
+        `git --literal-pathspecs add -- ${safeShellQuote(file.path)}`
+      );
+    } else {
+      commands.push(`# Decide whether to keep this path, then stage or remove it: ${name}`);
+    }
+  }
+  commands.push("# Review staged changes and remaining conflicts before committing.", "git status");
+  return {
+    type: "manual",
+    description:
+      "Both branches removed the original path. Check for renamed files before accepting the deletion.",
+    commands,
+    riskLevel: "medium",
+  };
+}
 
 /**
  * Generates resolution strategies based on conflict type and files
@@ -19,6 +58,9 @@ export function generateResolutionStrategies(
   conflictFiles: ConflictFile[],
   conflictType: ConflictType
 ): ResolutionStrategy[] {
+  const deletion = doubleDeletionRecovery(conflictFiles);
+  if (deletion) return [deletion];
+
   const strategies: ResolutionStrategy[] = [];
 
   if (conflictType === ConflictType.DELETE_MODIFY) {
@@ -65,6 +107,9 @@ export function generateUserGuidance(
   severity: ConflictSeverity,
   conflictFiles: ConflictFile[]
 ): string {
+  const deletion = doubleDeletionRecovery(conflictFiles);
+  if (deletion) return [deletion.description, ...deletion.commands].join("\n");
+
   switch (conflictType) {
     case ConflictType.DELETE_MODIFY: {
       const deletedFiles = conflictFiles.filter((f) => f.deletionInfo).map((f) => f.path);

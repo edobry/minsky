@@ -1,9 +1,10 @@
 /** The three levels of the plan view: their names, and each as one line. */
 import type { LevelId, PaceRead } from "./conductor-plan";
-import { isOld, levelOf } from "./conductor-plan-facts";
+import { assumesNoReset, isOld, levelOf } from "./conductor-plan-facts";
 import { runsOutFirst } from "./conductor-plan-order";
 import {
   duration,
+  IF_NO_RESET,
   midOf,
   moment,
   pct,
@@ -23,9 +24,9 @@ export const FULL: Record<LevelId, { now: string; then: string; word: string }> 
   "shared-week": { now: "The week is used up", then: "The week is used up", word: "used up" },
   "fable-week": { now: "Fable is empty", then: "Fable runs out", word: "empty" },
   "five-hour": {
-    now: "The 5-hour window is full",
-    then: "The 5-hour window is full",
-    word: "full",
+    now: "Claude’s 5-hour allowance is used up",
+    then: "Claude’s 5-hour allowance runs out",
+    word: "used up",
   },
 };
 
@@ -43,15 +44,18 @@ export function levelText(read: PaceRead, id: LevelId, clock: Clock): string {
   // A forecast the read could not make is said, with its reason: a level that will not fill
   // ("renews-first") has nothing after its renewal time, and the two must not look alike.
   if (empty.state === "unknown") end = `run-out ${unknownWith(empty.reason)}`;
-  if (empty.state === "at" && empty.open) end = `${word} ${rangeWords(empty, clock)}`;
-  if (empty.state === "at" && !empty.open) {
+  if (empty.state === "at") {
     const when = rangeWords(empty, clock);
-    const before = duration(level.renewsAt - midOf(empty));
-    // Only Fable's week leaves other work possible; the other two pause everything.
-    end =
-      id === "fable-week"
-        ? `${word} ${when}, about ${before} before it renews`
-        : `${word} ${when}: work pauses about ${before} until it renews`;
+    const condition = assumesNoReset(read, level) ? IF_NO_RESET : "";
+    end = `${word} ${when}${condition}`;
+    if (!empty.open) {
+      const before = duration(level.renewsAt - midOf(empty));
+      // Only Fable's week leaves other work possible; the other two pause everything.
+      end +=
+        id === "fable-week"
+          ? `, about ${before} before it renews`
+          : `: work pauses about ${before} until it renews`;
+    }
   }
   const first = read.endsFirst.known && read.endsFirst.value === id && runsOutFirst(read);
   const last = end ? `${first ? "runs out first: " : ""}${end}` : first ? "runs out first" : null;

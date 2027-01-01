@@ -143,6 +143,11 @@ export const FRONTEND_SCOPE_ALLOWLIST: AllowlistEntry[] = [
     reason: "not project-attributable: single changeset detail by id, not a project-wide list.",
   },
   {
+    path: "pages/ConductorAllowance.tsx",
+    reason:
+      "Antigravity quota belongs to the signed-in host account across all projects. The owner-only POST accepts no project selector.",
+  },
+  {
     path: "pages/EmbeddingsPage.tsx",
     reason:
       "not project-attributable: embeddings-consumer overview/admin operations " +

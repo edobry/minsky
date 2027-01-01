@@ -1,24 +1,37 @@
 import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import type { FsLike } from "../../scripts/find-related-tests";
 import {
   evaluateReportedRun,
+  runWithBunReport,
   parseBunRunReport,
   type BunRunReport,
   resolveChangedBase,
   changedFilesSince,
   folderTestsFor,
+  selectGateTests,
   planRun,
   runGate,
+  startGateBudget,
+  gateChildEnv,
   type RunPlan,
   selectedNothing,
   type StepRun,
 } from "../../scripts/run-tests-gated";
+import {
+  mergeChildEnv,
+  resolveWatchdogBudgetMs,
+  WATCHDOG_BUDGETS_MS,
+} from "../../scripts/spawn-with-watchdog";
 import { discoverTestFiles } from "../../scripts/run-tests-main";
 
 // Shared fail-closed reason substring, reused across the "no summary at all"
 // fixtures below (and to satisfy custom/no-magic-string-duplication).
 const NO_SUMMARY_REASON = "no completion summary";
+const ONE_FAILING_REASON = "1 failing test(s)";
 const TWO_FAILING_REASON = "2 failing test(s)";
 
 // ---------------------------------------------------------------------------
@@ -67,20 +80,29 @@ describe("changedFilesSince (mt#3562)", () => {
     // bun's --changed=<ref> does the same union (verified 2026-08-08), so
     // planRun learns whether git can read the set bun selects from.
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\nsrc/b.ts\n",
-      "ls-files --others": "scratch/new.ts\n",
+      "diff --name-only": "src/a.ts\0src/b.ts\0",
+      "ls-files --others": "scratch/new.ts\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts", "src/b.ts", "scratch/new.ts"]);
+  });
+
+  test("keeps both names of a rename and whitespace in paths", () => {
+    const git = fakeGit({
+      "diff --name-only --no-renames -z base": "old path.sh\0new path.sh\0",
+      "ls-files --others --exclude-standard -z": "line\nbreak.sh\0",
+    });
+    const paths = changedFilesSince("base", git);
+    expect(paths).toEqual(["old path.sh", "new path.sh", "line\nbreak.sh"]);
   });
 
   test("returns null when git fails — caller runs everything", () => {
     expect(changedFilesSince("base", fakeGit({}))).toBeNull();
   });
 
-  test("drops blank lines rather than emitting empty paths", () => {
+  test("drops empty records rather than emitting empty paths", () => {
     const git = fakeGit({
-      "diff --name-only": "src/a.ts\n\n\n",
-      "ls-files --others": "\n",
+      "diff --name-only": "src/a.ts\0\0\0",
+      "ls-files --others": "\0",
     });
     expect(changedFilesSince("base", git)).toEqual(["src/a.ts"]);
   });
@@ -109,6 +131,226 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   });
 });
 
+describe("additional tests across workspace imports", () => {
+  const root = "/repo";
+  const changed = "packages/domain/src/value.ts";
+  const manifest = "packages/domain/package.json";
+  const direct = "src/direct.test.ts";
+  const indirect = "src/indirect.test.ts";
+  const other = "src/other.test.ts";
+  const sources: Record<string, string> = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    [manifest]: '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [changed]: "export const value = 1;",
+    "packages/domain/src/facade.ts": 'export { value } from "./value";',
+    "src/reader.ts":
+      'import { value } from "@minsky/domain/facade"; export const read = () => value;',
+    [direct]: 'import { value } from "@minsky/domain/value"; value;',
+    [indirect]: 'import { read } from "./reader"; read();',
+    [other]: "export const unaffected = true;",
+  };
+  function filesystem(inputs = sources, deleted?: string) {
+    const files = Object.entries(inputs).filter(([name]) => name !== deleted);
+    return createMockFilesystem(
+      Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
+    ) as unknown as FsLike;
+  }
+  function select(path: string, removed = false) {
+    const fs = filesystem(sources, removed ? path : undefined);
+    return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
+      root,
+      fs,
+    });
+  }
+
+  test.each(["js", "mjs"])("follows a .%s package facade to TypeScript", (extension) => {
+    const fs = filesystem(
+      {
+        ...sources,
+        [manifest]: JSON.stringify({
+          name: "@minsky/domain",
+          exports: { "./facade": `./src/facade.${extension}` },
+        }),
+        [`packages/domain/src/facade.${extension}`]: 'export { value } from "./value.ts";',
+      },
+      "packages/domain/src/facade.ts"
+    );
+    expect(
+      folderTestsFor([changed], [indirect], () => sources[indirect] ?? "", { root, fs })
+    ).toEqual([indirect]);
+  });
+
+  test.each(["/reader.ts", "/other.test.ts", "/domain/package.json", "/repo/package.json"])(
+    "runs the full main list if the graph cannot read %s",
+    (missing) => {
+      const memory = filesystem();
+      const broken: FsLike = {
+        ...memory,
+        readFileSync(path) {
+          if (path.endsWith(missing)) throw new Error("source disappeared");
+          return memory.readFileSync(path);
+        },
+      };
+      const result = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs: broken }
+      );
+      expect(result.plan.base).toBeNull();
+      expect(result.folderTests).toEqual([]);
+    }
+  );
+
+  const scoped: RunPlan = { base: "HEAD", reason: "scoped" };
+  const mentionsValue = 'readFileSync("value.ts");';
+
+  // mt#6708: the caller can supply different text for path checks than the checkout imports.
+  test("keeps workspace imports alongside matches seen only by the path reader", () => {
+    const paths = (file: string) => (file === other ? mentionsValue : "");
+    const tests = [indirect, other, direct];
+
+    const selected = folderTestsFor([changed], tests, paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([indirect, other, direct]);
+  });
+
+  test("ignores imports found only by the path reader", () => {
+    const paths = () => sources[direct] ?? "";
+
+    const selected = folderTestsFor([changed], [other], paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([]);
+  });
+
+  test("uses one read per test for import, path and directory checks in one plan", () => {
+    const named = "src/mentions.test.ts";
+    const scan = "src/scan.test.ts";
+    const memory = filesystem({
+      ...sources,
+      [named]: mentionsValue,
+      [scan]: "readdirSync(import.meta.dir);",
+    });
+    const tests = [direct, named, scan, other];
+    const reads = new Map<string, number>();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        return memory.readFileSync(path);
+      },
+    };
+
+    const selection = selectGateTests(scoped, [changed], tests, { root, fs });
+
+    expect(selection).toEqual({ plan: scoped, folderTests: [direct, named, scan] });
+    expect(tests.map((file) => reads.get(join(root, file)))).toEqual([1, 1, 1, 1]);
+  });
+
+  test("sees a new reference on a later validation of the same workspace", () => {
+    const memory = filesystem();
+    let text = sources[other];
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        if (path === join(root, other) && text !== undefined) return text;
+        return memory.readFileSync(path);
+      },
+    };
+    const selectAgain = () => selectGateTests(scoped, [changed], [other], { root, fs });
+
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [] });
+    text = mentionsValue;
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [other] });
+  });
+
+  test("checks names in a supplied test outside the dependency graph", () => {
+    const outside = "extra/consumer.test.ts";
+    const fs = filesystem({ ...sources, [outside]: mentionsValue });
+
+    const result = selectGateTests(scoped, [changed], [outside, indirect], { root, fs });
+
+    expect(result).toEqual({ plan: scoped, folderTests: [outside, indirect] });
+  });
+
+  test("empty and full plans do not read test sources", () => {
+    let reads = 0;
+    const memory = filesystem();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads += 1;
+        return memory.readFileSync(path);
+      },
+    };
+    const full: RunPlan = { base: null, reason: "forced" };
+
+    const empty = selectGateTests(scoped, [], [direct], { root, fs });
+    const forced = selectGateTests(full, [changed], [direct], { root, fs });
+
+    expect(empty).toEqual({ plan: scoped, folderTests: [] });
+    expect(forced).toEqual({ plan: full, folderTests: [] });
+    expect(reads).toBe(0);
+  });
+
+  test("includes direct and transitive consumers and leaves unrelated tests out", () => {
+    expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("a missing package manifest forces the full suite even if the existence probe is false", () => {
+    const fs = filesystem(sources, manifest);
+    const { plan } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBeNull();
+  });
+
+  test.each(["services/minsky-ops", "services/minsky-mcp"])(
+    "local files in %s do not force a full run",
+    (dir) => {
+      const fs = filesystem({
+        ...sources,
+        "package.json": '{"workspaces":["packages/*","services/*"]}',
+        [`${dir}/deploy.config.ts`]: "export default {};",
+        [`${dir}/.DS_Store`]: "",
+      });
+      const { plan, folderTests } = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs }
+      );
+      expect(plan.base).toBe("HEAD");
+      expect(folderTests).toEqual([direct, indirect]);
+    }
+  );
+
+  test("a real manifest in a deployment directory must still be readable", () => {
+    const fs = filesystem({
+      ...sources,
+      "package.json": '{"workspaces":["packages/*","services/*"]}',
+      "services/minsky-ops/deploy.config.ts": "export default {};",
+      "services/minsky-ops/package.json": "{",
+    });
+    const { plan } = selectGateTests({ base: "HEAD", reason: "scoped" }, [changed], [direct], {
+      root,
+      fs,
+    });
+    expect(plan.base).toBeNull();
+  });
+
+  test("retains consumers of a removed source behind a relative re-export", () => {
+    expect(select(changed, true)).toEqual([direct, indirect]);
+  });
+
+  test("does not add consumers for a different workspace source", () => {
+    expect(select("packages/domain/src/elsewhere.ts")).toEqual([]);
+  });
+});
+
 describe("folderTestsFor (mt#6345)", () => {
   const LISTS = "tests/unit/names.test.ts";
   const NAMES_ONE_FILE = "tests/unit/one.test.ts";
@@ -121,6 +363,48 @@ describe("folderTestsFor (mt#6345)", () => {
 
   test("selects a test that lists a folder for a file it never heard of, and no other test", () => {
     expect(select(["made-up/folder/new.yml"])).toEqual([LISTS]);
+  });
+
+  test("includes a removed file named relative to the test without reading the file", () => {
+    expect(select(["made-up/folder/a.yml"])).toEqual([LISTS, NAMES_ONE_FILE]);
+  });
+
+  test("selects quoted repo paths and constructed paths with a literal final name", () => {
+    const texts: Record<string, string> = {
+      "direct.test.ts": 'Bun.file("bin/check.sh")',
+      "joined.test.ts": 'join(root, "bin", "check.sh")',
+      "other.test.ts": 'join(root, "bin", "another.sh")',
+    };
+    const read = (file: string) => texts[file] ?? "";
+    const matches = folderTestsFor(["bin/check.sh"], Object.keys(texts), read);
+    expect(matches).toEqual(["direct.test.ts", "joined.test.ts"]);
+  });
+
+  test("keeps filenames after another quoted argument and accepts spaces", () => {
+    const consumer = "bin/probe.test.ts";
+    const read = () => 'spawn(["sh",join(import.meta.dir,"verify today")])';
+    expect(folderTestsFor(["bin/verify today"], [consumer], read)).toEqual([consumer]);
+  });
+
+  test("accepts a different kind of quote inside a literal filename", () => {
+    const file = "bin/quotes.test.ts";
+    for (const [name, delimiter] of [
+      ["author's.sh", '"'],
+      ['say"hi.sh', "'"],
+      ["tick`.sh", '"'],
+    ] as const) {
+      const read = () => `readFile(${delimiter}bin/${name}${delimiter})`;
+      expect(folderTestsFor([`bin/${name}`], [file], read)).toEqual([file]);
+    }
+  });
+
+  test("selects snapshot grouping for the watcher without starting it", () => {
+    const directory = "scripts/tab-watcher";
+    const testFile = `${directory}/snapshot-grouping.test.ts`;
+    const selected = folderTestsFor([`${directory}/tab-watcher.sh`], discoverTestFiles(), (file) =>
+      readTextFileSync(join(import.meta.dir, "../..", file))
+    );
+    expect(selected).toContain(testFile);
   });
 
   test("selects nothing when nothing changed", () => {
@@ -158,6 +442,132 @@ describe("runGate (mt#6345)", () => {
     report: undefined,
   };
 
+  const normal = { plan: SCOPED, allTests: [A, FOLDER], folderTests: [FOLDER], say: () => {} };
+  const totalMs = 875_000;
+
+  test("selection and a long main run share the push budget even with a raised override", async () => {
+    let now = 0;
+    const budget = startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "1800000" }, () => now);
+    now += 1500;
+    const budgets: (number | undefined)[] = [];
+    const failure = await runGate({
+      ...normal,
+      budget,
+      runMain: async (limit, inner) => {
+        budgets.push(limit, inner);
+        now += 800_000;
+        return ran([A]);
+      },
+      runFiles: async (files, limit) => {
+        budgets.push(limit);
+        return ran(files);
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(budgets).toEqual([873_500, 863_500, 73_500]);
+  });
+
+  test("an exhausted selection budget blocks main even on fallback to full", async () => {
+    let now = 0;
+    const budget = startGateBudget({}, () => now);
+    now = totalMs - 0.1;
+    const failure = await runGate({
+      ...normal,
+      plan: FULL,
+      budget,
+      runMain: async () => {
+        throw new Error("main started");
+      },
+      runFiles: async () => {
+        throw new Error("unexpected second run");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late main result cannot grant another step a fresh budget", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => {
+        now = totalMs;
+        return ran([A]);
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late final success still fails closed and names the additional tests", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => ran([A]),
+      runFiles: async (files) => {
+        now = totalMs + 1;
+        return ran(files);
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a lower watchdog stays binding with a fixed clock", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "50000" }, () => 0),
+      runMain: async (limit) => {
+        expect(limit).toBe(50_000);
+        return { ...ran([A]), timedOut: true };
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("the main cap cannot change unrelated test budgets in child processes", () => {
+    const caller = { MINSKY_TEST_WATCHDOG_MS: "1800000", DEBUG_TESTS: "1" };
+    const main = mergeChildEnv(caller, gateChildEnv({}, 863_500));
+    const additional = mergeChildEnv(caller, gateChildEnv({}));
+    expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN, main)).toBe(863_500);
+    for (const env of [main, additional]) {
+      expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION, env)).toBe(
+        60_000
+      );
+      expect(env.DEBUG_TESTS).toBe("1");
+    }
+  });
+
+  test("a small override never turns the nested watchdog off", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "5000" }, () => 0),
+      runMain: async (limit, inner) => {
+        expect(limit).toBe(5000);
+        expect(inner).toBe(5000);
+        return ran([A, FOLDER]);
+      },
+      runFiles: async () => {
+        throw new Error("already ran");
+      },
+    });
+    expect(failure).toBeUndefined();
+  });
+
+  test("CI and explicitly full runs keep standalone watchdogs", () => {
+    expect(startGateBudget({ CI: "true" })).toBeUndefined();
+    expect(startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" })).toBeUndefined();
+  });
+
   /** Runs the gate over canned results and says which files the second step was given. */
   async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {
     const given: string[][] = [];
@@ -176,13 +586,63 @@ describe("runGate (mt#6345)", () => {
     return { failure, given, said };
   }
 
+  test("a broken or deleted script blocks a push until restored", async () => {
+    // A child Bun process needs its own real input files and JUnit output.
+    const fixture = createIsolatedServices();
+    const place = fixture.place();
+    const consumer = "consumer.test.ts";
+    const script = "report.sh";
+    const source = [
+      'import { expect, test } from "bun:test";',
+      'import { join } from "node:path";',
+      'test("shell exit",()=>expect(Bun.spawnSync(["sh",join(import.meta.dir,"report.sh")])',
+      ".exitCode).toBe(0));",
+    ].join("\n");
+    const prepare = (command: string) => {
+      const result = Bun.spawnSync(["sh", "-ec", command, "prepare", source], {
+        ...place,
+        timeout: 15_000,
+      });
+      expect(result.exitCode).toBe(0);
+    };
+    const check = () =>
+      runGate({
+        plan: SCOPED,
+        allTests: [consumer],
+        folderTests: folderTestsFor([script], [consumer], () => source),
+        runMain: async () => NOTHING_SELECTED,
+        runFiles: async (files) => {
+          const { result, report } = await runWithBunReport(async (args) =>
+            Bun.spawnSync(["bun", "test", ...args, ...files.map((file) => `./${file}`)], {
+              ...place,
+              stderr: "pipe",
+              timeout: 15_000,
+            })
+          );
+          const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+          return { exitCode: result.exitCode, output, report };
+        },
+        say: () => {},
+      });
+    try {
+      prepare(`printf '%s' "$1" > ${consumer}\nprintf 'exit 1' > ${script}`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`mv ${script} renamed.sh`);
+      expect(await check()).toContain(ONE_FAILING_REASON);
+      prepare(`printf 'exit 0' > ${script}`);
+      expect(await check()).toBeUndefined();
+    } finally {
+      await fixture.stop();
+    }
+  });
+
   test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {
     expect(await gate(SCOPED, NOTHING_SELECTED)).toMatchObject({
       failure: undefined,
       given: [[FOLDER]],
     });
     const { failure } = await gate(SCOPED, NOTHING_SELECTED, (files) => ran(files, 1));
-    expect(failure).toContain("1 failing test(s)");
+    expect(failure).toContain(ONE_FAILING_REASON);
   });
 
   test("runs only the folder tests that bun did not already run", async () => {

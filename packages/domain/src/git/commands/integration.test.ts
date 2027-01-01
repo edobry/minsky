@@ -9,6 +9,8 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 import { createTestDeps } from "../../../../../src/utils/test-utils/dependencies";
 import type { DomainDependencies } from "../../../../../src/utils/test-utils/dependencies";
+import { cloneFromParams } from "../../git";
+import { ModularGitCommandsManager } from "../git-commands-modular";
 import { FakeGitService } from "../fake-git-service";
 
 describe("Git Commands Integration Tests with Dependency Injection", () => {
@@ -51,22 +53,17 @@ describe("Git Commands Integration Tests with Dependency Injection", () => {
       expect(cloneResult.session).toBe("test-session");
     });
 
-    test("should handle clone errors gracefully", async () => {
-      // Create a custom git service that throws for this test
-      const errorFakeGit = new FakeGitService();
-      errorFakeGit.clone = () => Promise.reject(new Error("Repository not found"));
-      const errorDeps = createTestDeps({ gitService: errorFakeGit });
+    test("cloneFromParams propagates the clone failure to its caller", async () => {
+      const git = new FakeGitService();
+      const failure = new Error("Repository not found");
+      git.clone = async () => {
+        throw failure;
+      };
+      const commands = new ModularGitCommandsManager({ createGitService: () => git });
 
-      try {
-        await errorDeps.gitService.clone({
-          repoUrl: "https://github.com/nonexistent/repo.git",
-          workdir: "/test/workdir",
-        });
-        expect(true).toBe(false); // Should not reach here
-      } catch (error) {
-        expect(error).toBeInstanceOf(Error);
-        expect((error as Error).message).toContain("Repository not found");
-      }
+      await expect(
+        cloneFromParams({ url: "/fixture/missing.git", workdir: "/fixture/checkout" }, commands)
+      ).rejects.toBe(failure);
     });
   });
 

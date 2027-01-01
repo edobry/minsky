@@ -30,7 +30,10 @@ const batches: number[] = [];
 
 for (let i = 0; i < N; i++) {
   const t0 = performance.now();
-  await service.generateEmbedding(`latency probe ${i}: a representative search query about tasks`);
+  await service.generateEmbedding(
+    `latency probe ${i}: a representative search query about tasks`,
+    "embedding-latency"
+  );
   singles.push(performance.now() - t0);
 }
 
@@ -42,7 +45,7 @@ const TURN_TEXT = "a representative transcript turn. ".repeat(60); // ~2KB
 for (let i = 0; i < Math.ceil(N / 3); i++) {
   const inputs = Array.from({ length: 20 }, (_, j) => `batch ${i}-${j}: ${TURN_TEXT}`);
   const t0 = performance.now();
-  await service.generateEmbeddings(inputs);
+  await service.generateEmbeddings(inputs, "embedding-latency");
   batches.push(performance.now() - t0);
 }
 

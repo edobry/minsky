@@ -1,0 +1,112 @@
+{"schema":2,"target":{"module":"operator","fn":"contains"},"source":null,"python":"3.13.18","inputs":"11 hand-picked, then 100 generated (fast-check, seed 602099378)","coverage":null}
+{"args":[{"s":[{"z":[{"i":"1"}]}]},{"s":[{"i":"1"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"z":[{"i":"1"}]}]},{"z":[{"i":"1"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"z":[]}]},{"s":[]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},{"s":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["a",{"i":"1"}]},{"f":"1"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"1"}]},true],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"1"}]},"1"],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"i":"1"}]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"i":"1"}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"t":[{"i":"1"}]}]},{"t":[{"i":"1"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"t":[{"z":[{"i":"1"}]}]}]},{"t":[{"s":[{"i":"1"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"i":"-534263652687"},{"t":[{"f":"45948.5"}]},{"z":[]},{"z":[null,{"t":[null]}]}]},{"t":[{"f":"45948.5"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[true,{"b":"98f0449cee1e1b1dcf"},{"z":[]},{"z":[true,{"f":"-133.8798828125"}]}]},{"z":[]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"t":[{"f":"-1.7827448784793984e-200"},"\ud816\udc4e\u154b\udac4\udfd0\uda6f\udfe7"]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[]},{"z":[{"i":"9223372036854775808"}]}]},{"s":[]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null,{"f":"-1.1551005648600672e+177"}]},{"z":[{"b":"a1240091"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"f":"610979.6"},{"z":["\u0780\ud802\uddab"]},{"z":[]},{"z":[{"i":"9007199254740990"}]}]},{"b":"7bb9b5a77f7a69"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},{"t":["\udaea\udc07"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[false,null,{"b":"5ac1dbbb2ab47a1364"}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[null]},null],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"z":["\ufeff"]},{"z":[{"f":"-3.589172101190985e+217"}]}]},{"s":[{"f":"-3.589172101190985e+217"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"z":[{"i":"509"},{"i":"55"}]}]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"t":[]},{"z":[]}]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"i":"-490"}]},{"t":["\ud834\udd34\ud800\udce7\ufb9d"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["\udafa\ude3e\uda1e\udf92",{"b":"9f"}]},{"b":"9f"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[true,{"b":""},{"b":"7339547dff"},{"z":[true]}]},{"b":"7339547dff"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"524"},{"z":[]}]},{"t":[{"f":"0.5"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["|qP"]},"|qP"],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"i":"2"}]},{"i":"2"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"z":[]}]},true],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"i":"9007199254740992"},{"z":["","H1ibV)"]},{"z":["\u0085"]},{"z":["\ud9a0\udfe3\udacb\udc2e\uda28\uded2"]}]},{"z":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"i":"-457"},{"t":[{"f":"-0.004984071"},false]},{"t":[{"i":"-9007199254740992"},"\\tKfI"]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[null,{"t":[null]}]}]},{"z":[null,{"t":[null]}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["\u0085",{"f":"-585123.1"},{"z":[]}]},{"f":"-585123.1"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[true,{"z":[{"i":"-9007199254740992"},{"i":"2311108747789644639495158334411787980035"}]}]},{"z":[{"i":"-9007199254740992"},{"i":"2311108747789644639495158334411787980035"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["",{"f":"-10210.9375"}]},{"f":"3e-323"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"f":"0.8702797"},{"t":[]},{"t":[true,null]}]},{"t":[{"s":[true,{"i":"735"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[null,{"z":[]},{"z":[{"i":"311"}]}]},{"f":"-inf"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"f":"-419.42236328125"},{"t":[{"f":"-24329.875"},"\u12c0\ufee6"]}]},{"z":["\u126a\u0aa3"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["",{"i":"9007199254740991"}]},"PII4*!|"],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["",false,{"b":"004a"},{"f":"5.7464563825994346e+197"}]},""],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"f":"-377408.6"},{"z":[]},{"z":[null]}]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"b":"3226"}]},{"b":"3226"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[":yPHv[n",{"z":[false,{"f":"6975.129"}]}]},{"z":[false,{"f":"6975.129"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"f":"536.8534"},{"t":[{"f":"0.004465784827144196"}]},{"z":[]},{"z":[{"b":"f218e3398e664c68"},{"i":"656905793039"}]}]},{"z":[]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["\udbc6\udea0\ud9a6\udf7c\ud9ad\udcb8\uda2d\udd7d",{"z":["\u00df",{"t":[false]}]},{"z":[]}]},"\udbc6\udea0\ud9a6\udf7c\ud9ad\udcb8\uda2d\udd7d"],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"b":"b983e9de35f5acf010b7"},{"i":"-488"},{"z":[]}]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[""]},""],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null]},{"b":"9f55b4"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"z":[]}]},{"t":[{"s":[]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[{"t":[{"i":"9007199254740994"},{"f":"-117.1998"}]}]}]},{"t":[{"b":"891edbc6f50d1b"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"t":[{"f":"9999999999999998"}]},{"z":[]}]},{"t":[{"s":[null,{"b":"b6fb120b4fee37685a4e"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[null,{"f":"3.570133245186907e+74"}]},"\u1d9b"],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["","\ud835\udc17\u10e0\ud82c\udc27",{"z":[null,{"t":[{"i":"-855"},{"i":"31"}]}]},{"z":[{"b":"a39140f366"},{"f":"5.710325717530242e-157"}]}]},{"z":[{"f":"-2.867834052194483e+68"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},{"t":["\udaa1\udf67\udb21\udd60"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"b":"0ed8"},{"t":[null,{"f":"-6581.514"}]}]},{"b":"0ed8"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"z":[{"f":"-2.120689279656583e-11"}]}]},{"s":[{"f":"-2.120689279656583e-11"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null]},{"z":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"z":[false,{"b":"be1007a4"}]}]},{"b":"ef4edc43c2a3e9"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},{"t":["\uba19"]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},{"t":[{"i":"-9007199254740991"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["Ijaw#rv",null,true,{"b":""}]},{"t":[null]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"b":"8800bda9140c"}]},{"b":"8800bda9140c"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[false,{"t":[]},{"z":[{"b":"b19368"}]},{"z":[{"i":"-9007199254740989"}]}]},false],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},{"i":"9223372036854775808"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["","\ud815\udfde",{"b":"b0a7579da0e0e293"},{"f":"101891"}]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},{"z":[]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["\uda4f\udfca\udbff\udff9\ud9cd\udc62\u6049\udbd0\ude4e\udadd\udf55",null]},null],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["\u007f","\ud83d\ud83d1.0",false,true]},{"b":"fe07fef2b8"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[true,{"b":"c66a88674928bdb790"},{"i":"-454"},{"z":[{"f":"-4.310839887655344e+223"}]}]},{"s":[{"f":"-4.310839887655344e+223"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[{"f":"1564.7109375"},{"f":"2.032939070659033e+218"},{"z":[true]}]},{"f":"2.032939070659033e+218"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"b":"1eba"},{"f":"967840"}]},{"f":"967840"}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null,{"i":"-564"},{"z":[{"f":"0.007904454"}]},{"z":[{"f":"0.03520739"},{"i":"-704"}]}]},null],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["a",true]},{"t":[{"s":[{"f":"5.874526"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[false,true,{"i":"150000262005"}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"b":"b138d32d"},{"t":[null,{"f":"10000000000000000"}]},{"z":[]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[true,{"b":"6f81"}]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[false,{"t":["\ud806\udcc0\ud82c\ude30"]}]},{"t":["\ud806\udcc0\ud82c\ude30"]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"f":"1.7976931348623135e+308"},{"z":[true]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[]},{"z":[true,{"i":"-9007199254740994"}]}]},{"s":[]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["\udb82\ude64\uda2c\udfb4\ud9ee\udf57",true,{"b":"369556"},{"z":["\ud9f6\udf34\ud856\udf6f"]}]},"\udb82\ude64\uda2c\udfb4\ud9ee\udf57"],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[false,null]},{"t":[{"s":[{"f":"-1.7976931348623121e+308"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"z":[{"i":"5812664738548239867231373847265502963032"}]}]},{"z":[{"i":"5812664738548239867231373847265502963032"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[false]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"f":"0.30000000000000004"},{"i":"805"},{"z":["\u016c\ud83c\udd91\ud82c\udd04",{"i":"-215"}]},{"z":[]}]},{"i":"-9007199254740989"}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[null,{"z":["",{"i":"-439"}]}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[{"b":"f72d9b6565023afa7a"},{"t":[{"f":"2.563350599362679e+216"},{"i":"-628254497135"}]}]},{"t":[{"f":"2.563350599362679e+216"},{"i":"-628254497135"}]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[null,{"i":"9223372036854775811"}]},{"t":[{"i":"2"}]}],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["RFi)",{"i":"6642627557544011885618151006400609565516"},{"z":[false,null]}]},{"s":[false,null]}],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":[]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[false,null]},{"t":[{"s":[{"f":"225163.1"},{"i":"-970"}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[true,{"b":"441435ef10"},{"z":[null]}]},null],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":["2/})D%eM",true,{"f":"-51835.38"},{"i":"-193603867065"}]},{"d":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unhashable type: 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[true]},true],"outcome":{"ok":true,"value":true}}
+{"args":[{"s":["\ud801\ude43",{"f":"-5.033593157102931e+58"}]},false],"outcome":{"ok":true,"value":false}}
+{"args":[{"s":[]},{"t":[{"i":"0"}]}],"outcome":{"ok":true,"value":false}}

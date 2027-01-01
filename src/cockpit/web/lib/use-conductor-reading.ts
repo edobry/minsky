@@ -1,11 +1,19 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseAssessment, type Snapshot } from "./conductor";
 import type { BoostNotice, ReadingReason, ReadingResult } from "./conductor-claude";
 
 type Source = "Claude" | "Codex";
 type Receipt = {
   at: number;
-  snapshot: (Snapshot & { revision: number }) | null;
+  last?: Snapshot | null;
+  outlook?: ReadingResult["outlook"];
+  refresh?: ReadingResult["refresh"];
+  resetOutlook?: ReadingResult["resetOutlook"];
+  resetDay?: ReadingResult["resetDay"];
+  refilledAt?: number;
+  paceHistory?: ReadingResult["paceHistory"];
+  snapshot: Snapshot | null;
   reason: ReadingReason | null;
   checksStopped?: boolean;
   // Only a successful read carries one, so it never outlives the reading beside it.
@@ -14,16 +22,19 @@ type Receipt = {
 
 export function useConductorReading(
   source: Source,
-  load: ((signal?: AbortSignal) => Promise<ReadingResult>) | null,
+  load: ((signal?: AbortSignal, visit?: boolean) => Promise<ReadingResult>) | null,
   now: () => number,
   refreshMs: number
 ) {
+  const visit = useRef(true);
   const client = useQueryClient();
   const queryKey = ["conductor", source];
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }): Promise<Receipt> => {
-      const result = await load?.(signal);
+      const visibleVisit = source === "Claude" && visit.current && focusManager.isFocused();
+      visit.current = false;
+      const result = await load?.(signal, visibleVisit);
       signal.throwIfAborted();
       const at = now();
       const empty = { at, snapshot: null, reason: "unavailable" } as const;
@@ -32,19 +43,29 @@ export function useConductorReading(
         const { reason } = result;
         // Claude can retain an observation across transport trouble. Codex needs
         // a new account match on every read. Neither survives loss of access.
-        const transient = reason === "network" || reason === "unavailable";
-        const prior =
-          source === "Claude" && transient ? client.getQueryData<Receipt>(queryKey) : null;
-        return { at, snapshot: prior?.snapshot ?? null, reason };
+        const transient = reason === "network" || (source === "Claude" && reason === "unavailable");
+        const prior = transient ? client.getQueryData<Receipt>(queryKey) : null;
+        return {
+          at,
+          snapshot: source === "Claude" ? (prior?.snapshot ?? null) : null,
+          last: prior?.snapshot ?? prior?.last,
+          reason,
+          refresh: result.refresh,
+          resetDay: result.resetDay,
+        };
       }
       try {
         const parsed = parseAssessment(result.text, at);
         if (parsed.source !== source) return empty;
-        // Positive revisions identify explicit imports. Automatic observations
-        // share a stable key so a reread never remounts an open planner.
         return {
           at,
-          snapshot: { ...parsed, revision: 0 },
+          refresh: result.refresh,
+          snapshot: parsed,
+          resetOutlook: source === "Codex" ? result.resetOutlook : undefined,
+          resetDay: result.resetDay,
+          refilledAt: result.refilledAt,
+          paceHistory: source === "Codex" ? result.paceHistory : undefined,
+          outlook: result.outlook,
           reason: null,
           checksStopped: source === "Claude" && result.checksStopped === true,
           ...(source === "Claude" && result.notice && { notice: result.notice }),
@@ -58,12 +79,32 @@ export function useConductorReading(
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: source === "Claude" ? false : "always",
     refetchOnReconnect: "always",
     refetchInterval: load === null ? false : refreshMs,
     refetchIntervalInBackground: false,
   });
+  const enabled = !!load;
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (source !== "Claude" || !enabled) return;
+    return focusManager.subscribe((focused) => {
+      if (!focused) return;
+      // Cancel even a pending first read without cached data. A focus
+      // refetch alone can reuse that passive request and lose the visit.
+      void client.cancelQueries({ queryKey: ["conductor", source], exact: true });
+      visit.current = true;
+      void refetch();
+    });
+  }, [client, enabled, source, refetch]);
   return {
+    refresh: query.data?.refresh,
+    resetOutlook: load && !query.isError ? query.data?.resetOutlook : undefined,
+    resetDay: load && !query.isError ? query.data?.resetDay : undefined,
+    refilledAt: load && !query.isError ? query.data?.refilledAt : undefined,
+    paceHistory: load && !query.isError ? query.data?.paceHistory : undefined,
+    outlook: load && !query.isError ? query.data?.outlook : undefined,
+    last: load && !query.isError ? query.data?.last : null,
     checksStopped: query.data?.checksStopped === true,
     notice: query.data?.notice ?? null,
     loading: load !== null && query.isPending,

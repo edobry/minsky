@@ -1,4 +1,5 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import type { Writable } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
 import { clientCancelSignal } from "./call-signal";
@@ -13,7 +14,7 @@ import {
 } from "@minsky/domain/errors/index";
 import type { StalenessDetector } from "./staleness-detector";
 import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
-import { callLimitMs } from "./call-limits";
+import { callLimitMs, trackCall } from "./call-limits";
 import { ClaimWrites } from "./claim-writes";
 import type { RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
@@ -41,8 +42,9 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { reportCodexCall, type CodexCallObserver } from "./codex-call-diagnostic";
 import {
-  connectorCaller,
+  injectCaller,
   listedSchema,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
@@ -123,6 +125,9 @@ export interface MCPHttpTransportConfig {
  * Configuration options for the Minsky MCP server
  */
 export interface MinskyMCPServerOptions {
+  /** Optional structured sink in place of the debug log. Never receives actor credentials. */
+  onCodexCallDiagnostic?: CodexCallObserver;
+
   /**
    * The name of the server
    * @default "Minsky MCP Server"
@@ -147,6 +152,12 @@ export interface MinskyMCPServerOptions {
    * @default "stdio"
    */
   transportType?: MCPTransportType;
+
+  /**
+   * Where the stdio transport writes, from `reserveStdoutForProtocol`.
+   * @default process.stdout
+   */
+  protocolOutput?: Writable;
 
   /**
    * HTTP transport configuration (required if transportType is "http")
@@ -308,8 +319,7 @@ const SESSION_START_TOOL_NAME = "session.start";
  * out of an agent's Bash (`claude-code` for any caller). ADR-006 Layer 1 puts
  * the client's kind on the id at `initialize`, so the id is the witness.
  */
-const INIT_AND_SETUP_TOOL_NAMES = ["init", "setup"] as const;
-const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
+const HARNESS_TOOL_NAMES = ["init", "setup", "tasks.dispatch"] as const;
 /**
  * `config.doctor`'s project-scope harness check (mt#5154) compares the recorded
  * `workspace.harness` against the CALLER's harness — the same witness `init`
@@ -369,11 +379,12 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_RELEASE_TOOL_NAME,
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
   ...TASK_TOOLS_NEEDING_CALLER,
+  // Handoff preparation stamps the caller on creation, as does direct start.
+  "tasks.prepare-claude-handoff",
   SESSION_START_TOOL_NAME,
   "session.commit",
   "session.pr.create",
-  ...INIT_AND_SETUP_TOOL_NAMES,
-  TASKS_DISPATCH_TOOL_NAME,
+  ...HARNESS_TOOL_NAMES,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
   ...SCOPED_RULE_TOOL_NAMES, // mt#6159: file tools remember what each chat was shown
@@ -908,7 +919,7 @@ export class MinskyMCPServer {
 
     // Create transport based on configuration
     if (this.options.transportType === "stdio") {
-      this.transport = new StdioServerTransport();
+      this.transport = new StdioServerTransport(process.stdin, this.options.protocolOutput);
       log.debug("Created stdio transport");
     } else {
       // For HTTP transport, we'll create transports on-demand in handleHttpRequest
@@ -973,7 +984,8 @@ export class MinskyMCPServer {
         `This call is refused because its effect is irreversible, bulk, or schema-migrating ` +
         `and this build predates the workspace. Nothing was done. Retry later: the server ` +
         `restarts on the current build once its running calls are done, at the latest about ` +
-        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed. The ` +
+        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed ` +
+        `unless longer declared waits or sequential deployments are running. The ` +
         `\`minsky\` CLI runs the current code now. Only if nothing supervises this server does ` +
         `it need a manual /mcp reconnect.`
     );
@@ -1073,14 +1085,24 @@ export class MinskyMCPServer {
     return server;
   }
 
-  /**
-   * Handle HTTP requests for StreamableHTTP transport
-   * This handles both GET and POST requests on a single endpoint
-   */
+  /** A retired or unknown ID requires a fresh initialize before dispatch. */
+  private rejectExpiredTransport(res: Response): void {
+    res.status(404).json({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Session not found" },
+      id: null,
+    });
+  }
+
+  /** Handle HTTP requests for the StreamableHTTP transport. */
   async handleHttpRequest(req: Request, res: Response): Promise<void> {
     if (this.exitCommitted) {
-      // Dropped before anything runs, so a client can safely send it again. The shim does, until
-      // the next server answers (mt#5927). An error reply would be passed on as the call's result.
+      if (req.method === "POST" && req.headers["mcp-session-id"]) {
+        // The body parser finished before this handler. Reject before dispatch.
+        // One second is the shortest whole-second delay covering the 200 ms flush.
+        res.set("Connection", "close").set("Retry-After", "1");
+        return this.rejectExpiredTransport(res);
+      }
       req.socket.destroy();
       return;
     }
@@ -1156,20 +1178,7 @@ export class MinskyMCPServer {
       session = this.httpSessions.get(sessionId)!;
       session.lastActiveAt = Date.now();
     } else if (sessionId && !this.httpSessions.has(sessionId)) {
-      // Session ID provided but not found — reject with 404 JSON-RPC -32001
-      // "Session not found". This matches the MCP Streamable HTTP spec and the
-      // SDK's own webStandardStreamableHttp behavior: the session resource does
-      // not exist on this instance (e.g. stale ID after a restart). 404 tells
-      // compliant clients the condition is retryable via a fresh initialize.
-      res.status(404).json({
-        jsonrpc: "2.0",
-        error: {
-          code: -32001,
-          message: "Session not found",
-        },
-        id: null,
-      });
-      return;
+      return this.rejectExpiredTransport(res);
     } else {
       // No session ID: only accept initialize requests (or batches containing one).
       // Any other request without a session ID is a protocol violation — the client
@@ -1587,22 +1596,13 @@ export class MinskyMCPServer {
       }
 
       const trackingId = this.nextRequestId++;
-      this.inFlightRequests.set(trackingId, {
-        toolName: request.params.name,
-        startedAtMs: Date.now(),
-        limitMs: callLimitMs(
-          this.tools.get(request.params.name)?.inputSchema,
-          request.params.arguments
-        ),
-      });
+      const call = trackCall(request.params, this.tools.get(request.params.name)?.inputSchema);
+      this.inFlightRequests.set(trackingId, call.tracked);
       const endActivity = this.activity.begin(request.params.name);
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
-      const callerIdentity = this.resolveCallerIdentity(
-        server,
-        ctx as RequestExtras | undefined,
-        sessionKey
-      );
+      const extras = ctx as RequestExtras | undefined;
+      const callerIdentity = this.resolveCallerIdentity(server, extras, sessionKey);
       let agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
@@ -1621,6 +1621,8 @@ export class MinskyMCPServer {
         if (!tool) {
           throw new Error(`Tool '${request.params.name}' not found`);
         }
+
+        reportCodexCall(server, extras, tool.name, this.options.onCodexCallDiagnostic);
 
         try {
           // Drift gate: refuse mutating tools when the server is stale.
@@ -1685,7 +1687,7 @@ export class MinskyMCPServer {
           // transport when the caller opted in via _meta.progressToken.
           const progressToken = (request.params as { _meta?: { progressToken?: string | number } })
             ._meta?.progressToken;
-          const progress = buildProgressReporter(progressToken, ctx.mcpReq.notify);
+          const progress = call.progress(buildProgressReporter(progressToken, ctx.mcpReq.notify));
 
           // Inject the resolved caller agentId as `callerActorId` for the tools that
           // need caller identity (mt#3121, extended mt#4408). Two consumers, two reasons:
@@ -1702,8 +1704,8 @@ export class MinskyMCPServer {
             const injectedArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
             // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
             const clientName = server.getClientVersion()?.name;
-            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
-            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
+            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId, extras };
+            agentId = injectCaller(caller);
             request.params.arguments = injectedArgs;
           }
 
@@ -2660,13 +2662,9 @@ export class MinskyMCPServer {
       if (typeof value === "string") terminalContext[key] = value;
     }
 
-    // pid: local stdio MCP servers are spawned AS A CHILD of the calling
-    // harness process, so process.ppid is the caller's pid (OS-level fact,
-    // no terminal-app introspection). This assumption does not hold for the
-    // hosted-HTTP transport; process.ppid there is not a meaningful "who is
-    // attached" signal, but recording it is still harmless (host/ccConversationId
-    // remain the primary identifying context for that path).
-    const pid = process.ppid;
+    // Only stdio is spawned by the caller. For shared HTTP, leave the PID unknown
+    // so the upsert also clears any previous daemon parent stamp on this claim.
+    const pid = this.options.transportType === "stdio" ? process.ppid : undefined;
 
     try {
       await repo.upsertClaim({

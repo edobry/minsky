@@ -116,6 +116,11 @@ export function verifyNativeCodexAccount(line: string, sessionId: string) {
   return verifyNative("openai", codexIdentityFromMeta(line, sessionId));
 }
 
+/** The signed-in app server names the account in the quota reply itself. */
+export function verifyCodexQuotaAccount(reply: { accountId: string }) {
+  return verifyNative("openai", reply.accountId);
+}
+
 /** Same evidence checks as `verifyClaudeAccount`, with no reference key. */
 export function verifyNativeClaudeAccount(config: ClaudeConfigSubset) {
   return verifyNative("anthropic", claudeNativeId(config));

@@ -88,7 +88,10 @@ describe("minsky-mcp deploy target (mt#5336)", () => {
       );
     expect(error).toBeInstanceOf(LocalRestartRequiredError);
     expect((error as Error).message).toContain("before 2026-12-17T17:40:24.000Z");
-    expect((error as Error).message).toContain("`minsky mcp restart --execute`");
+    // The short recheck can land while the daemon is still finishing calls.
+    expect((error as Error).message).not.toContain("minsky mcp restart --execute");
+    expect((error as Error).message).toContain("61 minutes");
+    expect((error as Error).message).toContain("restartWait");
     // The daemon restarts itself once the checkout moves, so the instruction is
     // to update the checkout and check again, never to ask for a restart.
     expect((error as Error).message).toContain("This service restarts itself");

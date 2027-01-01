@@ -3,8 +3,12 @@ import type { SessionProviderInterface, SessionRecord } from "./types";
 import type { SessionListOptions } from "./types";
 import { attemptSessionAutoRepair } from "./session-auto-repair";
 import { createGitService } from "../git";
-import { getMinskyStateDir } from "@minsky/shared/paths";
-import { join } from "path";
+import { getSessionDir, getSessionsDir } from "@minsky/shared/paths";
+import {
+  isManagedPath,
+  ManagedWorkspaceError,
+  type ManagedPathCheck,
+} from "../utils/managed-workspace-path";
 import { isUuidSessionId } from "../tasks/task-id";
 import { getLoggableErrorSummary } from "../errors/index";
 
@@ -21,7 +25,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
   private baseProvider: SessionProviderInterface;
   private autoRepairAttempted = new Set<string>(); // Cache to prevent infinite loops
 
-  constructor(baseProvider: SessionProviderInterface) {
+  constructor(
+    baseProvider: SessionProviderInterface,
+    private readonly isManaged: ManagedPathCheck = isManagedPath
+  ) {
     log.debug("SessionAutoRepairProvider constructor called");
     this.baseProvider = baseProvider;
   }
@@ -30,10 +37,30 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
     return this.baseProvider.listSessions(options);
   }
 
+  /**
+   * Read-only exact-ID lookup that bypasses auto-repair, task-ID inference,
+   * list scans, writes, and `autoRepairAttempted` bookkeeping.
+   *
+   * Intended only for workspace inspection (`workspace.info`), where a
+   * directory component is a literal workspace ID: a short-id or hex-prefix
+   * alias resolving to a different `sessionId` is treated as a miss, while an
+   * exact row whose `sessionId` matches the literal string is returned.
+   */
+  async getExactSessionWithoutRepair(session: string): Promise<SessionRecord | null> {
+    const record =
+      this.baseProvider instanceof SessionAutoRepairProvider
+        ? await this.baseProvider.getExactSessionWithoutRepair(session)
+        : await this.baseProvider.getSession(session);
+    return record?.sessionId === session ? record : null;
+  }
+
   async getSession(session: string): Promise<SessionRecord | null> {
     // First try the base provider
     let sessionRecord = await this.baseProvider.getSession(session);
 
+    // Missing records stay missing. Never infer a replacement task from the
+    // mounted repository or redirect cleanup through a legacy directory.
+    if (!sessionRecord && this.isManaged(getSessionDir(session), session)) return null;
     if (!sessionRecord && !this.autoRepairAttempted.has(session)) {
       log.debug("Session not found in database, attempting auto-repair", { session });
 
@@ -76,7 +103,8 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           const autoRepairDeps = {
             sessionDB: this.baseProvider, // Use base provider to avoid recursion
             gitService: createGitService(),
-            getSessionsBaseDir: () => join(getMinskyStateDir(), "sessions"),
+            getSessionsBaseDir: getSessionsDir,
+            isManaged: this.isManaged,
           };
 
           sessionRecord = await attemptSessionAutoRepair(taskIdFromSessionId, autoRepairDeps);
@@ -89,6 +117,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           }
         }
       } catch (error) {
+        if (error instanceof ManagedWorkspaceError) {
+          this.autoRepairAttempted.delete(session);
+          throw error;
+        }
         log.debug("Auto-repair failed for session lookup", {
           session,
           error: getLoggableErrorSummary(error),
@@ -120,7 +152,8 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
         const autoRepairDeps = {
           sessionDB: this.baseProvider, // Use base provider to avoid recursion
           gitService: createGitService(),
-          getSessionsBaseDir: () => join(getMinskyStateDir(), "sessions"),
+          getSessionsBaseDir: getSessionsDir,
+          isManaged: this.isManaged,
         };
 
         sessionRecord = await attemptSessionAutoRepair(taskId, autoRepairDeps);
@@ -134,6 +167,10 @@ export class SessionAutoRepairProvider implements SessionProviderInterface {
           log.debug("Auto-repair failed - no session could be reconstructed", { taskId });
         }
       } catch (error) {
+        if (error instanceof ManagedWorkspaceError) {
+          this.autoRepairAttempted.delete(`task:${taskId}`);
+          throw error;
+        }
         log.warn("Auto-repair failed with error", {
           taskId,
           error: getLoggableErrorSummary(error),
@@ -186,4 +223,41 @@ export function createSessionProviderWithAutoRepair(
   baseProvider: SessionProviderInterface
 ): SessionProviderInterface {
   return new SessionAutoRepairProvider(baseProvider);
+}
+
+/**
+ * Resolve the provider only when inspecting a workspace directory. Returning
+ * null for an unavailable provider also prevents a fallback to service creation.
+ *
+ * When given a `SessionAutoRepairProvider`, delegates `getSession` to
+ * `getExactSessionWithoutRepair` so inspection never triggers repair,
+ * task-ID inference, list scans, writes, or repair bookkeeping. For any
+ * other provider, enforces the same exact `record.sessionId === session`
+ * match. Rejects list and write methods so inspection cannot mutate or scan.
+ */
+export function createExactSessionLookupProvider(
+  getProvider: () => SessionProviderInterface | undefined
+): SessionProviderInterface {
+  const rejectUnsupported = (operation: string): never => {
+    throw new Error(`Read-only exact session lookup provider does not support ${operation}()`);
+  };
+
+  return {
+    getSession: async (session: string): Promise<SessionRecord | null> => {
+      const provider = getProvider();
+      if (!provider) return null;
+      if (provider instanceof SessionAutoRepairProvider) {
+        return provider.getExactSessionWithoutRepair(session);
+      }
+      const record = await provider.getSession(session);
+      return record?.sessionId === session ? record : null;
+    },
+    listSessions: async () => rejectUnsupported("listSessions"),
+    getSessionByTaskId: async () => rejectUnsupported("getSessionByTaskId"),
+    addSession: async () => rejectUnsupported("addSession"),
+    updateSession: async () => rejectUnsupported("updateSession"),
+    deleteSession: async () => rejectUnsupported("deleteSession"),
+    getRepoPath: async () => rejectUnsupported("getRepoPath"),
+    getSessionWorkdir: async () => rejectUnsupported("getSessionWorkdir"),
+  };
 }

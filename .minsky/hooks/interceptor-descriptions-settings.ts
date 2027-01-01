@@ -72,7 +72,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "check-prompt-watermark",
     {
       description:
-        "Denies an Agent dispatch whose prompt directs session work — naming a session path or a session-write tool — without the `minsky:prompt:v1` watermark that `session_generate_prompt` stamps. Read-only subagent types are exempt; a malformed payload allows.",
+        "Denies an Agent dispatch that names a workspace path or write tool if the `session_generate_prompt` marker is missing or its hash does not match the prompt. Read-only subagent types are exempt. Malformed payloads fail open.",
       failureClasses: ["wrong-workspace"],
       provenance: [hook("check-prompt-watermark")],
       stratum: "standalone",
@@ -191,6 +191,26 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      description:
+        "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      failureClasses: ["duplicate-work"],
+      provenance: [hook("duplicate-check-result"), hook("parallel-work-guard-standalone")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      description:
+        "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      failureClasses: ["lost-signal", "stale-context"],
+      provenance: [hook("standing-goal"), HOOK_FILES_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       description:
@@ -289,6 +309,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
         "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-launch")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "cloud-key-tool",
+    {
+      description:
+        "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
+      failureClasses: ["secret-exposure"],
+      provenance: [hook("cloud-key-tool")],
       stratum: "standalone",
     },
   ],

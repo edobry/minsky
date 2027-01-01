@@ -4,6 +4,7 @@
  * account id and every reading are made up.
  */
 import { describe, expect, test } from "bun:test";
+import { bothClients, setup } from "./capacity-recommend-fixtures";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { accountBindingFor } from "@minsky/domain/capacity/promotions";
@@ -162,5 +163,165 @@ describe("capacity.recommend unused limit resets", () => {
     );
     expect(answer.resetOffers).toBeUndefined();
     expect(asked).toEqual([]);
+  });
+});
+
+describe("the supervisor's read-only Codex announcement", () => {
+  const deadline = NOW + HOUR;
+  const advice = {
+    asOf: NOW - 1000,
+    deadline,
+    announcedAt: NOW - HOUR,
+    expiresAt: NOW + 30_000,
+    sourceUrl: "https://x.com/thsottiaux/status/27",
+    status: "scheduled" as const,
+    forecast: null,
+    confirmation: "pending" as const,
+    usablePoints: null,
+    recentPointsPerHour: 7,
+    targetPointsPerHour: 4,
+    recommended: "normal" as const,
+    applied: null,
+    reason: "Current work is sufficient.",
+    gains: null,
+  };
+  const context = { interface: "cli" as const };
+  const input = { demand: DEMAND };
+  test("adds the signed-in account's current decision without changing the ordinary recommendation", async () => {
+    const base = await setup(bothClients()).command.execute(input, context);
+    let calls = 0;
+    const { command } = setup({
+      ...bothClients(),
+      resetAdvice: async (key, windows) => {
+        calls++;
+        expect(key).toBe(NATIVE);
+        expect(windows.map((w) => w.durationMinutes)).toEqual([10080]);
+        return advice;
+      },
+    });
+    const result = await command.execute(input, context);
+    expect(result).toEqual({ ...(base as object), resetOutlook: advice });
+    expect(calls).toBe(1);
+    expect(JSON.stringify(result)).not.toContain(NATIVE);
+  });
+  test("the current observation needs signed credit evidence and expires independently in both forms", async () => {
+    for (const detail of [false, true]) {
+      for (const expiresAt of [NOW, NOW + 1000]) {
+        const clients = bothClients();
+        const seen: (number | null)[] = [];
+        const currentPeriod = {
+          resetAt: NOW + 10000,
+          confirmedAt: NOW - 500,
+          observedAt: NOW - 500,
+          usedPercent: 0,
+          timing: "overlap" as const,
+          timingReason: "The reported new week began before the old reading." as const,
+          exhausted: false,
+          expiresAt,
+        };
+        const { command } = setup({
+          ...clients,
+          collect: async (request) => {
+            const result = await clients.collect(request);
+            return result.kind === "collected" && result.provider === "openai"
+              ? { ...result, availableResetCredits: 0 }
+              : result;
+          },
+          resetAdvice: async (_key, _windows, _plan, credits) => {
+            seen.push(credits);
+            return { ...advice, currentPeriod };
+          },
+        });
+        const result = await command.execute({ ...input, detail }, context);
+        expect(seen).toEqual([0]);
+        expect(result).toMatchObject({ resetOutlook: advice });
+        if (expiresAt > NOW)
+          expect(result).toHaveProperty("resetOutlook.currentPeriod", currentPeriod);
+        else expect(result).not.toHaveProperty("resetOutlook.currentPeriod");
+      }
+    }
+  });
+
+  test("a missing or expired handoff leaves ordinary advice intact", async () => {
+    const base = await setup(bothClients()).command.execute(input, context);
+    for (const resetAdvice of [
+      async () => undefined,
+      async () => ({ ...advice, expiresAt: NOW }),
+      async () => ({ ...advice, asOf: NOW + 1 }),
+      async () => {
+        throw new Error(NATIVE);
+      },
+    ]) {
+      const { command } = setup({ ...bothClients(), resetAdvice });
+      expect(await command.execute(input, context)).toEqual(base);
+    }
+  });
+  test("a confirmed refill is observed separately from the recommended and applied pace", async () => {
+    const settled = {
+      ...advice,
+      deadline: NOW - 500,
+      status: "confirmed" as const,
+      confirmation: "observed" as const,
+      recentPointsPerHour: null,
+      targetPointsPerHour: null,
+      applied: "reduced" as const,
+      recommended: "normal" as const,
+      reason: "A new week was observed.",
+    };
+    const { command } = setup({ ...bothClients(), resetAdvice: async () => settled });
+    expect(await command.execute(input, context)).toMatchObject({ resetOutlook: settled });
+  });
+  test("passes the current client plan separately from the account windows", async () => {
+    const clients = bothClients();
+    const seen: (string | null)[] = [];
+    const { command } = setup({
+      ...clients,
+      collect: async (request) => {
+        const result = await clients.collect(request);
+        if (result.kind !== "collected" || result.provider !== "openai") return result;
+        return {
+          ...result,
+          readings: result.readings.map((r) => ({ ...r, planType: "plus" as const })),
+        };
+      },
+      resetAdvice: async (_key, _windows, plan) => {
+        seen.push(plan);
+        return advice;
+      },
+    });
+    expect(await command.execute(input, context)).toMatchObject({ resetOutlook: advice });
+    expect(seen).toEqual(["plus"]);
+  });
+  test("a window with a different identity or unknown balance cannot be used to read the service advice", async () => {
+    for (const patch of [{ accountRef: "other" }, { usedPercent: null }]) {
+      const clients = bothClients();
+      let reads = 0;
+      const { command } = setup({
+        ...clients,
+        collect: async (request) => {
+          const result = await clients.collect(request);
+          if (result.kind !== "collected" || result.provider !== "openai") return result;
+          return { ...result, readings: result.readings.map((row) => ({ ...row, ...patch })) };
+        },
+        resetAdvice: async () => {
+          reads++;
+          return advice;
+        },
+      });
+      expect(await command.execute(input, context)).not.toHaveProperty("resetOutlook");
+      expect(reads).toBe(0);
+    }
+  });
+  test("a caller without a verified Codex snapshot never reads a service decision", async () => {
+    let reads = 0;
+    const { command } = setup({
+      resetAdvice: async () => {
+        reads++;
+        return advice;
+      },
+    });
+    const answer = await command.execute(input, context);
+    expect(answer).not.toHaveProperty("resetOutlook");
+    expect(reads).toBe(0);
   });
 });

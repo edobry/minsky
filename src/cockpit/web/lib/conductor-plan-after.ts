@@ -6,14 +6,23 @@
 import {
   RESET_WORDS,
   UNREAD,
+  resetPending,
   resetUnread,
   type LevelId,
   type PaceRead,
   type WhenAt,
 } from "./conductor-plan";
-import { levelOf, readLevel, scenarioOf, type VerdictPoint } from "./conductor-plan-facts";
+import {
+  levelOf,
+  readLevel,
+  runOutForLevel,
+  scenarioOf,
+  type RunOutPoint,
+  type VerdictPoint,
+} from "./conductor-plan-facts";
 import {
   duration,
+  IF_NO_RESET,
   isGap,
   moment,
   momentLong,
@@ -44,16 +53,26 @@ export function runOutGap(read: PaceRead): string | null {
     : null;
 }
 
-/** Both weeks may run out at once: their times, and what holds once the shared week is gone. */
-function overlapWords(overlap: Overlap, renews: string | null, clock: Clock): string[] {
+const WITH_RESET_WEEK = "With the reset, the week is used up";
+
+/** Overlapping ranges, and what holds once the shared week is gone. */
+function overlapWords(
+  overlap: Overlap,
+  renews: string | null,
+  clock: Clock,
+  forecasts: { named: RunOutPoint | null; other: RunOutPoint | null }
+): string[] {
   const { other, range, open, weekOpen } = overlap;
-  const when = `${FULL[other].then} ${rangeWords(range, clock, true)}`;
-  // With an open range a level may renew before it runs out, so no run-out is promised.
-  const parts = [
-    open
-      ? `${when}; which of the two comes first can't be told.`
-      : `${when}: both run out in these times, and which comes first can't be told.`,
-  ];
+  const namedNoReset = forecasts.named?.assumesNoReset ?? false;
+  const otherNoReset = forecasts.other?.assumesNoReset ?? false;
+  const condition = otherNoReset ? IF_NO_RESET : "";
+  const lead = namedNoReset && forecasts.other?.usesReset ? WITH_RESET_WEEK : FULL[other].then;
+  const when = `${lead} ${rangeWords(range, clock, true)}${condition}`;
+  const comparison = open
+    ? "; which of the two comes first can't be told."
+    : ": both run out in these times, and which comes first can't be told.";
+  // Only compare run-out order when both forecasts carry the same reset condition.
+  const parts = [`${when}${namedNoReset === otherNoReset ? comparison : "."}`];
   if (renews) {
     parts.push(
       weekOpen
@@ -70,7 +89,8 @@ const shownMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
 
 /**
  * How far the whole forecast range lies before or after the time the plan in force aims to have
- * the level used up. Null when the range is open or holds that time: no order can be said.
+ * the level used up, or that the range holds that time. Null when the range is open or the plan
+ * has no single full target for the level.
  */
 function gapToTarget(
   plan: PaceRead["plan"],
@@ -91,7 +111,12 @@ function gapToTarget(
   let order: "earlier" | "later";
   if (latest < aim) [gaps, order] = [[aim - latest, aim - earliest], "earlier"];
   else if (earliest > aim) [gaps, order] = [[earliest - aim, latest - aim], "later"];
-  else return null;
+  else {
+    // A target can round to an endpoint's minute while lying outside the actual range.
+    return target.at >= range.earliest && target.at <= range.latest
+      ? `The plan sets that for ${moment(target.at, clock)}, inside these times.`
+      : null;
+  }
   const [shortest, longest] = gaps.map(duration);
   const gap = shortest === longest ? shortest : `${shortest} to ${longest}`;
   return `The plan sets that for ${moment(target.at, clock)}; at this pace it comes ${gap} ${order}.`;
@@ -129,7 +154,12 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
     // "The reset is due now" claims no order; "comes next" would.
     const due = read.reset.state === "now" ? RESET_WORDS.now.next : null;
     if (due) parts.push(due);
-    parts.push(...overlapWords(overlap, renews, clock));
+    parts.push(
+      ...overlapWords(overlap, renews, clock, {
+        named: runsOut,
+        other: runOutForLevel(read, overlap.other),
+      })
+    );
     if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
     return parts;
   }
@@ -149,8 +179,9 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
     return parts;
   }
   const next = read.reset.state === "none" ? null : RESET_WORDS[read.reset.state].next;
-  if (next) parts.push(next);
-  else if (runsOutFirst(read)) parts.push("After that only other models can work.");
+  const switchesToReset = runsOut?.assumesNoReset === true && resetPending(read);
+  if (next && (!switchesToReset || read.reset.state === "now")) parts.push(next);
+  else if (!next && runsOutFirst(read)) parts.push("After that only other models can work.");
   if (resetUnread(read)) {
     // With the reset unknown, so is which forecast of the week's end holds.
     parts.push(
@@ -161,13 +192,17 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
   const weekEnds = scenarioOf(read).empty;
   if (weekEnds.state === "at" && renews) {
     const when = rangeWords(weekEnds, clock, true);
+    const lead = switchesToReset ? WITH_RESET_WEEK : FULL["shared-week"].then;
     parts.push(
       weekEnds.open
-        ? `The week is used up ${when}; at the slow pace it renews first, ${renews}.`
-        : `The week is used up ${when}; after that nothing can work until it renews ${renews}.`
+        ? `${lead} ${when}; at the slow pace it renews first, ${renews}.`
+        : `${lead} ${when}; after that nothing can work until it renews ${renews}.`
     );
   } else if (weekEnds.state === "unknown") {
-    parts.push(`When the week is used up is ${unknownWith(weekEnds.reason)}.`);
+    const lead = switchesToReset
+      ? "With the reset, the week's run-out"
+      : "When the week is used up";
+    parts.push(`${lead} is ${unknownWith(weekEnds.reason)}.`);
   }
   return parts;
 }

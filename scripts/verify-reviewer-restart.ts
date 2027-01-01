@@ -269,6 +269,7 @@ async function startReviewer(
     env: {
       PATH: `${binDir}:/usr/bin:/bin`,
       HOME: dir,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       XDG_CONFIG_HOME: dir,
       XDG_STATE_HOME: dir,
       TMPDIR: dir,

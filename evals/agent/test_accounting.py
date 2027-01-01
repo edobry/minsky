@@ -1,6 +1,7 @@
 """Trace-fixture tests for mt#5428: usage, outcomes, observed model/effort, limits, frozen harness."""
 import json, os, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 from agent import accounting as acct
 from agent import client
 
@@ -164,10 +165,13 @@ class CodexTraces(unittest.TestCase):
 
 
 class Limits(unittest.TestCase):
-    def setUp(self):
-        client.arm = 'stock'
+    def select_provider(self, level):
+        # The comparison tests can leave the client set to Claude. Use each provider's real limits
+        # regardless of test order and restore the previous client settings on cleanup.
+        self.enterContext(mock.patch.multiple(client, arm='stock', LEVEL=level, MODEL=client.MODELS[level]))
 
     def test_claude_limits_match_table_and_arms_share_budget(self):
+        self.select_provider('haiku')
         spec = ARMS['claude']
         stock = client.claude_limits(client.claude_options(Path('/nonexistent'), False, Path('/tmp/x')))
         minsky_opts = [o for o in client.claude_options(Path('/nonexistent'), False, Path('/tmp/x')) if o != '--safe-mode']
@@ -182,6 +186,7 @@ class Limits(unittest.TestCase):
                          sorted(spec['differences']['minsky']['extra_tools']))
 
     def test_codex_limits_match_table(self):
+        self.select_provider('luna')
         spec = ARMS['codex']
         for arm, full in (('stock', False), ('minsky', True)):
             got = client.codex_limits(full)

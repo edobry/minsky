@@ -97,6 +97,13 @@ describe("where the note is", () => {
 });
 
 describe("what the person typed", () => {
+  test("a model switch leaves only the person's sentence in the note", () => {
+    const command = "<command-name>/model</command-name>\n<command-args>example</command-args>";
+    const transcript = [line(LONG_AGO, command), line(LONG_AGO, PAINT)].join("\n");
+
+    expect(typedMessages(CHAT, transcript).map((message) => message.text)).toEqual([PAINT]);
+  });
+
   test("holds the person's messages only, also while the last line is still being written", () => {
     expect(MESSAGES.map((message) => message.own ?? message.text)).toEqual([
       PAINT,

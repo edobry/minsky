@@ -64,6 +64,22 @@ describe("mt#5153 — the summary names how the harness was chosen", () => {
 
     expect(plan.summary).toContain("Using Codex (from --client)");
     expect(plan.summary).not.toContain("Detected");
+    expect(plan.ruleFormat).toBe("minsky");
+    expect(plan.summary).toContain("AGENTS.md");
+    expect(plan.summary).toContain(".minsky/rules");
+    expect(plan.summary).not.toMatch(/CLAUDE\.md|\.cursor/);
+  });
+
+  it("Codex honors an explicit format instead of silently applying the default", () => {
+    const override = planInitDefaults({
+      client: "codex",
+      source: "mcp-client",
+      params: { ruleFormat: "cursor" },
+    });
+
+    expect(override.ruleFormat).toBe("cursor");
+    expect(override.summary).toContain(".cursor/rules (--rule-format)");
+    expect(override.summary).not.toContain("AGENTS.md");
   });
 
   it("the rule-format prompt is gone: the client is always known here, so the format derives", () => {

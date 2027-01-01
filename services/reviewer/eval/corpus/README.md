@@ -133,8 +133,9 @@ The `summary` and `details` texts are model output kept as written. A row with t
 
 ### How to measure a reviewer with it
 
-`replay-missed-faults.ts` reviews the 83 merged changes again with one configuration, posts
-nothing, and counts how many of the known faults that review reports.
+`replay-missed-faults.ts` reviews the 83 merged changes again with one configuration and
+posts nothing. The report counts corpus rows with a finding near the recorded location or
+anywhere in the same file. It does not check whether the finding describes the same issue.
 
 ```
 # Calls no model: the reviews it would run, their size, what it would leave out
@@ -149,9 +150,11 @@ bun services/reviewer/scripts/compare-missed-faults.ts <name> <other name>
 ```
 
 `--limit <n>` runs at most n reviews that are not finished, and `--only <pull request>` one
-change. Each review is written to `../results/missed-faults-replay/<name>/` as soon as it is
-done; git ignores that folder. The same command again goes on where the run stopped and tries
-failed reviews once more. A label belongs to one configuration. The script asks for a new
+change. The script saves completed reviews in `../results/missed-faults-replay/<name>/`,
+which git ignores. Stopping the process can interrupt a review before it is saved. A
+subscription refusal stops the run after the script records the failure. Running the same
+command again reuses only saved, completed reviews with matching inputs and retries failed
+reviews. A label belongs to one configuration. The script asks for a new
 label when the model, the effort, the corpus, the output schema or the file tools changed, and
 when a finished review would get other prompts today, for example because large changes are
 split another way. The comparison names what sets the two runs apart.
@@ -161,25 +164,29 @@ The first run and its figures are in `missed-faults-baseline.md` beside this fil
 The script reviews only on the Claude subscription and refuses any other provider. An API key
 is never used.
 
-A known fault counts as found by where a finding points, not by what it says:
+The report uses two widths for location matches.
 
-- **Narrow**: the same file, and at most 5 lines between the nearest ends of the two line
+- **Narrow** requires the same file and at most 5 lines between the nearest ends of the two line
   ranges. Ranges that overlap are 0 apart. A finding with no line, or with a line of the file
   before the change, is never narrow.
-- **Wide**: the same file, at any line.
+- **Wide** requires only the same file.
 
-A finding of any severity counts; the summary also says how many were found as blocking. A
-change that was left out and a review that failed are listed and are in no figure. Blocking
-findings that match no row are counted but not judged.
+A finding of any severity can match a row. The summary also counts rows that match at least
+one blocking finding. It lists omitted changes and failed reviews separately, outside the
+denominators. It counts blocking findings that match no row without judging their accuracy.
 
-What the figure cannot show:
+The counts have several limitations.
 
 - The corpus came from fresh reviews by Claude Opus 5.6. That model repeats its own procedure
   here and is favoured.
-- It compares configurations on these rows only. It is not a share of all faults.
-- The narrow width misses a fault that is reported at another line. The wide width can
-  count another fault in the same file.
-- One review per change: the same configuration can find other faults the next time.
+- The comparison covers only rows scored in both runs. It cannot estimate the share of all
+  faults that a reviewer catches.
+- Even a finding on the exact line can describe an unrelated issue, so both widths can
+  overcount. A finding about the same issue more than five lines away can miss the narrow
+  match. If it points to another file, both widths miss it. Neither count sets a lower or
+  upper bound on how often the reviewer detected the issue.
+- Each run reviews a change once. The same configuration can produce different findings
+  on the next run.
 - The corpus's fresh reviews were made in nearly the same way, not exactly: they left out only
   `*.lock` and `*_snapshot.json` files, where the replay also leaves out other lock files and
   test snapshots, and they were told an authorship tier, which is "unknown" in the replay. A

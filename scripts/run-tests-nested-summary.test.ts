@@ -400,6 +400,8 @@ describe("run-tests-gated.ts", () => {
       const run = await runOver(
         GATED,
         {
+          // This fixture has no workspaces. A missing manifest triggers the full-suite fallback.
+          "package.json": '{"workspaces":[]}',
           "src/domain/port.ts": "export const port = 1;\n",
           "src/mcp/server.test.ts": `
 import { expect, test } from "bun:test";

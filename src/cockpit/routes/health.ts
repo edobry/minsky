@@ -17,9 +17,11 @@
  * both sides.
  */
 import type express from "express";
+import { readHostSleep } from "../host-sleep";
 import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
+import { macServiceCommit } from "../../mac-service-build";
 import { cockpitWebDistDir } from "../web-dist";
 import { TranscriptWatcherTracker } from "../transcript-watcher-tracker";
 import { TranscriptSweepTracker } from "../transcript-sweep-tracker";
@@ -44,10 +46,10 @@ import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
-import { createLaunchJobWatch } from "../launch-job-priority";
+import { createLaunchJobWatch, type LaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
-import { lastBuildProblem } from "@minsky/shared/last-build";
+import { publicBuildProblem } from "@minsky/shared/last-build";
 import type { WidgetModule } from "../types";
 
 const serverStartTime = Date.now();
@@ -86,17 +88,27 @@ let consecutiveDegradedCount = 0;
 // HEAD, which this process is not executing. The web bundle is versioned
 // separately (rebuilt by mt#2297's watcher without a restart) and carries its own
 // `__BUILD_COMMIT__`; `RailFooter` renders and labels both.
+export function cockpitCommit(
+  readHead: () => string,
+  release: string | null = macServiceCommit
+): string {
+  return release ?? readHead();
+}
+
 let gitCommit: string | undefined;
 export function getGitCommit(): string {
-  if (gitCommit === undefined) {
+  gitCommit ??= cockpitCommit(() => {
     try {
-      gitCommit = String(
-        execSync("git rev-parse --short HEAD", { encoding: "utf-8", stdio: "pipe" })
-      ).trim();
+      return execSync("git rev-parse --short HEAD", {
+        encoding: "utf-8",
+        stdio: "pipe",
+        timeout: 5000,
+      }).trim();
     } catch {
-      gitCommit = "unknown";
+      // intentional-swallow: a development checkout without Git has no known revision.
+      return "unknown";
     }
-  }
+  });
   return gitCommit;
 }
 
@@ -185,6 +197,9 @@ export interface PageStatus {
 
 /** Options accepted by {@link mountHealthRoutes}. */
 export interface HealthRoutesOptions {
+  repoRoot?: string;
+  refreshDb?: () => Promise<void>;
+  launchJobWatch?: LaunchJobWatch;
   /** The page's file, or null in dev mode. */
   indexHtml: string | null;
   /** __dirname of server.ts — used to resolve package.json for the version field. */
@@ -200,7 +215,7 @@ export function readPageStatus(
 ): PageStatus {
   return {
     present: indexHtml === null || fs.existsSync(indexHtml),
-    buildProblem: repoRoot ? lastBuildProblem(repoRoot) : null,
+    buildProblem: repoRoot ? publicBuildProblem(repoRoot) : null,
   };
 }
 
@@ -208,7 +223,12 @@ export function readPageStatus(
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
-  const launchJobWatch = createLaunchJobWatch();
+  const launchJobWatch = opts.launchJobWatch ?? createLaunchJobWatch();
+
+  // Separate from the public health probe so tray polling never needs a subprocess.
+  app.get("/api/host-sleep", async (_req, res) => {
+    res.json(await readHostSleep());
+  });
 
   /** GET /api/health */
   app.get("/api/health", (_req, res) => {
@@ -251,7 +271,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
     // produced; the cost is a one-poll lag into (and out of) degraded, which
     // `dbCheck.checkedAt` makes visible. refreshDbReachability never throws and
     // never issues more than one concurrent probe.
-    void refreshDbReachability();
+    void (opts.refreshDb ?? refreshDbReachability)();
 
     // mt#2578 watchdog TS slice: update the consecutive-degraded counter.
     // "ok" resets; anything else (degraded, unreachable, or unexpected) increments.
@@ -281,7 +301,7 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // the tray's watcher rebuilds it without restarting this process. Same
       // value RailFooter renders, from the same build-time resolution.
       webBundle: readWebBundleIdentity(serverDirname),
-      page: readPageStatus(indexHtml),
+      page: readPageStatus(indexHtml, opts.repoRoot),
       uptimeSec,
       // gh#1761, semantics widened by mt#3563: DB reachability as of the last
       // probe. "ok" means a query actually completed through the SHARED pool

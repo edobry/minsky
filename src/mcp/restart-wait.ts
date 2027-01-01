@@ -3,8 +3,8 @@
  *
  * The server keeps answering while it waits, and waits for the calls that arrive in the meantime
  * too. A busy server may therefore never go idle, so the wait ends at the latest when every call
- * that was running as it began, including the one that noticed the new code, has used up its own
- * limit (`call-limits.ts`): 31 minutes, or up to 61 if one of them asked to wait longer.
+ * running at the start has used its limit. A deployment watch can advance that limit once
+ * per actual service.
  */
 
 import { setProcessRestartHold } from "./staleness-detector";
@@ -25,14 +25,18 @@ export function waitForRunningCalls(
   onOver: (waitedMs: number) => void | Promise<void>
 ): void {
   const sinceMs = Date.now();
-  const latestExitMs = Math.max(
-    sinceMs,
-    ...Array.from(running.values(), (call) => call.startedAtMs + call.limitMs)
-  );
-  setProcessRestartHold({ sinceMs, latestExitMs });
-
+  // Keep the original membership, but observe advances to those calls' deadlines.
+  const original = Array.from(running.values());
+  let latestExitMs = sinceMs;
   const poll = (): void => {
     const now = Date.now();
+    const previous = latestExitMs;
+    for (const call of original) {
+      latestExitMs = Math.max(latestExitMs, call.startedAtMs + call.limitMs);
+    }
+    if (latestExitMs !== previous || now === sinceMs) {
+      setProcessRestartHold({ sinceMs, latestExitMs });
+    }
     if (running.size === 0 || now >= latestExitMs) void onOver(now - sinceMs);
     else setTimeout(poll, POLL_INTERVAL_MS);
   };

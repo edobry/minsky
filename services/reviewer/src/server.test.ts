@@ -19,6 +19,8 @@ import type { ReviewerConfig } from "./config";
 import type { ReviewResult } from "./review-worker";
 import { createApp, type RunReviewFn, type TerminalCheckRunPublication } from "./server";
 import type { AlertSink } from "./alert-sink";
+import { foldResponsesStream } from "./openai-responses-client";
+import { buildCheckRunPayload } from "./check-run-publisher";
 import { READY_FOR_REVIEW, recoverPendingReviews } from "./boot-recovery";
 
 // ---------------------------------------------------------------------------
@@ -389,7 +391,8 @@ describe("webhook handler", () => {
         }),
       ]);
 
-      // The server writes each line before it answers, so both are there now. Collect every webhook_received log entry and inspect their delivery_id.
+      // The server writes each line before it answers, so both are there now.
+      // Collect every webhook_received log entry and inspect its delivery_id.
       const webhookReceivedEntries: string[] = [];
       for (const line of logs) {
         try {
@@ -470,12 +473,34 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
   let published: TerminalCheckRunPublication[];
   let baseUrl: string;
 
-  function startWithResult(result: ReviewResult): void {
+  let comments: string[];
+
+  function startWithResult(result: ReviewResult | RunReviewFn): void {
     published = [];
-    const runReviewFn: RunReviewFn = async () => result;
-    const app = createApp(BASE_CONFIG, runReviewFn, undefined, undefined, undefined, async (p) => {
-      published.push(p);
-    });
+    comments = [];
+    const runReviewFn: RunReviewFn = typeof result === "function" ? result : async () => result;
+    const app = createApp(
+      BASE_CONFIG,
+      runReviewFn,
+      undefined,
+      undefined,
+      undefined,
+      async (p) => {
+        published.push(p);
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        writeStatusComment: async (_owner, _repo, _number, body) => {
+          comments.push(body);
+        },
+      }
+    );
     server = app.server;
     shutdown = app.gracefulShutdown;
     baseUrl = `http://localhost:${server.port}`;
@@ -485,6 +510,49 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
     server?.stop(true);
     server = undefined;
     shutdown = undefined;
+  });
+
+  // mt#6687: a failed stream appears in two GitHub surfaces.
+  const overloadCode = "server_is_overloaded";
+  const privateMarker = "synthetic-private-provider-detail";
+  const overload = { code: overloadCode, message: privateMarker };
+  const failed = { type: "response.failed", response: { error: overload } } as const;
+  const message = `${overloadCode} ${privateMarker}`;
+  const unrelated = { type: "error", code: "server_error", message } as const;
+  const generic = "an internal error occurred";
+
+  test.each([
+    ["error", { type: "error", ...overload }, "OpenAI was overloaded"],
+    ["response.failed", failed, "OpenAI was overloaded"],
+    ["unrelated failure", unrelated, generic],
+    ["timeout prefix", new Error(`timeout: ${privateMarker}`), generic],
+    ["thrown string", `routing: ${privateMarker}`, generic],
+  ] as const)("%s publishes only safe failure details", async (_, terminal, expected) => {
+    startWithResult(async () => {
+      if (terminal instanceof Error || typeof terminal === "string") throw terminal;
+      foldResponsesStream([terminal], BASE_CONFIG.providerModel, 0);
+      return STUB_REVIEW_RESULT;
+    });
+
+    const response = await sendWebhook(baseUrl, buildPRPayload());
+    expect(response.status).toBe(200);
+    await shutdown?.();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({ kind: "failure", headSha: "abc123", prNumber: 42 });
+    const payload = buildCheckRunPayload({
+      toolCalls: [],
+      convergenceState: { roundNumber: null, blockingCount: 0 },
+      failureSummary: published[0]?.detail,
+    });
+    expect(payload.conclusion).toBe("failure");
+    // The pending and in-progress updates precede the single terminal status.
+    expect(comments).toHaveLength(3);
+    expect(comments[2]).toContain("Review failed");
+    for (const visible of [payload.output.summary, ...comments]) {
+      expect(visible).not.toContain(privateMarker);
+    }
+    expect(comments[2]).toContain(expected);
+    expect(payload.output.summary).toContain(expected);
   });
 
   test("a DECLINED review publishes a skip check-run carrying the reason", async () => {
@@ -906,14 +974,16 @@ describe("while a restart is due (mt#5914)", () => {
   });
 });
 
-describe("a held request that cannot be stored (mt#6029)", () => {
+describe("webhook storage and held requests", () => {
   const TOKEN = "synthetic-mcp-token";
   const LEFT = "review_left_to_next_process";
 
-  /** An app on hold, whose inserts fail for the delivery ids that `fails` picks. */
-  function heldApp(fails: (deliveryId: string) => boolean) {
+  /** An app, whose inserts fail for the delivery ids that `fails` picks. */
+  function requestApp(fails: (deliveryId: string) => boolean, hold = false) {
     const stored: string[] = [];
     const reviews: number[] = [];
+    const skipped: unknown[] = [];
+    const statusTargets: number[] = [];
     const db = {
       insert: () => ({
         values: ({ deliveryId }: { deliveryId: string }) => ({
@@ -947,9 +1017,16 @@ describe("a held request that cannot be stored (mt#6029)", () => {
       undefined,
       undefined,
       undefined,
-      async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>
+      async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>,
+      undefined,
+      {
+        skipLogger: { info: (_message, fields) => skipped.push(fields) },
+        writeStatusComment: async (_owner, _repo, number) => {
+          statusTargets.push(number);
+        },
+      }
     );
-    app.work.hold();
+    if (hold) app.work.hold();
     const base = `http://localhost:${app.server.port}`;
     const retrigger = () =>
       fetch(`${base}/retrigger`, {
@@ -958,14 +1035,103 @@ describe("a held request that cannot be stored (mt#6029)", () => {
         body: JSON.stringify({ pr: 7, owner: "edobry", repo: "minsky" }),
       });
     const push = () => sendWebhook(base, buildPRPayload({ prNumber: 7 }));
-    return { ...app, retrigger, push, stored, reviews };
+    return { ...app, base, skipped, statusTargets, retrigger, push, stored, reviews };
   }
+
+  const COMMENT_EVENT = "issue_comment";
+  const issue = { id: 123, number: 7, state: "open" };
+  const comment = { id: 456, body: "hello", author_association: "OWNER" };
+  const repository = { owner: { login: "edobry" }, name: "minsky" };
+  const pr = { ...issue, pull_request: { url: "https://example.org/pulls/7" } };
+
+  function commentBody(target: unknown, body = comment.body, action = "created") {
+    return JSON.stringify({ action, issue: target, comment: { ...comment, body }, repository });
+  }
+
+  for (const action of ["created", "edited", "deleted"]) {
+    test(`acknowledges and logs a ${action} issue comment without storing it`, async () => {
+      const app = requestApp(() => false);
+      try {
+        const body = commentBody(issue, "/review", action);
+        const res = await sendWebhook(app.base, body, COMMENT_EVENT);
+        expect(res.status).toBe(200);
+        expect(app.stored).toEqual([]);
+        expect(app.reviews).toEqual([]);
+        expect(app.statusTargets).toEqual([]);
+        expect(app.skipped).toEqual([{ event: "webhook_skipped_issue_comment" }]);
+      } finally {
+        app.server.stop(true);
+      }
+    });
+  }
+
+  test("rejects a bad signature before counting an issue comment", async () => {
+    const app = requestApp(() => false);
+    try {
+      const res = await fetch(`${app.base}/webhook`, {
+        method: "POST",
+        headers: { [HEADER_EVENT]: COMMENT_EVENT, [HEADER_SIGNATURE]: await signPayload("other") },
+        body: commentBody(issue),
+      });
+      expect(res.status).toBe(401);
+      expect(app.skipped).toEqual([]);
+      expect(app.stored).toEqual([]);
+    } finally {
+      app.server.stop(true);
+    }
+  });
+
+  for (const [name, overrides] of [
+    ["a PR", { issue: pr }],
+    ["a missing issue number", { issue: { id: issue.id } }],
+    ["a fractional issue number", { issue: { ...issue, number: 1.5 } }],
+    ["an invalid issue id", { issue: { ...issue, id: 0 } }],
+    ["an ambiguous marker", { issue: { ...issue, pull_request: null } }],
+    ["an empty repository", { repository: {} }],
+    ["a missing owner", { repository: { name: repository.name } }],
+    ["a blank login", { repository: { ...repository, owner: { login: " " } } }],
+    ["a non-string login", { repository: { ...repository, owner: { login: 1 } } }],
+    ["a blank name", { repository: { ...repository, name: " " } }],
+    ["a missing comment id", { comment: { body: comment.body } }],
+    ["a string comment id", { comment: { ...comment, id: "456" } }],
+    ["a missing body", { comment: { id: comment.id } }],
+    ["a blank body", { comment: { ...comment, body: " " } }],
+  ] as const) {
+    test(`keeps the comment receipt for ${name}`, async () => {
+      const app = requestApp(() => false);
+      try {
+        const base = { action: "created", issue, comment, repository };
+        const body = JSON.stringify({ ...base, ...overrides });
+        const res = await sendWebhook(app.base, body, COMMENT_EVENT);
+        expect(res.status).toBe(200);
+        expect(app.stored).toEqual(["delivery-001"]);
+        expect(app.skipped).toEqual([]);
+      } finally {
+        app.server.stop(true);
+      }
+    });
+  }
+
+  test("stores a PR /review and its recovery request and starts the review", async () => {
+    const app = requestApp(() => false);
+    try {
+      const res = await sendWebhook(app.base, commentBody(pr, "/review"), COMMENT_EVENT);
+      expect(res.status).toBe(200);
+      expect(app.stored).toEqual(["delivery-001", "held-delivery-001"]);
+      await app.work.close(app.drainTimeoutMs);
+      expect(app.reviews).toEqual([issue.number]);
+      // Pending, in progress and completed all update the PR that received /review.
+      expect(app.statusTargets).toEqual([issue.number, issue.number, issue.number]);
+    } finally {
+      app.server.stop(true);
+    }
+  });
 
   async function run(
     fails: (deliveryId: string) => boolean,
     send: "retrigger" | "push"
   ): Promise<{ status: number; reviews: number[]; stored: string[]; left: boolean }> {
-    const app = heldApp(fails);
+    const app = requestApp(fails, true);
     const { logs, restore } = captureConsoleLogs();
     try {
       const { status } = await app[send]();

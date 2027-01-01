@@ -9,8 +9,11 @@ import { join } from "path";
 import {
   describeSlotWait,
   machineTypecheckPlaces,
+  machineLintPlaces,
+  runInLintPlace,
   POLL_MS,
   takeMachineSlot,
+  takeMachineSlotSync,
   type SlotClock,
   type SlotHold,
 } from "./machine-slots";
@@ -48,8 +51,8 @@ class Holder {
   private readonly lines: ReadableStreamDefaultReader<Uint8Array>;
   private text = "";
 
-  constructor(dir: string, limit: number) {
-    this.process = Bun.spawn(["bun", HOLDER, dir, String(limit)], {
+  constructor(dir: string, limit: number, mode = "async") {
+    this.process = Bun.spawn(["bun", HOLDER, dir, String(limit), mode], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
@@ -116,9 +119,9 @@ describe("between real processes", () => {
     expect(then?.waitedMs).toBeGreaterThan(0);
   });
 
-  test("a holder that is killed leaves its place free", async () => {
+  test.each(["sync", "async"])("a killed %s holder leaves its place free", async (mode) => {
     const dir = folder();
-    const holder = new Holder(dir, 1);
+    const holder = new Holder(dir, 1, mode);
     expect(await holder.next()).toMatchObject({ event: "start", held: true });
     const next = new Holder(dir, 1);
     expect(await next.next()).toEqual({ event: "waiting" });
@@ -130,6 +133,70 @@ describe("between real processes", () => {
 });
 
 describe("takeMachineSlot", () => {
+  test("hook and asynchronous callers compete for the same places and honor short deadlines", async () => {
+    const dir = folder();
+    const other = await take(dir, 1);
+    let at = 0;
+    const clock = {
+      now: () => at,
+      sleep: (ms: number) => {
+        at += ms;
+      },
+    };
+    const places = { dir, defaultLimit: 1 };
+    const late = takeMachineSlotSync({ ...places, clock, waitUntil: 13 });
+    holds.push(late);
+    expect(late).toMatchObject({ held: false, without: "wait-limit", waitedMs: 13 });
+    other.release();
+
+    const hook = takeMachineSlotSync({ ...places, clock, waitUntil: 0 });
+    holds.push(hook);
+    expect(hook.held).toBe(true);
+    expect((await take(dir, 1, fakeClock())).without).toBe("wait-limit");
+    hook.release();
+    expect((await take(dir, 1)).held).toBe(true);
+  });
+
+  test.each([0, 7])("a release %dms past the deadline cannot satisfy a retry", async (extra) => {
+    const dir = folder();
+    const other = await take(dir, 1);
+    let at = 0;
+    const waitUntil = 13;
+    const clock = {
+      now: () => at,
+      sleep(ms: number) {
+        at += ms + extra;
+        other.release();
+      },
+    };
+
+    const late = takeMachineSlotSync({ dir, defaultLimit: 1, waitUntil, clock });
+    holds.push(late);
+    expect(late).toMatchObject({
+      held: false,
+      without: "wait-limit",
+      waitedMs: waitUntil + extra,
+    });
+
+    // A new caller, even with an expired deadline, always gets the initial attempt.
+    const next = await takeMachineSlot({ dir, defaultLimit: 1, waitUntil: 0 });
+    holds.push(next);
+    expect(next.held).toBe(true);
+  });
+
+  test("an asynchronous oversleep also reports the deadline fallback", async () => {
+    const dir = folder();
+    const other = await take(dir, 1);
+    const clock = fakeClock(() => {
+      clock.at++;
+      other.release();
+    });
+    const late = await takeMachineSlot({ dir, defaultLimit: 1, waitUntil: POLL_MS, clock });
+    holds.push(late);
+
+    expect(late).toMatchObject({ held: false, without: "wait-limit", waitedMs: POLL_MS + 1 });
+  });
+
   test("one process takes a place for each of its checks", async () => {
     const dir = folder();
     const clock = fakeClock();
@@ -213,8 +280,86 @@ describe("machineTypecheckPlaces", () => {
     expect(places?.defaultLimit).toBe(2);
   });
 
+  test("reports a missing account home separately from CI", async () => {
+    const places = machineTypecheckPlaces({}, () => "");
+    if (!places) throw new Error("Local checks must report unavailable places");
+    expect(await takeMachineSlot({ ...places, waitUntil: 0 })).toMatchObject({
+      held: false,
+      without: "no-folder",
+    });
+  });
+
   test("limits nothing on CI", () => {
     expect(machineTypecheckPlaces({ CI: "true" })).toBeUndefined();
     expect(machineTypecheckPlaces({ CI: "1" })).toBeUndefined();
+  });
+});
+
+describe("full-workspace lint", () => {
+  test("uses a separate single place locally and bypasses it on CI", async () => {
+    expect(machineLintPlaces({})).toEqual({
+      dir: join(userInfo().homedir, ".local/state/minsky/machine-slots/lint"),
+      defaultLimit: 1,
+    });
+    expect(machineLintPlaces({ CI: "true" })).toBeUndefined();
+    expect(machineLintPlaces({ CI: "1" })).toBeUndefined();
+    expect(await runInLintPlace(undefined, async () => 7)).toEqual({
+      result: 7,
+      waitedForPlaceMs: 0,
+    });
+  });
+
+  test("reports an unavailable home even when the lookup throws", async () => {
+    for (const home of [
+      () => "",
+      () => {
+        throw new Error("no such user");
+      },
+    ]) {
+      const places = machineLintPlaces({}, home);
+      expect(await runInLintPlace(places, async () => 1)).toEqual({
+        result: 1,
+        waitedForPlaceMs: 0,
+        ranWithoutPlace: "no-folder",
+      });
+    }
+  });
+
+  test("waits for the holder, excludes a third job, and releases on return", async () => {
+    const places = { dir: folder(), defaultLimit: 1 };
+    const first = await take(places.dir, 1);
+    const clock = fakeClock(() => first.release());
+    const run = await runInLintPlace(
+      places,
+      async () => {
+        const other = await takeMachineSlot({ ...places, waitUntil: 0, clock });
+        expect(other.without).toBe("wait-limit");
+        return 1;
+      },
+      clock
+    );
+    expect(run).toEqual({ result: 1, waitedForPlaceMs: POLL_MS });
+    expect((await take(places.dir, 1)).held).toBe(true);
+  });
+
+  test("releases a place on runner failure", async () => {
+    const places = { dir: folder(), defaultLimit: 1 };
+    await expect(
+      runInLintPlace(places, async () => {
+        throw new Error("spawn failed");
+      })
+    ).rejects.toThrow("spawn failed");
+    expect((await take(places.dir, 1)).held).toBe(true);
+  });
+
+  test("reports exhaustion and preserves the lint verdict", async () => {
+    const dir = folder();
+    await take(dir, 1);
+    const run = await runInLintPlace({ dir, defaultLimit: 1 }, async () => 2, fakeClock());
+    expect(run).toMatchObject({
+      result: 2,
+      waitedForPlaceMs: 300_000,
+      ranWithoutPlace: "wait-limit",
+    });
   });
 });

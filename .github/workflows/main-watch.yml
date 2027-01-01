@@ -37,6 +37,7 @@ on:
     workflows:
       - "Bundle Boot Smoke"
       - "CI"
+      - "CI latency"
       - "Claude Refresh Smoke"
       - "Clock-Shifted Tests"
       - "Cockpit Tray CI"

@@ -23,13 +23,16 @@ describe("on plan with a planned run-out tonight", () => {
   test("the verdict names the level that runs out first and when", () => {
     expect(view.stamp).toEqual({ text: "Usage read 11:40 PM", old: false });
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
-    expect(view.verdict).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
+    // Fable’s own forecast assumes no reset while one is still left.
+    expect(view.verdict).toBe(
+      "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM if no reset is used."
+    );
     expect(view.tone).toBe("calm");
   });
   test("the next sentence calls it planned and says what happens after", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      "That is planned. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
+      "The plan sets that for Thu 12:30 AM, inside these times. With the reset, the week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
   test("nothing needs the principal", () => {
@@ -81,8 +84,9 @@ describe("on plan with a planned run-out tonight", () => {
     expect(reset.text).toBe(
       "1 left, valid until Mar 9. Not yet: wait until Fable is 100% used, Thu between 12:10 AM and 12:30 AM."
     );
+    // The shared points express the same loss in the shared week’s units.
     expect(reset.detail).toBe(
-      "It sets Fable back to 0 and the shared week from 61% to 15% used. Used now, the 8% of Fable's week not yet used is lost (4% of the shared week)."
+      "It sets Fable back to 0 and the shared week from 61% to 15% used. Used now, the reset would lose 8% of Fable's week (equivalent to 4% of the shared week)."
     );
   });
   test("the working row is the plan's list and says the page does not check", () => {
@@ -154,8 +158,9 @@ describe("the morning after a used reset", () => {
   test("the week's own run-out is the verdict, and it is planned", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.verdict).toBe("On plan. The week is used up today between 11:55 AM and 1:00 PM.");
+    // Was "That is planned."; a time inside a closed range is now said (mt#6410).
     expect(view.sub).toBe(
-      "That is planned. After that nothing can work until the week renews Tuesday at 2:00 AM."
+      "The plan sets that for 12:00 PM, inside these times. After that nothing can work until the week renews Tuesday at 2:00 AM."
     );
   });
   test("the reset row says none left, when it was used and what it changed", () => {
@@ -168,7 +173,7 @@ describe("the morning after a used reset", () => {
   test("a window that fills before it renews says when and for how long work pauses", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(level(view, "5-hour window")).toBe(
-      "58% used · renews 11:40 AM · full between 10:45 AM and 10:55 AM: work pauses about 50 min until it renews"
+      "58% used · renews 11:40 AM · used up between 10:45 AM and 10:55 AM: work pauses about 50 min until it renews"
     );
     expect(row(view, "Pace").detail).toBe(
       "The shared week is 68% used: used up between 11:55 AM and 1:00 PM."
@@ -180,7 +185,7 @@ describe("behind plan", () => {
   const view = viewOf("behind");
   test("the verdict states where the pace leads, with the plan's number", () => {
     expect(view.verdict).toBe(
-      "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%."
+      "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%."
     );
     expect(view.sub).toBe(
       "13 to 25 of the planned 85% would go unused when the week renews Tuesday at 2:00 AM. 34% of the week is used; the plan expects 41% by now."
@@ -216,7 +221,7 @@ describe("behind plan", () => {
   test("the You line stays calm and says how to use more", () => {
     expect(view.you).toMatchObject({
       text: "Nothing needs you.",
-      detail: "To use more of the week, tell Conductor who else should work.",
+      detail: "Claude is below its planned usage. No change is required.",
       need: false,
     });
   });
@@ -228,7 +233,7 @@ describe("paused by the 5-hour window", () => {
     expect(view.verdict).toBe("Paused until 4:10 PM.");
     // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(view.sub).toBe(
-      "The 5-hour window is full; work goes on when it renews. The week's plan stays as it is: 9% of the week used, of today's share of 15% of the week."
+      "Claude’s 5-hour allowance is used up. The weekly budget is unchanged. 9% of the week used, of today's share of 15% of the week."
     );
   });
   test("every forecast time is a range", () => {
@@ -237,7 +242,7 @@ describe("paused by the 5-hour window", () => {
       "9% of the week used, of today's share of 15% of the week: limit for today 45%, now 39%. At this pace today's limit is reached between 10:30 PM and 11:30 PM."
     );
     expect(level(view, "5-hour window")).toBe(
-      "100% used · renews 4:10 PM · runs out first: full now"
+      "100% used · renews 4:10 PM · runs out first: used up now"
     );
   });
 });
@@ -273,12 +278,13 @@ describe("no plan", () => {
   test("the verdict says so, and the one thing to do is to choose one", () => {
     expect(view.verdict).toBe("No plan set.");
     expect(view.sub).toBe(
-      "The last plan, Even days, has ended. Work goes on without a limit: 6% of the week is used, and at this pace it is used up between Sat 5:00 AM and Mon 9:00 PM."
+      "The last plan, Even days, has ended. Claude has no confirmed budget. At the last reading, 6% of its shared week was used. At that pace it would run out between Sat 5:00 AM and Mon 9:00 PM."
     );
     expect(view.you).toMatchObject({
-      text: "Choose a plan: tell Conductor what you want this week.",
+      text: "Choose a weekly budget for Claude.",
       need: true,
-      link: null,
+      detail: "No direct link to this question was provided.",
+      link: { href: "/asks", label: "Open questions" },
     });
     expect(view.planIsSet).toBe(false);
   });

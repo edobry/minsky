@@ -137,7 +137,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
   test("terminal ask renders a state-specific message with the recorded response", async () => {
     const ask = makeAsk({
       state: "closed",
-      response: { responder: "operator", payload: { option: "flip" } },
+      response: { responder: "operator", payload: { option: "flip" }, note: "Use <demo> only." },
       respondedAt: "2026-07-08T05:00:00.000Z",
       closedAt: "2026-07-08T05:00:00.000Z",
     });
@@ -153,6 +153,7 @@ describe("AskPage deeplink resolution (mt#2669)", () => {
       expect(screen.getByText(/This ask was resolved/)).toBeDefined();
     });
     expect(screen.getByText(/by operator/)).toBeDefined();
+    expect(screen.getByText("Use <demo> only.")).toBeDefined();
     expect(screen.queryByText(/no longer pending/i)).toBeNull();
   });
 
@@ -744,6 +745,24 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
       return jsonResponse({ state: "degraded" });
     }) as unknown as typeof globalThis.fetch;
   }
+
+  test("a proposal preview includes only the note the operator adds", async () => {
+    const captured: unknown[] = [];
+    stub("B", captured);
+    renderAskPage(ID);
+
+    const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Note for the requester" }), {
+      target: { value: "  Keep the original link.  " },
+    });
+    const displayed = screen.getByLabelText("Proposed resolve payload").textContent;
+    expect(captured).toEqual([]);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(captured).toHaveLength(1));
+    expect(captured[0]).toMatchObject({ note: "Keep the original link." });
+    expect(JSON.stringify(captured[0], null, 2)).toBe(displayed);
+  });
 
   test("confirm sends exactly what the card rendered", async () => {
     const captured: unknown[] = [];
@@ -1400,7 +1419,22 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a63";
   const WORDS = "Keep the old colour until spring.";
 
-  function standIn(act: () => Response): { bodies: unknown[] } {
+  const OTHER_ID = "0147caa5-e208-4fac-9b1c-0479787a9a64";
+  const ANSWER_LABEL = "Your answer";
+  const SEND_LABEL = "Send: your answer";
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  function standIn(
+    act: () => Response | Promise<Response>,
+    readAsk = (id: string) => makeAsk({ id })
+  ): { bodies: unknown[] } {
     const bodies: unknown[] = [];
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1409,16 +1443,157 @@ describe("AskPage takes an answer in words (mt#6344)", () => {
         return act();
       }
       if (url.includes("/api/entity-thread/")) return jsonResponse({ state: "degraded" }, 500);
-      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask: makeAsk({ id: ID }) });
+      const id = url.split("/api/asks/")[1];
+      if (id === ID || id === OTHER_ID) return jsonResponse({ ask: readAsk(id) });
       return jsonResponse({ state: "degraded" });
     }) as unknown as typeof globalThis.fetch;
     return { bodies };
   }
 
-  async function writeAnswer(words: string): Promise<void> {
-    const field = await screen.findByRole("textbox", { name: "Your answer" });
-    fireEvent.change(field, { target: { value: words } });
+  async function answerField(): Promise<HTMLTextAreaElement> {
+    return (await screen.findByRole("textbox", { name: ANSWER_LABEL })) as HTMLTextAreaElement;
   }
+
+  async function writeAnswer(words: string): Promise<void> {
+    fireEvent.change(await answerField(), { target: { value: words } });
+  }
+
+  test("restores a draft after remount only for the same question and waits for Send", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    original.unmount();
+
+    const other = renderAskPage(OTHER_ID);
+    expect((await answerField()).value).toBe("");
+    other.unmount();
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe(WORDS);
+    expect(screen.getByRole("button", { name: SEND_LABEL })).toBeDefined();
+    expect(bodies).toEqual([]);
+  });
+
+  test("clears the submitted draft after a successful response even if the page has unmounted", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const { bodies } = standIn(() => reply.promise);
+    const client = createTestQueryClient({ disableMutationRetry: true });
+    const original = renderAskPage(ID, client);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    original.unmount();
+
+    const other = renderAskPage(OTHER_ID);
+    await writeAnswer("A draft for the other question.");
+    reply.resolve(jsonResponse({ ok: true }));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    other.unmount();
+
+    const submitted = renderAskPage(ID);
+    expect((await answerField()).value).toBe("");
+    submitted.unmount();
+    renderAskPage(OTHER_ID);
+    expect((await answerField()).value).toBe("A draft for the other question.");
+  });
+
+  test("keeps a refused draft when leaving and opening the question again", async () => {
+    standIn(() => jsonResponse({ error: "boom" }, 500));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await screen.findByTestId("ask-action-error");
+    original.unmount();
+
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe(WORDS);
+  });
+
+  test.each<AskItem["state"]>(["responded", "closed", "cancelled", "expired"])(
+    "clears a draft when a later read shows the question as %s",
+    async (state) => {
+      const openAsk = makeAsk({ id: ID });
+      let current = openAsk;
+      standIn(
+        () => jsonResponse({ ok: true }),
+        () => current
+      );
+      const original = renderAskPage(ID);
+      await writeAnswer(WORDS);
+      original.unmount();
+
+      current = { ...openAsk, state };
+      const reread = renderAskPage(ID);
+      await screen.findByText(openAsk.question);
+      reread.unmount();
+
+      // Even a later read of a stale open record cannot restore the cleared draft.
+      current = openAsk;
+      renderAskPage(ID);
+
+      expect((await answerField()).value).toBe("");
+    }
+  );
+
+  test("clears a draft when its text is erased", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    const original = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    await writeAnswer("");
+    original.unmount();
+
+    renderAskPage(ID);
+
+    expect((await answerField()).value).toBe("");
+    expect(bodies).toEqual([]);
+  });
+
+  test("emptying a written answer discards its note before another reply", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const label = "Note for the requester";
+    fireEvent.change(screen.getByRole("textbox", { name: label }), {
+      target: { value: "First reply only" },
+    });
+    await writeAnswer(`${WORDS} One edit.`);
+    expect((screen.getByRole("textbox", { name: label }) as HTMLTextAreaElement).value).toBe(
+      "First reply only"
+    );
+    await writeAnswer("   ");
+    await writeAnswer("A different answer.");
+    expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).not.toHaveProperty("note");
+  });
+
+  test("a written answer and its context survive a failed send and stay separate on retry", async () => {
+    const { bodies } = standIn(() => jsonResponse({ error: "try again" }, 500));
+    const page = renderAskPage(ID);
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
+    const note = "Only for the demo.\nLeave the original alone.";
+    const label = "Note for the requester";
+    const field = screen.getByRole("textbox", { name: label });
+    fireEvent.change(field, { target: { value: note } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(bodies).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await screen.findByTestId("ask-action-error");
+    expect(bodies[0]).toMatchObject({ payload: { message: WORDS }, note });
+    page.unmount();
+
+    renderAskPage(ID);
+    const restored = await screen.findByRole("textbox", { name: label });
+    expect((restored as HTMLTextAreaElement).value).toBe(note);
+    fireEvent.click(screen.getByRole("button", { name: "Remove note" }));
+    fireEvent.click(screen.getByRole("button", { name: SEND_LABEL }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).not.toHaveProperty("note");
+  });
 
   test("writing sends nothing, and a double tap on Send posts the words once", async () => {
     const { bodies } = standIn(() => jsonResponse({ ok: true }));

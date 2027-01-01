@@ -31,10 +31,10 @@ import {
   type SkipLogFn,
 } from "../shared-seams";
 import {
-  SKILL_SOURCE_FILENAMES,
   descriptionCharsFromSkillMd,
   evaluateSkillListingBudget,
   formatSkillListingBudget,
+  isOwnedSkillSourceDir,
   type SkillListingEntry,
 } from "../skill-listing-budget";
 import type {
@@ -88,6 +88,14 @@ export interface SkillsTargetHarness {
    * The budget measured is Claude Code's, so only that target reports it.
    */
   readonly reportsListingBudget: boolean;
+  /** Called only on a write with no skipped sources, with the intended SKILL.md contents. */
+  readonly reconcile?: (
+    workspace: string,
+    fs: MinskyCompileFsDeps,
+    skills: ReadonlyMap<string, string>,
+    renderedBySource: ReadonlyMap<string, string>
+  ) => Promise<void>;
+  readonly listLeftoverFiles?: MinskyCompileTarget["listLeftoverFiles"];
 }
 
 export const CLAUDE_SKILLS_HARNESS: SkillsTargetHarness = {
@@ -114,6 +122,35 @@ function skillOutputPath(
   return join(skillOutputDir(workspacePath, harness), skillName, SKILL_MD_SOURCE);
 }
 
+const FM_KEY_TAGS = "tags";
+const FM_KEY_USER_INVOCABLE = "user-invocable";
+const FM_KEY_DISABLE_MODEL_INVOCATION = "disable-model-invocation";
+const FM_KEY_ALLOWED_TOOLS = "allowed-tools";
+
+/** Core frontmatter keys mapped to typed SkillDefinition fields (mt#1908). */
+const KNOWN_SKILL_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
+  "name",
+  "description",
+  FM_KEY_TAGS,
+  FM_KEY_USER_INVOCABLE,
+  FM_KEY_DISABLE_MODEL_INVOCATION,
+  FM_KEY_ALLOWED_TOOLS,
+]);
+
+/** Optional core keys whose explicit false/empty Markdown values must round-trip (mt#1908). */
+const OPTIONAL_CORE_FRONTMATTER_KEYS = [
+  FM_KEY_TAGS,
+  FM_KEY_DISABLE_MODEL_INVOCATION,
+  FM_KEY_ALLOWED_TOOLS,
+] as const;
+
+/** Prototype-chain keys refused when forwarding untyped YAML frontmatter. */
+const UNSAFE_FRONTMATTER_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
 /**
  * Build SKILL.md content from a validated SkillDefinition.
  *
@@ -121,23 +158,40 @@ function skillOutputPath(
  * the hand-authored files in .claude/skills/*\/SKILL.md.
  */
 export function buildSkillMd(skill: SkillDefinition): string {
+  const explicitKeys = new Set(skill.explicitFrontmatterKeys ?? []);
   const frontmatterData: Record<string, unknown> = {
     name: skill.name,
     description: skill.description,
   };
 
-  if (skill.tags !== undefined && skill.tags.length > 0) {
-    frontmatterData["tags"] = skill.tags;
+  if ((skill.tags !== undefined && skill.tags.length > 0) || explicitKeys.has(FM_KEY_TAGS)) {
+    frontmatterData[FM_KEY_TAGS] = skill.tags ?? [];
   }
 
-  frontmatterData["user-invocable"] = skill.userInvocable ?? true;
+  frontmatterData[FM_KEY_USER_INVOCABLE] = skill.userInvocable ?? true;
 
-  if (skill.disableModelInvocation === true) {
-    frontmatterData["disable-model-invocation"] = true;
+  if (skill.disableModelInvocation === true || explicitKeys.has(FM_KEY_DISABLE_MODEL_INVOCATION)) {
+    frontmatterData[FM_KEY_DISABLE_MODEL_INVOCATION] = skill.disableModelInvocation ?? false;
   }
 
-  if (skill.allowedTools !== undefined && skill.allowedTools.length > 0) {
-    frontmatterData["allowed-tools"] = skill.allowedTools;
+  if (
+    (skill.allowedTools !== undefined && skill.allowedTools.length > 0) ||
+    explicitKeys.has(FM_KEY_ALLOWED_TOOLS)
+  ) {
+    frontmatterData[FM_KEY_ALLOWED_TOOLS] = skill.allowedTools ?? [];
+  }
+
+  if (skill.extraFrontmatter !== undefined) {
+    for (const [key, value] of Object.entries(skill.extraFrontmatter)) {
+      if (
+        value === undefined ||
+        KNOWN_SKILL_FRONTMATTER_KEYS.has(key) ||
+        UNSAFE_FRONTMATTER_KEYS.has(key)
+      ) {
+        continue;
+      }
+      frontmatterData[key] = value;
+    }
   }
 
   // Ensure a blank line between frontmatter closing delimiter and content body.
@@ -292,13 +346,40 @@ function extractSkillDefinitionFromMd(
   const candidate: Record<string, unknown> = { content: body };
   if (fm["name"] !== undefined) candidate["name"] = fm["name"];
   if (fm["description"] !== undefined) candidate["description"] = fm["description"];
-  if (fm["tags"] !== undefined) candidate["tags"] = normalizeToStringArray(fm["tags"]);
-  if (fm["user-invocable"] !== undefined) candidate["userInvocable"] = fm["user-invocable"];
-  if (fm["disable-model-invocation"] !== undefined) {
-    candidate["disableModelInvocation"] = fm["disable-model-invocation"];
+  if (fm[FM_KEY_TAGS] !== undefined) candidate["tags"] = normalizeToStringArray(fm[FM_KEY_TAGS]);
+  if (fm[FM_KEY_USER_INVOCABLE] !== undefined) {
+    candidate["userInvocable"] = fm[FM_KEY_USER_INVOCABLE];
   }
-  if (fm["allowed-tools"] !== undefined) {
-    candidate["allowedTools"] = normalizeToStringArray(fm["allowed-tools"]);
+  if (fm[FM_KEY_DISABLE_MODEL_INVOCATION] !== undefined) {
+    candidate["disableModelInvocation"] = fm[FM_KEY_DISABLE_MODEL_INVOCATION];
+  }
+  if (fm[FM_KEY_ALLOWED_TOOLS] !== undefined) {
+    candidate["allowedTools"] = normalizeToStringArray(fm[FM_KEY_ALLOWED_TOOLS]);
+  }
+
+  const explicitCoreKeys = OPTIONAL_CORE_FRONTMATTER_KEYS.filter(
+    (key) => Object.prototype.hasOwnProperty.call(fm, key) && fm[key] !== undefined
+  );
+  if (explicitCoreKeys.length > 0) {
+    candidate["explicitFrontmatterKeys"] = explicitCoreKeys;
+  }
+
+  // Preserve any additional YAML frontmatter keys (e.g. license, version,
+  // metadata, triggers, argument-hint) so vendored and third-party skills
+  // round-trip without attribution or metadata loss (mt#1908).
+  const extraFrontmatter: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fm)) {
+    if (
+      value === undefined ||
+      KNOWN_SKILL_FRONTMATTER_KEYS.has(key) ||
+      UNSAFE_FRONTMATTER_KEYS.has(key)
+    ) {
+      continue;
+    }
+    extraFrontmatter[key] = value;
+  }
+  if (Object.keys(extraFrontmatter).length > 0) {
+    candidate["extraFrontmatter"] = extraFrontmatter;
   }
 
   const parsed = skillDefinitionSchema.safeParse(candidate);
@@ -349,15 +430,12 @@ async function collectSkillListingEntries(
     } catch {
       continue; // not a skill dir (or no SKILL.md) — charges nothing to the listing
     }
-    // Ownership rule shared with the `skills:budget` CLI via SKILL_SOURCE_FILENAMES —
-    // presence of a source FILE, never directory existence. Keeping one constant is
-    // what makes the two call sites unable to disagree about which skills the cap
-    // applies to.
-    const sourceDir = skillSourceDir(workspacePath);
-    const sourceChecks = await Promise.all(
-      SKILL_SOURCE_FILENAMES.map((filename) => fileExists(fs, join(sourceDir, dirName, filename)))
-    );
-    const owned = sourceChecks.some(Boolean);
+    // Ownership rule shared with the `skills:budget` CLI via isOwnedSkillSourceDir:
+    // a skill is owned iff `.minsky/skills/<name>/` has a source FILE and no
+    // `_VENDORED.md` marker. Keeping one helper ensures the compile target and
+    // CLI cannot disagree about which skills the cap applies to.
+    const sourceDir = join(skillSourceDir(workspacePath), dirName);
+    const owned = await isOwnedSkillSourceDir(sourceDir, (p) => fileExists(fs, p));
 
     const result = descriptionCharsFromSkillMd(raw, path);
     if ("error" in result) {
@@ -399,13 +477,14 @@ export function makeSkillsTarget(
     // / mt#2555); this compile-check guard is the sole authority for compiled-skill
     // staleness.
     sharedOutputDirectory: true,
+    listLeftoverFiles: harness.listLeftoverFiles,
 
     defaultOutputPath(workspacePath: string): string {
       return skillOutputDir(workspacePath, harness);
     },
 
     async listOutputFiles(
-      _options: MinskyTargetOptions,
+      options: MinskyTargetOptions,
       workspacePath: string,
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
@@ -418,7 +497,10 @@ export function makeSkillsTarget(
       const outputs: string[] = [];
       for (const source of sources) {
         if (source.kind === "both") continue;
-        outputs.push(skillOutputPath(workspacePath, source.dirName, harness));
+        outputs.push(
+          options.renderedBySource?.get(source.path) ??
+            skillOutputPath(workspacePath, source.dirName, harness)
+        );
         const references = await listReferenceFiles(workspacePath, source.dirName, fs, harness);
         outputs.push(...references.map((r) => r.outputPath));
       }
@@ -441,6 +523,8 @@ export function makeSkillsTarget(
       const recorder = createSkipRecorder(onSkip, "skill");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
+      const renderedBySource =
+        (options.dryRun && options.renderedBySource) || new Map<string, string>();
       const dryRunParts: string[] = [];
 
       for (const source of sources) {
@@ -495,7 +579,10 @@ export function makeSkillsTarget(
         }
 
         const { skill } = extracted;
-        const outputPath = skillOutputPath(workspacePath, skill.name, harness);
+        // Emit under the canonical source directory name (`dirName`), not
+        // `skill.name`, so skills whose folder and upstream frontmatter `name`
+        // differ are never silently renamed or split from `references/` (mt#1908).
+        const outputPath = skillOutputPath(workspacePath, dirName, harness);
         const content = buildSkillMd(skill);
 
         if (options.dryRun) {
@@ -504,8 +591,10 @@ export function makeSkillsTarget(
         } else {
           await fs.mkdir(dirname(outputPath), { recursive: true });
           await fs.writeFile(outputPath, content, "utf-8");
+          if (harness.reconcile) contentsByPath.set(outputPath, content);
         }
 
+        if (harness.reconcile) renderedBySource.set(source.path, outputPath);
         filesWritten.push(outputPath);
         definitionsIncluded.push(skill.name);
 
@@ -521,6 +610,10 @@ export function makeSkillsTarget(
           }
           filesWritten.push(reference.outputPath);
         }
+      }
+
+      if (!options.dryRun && definitionsSkipped.length === 0) {
+        await harness.reconcile?.(workspacePath, fs, contentsByPath, renderedBySource);
       }
 
       // Skill-listing description budget (mt#3476). Reads the emitted output

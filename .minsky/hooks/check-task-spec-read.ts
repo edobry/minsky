@@ -100,6 +100,8 @@ import type { ToolHookInput, HookOutput } from "./types";
 import { BIND_ADVANCE_SEAM_STATUS } from "../../packages/domain/src/tasks/workflows";
 import {
   parseTranscript,
+  readTranscriptSnapshot,
+  discoverTranscriptCandidates,
   findToolUseInputs,
   findCreatedResourceIds,
   findToolCallsWithResults,
@@ -206,72 +208,325 @@ export function resolveTargetTaskId(toolName: string, toolInput: Record<string, 
 }
 
 // Match only direct, literal reads. Strings in messages, computed scripts and unrelated
-// commands are not evidence. The first result after the runtime header belongs to this read.
+// commands are not evidence. Require exactly one result after the runtime header.
 // The WHOLE script must be the read: only an optional terminal semicolon and whitespace may
 // follow, and the id's opening and closing quote must be the same character (group 2 is the id).
 const DIRECT_READ =
-  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*(["'])((?:mt|md)#\d+)\1\s*\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*;?\s*$/;
+  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*(["'])((?:mt|md)#\d+)\1\s*(?:,\s*page\s*:\s*([1-9]\d*)\s*)?\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*;?\s*$/;
 const CLI_READ =
   /^\s*text\(\s*await\s+tools\.exec_command\(\s*\{\s*cmd\s*:\s*"minsky tasks spec get '((?:mt|md)#\d+)' --json"\s*\}\s*\)\s*\)\s*;?\s*$/;
 
-/**
- * Validated Codex spec reads in a transcript: each a literal, standalone read whose paired output
- * is a complete, successful result. `id` is normalised; `content` is the spec body the read
- * returned, so both advisory legs (unread, falsified banner) judge the same evidence.
- */
-export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
-  const reads: Array<{ id: string; content: string }> = [];
-  const pending = new Map<string, { id: string; cli: boolean }>();
-  for (const line of lines) {
-    if (line.type !== "response_item") continue;
-    const payload = line.payload;
-    if (!payload || typeof payload.call_id !== "string" || !payload.call_id) continue;
-    if (payload.type === "custom_tool_call") {
-      if (
-        payload.name !== "exec" ||
-        payload.status !== "completed" ||
-        typeof payload.input !== "string"
-      )
-        continue;
-      const direct = DIRECT_READ.exec(payload.input);
-      const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
-      if (id) pending.set(payload.call_id, { id, cli: !direct });
-      continue;
-    }
-    if (payload.type !== "custom_tool_call_output") continue;
-    const read = pending.get(payload.call_id);
-    pending.delete(payload.call_id);
-    if (!read || !Array.isArray(payload.output)) continue;
-    const [header, body] = payload.output;
-    if (
-      header?.type !== "input_text" ||
-      typeof header.text !== "string" ||
-      !header.text.startsWith("Script completed\n") ||
-      body?.type !== "input_text" ||
-      typeof body.text !== "string"
-    )
-      continue;
-    try {
-      const response = JSON.parse(body.text);
-      if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) continue;
-      const spec = read.cli ? JSON.parse(response.output) : response;
-      if (
-        spec?.success === true &&
-        spec.taskId === read.id &&
-        spec.task?.id === read.id &&
-        typeof spec.content === "string" &&
-        spec.content.trim()
-      )
-        reads.push({ id: normalizeTaskId(read.id), content: spec.content });
-    } catch {
-      // intentional-swallow: malformed or truncated output cannot prove a read.
-    }
-  }
-  return reads;
+interface SpecAnswer {
+  success?: unknown;
+  taskId?: unknown;
+  task?: { id?: unknown };
+  section?: unknown;
+  content?: unknown;
+  page?: { number: number; total: number; sha256: unknown };
 }
 
-function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
-  return codexSpecReads(lines).some((read) => read.id === target);
+/** The fields this check reads of Codex's entry for one inner call. */
+interface InnerCall {
+  type?: unknown;
+  server?: unknown;
+  tool?: unknown;
+  status?: unknown;
+  arguments?: Record<string, unknown>;
+  result?: { isError?: unknown; content?: Array<{ text?: unknown }> } | null;
+}
+
+interface RequestedSpec {
+  id: string;
+  cli: boolean;
+  page?: number;
+  requestedAt: number;
+}
+
+interface PartialSpec {
+  sha256: string;
+  total: number;
+  parts: string[];
+  receivedAt: number;
+}
+
+interface SpecReply {
+  receivedAt: number;
+  tool: unknown;
+  output: unknown;
+}
+
+// Index before granting any credit. Another call or reply with the same id, even later in
+// the conversation, makes that pair ambiguous. An output without a preceding call also fails.
+function uniqueReplies(lines: TranscriptLine[]) {
+  const calls = new Map<string, unknown>();
+  const replies = new Map<string, SpecReply | null>();
+  for (const [receivedAt, line] of lines.entries()) {
+    if (line.type !== "response_item") continue;
+    const payload = line.payload;
+    const id = payload?.call_id;
+    if (!payload || typeof id !== "string" || !id) continue;
+    if (payload.type === "custom_tool_call") {
+      if (calls.has(id)) replies.set(id, null);
+      calls.set(id, payload.name);
+    } else if (payload.type === "custom_tool_call_output") {
+      replies.set(
+        id,
+        !calls.has(id) || replies.has(id)
+          ? null
+          : { receivedAt, tool: calls.get(id), output: payload.output }
+      );
+    }
+  }
+  return replies;
+}
+
+// A display omission can still be valid JSON. Paged reads instead verify the original digest,
+// so they also work on a specification discussing the omission marker itself.
+const OMITTED = /…\s*\d+ tokens? truncated\s*…|\[omitted \d+ text items? \.\.\.\]/;
+
+// Only two observations are conclusive. Any other path leaves the request unresolved.
+type ReadEvidence = { kind: "prefix" } | { kind: "complete"; content: string };
+
+function verifiedBody(
+  read: RequestedSpec,
+  reply: SpecReply | null | undefined,
+  partial: Map<string, PartialSpec>
+): ReadEvidence | undefined {
+  // An invalid next page breaks the sequence. Hold only pieces actually returned, never
+  // allocate storage based on the declared total.
+  const previous = read.page === 1 ? undefined : partial.get(read.id);
+  if (read.page !== undefined) partial.delete(read.id);
+  if (!reply || (previous && previous.receivedAt >= read.requestedAt)) return;
+  const { output, receivedAt } = reply;
+  if (!Array.isArray(output) || output.length !== 2) return;
+  const [header, body] = output;
+  if (
+    header?.type !== "input_text" ||
+    typeof header.text !== "string" ||
+    !header.text.startsWith("Script completed\n") ||
+    body?.type !== "input_text" ||
+    typeof body.text !== "string"
+  )
+    return;
+  try {
+    const response = JSON.parse(body.text);
+    if (read.cli && (response?.exit_code !== 0 || typeof response.output !== "string")) return;
+    const spec = read.cli ? JSON.parse(response.output) : response;
+    return verifiedSpec(read, spec, receivedAt, previous, partial);
+  } catch {
+    // intentional-swallow: malformed or truncated output cannot prove a read.
+    return;
+  }
+}
+
+/**
+ * What a parsed answer to `read` proves: a whole spec, the next page of one revision, or nothing.
+ * `previous` holds the pages before it, and `partial` keeps the sequence that goes on.
+ */
+function verifiedSpec(
+  read: Pick<RequestedSpec, "id" | "page">,
+  spec: SpecAnswer | null | undefined,
+  receivedAt: number,
+  previous: PartialSpec | undefined,
+  partial: Map<string, PartialSpec>
+): ReadEvidence | undefined {
+  if (
+    spec?.success !== true ||
+    spec.taskId !== read.id ||
+    spec.task?.id !== read.id ||
+    spec.section !== undefined ||
+    typeof spec.content !== "string" ||
+    !spec.content.length
+  )
+    return;
+  if (read.page === undefined) {
+    if (spec.page === undefined && !OMITTED.test(spec.content)) {
+      return { kind: "complete", content: spec.content };
+    }
+    return;
+  }
+  const page = spec.page;
+  if (
+    !page ||
+    !Number.isSafeInteger(page.total) ||
+    page.number !== read.page ||
+    page.number > page.total ||
+    typeof page.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(page.sha256)
+  )
+    return;
+  const sequence: PartialSpec = previous ?? {
+    sha256: page.sha256,
+    total: page.total,
+    parts: [],
+    receivedAt,
+  };
+  if (
+    sequence.total !== page.total ||
+    sequence.sha256 !== page.sha256 ||
+    sequence.parts.length + 1 !== read.page
+  )
+    return;
+  sequence.parts.push(spec.content);
+  if (sequence.parts.length < sequence.total) {
+    partial.set(read.id, { ...sequence, receivedAt });
+    return { kind: "prefix" };
+  }
+  const full = sequence.parts.join("");
+  if (new Bun.CryptoHasher("sha256").update(full).digest("hex") === sequence.sha256) {
+    return { kind: "complete", content: full };
+  }
+}
+
+// Beside a script's output, Codex records every inner call as an entry of its own: the tool, its
+// arguments and its answer, however the script is written. The entry proves the read. It does not
+// prove that the model saw it, so the same text must stand whole in what a script then showed.
+const MCP_SERVER = "minsky";
+const INNER_READS = new Map(
+  [SPEC_GET_TOOL, TASKS_GET_TOOL].map((name) => [name.replace(`mcp__${MCP_SERVER}__`, ""), name])
+);
+// A script shows an answer as it is, or puts it into JSON once or twice more.
+const JSON_DEPTH = 3;
+const JSON_STRING = /"[^"\\]*(?:\\.[^"\\]*)*"/g;
+// Outputs after the call in which its text is looked for. A chat has thousands of outputs, and this
+// runs before the guarded call.
+const SHOWN_WITHIN = 20;
+
+interface InnerRead {
+  id: string;
+  page?: number;
+  /** Absent when the call failed or its answer is no JSON object. */
+  spec?: SpecAnswer;
+}
+
+/** The request for a whole spec, or for one page of it, that LINE records, and its answer if it has one. */
+function innerRead(line: TranscriptLine): InnerRead | undefined {
+  if (line.type !== "event_msg" || line.payload?.type !== "item_completed") return;
+  const item = line.payload.item as InnerCall | null | undefined;
+  if (item?.type !== "McpToolCall" || item.server !== MCP_SERVER) return;
+  const tool = INNER_READS.get(String(item.tool));
+  const { taskId, page, section, includeSpec } = item.arguments ?? {};
+  if (!tool || typeof taskId !== "string" || section !== undefined) return;
+  if (tool === TASKS_GET_TOOL && includeSpec !== true) return;
+  const request = { id: taskId, page: page === undefined ? undefined : Number(page) };
+  const parts = item.result?.content;
+  if (item.status !== "completed" || item.result?.isError === true) return request;
+  if (parts?.length !== 1 || typeof parts[0]?.text !== "string") return request;
+  try {
+    const answer: unknown = JSON.parse(parts[0].text);
+    if (typeof answer !== "object" || answer === null || Array.isArray(answer)) return request;
+    const spec =
+      tool === TASKS_GET_TOOL && "spec" in answer ? { ...answer, content: answer.spec } : answer;
+    return { ...request, spec };
+  } catch {
+    // intentional-swallow: an answer that is not JSON is no spec.
+    return request;
+  }
+}
+
+/** Whether TEXT holds `content` whole: as it is, or in a JSON string, or in one inside that. */
+function holds(text: string, content: string, depth = JSON_DEPTH): boolean {
+  if (text.includes(content)) return true;
+  if (depth === 0) return false;
+  for (const [literal] of text.matchAll(JSON_STRING)) {
+    if (literal.length < content.length) continue;
+    try {
+      if (holds(JSON.parse(literal), content, depth - 1)) return true;
+    } catch {
+      // intentional-swallow: quotes in ordinary text are no JSON string.
+    }
+  }
+  return false;
+}
+
+/** Whether a part of one of the next outputs after line `at` holds `content` whole. */
+function wasShown(
+  content: string,
+  at: number,
+  shown: Array<{ receivedAt: number; texts: string[] }>
+) {
+  const next = shown.findIndex((output) => output.receivedAt > at);
+  if (next < 0) return false;
+  return shown
+    .slice(next, next + SHOWN_WITHIN)
+    .some((output) => output.texts.some((text) => holds(text, content)));
+}
+
+/** The text that each script showed the model, in order. */
+function shownTexts(replies: Map<string, SpecReply | null>) {
+  return [...replies.values()]
+    .flatMap((reply) => {
+      if (reply?.tool !== "exec" || !Array.isArray(reply.output)) return [];
+      // The first part is Codex's own status line, not something the script printed.
+      const texts = reply.output
+        .slice(1)
+        .flatMap((part) =>
+          part?.type === "input_text" && typeof part.text === "string" ? [part.text] : []
+        );
+      return [{ receivedAt: reply.receivedAt, texts }];
+    })
+    .sort((a, b) => a.receivedAt - b.receivedAt);
+}
+
+/**
+ * A whole read or all verified pages of one revision in this transcript, proven by the output of
+ * an exact script or by the entry of an inner call whose text was shown. Both
+ * advisories and every guarded action consume exactly the same completed bodies.
+ */
+export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
+  return inspectCodexSpecReads(lines).reads;
+}
+
+function inspectCodexSpecReads(lines: TranscriptLine[]) {
+  const unresolved = new Set<string>();
+  const reads: Array<{ id: string; content: string }> = [];
+  const replies = uniqueReplies(lines);
+  const partial = new Map<string, PartialSpec>();
+  const shown = shownTexts(replies);
+  // The entries of an exact script are read too, so they keep page sequences of their own.
+  const inner = new Map<string, PartialSpec>();
+  const credit = (id: string, content: string) => {
+    if (!reads.some((read) => read.id === id && read.content === content))
+      reads.push({ id, content });
+  };
+  // Walk requests, not just replies. A failed or unanswered page must break the sequence.
+  for (const [requestedAt, line] of lines.entries()) {
+    const read = innerRead(line);
+    if (read) {
+      const previous = read.page === 1 ? undefined : inner.get(read.id);
+      if (read.page !== undefined) inner.delete(read.id);
+      const content = read.spec?.content;
+      if (typeof content !== "string" || !wasShown(content, requestedAt, shown)) continue;
+      const evidence = verifiedSpec(read, read.spec, requestedAt, previous, inner);
+      // Without credit the task stays unread. It is not unresolved: the model was not shown the text.
+      if (evidence?.kind === "complete" && evidence.content.trim()) {
+        credit(normalizeTaskId(read.id), evidence.content);
+      }
+      continue;
+    }
+    if (line.type !== "response_item") continue;
+    const payload = line.payload;
+    if (
+      payload?.type !== "custom_tool_call" ||
+      payload.name !== "exec" ||
+      typeof payload.input !== "string"
+    )
+      continue;
+    const direct = DIRECT_READ.exec(payload.input);
+    const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
+    if (!id) continue;
+    const page = direct?.[3] === undefined ? undefined : Number(direct[3]);
+    const reply =
+      payload.status === "completed" && typeof payload.call_id === "string"
+        ? replies.get(payload.call_id)
+        : undefined;
+    const evidence = verifiedBody({ id, page, cli: !direct, requestedAt }, reply, partial);
+    const target = normalizeTaskId(id);
+    if (evidence?.kind === "prefix") continue;
+    if (!evidence?.content.trim()) unresolved.add(target);
+    else credit(target, evidence.content);
+  }
+  return { reads, unresolved };
 }
 
 /**
@@ -280,17 +535,32 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
  * `includeSpec: true` for the task.
  */
 export function specWasSurfaced(lines: TranscriptLine[], targetId: string): boolean {
-  if (!targetId) return false;
+  return observedSpecRead(lines, targetId) === "verified";
+}
+
+function observedSpecRead(
+  lines: TranscriptLine[],
+  targetId: string
+): "verified" | "missing" | "unknown" {
+  if (!targetId) return "unknown";
   for (const input of findToolUseInputs(lines, SPEC_GET_TOOL)) {
-    if (normalizeTaskId(input["taskId"]) === targetId) return true;
+    // A single page request never proves delivery of an entire spec.
+    if ("page" in input) continue;
+    if (normalizeTaskId(input["taskId"]) === targetId) return "verified";
   }
   for (const input of findToolUseInputs(lines, TASKS_GET_TOOL)) {
     if (input["includeSpec"] === true && normalizeTaskId(input["taskId"]) === targetId) {
-      return true;
+      return "verified";
     }
   }
   // The CLI spelling of the same two reads (mt#4380), checked last so the MCP path stays free.
-  return codexSpecRead(lines, targetId) || cliEngagementInTranscript(lines, targetId, "read");
+  const { reads, unresolved } = inspectCodexSpecReads(lines);
+  if (
+    reads.some((read) => read.id === targetId) ||
+    cliEngagementInTranscript(lines, targetId, "read")
+  )
+    return "verified";
+  return unresolved.has(targetId) ? "unknown" : "missing";
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +663,7 @@ export function cliSpecEngagements(command: string, manifest: ManifestNode): Cli
       if (!taskId) continue;
 
       if (CLI_SPEC_READ_COMMANDS.has(commandId)) {
+        if (commandId === "tasks.spec.get" && hasAnyFlag(rest, ["--page"])) continue;
         const required = CLI_SPEC_READ_COMMANDS.get(commandId) ?? null;
         if (required === null || hasAnyFlag(rest, required)) {
           engagements.push({ kind: "read", taskId });
@@ -536,11 +807,26 @@ export function specWasSurfacedInAnyTranscript(
   agentId: string | undefined,
   targetId: string
 ): boolean {
-  for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
-    const lines = parseTranscript(candidate);
-    if (specWasSurfaced(lines, targetId) || specWasAuthored(lines, targetId)) return true;
+  return specReadStatus(transcriptPath, agentId, targetId) === "verified";
+}
+
+/** Both negative outcomes still deny. Only a readable record can identify the missing read. */
+export function specReadStatus(
+  transcriptPath: string,
+  agentId: string | undefined,
+  targetId: string,
+  read = readTranscriptSnapshot,
+  list?: (dir: string) => string[]
+): "verified" | "missing" | "unknown" {
+  const discovery = discoverTranscriptCandidates(transcriptPath, agentId, list);
+  let readable = discovery.complete;
+  for (const candidate of discovery.candidates) {
+    const { lines, complete } = read(candidate);
+    const observed = observedSpecRead(lines, targetId);
+    if (observed === "verified" || specWasAuthored(lines, targetId)) return "verified";
+    if (!complete || !lines.length || observed === "unknown") readable = false;
   }
-  return false;
+  return readable ? "missing" : "unknown";
 }
 
 // ---------------------------------------------------------------------------
@@ -841,6 +1127,7 @@ export function falsifiedAskTaskIds(
 
       // The MCP surface.
       if (call.toolName === SPEC_GET_TOOL || call.toolName === TASKS_GET_TOOL) {
+        if (call.toolName === SPEC_GET_TOOL && "page" in call.input) continue;
         const normalized = normalizeTaskId(call.input["taskId"]);
         if (!normalized) continue;
         const raw = pending.get(normalized);
@@ -913,7 +1200,11 @@ export function buildFalsifiedAdvisoryReason(
 }
 
 /** Build the denial-reason message naming the action, the task, and the fix. */
-export function buildDenialReason(toolName: string, rawTaskId: unknown): string {
+export function buildDenialReason(
+  toolName: string,
+  rawTaskId: unknown,
+  status: "missing" | "unknown" = "unknown"
+): string {
   const id = typeof rawTaskId === "string" && rawTaskId.length > 0 ? rawTaskId : "<unknown>";
   const action =
     toolName === SESSION_START_TOOL
@@ -921,7 +1212,12 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
       : toolName === DISPATCH_TOOL
         ? `one-call-dispatching ${id}`
         : `advancing ${id} to READY`;
+  const knownMissing = status === "missing" && /^(mt|md)#\d+$/.test(id);
+  const missingRead = toolName === STATUS_SET_TOOL && knownMissing;
   return [
+    ...(missingRead
+      ? ["[READY_SPEC_READ] Missing recorded spec read before READY. This grants no permission."]
+      : []),
     `You are ${action}, but the guard could not verify a read or authorship of ${id}'s spec`,
     `(no tasks_spec_get / tasks_get includeSpec, and no same-transcript tasks_create-with-spec /`,
     `tasks_spec_patch / tasks_spec_search_replace / tasks_edit-with-specContent/spec/specFile, for it`,
@@ -930,10 +1226,14 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     `the "task-hijack" bind/advance seam (mt#2511 / mt#2191): advancing or binding a task you`,
     `never engaged risks shipping unrelated work under its number and auto-completing it.`,
     "",
-    `Before retrying, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
+    `To verify the task, call mcp__minsky__tasks_spec_get taskId:"${id}" and confirm:`,
     ...(/^(mt|md)#\d+$/.test(id)
       ? [
           `In Codex, run this as a separate exec call to record the full result:\ntext((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}"})).content[0].text)`,
+          "For a long or clipped spec, run this first, without an output directive:",
+          `text((await tools.mcp__minsky__tasks_spec_get({taskId:"${id}",page:1})).content[0].text)`,
+          "Repeat in separate exec calls for pages 2 through page.total in order. Check that",
+          "every page has the same sha256. Restart at 1 if the text changes or a page is lost.",
         ]
       : []),
     "  - the spec is read in full",
@@ -941,7 +1241,18 @@ export function buildDenialReason(toolName: string, rawTaskId: unknown): string 
     "  - the implementation approach is sketched and ambiguities resolved",
     "  - scope concerns / blockers are noted in the spec or flagged to the user",
     "",
-    `Then re-attempt. Override (only if reading the spec is genuinely unnecessary):`,
+    "Compare the full read with the current specification. Check ownership and any blockers.",
+    ...(missingRead || (toolName === SESSION_START_TOOL && knownMissing)
+      ? [
+          "After the full read, verify nothing was written, no other effect occurred and authority remains valid and unspent.",
+          "With unchanged scope, retry without asking and rerun every original check on fresh facts.",
+          "Stop on permission denial or doubt. Diagnose repeated failures.",
+        ]
+      : [
+          "Reconcile the attempted action and verify the full read before proceeding.",
+          "Do not repeat a dispatch or infer authority from this message.",
+        ]),
+    "An override requires separate permission, even if reading the spec is genuinely unnecessary:",
     `set ${OVERRIDE_ENV_VAR}=1.`,
   ].join("\n");
 }
@@ -1067,7 +1378,8 @@ async function main(): Promise<void> {
     // (non-`return`ed) never-returning expression statement.
     if (!transcriptPath) return recordAndExit("allow");
 
-    if (specWasSurfacedInAnyTranscript(transcriptPath, input.agent_id, targetId)) {
+    const status = specReadStatus(transcriptPath, input.agent_id, targetId);
+    if (status === "verified") {
       return recordAndExit("allow", "decided");
     }
 
@@ -1079,7 +1391,7 @@ async function main(): Promise<void> {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: buildDenialReason(toolName, rawTaskId),
+        permissionDecisionReason: buildDenialReason(toolName, rawTaskId, status),
       },
     };
     process.stdout.write(`${JSON.stringify(output)}\n`);

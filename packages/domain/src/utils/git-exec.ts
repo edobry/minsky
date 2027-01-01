@@ -5,6 +5,9 @@
  * for the specific scenarios identified in Task 223.
  */
 
+import { FileConflictStatus } from "../git/conflict-detection-types";
+import { doubleDeletionRecovery } from "../git/conflict-resolution-strategies";
+import { readUnmergedFiles } from "../git/unmerged-files";
 import { existsSync } from "fs";
 import { dirname, join } from "path";
 import { safeShellQuote, execAsync } from "@minsky/shared/exec";
@@ -184,25 +187,26 @@ export async function execGitWithTimeout(
       (execError?.stdout && execError.stdout.includes("CONFLICT")) ||
       (execError?.stderr && execError.stderr.includes("CONFLICT"))
     ) {
-      const conflictFiles = extractConflictFiles(execError.stdout ?? "", execError.stderr ?? "");
-      const conflictTypes = analyzeConflictTypes(
-        execError.stdout ?? "",
-        execError.stderr ?? "",
-        conflictFiles
-      );
-
-      const errorMessage = createMergeConflictErrorMessage(
-        operation,
-        conflictFiles,
-        conflictTypes,
-        workdir,
-        [
-          ...context,
-          { label: "Command", value: fullCommand },
-          { label: "Execution time", value: `${executionTimeMs}ms` },
-        ]
-      );
-      throw new MinskyError(errorMessage);
+      // Calling execGitWithTimeout again here could recurse on a failing status.
+      const files = await readUnmergedFiles(execAsync, { cwd: workdir, timeout }).catch(() => {
+        // intentional-swallow: preserve the original command failure below.
+        return [];
+      });
+      if (files.length > 0) {
+        const errorMessage = createMergeConflictErrorMessage(
+          operation,
+          files.map((file) => file.path),
+          Object.fromEntries(files.map((file) => [file.path, conflictType(file.status)])),
+          workdir,
+          [
+            ...context,
+            { label: "Command", value: fullCommand },
+            { label: "Execution time", value: `${executionTimeMs}ms` },
+          ],
+          doubleDeletionRecovery(files)?.commands
+        );
+        throw new MinskyError(errorMessage);
+      }
     }
 
     // Re-throw other errors with additional context
@@ -215,50 +219,20 @@ export async function execGitWithTimeout(
   }
 }
 
-/**
- * Extract conflicting file names from git output
- */
-function extractConflictFiles(stdout: string, stderr: string): string[] {
-  const output = `${stdout}\n${stderr}`;
-  const conflictLines = output
-    .split("\n")
-    .filter((line) => line.includes("CONFLICT") && line.includes(" in "));
-
-  const files = conflictLines
-    .map((line) => {
-      const match = line.match(/CONFLICT.*in (.+?)(?:\s|$)/);
-      return match ? match[1] || null : null;
-    })
-    .filter(Boolean) as string[];
-
-  // Remove duplicates
-  return [...new Set(files)];
-}
-
-/**
- * Analyze the types of conflicts from git output
- */
-function analyzeConflictTypes(
-  stdout: string,
-  stderr: string,
-  conflictFiles: string[]
-): { [file: string]: "modify/modify" | "add/add" | "delete/modify" | "other" } {
-  const output = `${stdout}\n${stderr}`;
-  const types: { [file: string]: "modify/modify" | "add/add" | "delete/modify" | "other" } = {};
-
-  conflictFiles.forEach((file) => {
-    if (output.includes(`CONFLICT (content): Merge conflict in ${file}`)) {
-      types[file] = "modify/modify";
-    } else if (output.includes(`CONFLICT (add/add): Merge conflict in ${file}`)) {
-      types[file] = "add/add";
-    } else if (output.includes(`CONFLICT (modify/delete): ${file}`)) {
-      types[file] = "delete/modify";
-    } else {
-      types[file] = "other";
-    }
-  });
-
-  return types;
+function conflictType(
+  status: FileConflictStatus
+): "modify/modify" | "add/add" | "delete/modify" | "other" {
+  switch (status) {
+    case FileConflictStatus.MODIFIED_BOTH:
+      return "modify/modify";
+    case FileConflictStatus.ADDED_BOTH:
+      return "add/add";
+    case FileConflictStatus.DELETED_BY_US:
+    case FileConflictStatus.DELETED_BY_THEM:
+      return "delete/modify";
+    default:
+      return "other";
+  }
 }
 
 /**

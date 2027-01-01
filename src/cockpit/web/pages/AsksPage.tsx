@@ -38,15 +38,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { entityToPath } from "../lib/entity-codec";
+import { refreshAskViews } from "../lib/ask-queries";
 import { useMutation, useQuery, useQueryClient, useMutationState } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
+import { clearAskAnswerNote } from "../components/AskAnswerNote";
+import { TerminalAskNotice } from "../components/TerminalAskNotice";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { EntityRef } from "../components/EntityRef";
 import { Prose } from "../components/Prose";
 import { LinkifiedText } from "../components/LinkifiedText";
+import { AskReasons } from "../components/AskReasons";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { formatRequestor, formatRequestorOption } from "../lib/entity-labels";
@@ -119,7 +123,7 @@ type Filters = {
 
 const INLINE_ACTION_KEY = "asks-inline-action";
 
-type ResolveVariables = { ask: AskItem; optionLetter: string };
+type ResolveVariables = { ask: AskItem; optionLetter: string; note?: string };
 type ActionVariables = ResolveVariables & { scope: string | null };
 
 function useInlineAskActions() {
@@ -141,8 +145,7 @@ function useInlineAskActions() {
    * then nothing at all, while the ask stayed open server-side.
    */
   const settle = () => {
-    void queryClient.invalidateQueries({ queryKey: ["asks"] });
-    void queryClient.invalidateQueries({ queryKey: ["attention"] });
+    refreshAskViews(queryClient);
   };
   /** When the server may have acted all the same, read the list again (mt#6051). */
   const onFailure = (error: Error) => {
@@ -151,11 +154,12 @@ function useInlineAskActions() {
 
   const resolveMutation = useMutation({
     mutationKey: [INLINE_ACTION_KEY, "resolve"],
-    mutationFn: ({ ask, optionLetter }: ActionVariables) =>
-      resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox")),
+    mutationFn: ({ ask, optionLetter, note }: ActionVariables) =>
+      resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox", note)),
     onSuccess: (_data, { ask }) => {
       // Only a sent answer is forgotten; a failed one keeps its choice (mt#5804).
       choices.clear(ask.id);
+      clearAskAnswerNote(ask.id);
       settle();
     },
     onError: onFailure,
@@ -335,7 +339,8 @@ function InlineActionBar({
       chosen={chosen}
       onChoose={(letter) => actions.choices.choose(ask, letter)}
       onCancel={() => actions.choices.clear(ask.id)}
-      onSend={(optionLetter) => actions.resolve({ ask, optionLetter })}
+      noteTarget={ask}
+      onSend={(optionLetter, note) => actions.resolve({ ask, optionLetter, note })}
       busy={pending}
       sending={acting?.optionLetter !== undefined && acting.optionLetter === chosen}
       layout={layout}
@@ -391,6 +396,7 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
       <Prose entityIndex={entityIndex} className="text-muted-foreground">
         {ask.question}
       </Prose>
+      <AskReasons metadata={ask.metadata} index={entityIndex} />
       {ask.options && ask.options.length > 0 && (
         <ul className="mt-2 space-y-1">
           {ask.options.map((opt, i) => (
@@ -409,6 +415,15 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
             </li>
           ))}
         </ul>
+      )}
+      {ask.response?.note && (
+        <div
+          role="group"
+          aria-label="Recorded answer"
+          className="mt-3 min-w-0 [overflow-wrap:anywhere]"
+        >
+          <TerminalAskNotice ask={ask} />
+        </div>
       )}
     </div>
   );
@@ -817,7 +832,7 @@ export function AsksPage() {
           )}
           {filteredAsks.length > 0 && !resolvedView && (
             <span className="ml-2 text-sm font-normal text-muted-foreground">
-              {filteredAsks.length} pending · {groups.length} decisions
+              {filteredAsks.length} pending
             </span>
           )}
           {standingTotal > 0 && (

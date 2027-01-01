@@ -1670,6 +1670,18 @@ describe("formatAskWaitMessage", () => {
     expect(msg).toContain('"chosen": "A"');
   });
 
+  test("the answer and the operator's note remain distinct in text output", () => {
+    const message = formatAskWaitMessage({
+      resolved: true,
+      ask: {} as never,
+      response: { responder: "operator", payload: "deny", note: "Try after the demo." },
+      state: "closed",
+      elapsedMs: 100,
+      pollCount: 1,
+    });
+    expect(message).toContain("deny\n\nNote from the operator\nTry after the demo.");
+  });
+
   test("resolved result with a string payload renders it verbatim (no JSON quoting)", () => {
     const result: AskWaitForResponseResult = {
       resolved: true,

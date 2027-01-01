@@ -1,3 +1,13 @@
+import { readPaceHistory, type PaceHistory } from "./conductor-history";
+import {
+  refilledAtSchema,
+  resetDaySchema,
+  resetSchema,
+  type ResetDay,
+  type ResetView,
+} from "./conductor-reset";
+import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
+import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
 // the reading to the fields parseAssessment accepts. Only a confirmed stop
 // warrants a notice. Enabled cannot establish that checks are succeeding.
@@ -12,12 +22,35 @@ export type BoostNotice =
   | { kind: "dated"; endsAt: number; maxFactor: number }
   | { kind: "wording"; text: string };
 
-export type ReadingResult =
+const refreshSchema = z.object({
+  state: z.enum(["current", "updating", "waiting", "unavailable"]),
+  earliestAt: z.int().min(0).max(8_640_000_000_000_000).nullable(),
+});
+export type Refresh = z.infer<typeof refreshSchema>;
+
+export type ReadingResult = {
+  refresh?: Refresh;
+  outlook?: RouteTiming;
+  resetOutlook?: ResetView;
+  resetDay?: ResetDay;
+  refilledAt?: number;
+  paceHistory?: PaceHistory;
+} & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
-  | { status: "unavailable"; reason: ReadingReason };
+  | { status: "unavailable"; reason: ReadingReason }
+);
 
 export type ClaudeUnavailableReason = ReadingReason;
 export type ClaudeFetch = ReadingResult;
+
+/** The same reasons in one or two words, for the first screen. */
+export const readingAlert: Record<ReadingReason, string> = {
+  "not-signed-in": "Signed out",
+  "no-reading": "No usage yet",
+  unavailable: "Unavailable",
+  denied: "No access",
+  network: "Offline",
+};
 
 export const codexReasonCopy: Record<ReadingReason, string> = {
   "not-signed-in": "Cockpit couldn’t verify a local Codex sign-in on this Mac.",
@@ -67,9 +100,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export function fetchClaudeReading(
   fetchImpl: typeof fetch = fetch,
   signal?: AbortSignal,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  visit = false
 ) {
-  return fetchReading("claude", fetchImpl, signal, timeoutMs);
+  return fetchReading("claude", fetchImpl, signal, timeoutMs, visit);
 }
 export function fetchCodexReading(
   fetchImpl: typeof fetch = fetch,
@@ -82,14 +116,18 @@ async function fetchReading(
   provider: "claude" | "codex",
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  visit = false
 ): Promise<ReadingResult> {
   let res: Response;
   const bound = AbortSignal.timeout(timeoutMs);
   try {
     res = await fetchImpl(`/api/conductor/${provider}-reading`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(provider === "claude" && visit ? { "X-Minsky-Conductor-Refresh": "visit" } : {}),
+      },
       body: "{}",
       cache: "no-store",
       signal: signal ? AbortSignal.any([signal, bound]) : bound,
@@ -110,19 +148,49 @@ async function fetchReading(
   }
   if (typeof body === "object" && body !== null) {
     const { status, reading, reason, automaticChecks, notice } = body as Record<string, unknown>;
+    const refresh =
+      provider === "claude"
+        ? refreshSchema.safeParse((body as Record<string, unknown>).refresh).data
+        : undefined;
+    const resetDay =
+      provider === "codex"
+        ? resetDaySchema.safeParse((body as Record<string, unknown>).resetDay).data
+        : undefined;
+    const extra = { ...(refresh && { refresh }), ...(resetDay && { resetDay }) };
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
-      if (provider !== "claude") return { status: "ok", text };
+      const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
+      const timing = parsed?.route === provider ? { outlook: parsed } : {};
+      if (provider === "codex") {
+        const resetOutlook = resetSchema.safeParse(
+          (body as Record<string, unknown>).resetOutlook
+        ).data;
+        const refilledAt = refilledAtSchema.safeParse(
+          (body as Record<string, unknown>).refilledAt
+        ).data;
+        const paceHistory = readPaceHistory((body as Record<string, unknown>).paceHistory);
+        return {
+          status: "ok",
+          text,
+          ...timing,
+          ...extra,
+          ...(resetOutlook && { resetOutlook }),
+          ...(paceHistory && { paceHistory }),
+          ...(refilledAt !== undefined && { refilledAt }),
+        };
+      }
       const boost = parseNotice(notice);
       return {
         status: "ok",
         text,
+        ...timing,
+        ...extra,
         ...(automaticChecks === "stopped" && { checksStopped: true }),
         ...(boost && { notice: boost }),
       };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
-      return { status: "unavailable", reason: reason as ReadingReason };
+      return { status: "unavailable", reason: reason as ReadingReason, ...extra };
     }
   }
   return { status: "unavailable", reason: "unavailable" };

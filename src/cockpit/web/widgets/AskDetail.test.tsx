@@ -57,7 +57,11 @@ function baseAsk(overrides: Partial<AskItem> = {}): AskItem {
 
 function renderAsk(
   ask: AskItem,
-  actionState: { acting?: AskActionInFlight | null; actionError?: unknown } = {}
+  actionState: {
+    acting?: AskActionInFlight | null;
+    actionError?: unknown;
+    onResolve?: (ask: AskItem, letter: string, note?: string) => void;
+  } = {}
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -65,7 +69,7 @@ function renderAsk(
       <MemoryRouter>
         <AskDetail
           ask={ask}
-          onResolve={() => {}}
+          onResolve={actionState.onResolve ?? (() => {})}
           onAnswerInWords={() => {}}
           acting={actionState.acting ?? null}
           actionError={actionState.actionError}
@@ -77,6 +81,16 @@ function renderAsk(
 }
 
 describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows what depends on the recipient and what is waiting", () => {
+    const whyOperator = "Only the owner can authorize a shared change.";
+    const whyNow = "The report is ready to send once the name is final.";
+    renderAsk(baseAsk({ metadata: { operatorNeed: { whyOperator, whyNow } } }));
+    expect(screen.getByText("Why you")).toBeDefined();
+    expect(screen.getByText(whyOperator)).toBeDefined();
+    expect(screen.getByText("Why now")).toBeDefined();
+    expect(screen.getByText(whyNow)).toBeDefined();
+  });
+
   test("shows the stored downside beside the question", () => {
     renderAsk(
       baseAsk({
@@ -288,6 +302,72 @@ describe("AskDetail — option letter prefixes are not doubled (mt#3253)", () =>
   });
 });
 
+describe("decline notes on refreshed requests", () => {
+  const grant = (repo: string) => ({
+    appGrantRequest: { repo, slug: "fixture-app", role: "implementer" },
+  });
+  const credential = (provider: string) => ({ credentialRequest: { provider } });
+
+  test.each([
+    ["app-grant", grant("fixture/old"), grant("fixture/new")],
+    ["credential", credential("first-provider"), credential("second-provider")],
+  ] as const)(
+    "%s decline does not send a note about the previous subject",
+    async (kind, initial, changed) => {
+      global.fetch = mock(async (url: string) =>
+        url.startsWith("/api/credentials/providers")
+          ? jsonResponse({
+              providers: ["first-provider", "second-provider"].map((id) => ({
+                id,
+                displayName: id,
+              })),
+            })
+          : fallback()
+      ) as unknown as typeof fetch;
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const received: unknown[] = [];
+      const ask = baseAsk({
+        id: "refresh-" + kind,
+        kind: "authorization.approve",
+        state: "routed",
+      });
+      const panel = (metadata: AskItem["metadata"]) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <AskDetail
+              ask={{ ...ask, metadata }}
+              onResolve={(_, letter, note) => received.push([letter, note])}
+              onAnswerInWords={() => {}}
+              acting={null}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const { rerender } = render(panel(initial));
+      const declineId = kind + "-request-decline";
+      await screen.findByTestId(declineId);
+      const entry = () => screen.getByTestId("credential-request-token-input") as HTMLInputElement;
+      if (kind === "credential") {
+        fireEvent.change(entry(), { target: { value: "fixture-only" } });
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Add a note to your decline" }));
+      const field = () =>
+        screen.getByRole("textbox", { name: "Note for the requester" }) as HTMLTextAreaElement;
+      fireEvent.change(field(), { target: { value: "Only the old request is obsolete." } });
+      rerender(panel({ ...initial, unrelated: "new status" }));
+      expect(field().value).toBe("Only the old request is obsolete.");
+
+      if (kind === "credential") expect(entry().value.length).toBeGreaterThan(0);
+      rerender(panel(changed));
+      await screen.findByTestId(declineId);
+      if (kind === "credential") expect(entry().value.length).toBe(0);
+      fireEvent.click(screen.getByTestId(declineId));
+      expect(received).toEqual([["B", ""]]);
+      expect(screen.queryByRole("textbox", { name: "Note for the requester" })).toBeNull();
+    }
+  );
+});
+
 describe("AskDetail — credential-request render mode (mt#4030)", () => {
   /**
    * The mt#4030 ↔ mt#4447 seam decision in test form: a `metadata` key selects
@@ -319,6 +399,24 @@ describe("AskDetail — credential-request render mode (mt#4030)", () => {
       return fallback();
     }) as unknown as typeof fetch;
   }
+
+  test("a decline can carry context without reading or sending a credential", async () => {
+    mockProviders();
+    const received: unknown[] = [];
+    const ask = baseAsk({ ...CREDENTIAL_REQUEST_ASK, id: "note-decline" });
+    renderAsk(ask, { onResolve: (...args) => received.push(args) });
+    const decline = await screen.findByTestId("credential-request-decline");
+    fireEvent.click(screen.getByRole("button", { name: "Add a note to your decline" }));
+    const field = screen.getByRole("textbox", { name: "Note for the requester" });
+    const note = "We no longer use that service.";
+    fireEvent.change(field, { target: { value: note } });
+    expect(received).toEqual([]);
+    expect((screen.getByTestId("credential-request-token-input") as HTMLInputElement).value).toBe(
+      ""
+    );
+    fireEvent.click(decline);
+    expect(received).toEqual([[ask, "B", note]]);
+  });
 
   test("a credential-request ask renders the masked form instead of approve/deny", async () => {
     mockProviders();
@@ -762,6 +860,10 @@ describe("AskDetail takes an answer in words (mt#6344)", () => {
 
   beforeEach(() => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
   });
 
   test("an empty or blank answer has no send control", () => {

@@ -77,6 +77,7 @@
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
 import { collectStrings, commandStartDirectory, MONITOR_TOOL, readInput } from "./types";
+import { posix } from "node:path";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -1914,6 +1915,20 @@ function isRefusedForRead(path: string): boolean {
   return EXPLICIT_SECRET_PATH_PATTERNS.some((re) => re.test(path));
 }
 
+/** Only direct reads name a literal file. Search patterns keep their original spelling. */
+function isRefusedForDirectRead(path: string): boolean {
+  // Apply the suffix exceptions to the final component, even before resolving "..".
+  const parts = path.split("/");
+  while (parts.at(-1) === "" || parts.at(-1) === ".") parts.pop();
+  const spelled = parts.join("/");
+  if (isRefusedForRead(spelled)) return true;
+  const folded = spelled.toLowerCase();
+  if (folded !== spelled && isRefusedForRead(folded)) return true;
+  // normalize keeps a trailing slash, which would hide a name anchored to the end.
+  const normalized = posix.normalize(folded).replace(/\/$/, "");
+  return normalized !== folded && isRefusedForRead(normalized);
+}
+
 /** The reader named in a hit from Claude Code's Grep tool. */
 const GREP_TOOL = "Grep";
 
@@ -1972,12 +1987,31 @@ const textOf = (value: unknown): string => (typeof value === "string" ? value : 
  */
 function fileReadHits(reader: string, path: string, root: string): SecretReadHit[] {
   if (path === "") return [];
-  const refused = isRefusedForRead(path) || isProtectedKeyPath(resolveFrom(root, path));
+  const refused = isRefusedForDirectRead(path) || isProtectedKeyPath(resolveFrom(root, path));
   return refused ? [{ segment: path, reader, path, kind: "file-read" }] : [];
 }
 
-/** A git pathspec that EXCLUDES what it names: `:!path`, `:^path`, `:(exclude)path`. */
-const EXCLUDING_PATHSPEC = /^:(!|\^|\(exclude\))/;
+/** The positive pattern after Git's pathspec magic, or null for an exclusion. */
+function repoSearchPattern(path: string): { pattern: string; top: boolean } | null {
+  if (!path.startsWith(":")) return { pattern: path, top: false };
+  if (path.startsWith(":(")) {
+    const end = path.indexOf(")");
+    if (end < 0) return { pattern: path, top: false };
+    // An escaped comma in an attribute value does not start another magic word.
+    const words: string[] = path.slice(2, end).match(/(?:\\.|[^,\\])+/g) ?? [];
+    if (words.some((word) => word === "exclude" || word === "!" || word === "^")) return null;
+    const pattern = path.slice(end + 1);
+    return {
+      pattern: words.includes("icase") ? pattern.toLowerCase() : pattern,
+      top: words.includes("top") || words.includes("/"),
+    };
+  }
+  // The short signature can combine top (/) with exclusion (! or ^).
+  // A second colon terminates the signature, even when the signature is empty.
+  const prefix = /^:[/!^]*:?/.exec(path)?.[0] ?? ":";
+  if (/[!^]/.test(prefix)) return null;
+  return { pattern: path.slice(prefix.length), top: prefix.includes("/") };
+}
 
 /** One entry per tool: the hits for that tool's input. `cwd` is the caller's directory. */
 const MINSKY_READERS: Readonly<
@@ -2005,14 +2039,13 @@ const MINSKY_READERS: Readonly<
   // `git grep -n`: always returns the matching lines. `path` is a pathspec.
   [REPO_SEARCH_TOOL]: (toolInput, cwd) => {
     const path = textOf(toolInput.path);
-    if (EXCLUDING_PATHSPEC.test(path)) return [];
-    const searchRoot = resolveFrom(cwd, path || ".");
-    const named =
-      path !== "" && isRefusedForRead(path)
-        ? path
-        : isProtectedKeyPath(searchRoot)
-          ? searchRoot
-          : null;
+    const parsed = repoSearchPattern(path);
+    if (parsed === null) return [];
+    const { pattern, top } = parsed;
+    // With top, the pattern is already repository-relative. The caller may be in a subfolder.
+    const searchRoot = top ? pattern : resolveFrom(cwd, pattern || ".");
+    const refused = isRefusedForRead(pattern) || isProtectedKeyPath(searchRoot);
+    const named = refused ? path || searchRoot : null;
     return named === null
       ? []
       : [{ segment: named, reader: REPO_SEARCH_TOOL, path: named, kind: "file-read" }];
@@ -2037,7 +2070,7 @@ export function findForCall(input: ToolHookInput): SecretReadHit[] {
   if (input.tool_name === GREP_TOOL) return findGrepToolReads(toolInput, input.cwd ?? "");
   if (input.tool_name === "Read") {
     const path = toolInput.file_path;
-    return typeof path === "string" && isRefusedForRead(path)
+    return typeof path === "string" && isRefusedForDirectRead(path)
       ? [{ segment: path, reader: "Read", path, kind: "file-read" }]
       : [];
   }

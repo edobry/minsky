@@ -39,7 +39,7 @@
 // costs one undelivered notice; it must never fail the `asks_create` call itself.
 //
 // Override: MINSKY_HOOK_OVERRIDE=stamp-ask-conversation (ADR-028 D3 — no new per-guard
-// env var is minted, per CLAUDE.md §Hook Files).
+// env var is minted, per `hook-files.mdc §Hook Files`).
 //
 // @see mt#3564 — this task
 // @see .minsky/hooks/ask-conversation-map.ts — the store
@@ -86,7 +86,7 @@ export function resolveCreatedAsk(input: ToolHookInput): ResolvedAsk | null {
 
 /**
  * Whether `MINSKY_HOOK_OVERRIDE` disables this hook. Accepts the canonical
- * comma-separated guard list and the `all` wildcard (CLAUDE.md §Hook Files).
+ * comma-separated guard list and the `all` wildcard (`hook-files.mdc §Hook Files`).
  */
 export function isOverridden(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env["MINSKY_HOOK_OVERRIDE"];

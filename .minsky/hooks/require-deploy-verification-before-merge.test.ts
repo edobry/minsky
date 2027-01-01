@@ -8,6 +8,7 @@ import {
   hasDeployVerification,
   hasNoDeployImpactTag,
   checkDeployVerification,
+  couldBlockUnreadList,
   isOverrideSet,
   OVERRIDE_ENV_VAR,
   hasUsabilityClaim,
@@ -400,6 +401,117 @@ describe("checkDeployVerification (mt#2353)", () => {
     expect(r.warnings).toHaveLength(1);
     expect(r.warnings[0]).toContain("[no-deploy-impact] bypass");
     expect(r.warnings[0]).toContain(`${r.deploySurfaceFiles.length} deploy-surface file(s)`);
+  });
+});
+
+describe("PR body claims of no deploy impact (mt#4913)", () => {
+  const tag = "[no-deploy-impact]";
+  const schema = "packages/domain/src/storage/schemas/ask-schema.ts";
+  const files = [
+    f(schema),
+    f("scripts/backfill-ask-project-ids.test.ts"),
+    f("scripts/backfill-ask-project-ids.ts"),
+  ];
+  // PR #3575 quoted the tag. Removing only its backticks turns discussion into a claim.
+  const quoted = [
+    `${DV_MARKER} not applicable — \`${tag}\`. \`isDeploySurfaceFile\` returns false for`,
+    "all three changed paths (`scripts/**`, and a schema file that only gains an `export` keyword on an",
+    "existing const).",
+  ].join("\n");
+  const asserted = quoted.replace(`\`${tag}\``, tag);
+  const commitment = `${DV_MARKER} After merge, check /health for the deployed revision.`;
+
+  test("rejects the unquoted claim and names the schema that contradicts it", () => {
+    const result = checkDeployVerification(files, DEPLOY_CHANGE_TITLE, asserted);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(tag);
+    expect(result.reason).toContain(schema);
+    expect(result.deploySurfaceFiles).toEqual([schema]);
+  });
+
+  test("allows the quoted tag from PR #3575", () => {
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, quoted).blocked).toBe(false);
+  });
+
+  test("allows an ordinary commitment for the same schema", () => {
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, commitment).blocked).toBe(false);
+  });
+
+  test("allows a claim when no file touches deployment", () => {
+    expect(checkDeployVerification(NON_DEPLOY_FILES, DEPLOY_CHANGE_TITLE, tag).blocked).toBe(false);
+  });
+
+  test("keeps the explicit title bypass and its warning even with a body claim", () => {
+    const result = checkDeployVerification(files, `${tag} comment only`, asserted);
+
+    expect(result.blocked).toBe(false);
+    expect(result.bypassDetected).toBe(true);
+    expect(result.warnings).toHaveLength(1);
+  });
+
+  test("checks claims outside a valid verification section and names every affected file", () => {
+    const body = `${commitment}\n\n## Notes\n${tag}`;
+    const result = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(INFRA_INDEX);
+    expect(result.reason).toContain(REVIEWER_RAILWAY_JSON);
+  });
+
+  test("ignores examples in fences and hidden template comments", () => {
+    const body = [`<!-- ${tag} -->`, "```md", tag, "```", commitment].join("\n");
+
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
+  });
+
+  // A span closes on the same run length. A fence can close with a longer run of the
+  // same character. Neither kind of example may change how a later claim is read.
+  test.each([
+    ["double backticks", `\`\`${tag}\`\``],
+    ["an embedded backtick", `\`\`a \` ${tag}\`\``],
+    ["a shorter fence inside a longer one", `\`\`\`\`md\n\`\`\`\n${tag}\n\`\`\`\``],
+    ["a mismatched fence", `~~~\n\`\`\`\n${tag}\n~~~`],
+    ["an unterminated fence", `~~~md\n${tag}`],
+    ["an inline comment", `Example <!-- ${tag} --> only`],
+    ["a multiline comment", `<!--\n${tag}\n-->`],
+  ])("ignores a tag inside %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+
+    expect(checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body).blocked).toBe(false);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(false);
+  });
+
+  test.each([
+    ["a longer backtick closer", `\`\`\`md\nexample\n\`\`\`\`\n${tag}`],
+    ["a longer tilde closer", `~~~md\nexample\n~~~~\n${tag}`],
+    ["unmatched inline delimiters", `Text \` ${tag} \`\``],
+    ["a quoted comment opener", `\`\`\`\n<!--\n\`\`\`\n${tag}\n<!-- note -->`],
+    ["separately quoted comment markers", `\`<!--\` ${tag} \`-->\``],
+    ["a link label", `${tag}(https://example.org)`],
+  ])("rejects a visible claim with %s", (_example, markdown) => {
+    const body = `${commitment}\n\n${markdown}`;
+    const result = checkDeployVerification(files, DEPLOY_CHANGE_TITLE, body);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(schema);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, body)).toBe(true);
+  });
+
+  test("requires the file list for a body claim unless the title bypasses the check", () => {
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, asserted)).toBe(true);
+    expect(couldBlockUnreadList(DEPLOY_CHANGE_TITLE, quoted)).toBe(false);
+    expect(couldBlockUnreadList(tag, asserted)).toBe(false);
+  });
+
+  test("identifies a deploy file renamed out of the deploy surface", () => {
+    const filename = "docs/archived-schema.md";
+    const renamed: PrFile = { filename, status: "renamed", previous_filename: schema };
+    const result = checkDeployVerification([renamed], DEPLOY_CHANGE_TITLE, asserted);
+
+    expect(result.blocked).toBe(true);
+    expect(result.reason).toContain(schema);
+    expect(result.reason).toContain(filename);
   });
 });
 

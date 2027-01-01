@@ -84,6 +84,8 @@ export interface SessionPrDrivePostMergeParams {
 }
 
 export interface SessionPrDrivePostMergeDependencies {
+  /** Once per actual wait, after detection and deduplication. */
+  onProgress?: (message: string) => void;
   sessionDB: SessionProviderInterface;
   /** Test seam: override backend creation. Defaults to the session-derived backend. */
   createBackend?: (
@@ -337,6 +339,7 @@ export async function sessionPrDrivePostMerge(
       buildIdentityReason: string;
     }> = [];
     for (const service of services) {
+      deps.onProgress?.(`Waiting for deployment of ${service}`);
       const deployment = await waitForDeployment(service, {
         timeoutSeconds: params.deployTimeoutSeconds,
         pollIntervalSeconds: params.deployIntervalSeconds,

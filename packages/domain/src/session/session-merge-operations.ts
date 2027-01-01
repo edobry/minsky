@@ -36,22 +36,35 @@ import { cleanupLocalBranches } from "./session-branch-cleanup";
 import { evaluateTaskCorrespondence } from "./task-correspondence";
 import { resolveRepository } from "../repository";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
+import { formatPrArtifactId, prArtifactIdFromUrl } from "../provenance/pr-artifact-id";
 import { ProvenanceService } from "../provenance/provenance-service";
 import { AuthorshipTier } from "../provenance/types";
-import { buildMergeTrailers, type MergeIdentity } from "../provenance/authorship-labels";
+import {
+  applyMergeAuthorshipLabel,
+  buildMergeTrailers,
+  type MergeIdentity,
+} from "../provenance/authorship-labels";
+import { createOctokit as createLabelClient } from "../repository/github-pr-operations";
 import { resolveMergeToken } from "../provenance/merge-token-resolution";
 import { AuthorshipJudge } from "../provenance/authorship-judge";
 import { AgentTranscriptService } from "../provenance/transcript-service";
 import { resolveConversationForWorkspace } from "../transcripts/conversation-link-resolver";
 import { isAuthorshipTierJudgingEnabled } from "../provenance/authorship-judging-flag";
 import { createCompletionService } from "../ai/service-factory";
-import { createTokenProvider } from "../auth";
+import { createTokenProvider, type TokenProvider } from "../auth";
 import { getConfiguration } from "../configuration/index";
 import type { ResolvedConfig } from "../configuration/types";
 import type { AskRepository } from "../ask/repository";
 import { closeAskAsResolved, selectOpenReviewAsksForMergedPr } from "../ask/close-as-resolved";
+import type { MergeClock } from "./merge-turn/patience.ts";
 import { applyPostMergeStateSync } from "./session-merge-status-sync";
-import { buildMergeSyncReport } from "./session-merge-sync-report";
+import {
+  buildMergeSyncReport,
+  checkMergedGoals,
+  readBeforeGoalDeadline,
+  type MergeGoalNotice,
+  type ReadGoalsWithoutSteps,
+} from "./session-merge-sync-report";
 import type { MergeTurn, MergeTurnReport } from "./merge-turn/merge-turn";
 import { classifyAndRecordMergeDeploySurface } from "../deployment/merge-deploy-surface-record";
 import {
@@ -129,7 +142,7 @@ export interface SessionMergeParams {
 /**
  * Result of session merge operation
  */
-export interface SessionMergeResult {
+export interface SessionMergeResult extends MergeGoalNotice {
   session: string;
   taskId?: string;
   prBranch?: string;
@@ -188,6 +201,8 @@ export interface SessionMergeResult {
  * gitService has an internal fallback but callers should provide it for testability.
  */
 export interface SessionMergeDependencies {
+  readGoalsWithoutSteps?: ReadGoalsWithoutSteps;
+  goalClock?: MergeClock;
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
   /** Lets one merge at a time through. Required, so that no caller can forget it. */
@@ -198,6 +213,11 @@ export interface SessionMergeDependencies {
   gitService?: GitServiceInterface;
   createRepositoryBackend?: (config: RepositoryBackendConfig) => Promise<RepositoryBackend>;
   persistenceProvider?: PersistenceProvider;
+  tierTokenProvider?: Pick<
+    TokenProvider,
+    "getUserToken" | "getServiceToken" | "getServiceIdentity" | "isServiceAccountConfigured"
+  >;
+  createLabelClient?: Parameters<typeof applyMergeAuthorshipLabel>[2];
   /** Optional — when provided, a quality.review Ask row is emitted before each merge attempt. */
   askRepository?: AskRepository;
 }
@@ -387,25 +407,44 @@ export async function mergeSessionPr(
   // All of this is best-effort: any failure degrades gracefully to the
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
+  let labelProvider: Pick<TokenProvider, "getUserToken" | "getServiceToken"> | undefined;
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
+  let prArtifactId: string | undefined;
+  let judgmentTarget: { key: string; id: string } | undefined;
+  if (sessionRecord.pullRequest && sessionRecord.backendType === "github") {
+    const { url, number } = sessionRecord.pullRequest;
+    try {
+      const key = prArtifactIdFromUrl(url, number);
+      const github = config.github;
+      if (
+        github?.owner &&
+        github.repo &&
+        key !== formatPrArtifactId(github.owner, github.repo, number)
+      ) {
+        throw new Error("Stored PR URL does not match the merge repository");
+      }
+      prArtifactId = key;
+    } catch (error) {
+      // Preserve unknown-tier token routing without guessing a repository.
+      log.warn(`Cannot scope provenance for PR #${number}: ${getLoggableErrorSummary(error)}`);
+    }
+  }
   try {
     const prNumber =
       sessionRecord.backendType === "github" && sessionRecord.pullRequest
         ? sessionRecord.pullRequest.number
         : undefined;
 
-    // Resolve provenance tier (requires SQL-capable persistence + a numeric PR number)
+    // Resolve provenance tier (requires SQL-capable persistence + a scoped PR key)
     let authorshipTier: AuthorshipTier | null = null;
-    if (prNumber !== undefined && deps.persistenceProvider) {
+    if (prArtifactId && deps.persistenceProvider) {
       const provider = deps.persistenceProvider as SqlCapablePersistenceProvider;
       if (typeof provider.getDatabaseConnection === "function") {
         const db = await provider.getDatabaseConnection();
         if (db) {
           const provenanceService = new ProvenanceService(db);
-          const provenance = await provenanceService.getProvenanceForArtifact(
-            String(prNumber),
-            "pr"
-          );
+          const provenance = await provenanceService.getProvenanceForArtifact(prArtifactId, "pr");
+          if (provenance) judgmentTarget = { key: prArtifactId, id: provenance.id };
           if (provenance?.authorshipTier != null) {
             authorshipTier = provenance.authorshipTier;
             log.debug(`Tier-aware merge: tier=${authorshipTier} for PR #${prNumber}`);
@@ -419,10 +458,11 @@ export async function mergeSessionPr(
     // (mt#992: the previous code only built the provider inside the tier-known
     // branch, which meant missing provenance fell through to the default
     // service token and failed on protected branches).
-    const cfg = getConfiguration();
-    const userToken = cfg.github?.token ?? "";
-    const githubCfg = cfg.github ?? {};
-    const tokenProvider = createTokenProvider(githubCfg, userToken);
+    const configuredProvider = () => {
+      const github = getConfiguration().github ?? {};
+      return createTokenProvider(github, github.token ?? "");
+    };
+    const tokenProvider = deps.tierTokenProvider ?? configuredProvider();
     const serviceAccountConfigured = tokenProvider.isServiceAccountConfigured();
 
     // Decide which token to use. The pure function handles all four states
@@ -477,6 +517,7 @@ export async function mergeSessionPr(
       }
 
       mergeOptions.authorshipTier = authorshipTier;
+      labelProvider = tokenProvider;
     } else if (serviceAccountConfigured && prNumber !== undefined) {
       log.warn(
         `No provenance record for PR #${prNumber}; defaulting merge to user token (CO_AUTHORED routing). See mt#992.`
@@ -554,11 +595,23 @@ export async function mergeSessionPr(
 
   // Every gate has passed. From here on one merge at a time: the turn checks what this merge
   // would make of the base branch as it is now, and refuses it when that is broken.
+  const boundTaskId = sessionRecord.taskId;
+  let statusBeforeMerge: string | undefined;
   const { result: mergeInfo, report: mergeTurn } = await deps.mergeTurn.run({
     repository: config.github ? `${config.github.owner}/${config.github.repo}` : repoUrl,
     pullRequest: prNumberToMerge ?? 0,
     target,
     source: { url: repoUrl, clone: workingDirectory },
+    beforeFinalChecks: async () => {
+      // The webhook can set DONE and remove the workspace. Sample after waiting our turn,
+      // but before the final target, cancellation and lock checks. Repeat if the base moves.
+      if (boundTaskId && deps.readGoalsWithoutSteps) {
+        statusBeforeMerge = await readBeforeGoalDeadline(
+          () => taskService.getTaskStatus(boundTaskId),
+          deps.goalClock
+        );
+      }
+    },
     merge: async (headSha) => {
       // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
       // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
@@ -662,41 +715,15 @@ export async function mergeSessionPr(
     });
   }
 
-  // Update authorship label at merge time if tier is known
-  const ghOwner = config.github?.owner;
-  const ghRepo = config.github?.repo;
-  if (
-    mergeOptions.authorshipTier != null &&
-    sessionRecord.pullRequest?.number &&
-    ghOwner &&
-    ghRepo
-  ) {
-    try {
-      const mergeCfg = getConfiguration();
-      const token = mergeCfg.github?.token ?? "";
-      if (token) {
-        const { createOctokit } = await import("../repository/github-pr-operations");
-        const octokit = createOctokit(token);
-        const { ensureAuthorshipLabelsExist, addAuthorshipLabel } = await import(
-          "../provenance/authorship-labels"
-        );
-        await ensureAuthorshipLabelsExist(octokit, ghOwner, ghRepo);
-        await addAuthorshipLabel(
-          octokit,
-          ghOwner,
-          ghRepo,
-          sessionRecord.pullRequest.number,
-          mergeOptions.authorshipTier
-        );
-        log.debug(
-          `Updated authorship label on PR #${sessionRecord.pullRequest.number} at merge time`
-        );
-      }
-    } catch (labelError) {
-      log.warn(
-        `Failed to update authorship label at merge time: ${getLoggableErrorSummary(labelError)}`
-      );
-    }
+  // Reuse the provider that prepared this merge, independently of the merge token override.
+  const gh = config.github;
+  const prNumber = sessionRecord.pullRequest?.number;
+  if (labelProvider && gh?.owner && gh.repo && prNumber) {
+    await applyMergeAuthorshipLabel(
+      { owner: gh.owner, repo: gh.repo, prNumber, tier: mergeOptions.authorshipTier },
+      labelProvider,
+      deps.createLabelClient ?? createLabelClient
+    );
   }
 
   // Post-merge: AI-based tier judging (best-effort, non-fatal)
@@ -710,7 +737,8 @@ export async function mergeSessionPr(
   // started a completion call on every merge, which the operator explicitly
   // declined (ask#5581: "fix the lookup, leave judging off"). The flag is the
   // switch that decision maps to; the lookup below is correct either way.
-  if (sessionRecord.pullRequest?.number && deps.persistenceProvider) {
+  // Only a scoped row can receive a judgment. Never call a model on a lookup miss.
+  if (judgmentTarget && deps.persistenceProvider) {
     try {
       const provider = deps.persistenceProvider as SqlCapablePersistenceProvider;
       if (typeof provider.getDatabaseConnection === "function") {
@@ -746,9 +774,10 @@ export async function mergeSessionPr(
                 });
                 const provenanceService = new ProvenanceService(db);
                 await provenanceService.updateWithJudgment(
-                  String(sessionRecord.pullRequest.number),
+                  judgmentTarget.key,
                   "pr",
-                  judgment
+                  judgment,
+                  judgmentTarget.id
                 );
                 log.cli(
                   `✍️  Authorship tier: ${judgment.tier} (${judgment.rationale.slice(0, 100)}...)`
@@ -807,14 +836,21 @@ export async function mergeSessionPr(
       // still known here, and its open boxes are shown all the same.
       taskId: sessionRecord.taskId,
     },
-    { sessionDB, taskService }
+    { sessionDB, taskService, persistenceProvider: deps.persistenceProvider }
   );
 
   // mt#4381: ONE interpretation of the sync result, used by both surfaces. The JSON
   // fields and the CLI lines were previously two independent readings of the same
   // value, and they disagreed — the CLI branch reported a FAILED task write as
   // "already marked as DONE", while the JSON surface reported nothing at all.
-  const syncReport = buildMergeSyncReport(syncResult);
+  const goals = await checkMergedGoals(
+    syncResult,
+    boundTaskId,
+    deps.readGoalsWithoutSteps,
+    statusBeforeMerge,
+    deps.goalClock
+  );
+  const syncReport = buildMergeSyncReport(syncResult, goals);
 
   if (!params.json) {
     for (const line of syncReport.lines) {

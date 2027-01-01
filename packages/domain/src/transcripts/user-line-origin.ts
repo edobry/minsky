@@ -54,11 +54,11 @@
  *
  * @see mt#4289 — this file
  * @see .minsky/hooks/transcript.ts `isRealUserPrompt` — the hook-layer sibling,
- *   deliberately duplicated rather than imported (separate bundling context,
- *   the same precedent `RETAINED_TYPES` and `SYNTHETIC_INTERRUPT_MARKERS` set)
+ *   duplicated because the hook has a separate bundling context, as with
+ *   `SYNTHETIC_INTERRUPT_MARKERS` in the turn extractor.
  */
 
-import { PROMPT_WATERMARK } from "../session/prompt-generation";
+import { hasSessionPromptMarker } from "@minsky/shared/dispatch-stamp";
 import { readField } from "./transcript-line-fields";
 
 /**
@@ -176,7 +176,7 @@ export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
  * `Base directory for this skill:` from the harness emitting it — a versioned
  * HTML comment our own `prompt-generation.ts` writes is not text an operator
  * produces incidentally. INSTABILITY: the harness is a vendor whose prose we do
- * not control, whereas `PROMPT_WATERMARK` is ours, versioned, and any change to
+ * not control, whereas the prompt marker is ours, versioned, and any change to
  * it is a greppable change in this repo. The rule is really *read the
  * provenance the writer recorded, not the shape of the prose*.
  *
@@ -192,7 +192,7 @@ export function readWorkerLaunch(line: unknown): DispatchStamp | undefined {
  * the marked text is written BY, not merely who wrote the marker.
  */
 function carriesDispatchMarker(text: string): boolean {
-  return text.includes(PROMPT_WATERMARK) || text.includes(DISPATCH_STAMP_VERSION);
+  return hasSessionPromptMarker(text) || text.includes(DISPATCH_STAMP_VERSION);
 }
 
 /**
@@ -302,6 +302,17 @@ function readPromptSource(line: unknown): string | undefined {
  */
 function cameFromAnotherChat(line: unknown): boolean {
   return readField(line, "fromConnector") === true && readField(line, "textNotTyped") === true;
+}
+
+/** For reference extraction, a peer marker counts even on a compact summary.
+ * Turn classification still assigns one origin according to its own precedence. */
+export function hasPeerOrigin(line: unknown): boolean {
+  if (cameFromAnotherChat(line)) return true;
+  return [readOriginKind(line), readPromptSource(line)].some((value) => {
+    if (!value) return false;
+    const kind = normalizeKind(value).toLowerCase();
+    return kind === "peer" || kind === OTHER_CHAT_ORIGIN;
+  });
 }
 
 /**

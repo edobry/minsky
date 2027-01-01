@@ -407,6 +407,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "drizzle-sql-any-jsarray",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-drizzle-sql-any-jsarray",
+      "error",
+      "Errors on JavaScript arrays used directly in ANY(...) in a Drizzle sql template",
+      "Imported arrays and opaque return types when lint runs without a TypeScript checker"
+    )
+  ),
+  entry(
     "unguarded-bulk-upsert",
     { rules: ["efficient-database-queries", "eslint-custom-rules"] },
     custom(

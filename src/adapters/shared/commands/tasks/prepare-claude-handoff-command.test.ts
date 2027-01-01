@@ -5,6 +5,7 @@
  * these assert the thin adapter's boundary behavior using the in-memory fakes, so no
  * session is started and nothing touches disk or a model.
  */
+import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
 import { describe, expect, test } from "bun:test";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -16,6 +17,8 @@ import {
   CLAUDE_HANDOFF_COMMAND_ID,
   createPrepareClaudeHandoffCommand,
 } from "./prepare-claude-handoff-command";
+
+const WORKSPACE_ID = "11111111-2222-4333-8444-555555555555";
 
 const validPremise = {
   premiseClaim: "the task spec is current and fully specifies the work",
@@ -58,7 +61,7 @@ describe("tasks.prepare-claude-handoff adapter", () => {
     const sessions = new FakeSessionProvider({
       initialSessions: [
         {
-          sessionId: "11111111-2222-4333-8444-555555555555",
+          sessionId: WORKSPACE_ID,
           repoName: "r",
           repoUrl: "u",
           createdAt: "2026-12-20T00:00:00Z",
@@ -108,7 +111,7 @@ describe("tasks.prepare-claude-handoff adapter", () => {
       const sessions = new FakeSessionProvider({
         initialSessions: [
           {
-            sessionId: "11111111-2222-4333-8444-555555555555",
+            sessionId: WORKSPACE_ID,
             repoName: "r",
             repoUrl: "u",
             createdAt: "2026-12-20T00:00:00Z",
@@ -159,6 +162,58 @@ describe("tasks.prepare-claude-handoff adapter", () => {
           };
         }>;
     }
+
+    test("records the preparing caller once across creation and reuse", async () => {
+      const { events, provider } = captureWorkspaceEvents();
+      const sessions = new FakeSessionProvider({ initialSessions: [] });
+      const taskId = "mt#9001";
+      const sessionId = WORKSPACE_ID;
+      const tasks = new FakeTaskService({
+        initialTasks: [{ id: taskId, title: "Paint", status: "READY" }] as never,
+      });
+      const cmd = createPrepareClaudeHandoffCommand(
+        async () => sessions,
+        () => tasks,
+        () => provider,
+        undefined,
+        {
+          startSession: async () => {
+            await sessions.addSession({
+              sessionId,
+              taskId,
+              repoName: "r",
+              repoUrl: "u",
+              createdAt: "2026-12-20T00:00:00Z",
+              status: SessionStatus.CREATED,
+            });
+            return { sessionId };
+          },
+          resolveSessionDir: async () => "/mock/session-dir",
+          workspaceReady: async () => true,
+          dependenciesReady: async () => true,
+        }
+      );
+      const callerActorId = "com.openai.codex:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+      const prepare = () =>
+        cmd.execute(
+          {
+            taskId: "#9001",
+            instructions: "do the work",
+            type: "implementation",
+            ...validPremise,
+            callerActorId,
+          } as never,
+          { interface: "mcp" } as never
+        );
+      expect(await prepare()).toMatchObject({ status: "prepared" });
+      expect(await prepare()).toMatchObject({ status: "prepared" });
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        eventType: "session.started",
+        actor: callerActorId,
+        payload: { taskId, sessionId },
+      });
+    });
 
     test("the answer carries them as a field, and the brief prints the same lines", async () => {
       const prepare = prepared(LIST);

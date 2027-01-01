@@ -21,9 +21,12 @@ async function createPr(
   body: string,
   updateResult?: { compile?: CheckoutCompileOutcome },
   createFailure?: Error,
-  updateFailure?: Error
+  updateFailure?: Error,
+  skipConflictCheck = false,
+  persistenceProvider?: Parameters<typeof sessionPrImpl>[1]["persistenceProvider"]
 ) {
   const sent: string[] = [];
+  const updates: Array<{ skipConflictCheck?: boolean; skipIfAlreadyMerged?: boolean }> = [];
   const gitService = new FakeGitService();
   gitService.getCurrentBranch = async () => "task/mt-4747";
   gitService.hasUncommittedChanges = async () => false;
@@ -36,7 +39,7 @@ async function createPr(
       debug: false,
       noStatusUpdate: true,
       autoResolveDeleteConflicts: false,
-      skipConflictCheck: false,
+      skipConflictCheck,
     } as Parameters<typeof sessionPrImpl>[0],
     {
       sessionDB: new FakeSessionProvider({
@@ -50,7 +53,9 @@ async function createPr(
         ],
       }),
       gitService,
-      updateSession: async () => {
+      persistenceProvider,
+      updateSession: async (params) => {
+        updates.push(params);
         if (updateFailure) throw updateFailure;
         return updateResult as never;
       },
@@ -68,8 +73,14 @@ async function createPr(
     { interface: "mcp", workingDirectory: "/fake/sessions/test-session" }
   );
 
-  return { result, sent };
+  return { result, sent, updates };
 }
+
+test("PR creation forwards the prediction opt-out without skipping a stale base", async () => {
+  const { updates } = await createPr("Text", {}, undefined, undefined, true);
+
+  expect(updates).toMatchObject([{ skipConflictCheck: true, skipIfAlreadyMerged: false }]);
+});
 
 describe("sessionPrImpl PR text (mt#4747)", () => {
   test("sends label lines to the repository backend as complete lines", async () => {
@@ -173,4 +184,23 @@ describe("sessionPrImpl and the compile inside its update", () => {
 
     expect("compile" in result).toBe(false);
   });
+});
+
+test("records the created pull request under the base repository and number", async () => {
+  const keys: string[] = [];
+  const db = {
+    insert: () => ({
+      values: (row: { artifactId?: string }) => {
+        if (row.artifactId) keys.push(row.artifactId);
+        return { returning: async () => [row] };
+      },
+    }),
+  };
+  const provider = { getDatabaseConnection: async () => db } as unknown as Parameters<
+    typeof sessionPrImpl
+  >[1]["persistenceProvider"];
+
+  await createPr("Scope", {}, undefined, undefined, false, provider);
+
+  expect(keys).toEqual(["github.com/test/repo#1"]);
 });

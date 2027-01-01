@@ -26,7 +26,13 @@ import {
   moveMainGoal,
   type TaggedTask,
 } from "@minsky/domain/watch/standing-goals";
-import { queryMarkedTasks, type MarkedTask } from "@minsky/domain/watch/standing-goals-readers";
+import {
+  mainGoalAdvice,
+  queryGoalLinks,
+  queryMarkedTasks,
+  type MarkedTask,
+  type ReadGoalLinks,
+} from "@minsky/domain/watch/standing-goals-readers";
 import { defineCommand, CommandCategory } from "../../command-registry";
 import { requireTaskSqlDb } from "./require-task-sql-db";
 
@@ -94,7 +100,9 @@ async function writeMove(
 export function createTasksMainGoalSetCommand(
   getPersistenceProvider: () => unknown,
   getTaskService: () => TaskServiceInterface,
-  readMarked: ReadMarkedTasks = async () => queryMarkedTasks(await getDb(getPersistenceProvider))
+  readMarked: ReadMarkedTasks = async () => queryMarkedTasks(await getDb(getPersistenceProvider)),
+  readLinks: ReadGoalLinks = async (goal) =>
+    queryGoalLinks(await getDb(getPersistenceProvider), goal)
 ) {
   return defineCommand({
     id: "tasks.main-goal.set",
@@ -127,16 +135,19 @@ export function createTasksMainGoalSetCommand(
       );
       await writeMove(service, task.id, params.chat, move.changes);
       const before = move.replaced ? ` It was ${move.replaced} before.` : "";
+      const advice = await mainGoalAdvice(task.id, readLinks);
+      const changed = move.changes.length > 0;
+      const message = changed
+        ? `${task.id} is now the main goal of "${params.chat}".${before}`
+        : `${task.id} already is the main goal of "${params.chat}". Nothing changed.`;
       return {
         success: true,
         taskId: task.id,
         chat: params.chat,
         replaced: move.replaced,
-        changed: move.changes.length > 0,
-        message:
-          move.changes.length > 0
-            ? `${task.id} is now the main goal of "${params.chat}".${before}`
-            : `${task.id} already is the main goal of "${params.chat}". Nothing changed.`,
+        changed,
+        ...advice,
+        message: advice.advisory ? `${message} ${advice.advisory.message}` : message,
       };
     },
   });

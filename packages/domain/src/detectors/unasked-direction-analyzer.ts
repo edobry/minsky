@@ -629,6 +629,7 @@ export class UnaskedDirectionAnalyzer {
     });
 
     const result = await this.completionService.generateObject({
+      operation: "unasked-direction",
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: userPrompt },

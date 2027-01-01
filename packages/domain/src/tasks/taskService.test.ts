@@ -21,6 +21,162 @@
 import { describe, test, expect } from "bun:test";
 import { createConfiguredTaskService, classifyBackendUnavailableSeverity } from "./taskService";
 import { UnconfiguredPersistenceProvider } from "../persistence/unconfigured-provider";
+import { FakeTaskService } from "./fake-task-service";
+import { TaskServiceImpl } from "./multi-backend-service";
+import { TaskStatus } from "./taskConstants";
+import type { Task, TaskBackend, TaskStatusSnapshot } from "./types";
+
+describe("conditional status changes", () => {
+  const id = "mt#19";
+  const projectId = "67edf17c-eb39-4fd1-8a4e-1b9f0dbdacb8";
+  const expected = {
+    status: TaskStatus.READY,
+    kind: "implementation",
+    projectId: null,
+  } satisfies TaskStatusSnapshot;
+  const next = TaskStatus.IN_PROGRESS;
+
+  function fixture(changes: Partial<Task> = {}) {
+    const task = { id, title: "Plan", status: TaskStatus.READY, ...changes };
+    const backend: TaskBackend = Object.assign(new FakeTaskService({ initialTasks: [task] }), {
+      name: "minsky",
+      prefix: "mt",
+      getCapabilities: () => ({}),
+    });
+    const service = new TaskServiceImpl({ workspacePath: backend.getWorkspacePath() });
+    service.registerBackend(backend);
+    const advance = () => service.setTaskStatusIfUnchanged(id, expected, next);
+    return { service, backend, advance };
+  }
+
+  test("includes unknown and boundary timestamps but excludes older tasks", async () => {
+    const updatedSince = new Date(Date.UTC(2026, 11, 11));
+    const old = fixture({ updatedAt: new Date(updatedSince.getTime() - 1) });
+    expect(await old.service.listTasks({ updatedSince })).toEqual([]);
+    for (const { service } of [fixture(), fixture({ updatedAt: updatedSince })]) {
+      expect((await service.listTasks({ updatedSince })).map((task) => task.id)).toEqual([id]);
+    }
+  });
+
+  test("forwards exact title filters to the registered backend", async () => {
+    const { service } = fixture();
+    expect(await service.listTasks({ exactTitles: ["Plan extra"] })).toEqual([]);
+    expect((await service.listTasks({ exactTitles: ["PLAN"] })).map((task) => task.id)).toEqual([
+      id,
+    ]);
+    expect(await service.listTasks({ exactTitles: [] })).toEqual([]);
+  });
+
+  test("the task prefix wins when another backend is the default", async () => {
+    const { backend, service, advance } = fixture();
+    const other = fixture().backend;
+    other.name = "secondary";
+    other.prefix = "other";
+    service.registerBackend(other);
+    service.setDefaultBackend(other.name);
+
+    expect(await advance()).toEqual({ recordsAffected: 1 });
+    expect(await backend.getTaskStatus(id)).toBe(next);
+    expect(await other.getTaskStatus(id)).toBe(expected.status);
+  });
+
+  test("a stored NULL status survives routing despite the ordinary TODO display value", async () => {
+    const { service, backend } = fixture({ status: TaskStatus.TODO });
+    const stored = { ...expected, status: null };
+    const read = async (taskId: string) => (taskId === id ? stored : null);
+    Object.assign(backend, { getTaskStatusSnapshot: read });
+
+    expect(await service.getTaskStatus(id)).toBe(TaskStatus.TODO);
+    expect(await service.getTaskStatusSnapshot(id)).toEqual(stored);
+    expect(await service.getTaskStatusSnapshot("mt#20")).toBeNull();
+    expect(await service.setTaskStatusIfUnchanged(id, stored, next)).toEqual({
+      recordsAffected: 0,
+    });
+    expect(await service.getTaskStatus(id)).toBe(TaskStatus.TODO);
+  });
+
+  test("only one of two callers that observed READY can advance the task", async () => {
+    const { service, advance } = fixture();
+    const read = () => service.getTaskStatus(id);
+    expect(await Promise.all([read(), read()])).toEqual([expected.status, expected.status]);
+
+    const outcomes = await Promise.all([advance(), advance()]);
+
+    expect(outcomes.map((outcome) => outcome.recordsAffected).sort()).toEqual([0, 1]);
+    expect(await read()).toBe(next);
+  });
+
+  test.each([TaskStatus.DONE, TaskStatus.CLOSED, TaskStatus.BLOCKED])(
+    "does not overwrite a competing %s transition",
+    async (winner) => {
+      const { service, advance } = fixture();
+      expect(await service.getTaskStatus(id)).toBe(expected.status);
+      expect(await service.setTaskStatus(id, winner)).toEqual({ recordsAffected: 1 });
+
+      expect(await advance()).toEqual({ recordsAffected: 0 });
+      expect(await service.getTaskStatus(id)).toBe(winner);
+    }
+  );
+
+  test("a missing task is a lost update, without creating a replacement", async () => {
+    const { service, advance } = fixture();
+    await service.deleteTask(id);
+
+    expect(await advance()).toEqual({ recordsAffected: 0 });
+    expect(await service.getTask(id)).toBeNull();
+  });
+
+  test("matching status alone cannot advance a different kind or a newly scoped task", async () => {
+    const changedKind = fixture({ kind: "work-package" });
+    const moved = fixture({ projectId });
+
+    expect(await changedKind.advance()).toEqual({ recordsAffected: 0 });
+    expect(await moved.advance()).toEqual({ recordsAffected: 0 });
+    expect(await changedKind.service.getTaskStatus(id)).toBe(expected.status);
+    expect(await moved.service.getTaskStatus(id)).toBe(expected.status);
+  });
+
+  test("a project must match exactly, including a row without a project", async () => {
+    const scoped = { ...expected, projectId };
+    const unscoped = fixture();
+    const other = fixture({ projectId: "f95df2bd-f68a-4907-844f-0c6ec8489702" });
+    const matching = fixture({ projectId });
+    const advance = (service: TaskServiceImpl) =>
+      service.setTaskStatusIfUnchanged(id, scoped, next);
+
+    expect(await advance(unscoped.service)).toEqual({ recordsAffected: 0 });
+    expect(await advance(other.service)).toEqual({ recordsAffected: 0 });
+    expect(await advance(matching.service)).toEqual({ recordsAffected: 1 });
+    expect(await matching.service.getTaskStatus(id)).toBe(next);
+  });
+
+  test("a backend without conditional writes cannot fall back to its ordinary setter", async () => {
+    const { service, backend, advance } = fixture();
+    Object.assign(backend, { setTaskStatusIfUnchanged: undefined });
+
+    await expect(advance()).rejects.toThrow(/does not support conditional status/i);
+    expect(await service.getTaskStatus(id)).toBe(expected.status);
+  });
+
+  test.each(["unknown#19", "19"])("does not route %s to the default backend", async (badId) => {
+    const { service, backend } = fixture({ id: badId });
+
+    await expect(service.setTaskStatusIfUnchanged(badId, expected, next)).rejects.toThrow(
+      /backend not found/i
+    );
+    expect(await backend.getTaskStatus(badId)).toBe(expected.status);
+  });
+
+  test("a conditional write failure propagates without falling back to a plain write", async () => {
+    const { service, backend, advance } = fixture();
+    backend.setTaskStatusIfUnchanged = async () => {
+      throw new Error("conditional write unavailable");
+    };
+
+    await expect(advance()).rejects.toThrow("conditional write unavailable");
+    expect(await service.getTaskStatus(id)).toBe(expected.status);
+  });
+});
 
 describe("classifyBackendUnavailableSeverity (pure core, mt#3628 / mt#2949)", () => {
   test("configured-but-unavailable classifies as error", () => {

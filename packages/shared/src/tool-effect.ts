@@ -18,6 +18,21 @@
  * `unclassified` into a positive claim in either direction. A consumer that
  * cannot tell should render conservatively, not guess.
  *
+ * ## State effects and film verbs
+ *
+ * The conversation view uses evidence of possible state change to distinguish
+ * mutations from inspection. It keeps that weighting without a separate
+ * destructive tier: the inventory comparison found no contradictory positive
+ * verdicts, and it gives no evidence that an extra weight improves that choice.
+ * The film retains its own deletion verb and uses fallback verbs for replay.
+ * A film verb can name an action whose state effect is still unknown.
+ *
+ * The two classifiers have a consistency contract in `event-adapter.test.ts`.
+ * Each explicit film mapping must agree with ToolEffect or have a recorded
+ * exception. ToolEffect derives its verdicts from its own evidence tables.
+ *
+ * @see ../../domain/src/transcripts/event-adapter.ts — the film's verb classifier
+ *
  * ## Why a table here rather than a field on each command
  *
  * The classification has to be readable from the cockpit web bundle, and the
@@ -261,6 +276,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "observability.smoke-test": "mutates", // sends a live event to Braintrust
   "persistence.migrate": "mutates",
   "persistence.check": "reads",
+  "persistence.preview-migrations": "reads",
 
   // --- pr watches / principal ----------------------------------------------
   "pr.watch.create": "mutates",
@@ -307,6 +323,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "session.migrate-backend": "mutates",
   "session.repair": "mutates",
   "session.start": "mutates",
+  "session.tailnet_key": "mutates", // creates a one-time Tailnet key
   "session.update": "mutates",
   "session.attached": "reads",
   "session.conflicts": "reads",

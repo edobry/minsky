@@ -21,6 +21,12 @@ profileCheckpoint("cli_top");
 import { setProcessRole } from "@minsky/shared/logger";
 setProcessRole("one-shot-command");
 
+// Over stdio, stdout is the tool server's wire from the first byte, and loading the configuration
+// can already log.
+import { commandLineServesStdio } from "./cli-discriminators";
+import { isStdoutReserved, reserveStdoutForProtocol } from "./mcp/protocol-stdout";
+if (commandLineServesStdio(process.argv)) reserveStdoutForProtocol();
+
 // mt#5667: honor a user's private local CLI database selection (or maintenance hold) BEFORE
 // configuration loads, so no database socket can be opened on the wrong route. A no-op when no
 // selection file exists, and for native services (`mcp start`, `ops start`, `cockpit start`).
@@ -61,7 +67,8 @@ try {
     // preAction hook that normally installs synchronous writes has had a
     // chance to run — so the same exit-before-drain truncation applies here.
     // Install it inline first.
-    enableSynchronousStdout();
+    // It writes to the file descriptor itself, past a reservation.
+    if (!isStdoutReserved()) enableSynchronousStdout();
     process.stderr.write(`Error: ${error.message}\n`);
     process.stderr.write(
       "Hint: remove the unknown key from your Minsky config file, " +
@@ -80,7 +87,6 @@ import { Command } from "commander";
 import { log } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
-import { setupCommonCommandCustomizations, cliFactory } from "./adapters/cli/cli-command-factory";
 import { redactParserErrors } from "./adapters/shared/bridges/cli/parser-error-redaction";
 import { validateError } from "@minsky/domain/schemas/error";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -98,6 +104,10 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  isPrimeInvocation,
+  needsSharedCommands,
+  NON_INTERACTIVE_FLAG,
+  registrationCommand,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -112,7 +122,7 @@ export const cli = new Command("minsky")
   // hardcoded "1.0.0" until mt#3616; mt#233's bump automation writes package.json,
   // so this read makes `minsky --version` track releases with no further wiring.
   .version(packageJson.version)
-  .option("--non-interactive", "Disable interactive prompts, error on missing required parameters")
+  .option(NON_INTERACTIVE_FLAG, "Disable interactive prompts, error on missing required parameters")
   .hook("preAction", (thisCommand) => {
     const opts = thisCommand.opts();
     if (opts.nonInteractive) {
@@ -124,9 +134,15 @@ export const cli = new Command("minsky")
  * Create the CLI command structure
  */
 export async function createCli(container: AppContainerInterface): Promise<Command> {
-  // Make the container available to CLI command execution contexts (mt#761).
-  // Execute handlers access it via context.container.get("serviceName").
-  cliFactory.setContainer(container);
+  // Compile registers its own command below. Its shared counterpart is hidden from the
+  // CLI, so skip the factory and its category customizations along with the registry.
+  const requestedCommand = registrationCommand(process.argv.slice(2));
+  const sharedCli = needsSharedCommands(requestedCommand)
+    ? await import("./adapters/cli/cli-command-factory")
+    : undefined;
+
+  // Shared command handlers access services via context.container (mt#761).
+  sharedCli?.cliFactory.setContainer(container);
 
   // mt#4218: an embeddings degradation inside a CLI process was recorded
   // nowhere. `minsky tasks index-embeddings` and its siblings run real
@@ -139,8 +155,7 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
   // keeps a degradation during init itself recordable.
   registerEmbeddingsHealthEventEmitter(() => resolveContainerPersistence(container));
 
-  // Setup common command customizations with the CLI instance
-  setupCommonCommandCustomizations(cli);
+  sharedCli?.setupCommonCommandCustomizations(cli);
 
   // mt#3067: make stdout/stderr synchronous for one-shot commands.
   //
@@ -230,6 +245,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       return;
     }
 
+    // `minsky prime` runs inside harness SessionStart / PreInvocation hooks and reads workspace
+    // files only; skip container initialization so hooks run fast and offline (mt#7171).
+    if (isPrimeInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_prime");
+      return;
+    }
+
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
     // paths bootstrap their own lazy PersistenceService singleton). The eager
@@ -248,21 +270,19 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     log.debug("Container initialized (lazy, on first command)");
   });
 
-  // Register shared commands (session, tasks, git, rules, config, etc.)
-  profileCheckpoint("before_shared_commands_load");
-  const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
-  profileCheckpoint("shared_commands_module_loaded");
-  await registerAllSharedCommands(container);
-  profileCheckpoint("shared_commands_registered");
-
-  // Register all commands via CLI command factory (which applies customizations)
-  cliFactory.registerAllCommands(cli);
-  profileCheckpoint("cli_factory_registered");
+  if (sharedCli) {
+    profileCheckpoint("before_shared_commands_load");
+    const { registerAllSharedCommands } = await import("./adapters/shared/commands/index");
+    profileCheckpoint("shared_commands_module_loaded");
+    await registerAllSharedCommands(container);
+    profileCheckpoint("shared_commands_registered");
+    sharedCli.cliFactory.registerAllCommands(cli);
+    profileCheckpoint("cli_factory_registered");
+  }
 
   // Non-shared commands (context, mcp, github, lint, init, setup) pull in expensive
   // dependencies (~700ms total: AI tokenizer, MCP SDK, etc.). Only load when actually
   // invoked or when full help is requested.
-  const requestedCommand = process.argv[2];
   // `needsAll` means "the full command list must be registered before Commander parses".
   // That is true for help (it RENDERS the command list) and for a bare invocation (which
   // prints help). It is NOT true for --version (mt#3090): printing the version string needs
@@ -335,6 +355,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createBehaviorsCommand } = await import("./commands/behaviors/index");
     cli.addCommand(createBehaviorsCommand());
   }
+  if (needsAll || requestedCommand === "prime") {
+    const { createPrimeCommand } = await import("./commands/prime/index");
+    cli.addCommand(createPrimeCommand());
+  }
 
   // Set error handler: after every command is attached, so it reaches them all.
   redactParserErrors(cli);
@@ -378,7 +402,7 @@ if (!process.env.MINSKY_SKIP_CLI_AUTORUN) {
   main().catch((err) => {
     // mt#3067: another write-then-exit path. If the failure happened before
     // (or instead of) the preAction hook, writes here are still async.
-    enableSynchronousStdout();
+    if (!isStdoutReserved()) enableSynchronousStdout();
     const validatedError = validateError(err);
     log.systemDebug(`Error caught in main: ${err}`);
     log.systemDebug(`Error stack: ${validatedError.stack || "No stack available"}`);

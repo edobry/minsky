@@ -27,8 +27,11 @@ const TARGET_SOURCES = {
   "claude-rules": "rules",
   "claude-agents": "agents",
   "claude-hooks": "hooks",
+  "cursor-hooks": "hooks",
   "codex-hooks": "hooks",
   "codex-agents": "agents",
+  "antigravity-rules": "rules",
+  "antigravity-hooks": "hooks",
 } satisfies Record<string, CompileSource>;
 
 export const COMPILE_TARGET_ORDER = Object.keys(TARGET_SOURCES);
@@ -68,7 +71,11 @@ export async function readDeclaredCompileTargets(
   workspacePath: string,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile"> = realFs as MinskyCompileFsDeps
 ): Promise<string[] | undefined> {
-  const parsed = await readProjectConfig(workspacePath, fsDeps);
+  return declaredCompileTargets(await readProjectConfig(workspacePath, fsDeps));
+}
+
+/** The synchronous file-tool reader uses the same validation as the compiler. */
+export function declaredCompileTargets(parsed: unknown): string[] | undefined {
   const targets = (parsed as { compile?: { targets?: unknown } } | null)?.compile?.targets;
   if (targets === undefined) return undefined;
   if (
@@ -125,6 +132,13 @@ export function selectDeclaredTargets(
       `compile.targets in .minsky/config.yaml names claude-rules but not claude.md, and ` +
         `CLAUDE.md is a file Minsky generated, so nothing would keep it up to date. Add ` +
         `claude.md to the list, or remove CLAUDE.md.`
+    );
+  }
+
+  if (declared.includes("antigravity-hooks") && !declared.includes("claude-hooks")) {
+    throw new Error(
+      `compile.targets in .minsky/config.yaml names antigravity-hooks but not claude-hooks, whose ` +
+        `script copies in .claude/hooks/ it runs. Add claude-hooks to the list.`
     );
   }
 

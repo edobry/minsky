@@ -5,6 +5,7 @@
  * Sealed: no imports from src/.
  */
 
+import { directPostgresOptions } from "@minsky/domain/persistence/postgres-socket";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import {
@@ -73,14 +74,24 @@ export function createDb(
  * Open the Reviewer's postgres-js client. When
  * `MINSKY_PERSISTENCE_POSTGRES_TLS_DIR` is set (mt#5605) the shared resolver
  * validates the DSN and supplies a verified client-certificate `ssl` block;
- * otherwise this is `postgres(connectionString)` exactly as before.
+ * runtime clients also bound inactivity. DDL can be silent for longer.
  */
 export function createReviewerSql(
   connectionString: string,
   factory: typeof postgres = postgres,
+  tlsDeps?: PostgresTlsDeps,
+  purpose: "runtime" | "migration" = "runtime"
+) {
+  const options = purpose === "migration" ? {} : directPostgresOptions();
+  return createPostgresClientWithOptionalTls(factory, connectionString, options, tlsDeps);
+}
+
+/** Only for applying DDL. Never reuse this client for normal reviews. */
+export function createMigrationDb(
+  connectionString = resolveConnectionString(),
   tlsDeps?: PostgresTlsDeps
 ) {
-  return createPostgresClientWithOptionalTls(factory, connectionString, {}, tlsDeps);
+  return drizzle(createReviewerSql(connectionString, postgres, tlsDeps, "migration"), { schema });
 }
 
 // ---------------------------------------------------------------------------

@@ -135,9 +135,8 @@ export function DrivenSessionStatusBar({
       {status === "exited" && summaryText && (
         <span className="text-muted-foreground">{summaryText}</span>
       )}
-      {(status === "crashed" || status === "unrecoverable") && errorMessage && (
-        <span className="text-destructive">{errorMessage}</span>
-      )}
+      {(status === "crashed" || status === "unrecoverable" || status === "live") &&
+        errorMessage && <span className="text-destructive">{errorMessage}</span>}
     </div>
   );
 }

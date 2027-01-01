@@ -1,5 +1,7 @@
+import { stillBound } from "./standing-goals-owners";
 import { describe, expect, test } from "bun:test";
-import { decideGoal } from "./standing-goals";
+import { decideGoal, decideGoals } from "./standing-goals";
+import { messageText, planSpeak } from "./standing-goals-speak";
 import {
   assembleGoals,
   readGoals,
@@ -9,6 +11,7 @@ import {
   type TaskRow,
 } from "./standing-goals-readers";
 
+const STATUS_CHANGED = "task.status_changed";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const NOW = Date.parse("2026-12-22T16:00:00Z");
@@ -54,6 +57,124 @@ function only(found: GoalRows, nowMs = NOW) {
   if (!goal) throw new Error("expected one goal");
   return goal;
 }
+
+describe("steps named for a stalled goal", () => {
+  const last = NOW - 8 * HOUR;
+  const closed = (id: string, updatedMs = last) => task(id, { status: "DONE", updatedMs });
+
+  function named(children: TaskRow[], dependencies: GoalRows["dependencies"]) {
+    const goal = only(
+      rows({
+        tasks: [task(GOAL), ...children],
+        children: children.map(({ id }) => ({ goal: GOAL, step: id })),
+        dependencies,
+        asks: [{ task: "asked", id: "ask-1" }],
+      })
+    );
+    const verdict = decideGoal(goal, NOW);
+    if (verdict.state !== "standing-still") throw new Error("expected eligible steps");
+    const look = decideGoals({ ok: true, value: [goal] }, NOW);
+    const { lines } = planSpeak(look, new Map(), NOW, { state: "on" });
+    return {
+      text: messageText(goal, verdict, NOW),
+      ids: lines.find((line) => line.kind === "chat-idle")?.steps?.map(({ id }) => id),
+    };
+  }
+
+  test("the last closure unlocks an old step ahead of recent filings in either input order", () => {
+    const children = [
+      task("older"),
+      task(STEP),
+      task("recent", { createdMs: last }),
+      task("new", { createdMs: last + HOUR }),
+      task("asked", { createdMs: NOW }),
+      task("waiting", { createdMs: NOW }),
+      closed("before", last - HOUR),
+      closed("last"),
+      closed("future", NOW + HOUR),
+    ];
+    const dependencies = [
+      { step: STEP, on: "last" },
+      { step: "older", on: "before" },
+      { step: "waiting", on: "future" },
+    ];
+    for (const order of [children, [...children].reverse()]) {
+      const { text, ids } = named(order, dependencies);
+      expect(ids).toEqual([STEP, "new", "recent"]);
+      // Both "older" and the predecessor that closes tomorrow are still eligible.
+      expect(text).toContain(
+        `${STEP} "Task ${STEP}"; new "Task new"; recent "Task recent" (2 more)`
+      );
+    }
+  });
+
+  for (const parent of [{ ...closed("group", last - HOUR), kind: "umbrella" }, task("leaf")]) {
+    test(`a closure beneath ${parent.id} changes ranking alone, even with a cycle`, () => {
+      const goal = only(
+        rows({
+          tasks: [
+            task(GOAL),
+            parent,
+            closed("before"),
+            closed("nested", last + HOUR),
+            task("other", { createdMs: last }),
+            task(STEP),
+          ],
+          children: [
+            ...[parent.id, "before", "other", STEP].map((step) => ({ goal: GOAL, step })),
+            { goal: parent.id, step: "nested" },
+            { goal: "nested", step: parent.id },
+          ],
+          dependencies: [
+            { step: STEP, on: "nested" },
+            { step: "other", on: "before" },
+          ],
+        })
+      );
+      const verdict = decideGoal(goal, NOW);
+      if (verdict.state !== "standing-still") throw new Error("expected a stalled goal");
+      expect(verdict.sinceMs).toBe(last);
+      expect(verdict.steps).toEqual(
+        parent.status === "DONE" ? ["other", STEP] : [parent.id, "other", STEP]
+      );
+      expect(messageText(goal, verdict, NOW)).toContain(`Could start: ${STEP} "Task ${STEP}"`);
+    });
+  }
+
+  test("a reopened predecessor keeps its dependent out of the message", () => {
+    const predecessor = "reopened";
+    const goal = only(
+      rows({
+        tasks: [task(GOAL), task(STEP), task(predecessor)],
+        children: [STEP, predecessor].map((step) => ({ goal: GOAL, step })),
+        dependencies: [{ step: STEP, on: predecessor }],
+        events: [
+          { task: predecessor, kind: "pr.merged", status: null, earliestMs: last, latestMs: last },
+        ],
+      })
+    );
+    const verdict = decideGoal(goal, NOW);
+    expect(goal.lastStepClosedMs).toBeNull();
+    expect(verdict).toMatchObject({ state: "standing-still", steps: [predecessor] });
+  });
+
+  test("both closures at the latest time count, with the newer unlocked step first", () => {
+    const { ids } = named(
+      [
+        task("new", { createdMs: NOW }),
+        task(STEP),
+        task("later", { createdMs: last }),
+        closed("first"),
+        closed("second"),
+      ],
+      [
+        { step: STEP, on: "first" },
+        { step: "later", on: "second" },
+      ]
+    );
+    expect(ids).toEqual(["later", STEP, "new"]);
+  });
+});
 
 describe("movement", () => {
   test("a running worker whose task is the step", () => {
@@ -150,7 +271,7 @@ describe("signals that are no movement", () => {
         events: [
           {
             task: STEP,
-            kind: "task.status_changed",
+            kind: STATUS_CHANGED,
             status: "PLANNING",
             earliestMs: at,
             latestMs: at,
@@ -270,7 +391,7 @@ describe("steps", () => {
         events: [
           {
             task: STEP,
-            kind: "task.status_changed",
+            kind: STATUS_CHANGED,
             status: "BLOCKED",
             earliestMs: NOW - 5 * HOUR,
             latestMs: NOW - 2 * HOUR,
@@ -349,6 +470,217 @@ describe("reading", () => {
     ...overrides,
   });
 
+  const rules = "Rules supervisor";
+  const holder = "11111111-1111-4111-8111-111111111111";
+  const since = new Date(NOW - 2 * HOUR).toISOString();
+  const active = { holder, since, phase: "active", app: "codex", log: [] };
+  const registered = (overrides: Partial<GoalsSources> = {}) =>
+    sources({
+      marks: async () => [{ taskId: GOAL, chat: rules }],
+      register: async () => JSON.stringify({ rules: active }),
+      ...overrides,
+    });
+
+  test("changing the holder between reading and sending cancels delivery", async () => {
+    const binding = {
+      conversationId: holder,
+      chat: rules,
+      owner: { area: "rules", holder, app: "codex" as const, since },
+    };
+    expect(await stillBound(binding, registered(), NOW)).toBe(true);
+    const changed = registered({
+      register: async () =>
+        JSON.stringify({
+          rules: { ...active, since: new Date(NOW).toISOString() },
+        }),
+    });
+    expect(await stillBound(binding, changed, NOW)).toBe(false);
+    expect(await stillBound(binding, registered({ register: async () => null }), NOW)).toBe(false);
+  });
+
+  test("a registered Codex supervisor is busy from its own Minsky calls, without a Claude chat", async () => {
+    const fire = (ago: number, id = holder, toolName = "mcp__minsky__tasks_get") =>
+      JSON.stringify({
+        sessionId: id,
+        guardName: "two-strikes-record",
+        event: "PostToolUse",
+        toolName,
+        timestamp: new Date(NOW - ago * STRETCH).toISOString(),
+      });
+    const activity = [
+      fire(1),
+      fire(2),
+      fire(3),
+      fire(3),
+      fire(4, CONVERSATION),
+      fire(5, holder, "Bash"),
+      fire(13),
+      fire(-1),
+    ].join("\n");
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        activity: async () => activity,
+        explained: async () => {
+          throw new Error("a Codex owner has no Claude transcript");
+        },
+      })
+    );
+
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [
+        {
+          conversationId: holder,
+          owner: { area: "rules", app: "codex", since },
+          chatRunning: true,
+          busyStretches: 3,
+        },
+      ],
+    });
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toMatchObject([{ conversationId: holder, goalId: GOAL }]);
+  });
+
+  test("a missing register does not make the Claude namesake a supervisor", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => null,
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, unreadable: expect.any(String) }],
+    });
+  });
+
+  test("a matching Claude name cannot take over a registered Codex mark", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, ambiguousChat: true }],
+    });
+  });
+
+  test("the register cannot authorize a shared, invalid or changing holder", async () => {
+    for (const entries of [
+      { rules: active, design: active },
+      { rules: { ...active, phase: "preparing", next: { id: CONVERSATION, app: "claude" } } },
+      { rules: { ...active, holder: "shared-process" } },
+      { rules: { ...active, since: new Date(NOW + HOUR).toISOString() } },
+    ]) {
+      const reading = await readGoals(
+        { nowMs: NOW },
+        registered({
+          register: async () => JSON.stringify(entries),
+        })
+      );
+      expect(reading).toMatchObject({
+        ok: true,
+        value: [{ conversationId: null, unreadable: expect.any(String) }],
+      });
+    }
+  });
+
+  test("a failed ownership read reports uncertainty without addressing a chat", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => {
+          throw new Error("register offline");
+        },
+      })
+    );
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toEqual([]);
+    expect(plan.lines).toMatchObject([
+      { kind: "could-not-look", text: expect.stringContaining("register offline") },
+    ]);
+  });
+
+  const first = { name: CHAT, conversationId: CONVERSATION };
+  const second = { name: CHAT, conversationId: "conversation-b" };
+
+  for (const pair of [
+    [first, second],
+    [second, first],
+  ]) {
+    test(`skips both chats sharing a name when ${pair[0]?.conversationId} comes first`, async () => {
+      const other = { name: "Other supervisor", conversationId: "conversation-c" };
+      const queried: string[][] = [];
+      const explained: string[] = [];
+      const reading = await readGoals(
+        { nowMs: NOW },
+        sources({
+          marks: async () => [
+            { taskId: GOAL, chat: CHAT },
+            { taskId: STEP, chat: other.name },
+          ],
+          conversations: async () => ({ ok: true, conversations: [...pair, other] }),
+          rows: async (_, ids) => {
+            queried.push(ids);
+            return rows();
+          },
+          explained: async (id) => {
+            explained.push(id);
+            return new Map();
+          },
+        })
+      );
+
+      expect(queried).toEqual([[other.conversationId]]);
+      expect(explained).toEqual([other.conversationId]);
+      expect(reading).toMatchObject({
+        ok: true,
+        value: [
+          { id: GOAL, conversationId: null, chatRunning: false, busyStretches: null },
+          { id: STEP, conversationId: other.conversationId, chatRunning: true },
+        ],
+      });
+      const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+      expect(plan.messages).toEqual([]);
+      const line = plan.lines.find((entry) => entry.goalId === GOAL);
+      expect(line?.kind).toBe("cannot-reach");
+      expect(line?.text).toContain(`More than one running chat is called "${CHAT}"`);
+      expect(line?.text).not.toContain("No running chat");
+    });
+  }
+
+  test("repeated rows for one chat still resolve to that chat", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      sources({ conversations: async () => ({ ok: true, conversations: [first, first] }) })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: CONVERSATION, chatRunning: true }],
+    });
+  });
+
+  test("an explicit replay id takes precedence over a shared name", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW, marks: [MARK] },
+      sources({ conversations: async () => ({ ok: true, conversations: [first, second] }) })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: CONVERSATION, chatRunning: true }],
+    });
+  });
+
   test("returns the goals", async () => {
     const reading = await readGoals({ nowMs: NOW }, sources({}));
     expect(reading).toMatchObject({
@@ -392,4 +724,26 @@ describe("reading", () => {
     const reading = await readGoals({ nowMs: NOW }, sources({ marks: async () => [] }));
     expect(reading).toEqual({ ok: true, value: [] });
   });
+});
+
+test("closed asks and lifted blocks count as answers without appearing as open waits", () => {
+  const at = NOW - MINUTE;
+  const goal = only(
+    rows({
+      asks: [{ task: GOAL, id: "ask#34", createdMs: at, closed: true }],
+      events: [
+        {
+          task: STEP,
+          kind: STATUS_CHANGED,
+          status: "BLOCKED",
+          earliestMs: at,
+          latestMs: at,
+        },
+      ],
+    })
+  );
+  expect(goal.openAsks).toEqual([]);
+  expect(goal.steps[0]?.blockedMs).toBeNull();
+  expect(goal.waits).toContainEqual({ id: GOAL, atMs: at });
+  expect(goal.waits).toContainEqual({ id: STEP, atMs: at });
 });

@@ -25,6 +25,8 @@
  *   the sibling command that has propagated these fields correctly since mt#1841.
  */
 
+import { isTerminal } from "../tasks/workflows.ts";
+import { settlesWithin, systemClock, type MergeClock } from "./merge-turn/patience.ts";
 import type { PostMergeStateSyncResult } from "./session-merge-status-sync";
 
 /**
@@ -37,7 +39,7 @@ import type { PostMergeStateSyncResult } from "./session-merge-status-sync";
 export type TaskSyncOutcome = "updated" | "already-terminal" | "write-failed" | "no-task";
 
 /** The sync fields `SessionMergeResult` carries, mirroring the sibling command's set. */
-export interface MergeSyncFields {
+export interface MergeSyncFields extends MergeGoalNotice {
   taskStatusUpdated?: boolean;
   taskTerminalStatus?: string;
   sessionStatusUpdated?: boolean;
@@ -48,6 +50,53 @@ export interface MergeSyncFields {
   /** Boxes of the task that were open when the merge set it to DONE. */
   openBoxes?: Array<{ id: string; text: string }>;
   openBoxesNoteError?: string;
+}
+
+export interface MergeGoalNotice {
+  goalsWithoutSteps?: Array<{ id: string; message: string }>;
+  goalCheckError?: string;
+}
+
+export type ReadGoalsWithoutSteps = (taskId: string, signal: AbortSignal) => Promise<string[]>;
+
+// Match the existing standing-goals reader's statement budget. The outer deadline
+// includes connection acquisition and still works if the driver ignores cancellation.
+export const GOAL_READ_MS = 30_000;
+
+export async function readBeforeGoalDeadline<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  clock: MergeClock = systemClock
+): Promise<T | undefined> {
+  const controller = new AbortController();
+  try {
+    return await settlesWithin(clock, GOAL_READ_MS, read(controller.signal));
+  } catch {
+    // intentional-swallow: return an unavailable check without exposing tags or driver details.
+    return undefined;
+  } finally {
+    controller.abort();
+  }
+}
+
+export async function checkMergedGoals(
+  sync: PostMergeStateSyncResult,
+  taskId: string | undefined,
+  read: ReadGoalsWithoutSteps | undefined,
+  before: string | undefined,
+  clock?: MergeClock
+): Promise<MergeGoalNotice> {
+  if (!taskId || sync.taskUpdateError !== undefined || isTerminal(before)) return {};
+  const unavailable = { goalCheckError: "Could not check for goals without an open step." };
+  if (!before || !read || (sync.taskId !== undefined && sync.taskId !== taskId)) return unavailable;
+  const ids = await readBeforeGoalDeadline((signal) => read(taskId, signal), clock);
+  if (!ids) return unavailable;
+  if (!ids.length) return {};
+  return {
+    goalsWithoutSteps: ids.map((id) => ({
+      id,
+      message: `${id} is still open. No task holds the next step.`,
+    })),
+  };
 }
 
 export interface MergeSyncReport {
@@ -100,7 +149,10 @@ export function openBoxesLines(
  *
  * Pure: no IO, no clock, no logging. The caller decides whether to print `lines`.
  */
-export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyncReport {
+export function buildMergeSyncReport(
+  result: PostMergeStateSyncResult,
+  goals: MergeGoalNotice = {}
+): MergeSyncReport {
   const outcome = classifyTaskSyncOutcome(result);
   const terminal = result.taskTerminalStatus ?? "DONE";
   const lines: string[] = [];
@@ -137,10 +189,14 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
     lines.push(`⚠️  ${result.sessionCleanup.errors.length} cleanup errors occurred`);
   }
 
+  for (const goal of goals.goalsWithoutSteps ?? []) lines.push(goal.message);
+  if (goals.goalCheckError) lines.push(goals.goalCheckError);
+
   return {
     outcome,
     lines,
     fields: {
+      ...goals,
       taskStatusUpdated: result.taskStatusUpdated,
       taskTerminalStatus: result.taskTerminalStatus,
       sessionStatusUpdated: result.sessionStatusUpdated,

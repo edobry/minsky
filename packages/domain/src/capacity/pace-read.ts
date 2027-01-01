@@ -243,6 +243,19 @@ function verdictOf(
       line: stopped[0],
     };
   }
+  // A roster is an instruction in its own right. A missing baseline for a budget or
+  // a course that has yet to begin still leaves the comparison unknown.
+  const { plan } = inForce.stored;
+  if (
+    line === null &&
+    (plan.working.length > 0 || plan.resting.length > 0) &&
+    (plan.startsAt ?? plan.chosenAt) <= now &&
+    plan.dailySharePoints === null &&
+    plan.course.length === 0 &&
+    !plan.targets.some((target) => target.level === "shared-week")
+  ) {
+    return { value: "no-pace-target", usedPercent };
+  }
   const expectedPercent = line === null ? null : expectedPercentAt(line, now);
   if (expectedPercent === null) {
     return {

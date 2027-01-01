@@ -128,6 +128,14 @@ minsky init
 minsky setup
 ```
 
+For Claude Code, Cursor, and Grok Build, `minsky setup` writes a shim entry that talks to the
+shared local MCP daemon at `http://127.0.0.1:48765/mcp`. Setup tries to start that
+daemon if it is not already running, and warns if it cannot. Check it with
+`minsky mcp status`, or start it with `minsky mcp start --http --local-daemon`.
+`minsky mcp register --client cursor` and `minsky mcp register --client grok` write the same
+shim and do not start the daemon; start it yourself before opening a chat. See
+[The local shared MCP daemon](docs/local-mcp-daemon.md).
+
 #### What to commit
 
 `minsky init` and `minsky setup` both end by listing which files are whose:
@@ -160,6 +168,41 @@ minsky setup
 - A project that was set up before the list existed has no `compile.targets`. `minsky setup`
   generates nothing there and leaves `.gitignore` alone until `minsky init --overwrite` declares
   the list.
+
+### Setting up Codex
+
+For a new Codex project, `minsky init` generates `AGENTS.md` from installed rules
+and `.agents/skills/` from installed skills. It generates Cursor rules only if you
+choose Cursor output. Commit the sources under `.minsky/`. After a fresh clone,
+run `minsky setup` before launching Codex so it can read the generated guide.
+
+If `.minsky/config.yaml` already lists outputs under `compile.targets`, Codex
+initialization keeps that list, including any omissions. To opt in, add `agents.md`
+for rules and `codex-skills` for skills to the existing list, keeping any other
+targets you use. Then run `minsky setup`.
+
+If the project has its own `AGENTS.md`, setup reports that it could not generate
+the declared guide and leaves the file intact. To keep managing it yourself,
+remove `agents.md` from the list. To let Minsky generate it, move your guide
+aside, keep the instructions you need in the rule sources, and run `minsky setup`
+again. Minsky does not insert a block into a guide you wrote.
+
+### Setting up Grok Build or Cursor
+
+Grok Build and Cursor agents read generated rules from `.cursor/rules/` and skills from
+`.claude/skills/` or `.agents/skills/` when those outputs are declared. The source of both is
+`.minsky/rules/` and `.minsky/skills/`. After a fresh clone, run `minsky setup` so those
+outputs exist, then `minsky compile` after you edit a source.
+
+MCP for both clients is the project file `.cursor/mcp.json`. Cursor uses
+`minsky setup --client cursor` or `minsky mcp register --client cursor`. Grok Build uses
+`minsky setup --client grok` or `minsky mcp register --client grok`. The attach path, folder trust, and desktop approval are in
+[The local shared MCP daemon](docs/local-mcp-daemon.md). A nested workspace may be untrusted:
+project rules and MCP load only from a trusted folder.
+
+Memory lives in the Minsky DB. Search it with `memory_search`; do not look under
+`~/.claude/projects/.../memory/`. Agent instructions are in [AGENTS.md](AGENTS.md) as well as
+[CLAUDE.md](CLAUDE.md).
 
 `minsky setup` owns the database connection so most projects need zero database
 thought. It resolves `persistence.postgres.connectionString` through the config

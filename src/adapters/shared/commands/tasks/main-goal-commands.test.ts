@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { MarkedTask } from "@minsky/domain/watch/standing-goals-readers";
 import type { CommandExecutionContext } from "../../command-registry";
@@ -46,6 +47,160 @@ function fakeService(
     });
   return { service, writes, marked };
 }
+
+const ROOT = "mt#1";
+const LEFT = "mt#2";
+const RIGHT = "mt#3";
+const REQUEST = { taskId: ROOT, chat: CHAT };
+const branches = [
+  { step: LEFT, link: ROOT, kind: "parent", status: "BLOCKED" },
+  { step: RIGHT, link: ROOT, kind: "parent", status: "TODO" },
+];
+
+describe("main goal advice", () => {
+  const closed = { step: "mt#4", link: ROOT, kind: "parent", status: "DONE" };
+  const nested = { step: LEFT, link: closed.step, kind: "parent", status: "BLOCKED" };
+  const right = { step: RIGHT, link: ROOT, kind: "parent", status: "TODO" };
+
+  test("walks through closed parents and cycles but never connects through the marked root", async () => {
+    const { service, marked } = fakeService({ [ROOT]: [] });
+    const command = createTasksMainGoalSetCommand(
+      noProvider,
+      () => service,
+      marked,
+      async () => [
+        closed,
+        nested,
+        right,
+        { ...closed, link: LEFT },
+        { ...closed, step: "mt#5" },
+        { ...right, step: ROOT, link: RIGHT },
+        { ...right, step: "mt#6", link: "mt#7" },
+      ]
+    );
+    expect(await command.execute(REQUEST, CTX)).toMatchObject({
+      advisory: { groups: 2, candidate: RIGHT },
+    });
+  });
+
+  test.each([
+    { name: "empty goal", links: [] },
+    { name: "single chain", links: [closed, nested, { ...right, link: LEFT }] },
+    { name: "dependency", links: [...branches, { ...right, kind: "depends", link: LEFT }] },
+    {
+      name: "reverse dependency",
+      links: [...branches, { ...nested, kind: "depends", link: RIGHT }],
+    },
+  ])("no warning for $name", async ({ links }) => {
+    const { service, marked } = fakeService({ [ROOT]: [] });
+    const command = createTasksMainGoalSetCommand(
+      noProvider,
+      () => service,
+      marked,
+      async () => links
+    );
+    const result = await command.execute(REQUEST, CTX);
+    expect(result).not.toHaveProperty("advisory");
+    expect(result).not.toHaveProperty("advisoryUnavailable");
+  });
+
+  test("missing parent data for an internal dependency suppresses advice", async () => {
+    const { service, marked } = fakeService({ [ROOT]: [] });
+    const command = createTasksMainGoalSetCommand(
+      noProvider,
+      () => service,
+      marked,
+      async () => [...branches, { ...right, kind: "depends", link: "mt#9" }]
+    );
+    const result = await command.execute(REQUEST, CTX);
+    expect(result).toMatchObject({ success: true, advisoryUnavailable: true });
+    expect(result).not.toHaveProperty("advisory");
+  });
+
+  test.each([2, 200, 2_000])(
+    "reads %i links in one batch and flags the row limit",
+    async (count) => {
+      const { service, marked } = fakeService({ [ROOT]: [] });
+      const rows = Array.from({ length: count }, (_, i) => ({ ...right, step: `mt#${i + 2}` }));
+      let statements = 0;
+      const tx = {
+        execute: async () => {
+          statements++;
+          return rows;
+        },
+      };
+      const db = { transaction: async (work: (t: typeof tx) => unknown) => work(tx) };
+      const provider = () => ({ getDatabaseConnection: async () => db });
+      const command = createTasksMainGoalSetCommand(provider, () => service, marked);
+      const result = await command.execute(REQUEST, CTX);
+      // Two transaction settings and one graph query, regardless of the number of tasks.
+      expect(statements).toBe(3);
+      if (count === 2_000) {
+        expect(result).toMatchObject({ advisoryUnavailable: true });
+        expect(result).not.toHaveProperty("advisory");
+      } else {
+        expect(result).toMatchObject({ advisory: { groups: count } });
+      }
+    }
+  );
+
+  test.each([true, false])(
+    "suggests a narrower mark without moving it (repeat %s)",
+    async (repeat) => {
+      const { service, writes, marked } = fakeService({ [ROOT]: repeat ? [MARK] : [] });
+      const command = createTasksMainGoalSetCommand(
+        noProvider,
+        () => service,
+        marked,
+        async (id) => (id === ROOT ? branches : [])
+      );
+      const result = await command.execute(REQUEST, CTX);
+      expect(result).toMatchObject({
+        success: true,
+        changed: !repeat,
+        advisory: { groups: 2, candidate: LEFT },
+        message: expect.stringContaining("recorded links"),
+      });
+      expect(writes).toEqual(repeat ? [] : [{ id: ROOT, tags: [MARK] }]);
+    }
+  );
+
+  test.each([
+    {
+      reason: "missing status",
+      read: async () => [...branches, { step: "mt#4", link: ROOT, kind: "parent", status: null }],
+    },
+    {
+      reason: "rejection",
+      read: async () => {
+        throw new Error("offline");
+      },
+    },
+    { reason: "timeout", read: () => new Promise<never>(() => {}) },
+  ])("keeps the move and reports unavailable on $reason", async ({ read }) => {
+    const { service, marked, writes } = fakeService({ [ROOT]: [], [LEFT]: [MARK] });
+    const command = createTasksMainGoalSetCommand(noProvider, () => service, marked, read);
+    clock.useFakeTimers();
+    try {
+      const pending = command.execute(REQUEST, CTX);
+      await pass(30_000, { stepMs: 30_000 });
+      const result = await pending;
+      expect(result).toMatchObject({
+        success: true,
+        changed: true,
+        replaced: LEFT,
+        advisoryUnavailable: true,
+      });
+      expect(result).not.toHaveProperty("advisory");
+      expect(writes).toEqual([
+        { id: ROOT, tags: [MARK] },
+        { id: LEFT, tags: [] },
+      ]);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+});
 
 describe("tasks main-goal set", () => {
   test("marks the task and keeps its other tags", async () => {

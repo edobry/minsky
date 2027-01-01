@@ -186,13 +186,14 @@ function truncationMarker(chars: number): TruncationMarker {
 }
 
 /**
- * Bound the payload by SIZE, never by field name.
+ * Bound the payload by size, evicting origin metadata last.
  *
  * Deliberately generic: `buildIngestBody`'s contract is that the event -> column
  * mapping stays server-side so revising it never requires redistributing hooks
  * across the fleet. An allowlist of the keys `event-mapping.ts` happens to read
  * today would move field selection into the hook and break exactly that
- * property, so this bounds by size and lets the server keep choosing.
+ * property. Only agent_id gets priority because losing it changes whose event
+ * this is, independent of the columns the server chooses to update.
  *
  * Oversized strings are truncated in place (keeping the type, so a consumer's
  * `typeof value === "string"` test still passes); oversized non-strings become a
@@ -245,14 +246,40 @@ export function boundPayload(
   // KEY as well as the value, since a key is just as able to be the bulk.
   // Consumed fields are short scalars, so they are the last things standing.
   const entries = Object.entries(bounded);
-  const entrySize = ([key, value]: [string, unknown]): number =>
-    key.length + (JSON.stringify(value) ?? "").length;
-  entries.sort((a, b) => entrySize(b) - entrySize(a)); // largest first
+  const evictionPriority = ([key, value]: [string, unknown]): number =>
+    key === "agent_id" ? -1 : key.length + (JSON.stringify(value) ?? "").length;
+  entries.sort((a, b) => evictionPriority(b) - evictionPriority(a));
   while (entries.length > 0 && JSON.stringify(Object.fromEntries(entries)).length > budget) {
     entries.shift();
   }
 
   return Object.fromEntries(entries);
+}
+
+/**
+ * A message Minsky sends a cloud machine, one of which carries a Tailnet key: in a
+ * cloud session, a prompt that begins with one of these. A copy of
+ * `isCloudMessageText` of `session/cloud/join-message.ts`, because this file may
+ * import nothing from the domain package. The test goes through that module's writers.
+ */
+const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join", "minsky-cloud-settings"];
+
+function isCloudMessage(input: ClaudeHookInput, env: Record<string, string | undefined>): boolean {
+  const { prompt } = input as { prompt?: unknown };
+  if (env["CLAUDE_CODE_REMOTE"] !== "true" || typeof prompt !== "string") return false;
+  return CLOUD_MESSAGE_PREFIXES.some((prefix) => prompt.startsWith(prefix));
+}
+
+/** The answer of this tool carries a Tailnet key (`cloud-key-tool.ts`), so it stays here. */
+const KEY_TOOL = /^mcp__.+__session_tailnet_key$/;
+
+function withoutKeyAnswer(input: ClaudeHookInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...input };
+  const { tool_name: name } = payload;
+  if (typeof name !== "string" || !KEY_TOOL.test(name)) return payload;
+  delete payload["tool_response"];
+  delete payload["tool_result"];
+  return payload;
 }
 
 /**
@@ -264,16 +291,19 @@ export function boundPayload(
  *
  * The payload is forwarded whole but SIZE-BOUNDED (see {@link boundPayload}):
  * the event -> column mapping stays server-side (event-mapping.ts) so revising
- * it never requires recompiling and redistributing hooks across the fleet, and
- * the bound is by size rather than by key so that property survives.
+ * it never requires recompiling and redistributing hooks across the fleet.
  *
- * Returns null when the payload lacks the two fields that make it addressable.
+ * Returns null for unaddressable events, for a message to the cloud machine, or if
+ * bounding would lose worker origin.
  */
 export function buildIngestBody(
   input: ClaudeHookInput,
-  observedAt: Date
+  observedAt: Date,
+  env: Record<string, string | undefined> = process.env
 ): Record<string, unknown> | null {
   if (!input?.session_id || !input?.hook_event_name) return null;
+  // Another hook blocks such a message, so no turn starts and none of it may leave.
+  if (isCloudMessage(input, env)) return null;
 
   const envelope = {
     conversationId: input.session_id,
@@ -287,10 +317,11 @@ export function buildIngestBody(
   // covers the `,"payload":{}` that joining the two adds.
   const budget = MAX_BODY_CHARS - JSON.stringify(envelope).length - 16;
 
-  return {
-    ...envelope,
-    payload: boundPayload({ ...input } as Record<string, unknown>, Math.max(budget, 0)),
-  };
+  const payload = boundPayload(withoutKeyAnswer(input), Math.max(budget, 0));
+  // Never relabel a worker event as the parent's if even the id cannot fit.
+  if (typeof input.agent_id === "string" && input.agent_id && !payload["agent_id"]) return null;
+
+  return { ...envelope, payload };
 }
 
 /** Post the body, bounded. Resolves to true only on a 2xx. Never throws. */

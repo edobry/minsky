@@ -1,5 +1,12 @@
 import { describe, test, expect } from "bun:test";
 import {
+  JOIN_MARKER,
+  START_MARKER,
+  writeJoinMessage,
+  writeSettingsMessage,
+  writeStartMessage,
+} from "../../packages/domain/src/session/cloud/join-message";
+import {
   buildIngestBody,
   postRunState,
   readCockpitToken,
@@ -55,6 +62,7 @@ const BASE_INPUT: ClaudeHookInput = {
  * of these both PRESENT and STRING-TYPED.
  */
 const CONSUMED_PAYLOAD_KEYS = [
+  "agent_id",
   "prompt_id",
   "tool_name",
   "error_type",
@@ -65,6 +73,72 @@ const CONSUMED_PAYLOAD_KEYS = [
 ] as const;
 
 describe("buildIngestBody", () => {
+  const workerId = "worker-1";
+
+  test.each([
+    "PreCompact",
+    "PostCompact",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+    "PreToolUse",
+    "PostToolUse",
+    "Notification",
+    "PermissionRequest",
+  ])("forwards %s with its original parent or worker origin", (event) => {
+    const parent = { ...BASE_INPUT, hook_event_name: event, agent_type: "lead" };
+    expect(buildIngestBody(parent, AT)?.["payload"]).toEqual(parent);
+
+    // Only the mapper decides whether this event can update the parent.
+    const worker = { ...parent, agent_id: workerId };
+    expect(buildIngestBody(worker, AT)).toMatchObject({
+      conversationId: BASE_INPUT.session_id,
+      eventName: event,
+      payload: worker,
+    });
+
+    const oversized = {
+      ...worker,
+      agent_id: "w".repeat(MAX_BODY_CHARS),
+      ...Object.fromEntries(Array.from({ length: 80 }, (_, i) => [i, "x".repeat(1024)])),
+    };
+    const body = buildIngestBody(oversized, AT);
+    expect(body).toMatchObject({ payload: { agent_id: expect.stringMatching(/^w+/) } });
+    expect(JSON.stringify(body).length).toBeLessThanOrEqual(MAX_BODY_CHARS);
+  });
+
+  const SUBMIT = "UserPromptSubmit";
+
+  // The message module cannot be imported by the hook, which holds its own copy of the
+  // markers: these cases go through the module's writers so the two cannot part.
+  test.each([
+    ["the start message", writeStartMessage()],
+    [
+      "a key message",
+      writeJoinMessage({ key: "tskey-auth-kMadeUp-InventedForThisTest", suffix: "ab12cd34" }),
+    ],
+    ["a settings message", writeSettingsMessage()],
+    ["a start marker alone", START_MARKER],
+    ["a join marker with a carriage return", `${JOIN_MARKER}\r\nanything`],
+    ["a marker of another version", "minsky-cloud-join v2"],
+    ["a marker with no version", "minsky-cloud-start"],
+    ["a marker with text behind it", `${JOIN_MARKER} please`],
+  ])("in a cloud session forwards nothing of %s", (_name, prompt) => {
+    const input = { ...BASE_INPUT, hook_event_name: SUBMIT, prompt };
+    expect(buildIngestBody(input, AT, { CLAUDE_CODE_REMOTE: "true" })).toBeNull();
+  });
+
+  test("outside a cloud session a prompt with a marker is forwarded like any other", () => {
+    const input = { ...BASE_INPUT, hook_event_name: SUBMIT, prompt: JOIN_MARKER };
+    expect(buildIngestBody(input, AT, {})?.["payload"]).toMatchObject({ prompt: JOIN_MARKER });
+  });
+
+  test("drops a worker event when the envelope leaves no room for origin", () => {
+    const input = { ...BASE_INPUT, agent_id: workerId, cwd: "x".repeat(MAX_BODY_CHARS) };
+    expect(buildIngestBody(input, AT)).toBeNull();
+  });
+
   test("forwards the whole payload so the mapping can stay server-side", () => {
     const input: ClaudeHookInput = { ...BASE_INPUT, tool_name: "Bash" } as ClaudeHookInput;
     const body = buildIngestBody(input, AT);
@@ -166,6 +240,39 @@ describe("buildIngestBody", () => {
     expect(buildIngestBody({ hook_event_name: "Stop" } as ClaudeHookInput, AT)).toBeNull();
     expect(buildIngestBody({ session_id: "c" } as ClaudeHookInput, AT)).toBeNull();
     expect(buildIngestBody(undefined as unknown as ClaudeHookInput, AT)).toBeNull();
+  });
+});
+
+describe("the answer of the cloud key tool", () => {
+  const key = "tskey-auth-INVENTED-runstate123";
+  const answer = writeJoinMessage({ key, suffix: "abc12345" }, "tool-answer");
+  const call = {
+    session_id: "conv-1",
+    hook_event_name: "PostToolUse",
+    cwd: "/repo",
+    tool_name: "mcp__Minsky__session_tailnet_key",
+    tool_input: { cloudSession: "cse_invented01" },
+    tool_response: [{ type: "text", text: answer }],
+    tool_result: { content: answer },
+  } as ClaudeHookInput;
+
+  test("is not sent to the cockpit; the rest of the event is", () => {
+    for (const env of [{ CLAUDE_CODE_REMOTE: "true" }, {}]) {
+      const body = buildIngestBody(call, AT, env);
+      expect(JSON.stringify(body)).not.toContain(key);
+      expect(body?.["payload"]).toEqual({
+        session_id: "conv-1",
+        hook_event_name: "PostToolUse",
+        cwd: "/repo",
+        tool_name: "mcp__Minsky__session_tailnet_key",
+        tool_input: { cloudSession: "cse_invented01" },
+      });
+    }
+  });
+
+  test("another tool's answer is sent as before", () => {
+    const other = { ...call, tool_name: "mcp__Minsky__tasks_get" } as ClaudeHookInput;
+    expect(JSON.stringify(buildIngestBody(other, AT, {}))).toContain(key);
   });
 });
 

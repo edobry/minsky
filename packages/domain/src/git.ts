@@ -12,6 +12,7 @@ import {
   ConflictPrediction,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
+  SmartUpdateOptions,
   SmartUpdateResult,
 } from "./git/conflict-detection";
 import { mergePrImpl } from "./git/merge-pr-operations";
@@ -467,11 +468,7 @@ export class GitService implements GitServiceInterface {
     repoPath: string,
     sessionBranch: string,
     baseBranch: string,
-    options?: {
-      skipIfAlreadyMerged?: boolean;
-      autoResolveConflicts?: boolean;
-      env?: Record<string, string>;
-    }
+    options?: SmartUpdateOptions
   ): Promise<SmartUpdateResult> {
     return ConflictDetectionService.smartSessionUpdate(
       repoPath,

@@ -2,21 +2,61 @@
  * MCP adapter for task commands
  */
 import type { CommandMapper } from "../../mcp/command-mapper";
-import { registerTaskCommandsWithMcp } from "./shared-command-integration";
+import {
+  registerTaskCommandsWithMcp,
+  type McpSharedCommandConfig,
+} from "./shared-command-integration";
 import { registerTaskEditTools } from "./task-edit-tools";
 import { log } from "@minsky/shared/logger";
 
 const MANY_TO_READ =
-  "For many statuses use `refs_status`; to change kind or tags on many tasks, `tasks_bulk-edit`.";
+  "Statuses? `refs_status`. `tasks_bulk-edit` → change kind or tags on many tasks";
 const MANY_TO_CHANGE =
   "To change kind or tags on many tasks use `tasks_bulk-edit`; for many statuses, `refs_status`.";
+
+const SPEC_HEADER = "\n\nSpec:\n";
+const SPEC_REFERENCE = "[see spec field]";
+const WORKSPACE_TAIL =
+  /^\n\nSession: (?:\(none\)|\S+ \[\S+\] \(\S+\)(?:\n {2}Last activity: [^\r\n]+)?)$/u;
+
+/** The CLI reads message alone. Only an opted-in MCP reader can rely on the sibling spec. */
+export function taskGetModelView(result: unknown, params: Record<string, unknown>): unknown {
+  if (
+    params.includeSpec !== true ||
+    !result ||
+    typeof result !== "object" ||
+    !("success" in result && result.success === true) ||
+    "error" in result ||
+    "isError" in result ||
+    !("taskId" in result && typeof result.taskId === "string") ||
+    !("spec" in result && typeof result.spec === "string" && result.spec.length > 0) ||
+    !("message" in result && typeof result.message === "string")
+  ) {
+    return result;
+  }
+
+  const { message, spec, taskId } = result;
+  if (
+    !message.startsWith(`Task ${taskId} retrieved\n\n`) ||
+    message.includes(SPEC_REFERENCE) ||
+    message.indexOf(SPEC_HEADER) !== message.lastIndexOf(SPEC_HEADER)
+  ) {
+    return result;
+  }
+
+  // Match the entire delimited field. A prefix of a longer spec is not a duplicate.
+  const [before, tail] = message.split(SPEC_HEADER + spec);
+  if (tail === undefined || (tail !== "" && !WORKSPACE_TAIL.test(tail))) return result;
+  return { ...result, message: `${before}${SPEC_HEADER}${SPEC_REFERENCE}${tail}` };
+}
 
 /**
  * Registers task tools with the MCP command mapper
  */
 export function registerTaskTools(
   commandMapper: CommandMapper,
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
+  container?: import("@minsky/domain/composition/types").AppContainerInterface,
+  registry?: McpSharedCommandConfig["registry"]
 ): void {
   log.debug(
     "Exposing task commands via shared command integration (commands already registered during CLI init)"
@@ -28,6 +68,7 @@ export function registerTaskTools(
   // Expose shared-registry task commands via MCP
   registerTaskCommandsWithMcp(commandMapper, {
     container,
+    registry,
     debug: true,
     commandOverrides: {
       "tasks.list": {
@@ -53,7 +94,12 @@ export function registerTaskTools(
         },
       },
       "tasks.get": {
-        description: `Get a specific task by ID. ${MANY_TO_READ}`,
+        description: `Get a specific task by ID. See modelView. ${MANY_TO_READ}`,
+        modelView: {
+          description:
+            "With includeSpec and modelView true, read spec. Replace exact message copy if unambiguous. Omit modelView for message only.",
+          project: taskGetModelView,
+        },
       },
       "tasks.create": {
         description:

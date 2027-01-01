@@ -351,8 +351,9 @@ interface TabsContextValue {
    * EXCLUDED from persistence (see the persist effect below) so a reload does
    * NOT resurrect it. Does not navigate — the caller is presumably already
    * rendering that route's own error state and should stay there.
+   * Pass false once the same entity resolves again to restore its saved tab.
    */
-  markTabError: (path: string) => void;
+  markTabError: (path: string, error?: boolean) => void;
   /**
    * Activate the tab one step from the active one and return its path, or null
    * when the move is a no-op (mt#3469).
@@ -569,8 +570,12 @@ export function TabsProvider({ children }: { children: ReactNode }) {
     [navigate, pathname]
   );
 
-  const markTabError = useCallback((path: string) => {
-    setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, error: true } : t)));
+  const markTabError = useCallback((path: string, error = true) => {
+    setTabs((prev) => {
+      const tab = prev.find((t) => t.path === path);
+      if (!tab || Boolean(tab.error) === error) return prev;
+      return prev.map((t) => (t.path === path ? { ...t, error } : t));
+    });
   }, []);
 
   const activateRelativeTab = useCallback(

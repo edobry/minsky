@@ -12,7 +12,7 @@ import { type RuleFormat } from "@minsky/domain/rules";
 import { log } from "@minsky/shared/logger";
 import { resolveWorkspacePath as defaultResolveWorkspacePath } from "@minsky/domain/workspace";
 import {
-  searchRulesEnhanced,
+  searchRulesEnhanced as defaultSearchRulesEnhanced,
   listRulesFiltered,
 } from "@minsky/domain/rules/rules-command-operations";
 import { rulesListCommandParams, rulesSearchCommandParams } from "./rules-parameters";
@@ -21,6 +21,7 @@ import { rulesListCommandParams, rulesSearchCommandParams } from "./rules-parame
  * Dependencies for rules list/search commands (injectable for testing)
  */
 export interface RulesListSearchCommandsDeps {
+  searchRulesEnhanced?: typeof defaultSearchRulesEnhanced;
   resolveWorkspacePath?: typeof defaultResolveWorkspacePath;
 }
 
@@ -30,6 +31,7 @@ export function registerListSearchCommands(
   },
   deps?: RulesListSearchCommandsDeps
 ): void {
+  const { searchRulesEnhanced = defaultSearchRulesEnhanced } = deps ?? {};
   const resolveWorkspacePath = deps?.resolveWorkspacePath ?? defaultResolveWorkspacePath;
   targetRegistry.registerCommand({
     id: "rules.list",

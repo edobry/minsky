@@ -118,6 +118,7 @@ describe("updateSessionImpl: dry run", () => {
       gitService,
       sessionDB,
       getCurrentSession: async () => undefined,
+      fetchUpdateBase: async (_workdir, branch) => `origin/${branch}`,
       predictConflicts: async (workdir) => {
         checked.push(workdir);
         return {

@@ -207,6 +207,16 @@ describe("planReplay", () => {
     expect(formatPlan(plan)).toContain("not reviewable: 1\n  in-lock: bun.lock");
   });
 
+  test("warns that interruption can lose the current review before a restart", () => {
+    const plan = planReplay(planInput([1]));
+
+    const report = formatPlan(plan);
+
+    expect(report).toContain("Stopping the process can interrupt the current review.");
+    expect(report).toContain("only saved, completed reviews with matching inputs");
+    expect(report).toContain("A subscription refusal stops the run after recording the failure.");
+  });
+
   test("runs no more than the limit and says how many are kept", () => {
     const plan = planReplay(planInput([1, 2, 3], { limit: 2 }));
     expect(plan.toRun).toHaveLength(2);

@@ -20,7 +20,7 @@
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
-import { readJsonlObjects } from "./jsonl-lines";
+import { readJsonlObjects, type JsonlOpenOptions } from "./jsonl-lines";
 import type { ChatFile } from "./save-delay";
 import type { RawTurnLine } from "./transcript-source";
 import { belongsInTranscript } from "./queued-message";
@@ -127,7 +127,8 @@ const isTurnLine = (line: RawTurnLine): boolean =>
 export async function snapshotChat(
   { file, kind }: SampledChat,
   id: string,
-  nowMs: number
+  nowMs: number,
+  open?: JsonlOpenOptions["open"]
 ): Promise<ChatSnapshot> {
   const times: number[] = [];
   const turnLines = new Map<string, number>();
@@ -135,7 +136,8 @@ export async function snapshotChat(
   const wantsTurns = file.size <= MAX_TURN_FILE_BYTES;
   let last = 0;
 
-  for await (const object of readJsonlObjects(file.path)) {
+  const objects = readJsonlObjects(file.path, undefined, { open, throwOnOpenError: true });
+  for await (const object of objects) {
     const line = object as RawTurnLine;
     const time = typeof line.timestamp === "string" ? Date.parse(line.timestamp) : NaN;
     if (!Number.isNaN(time)) last = time;

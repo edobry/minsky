@@ -34,6 +34,14 @@ Both conditions must hold:
 2. The compiled `CLAUDE.md`'s size grows by MORE than `GROWTH_THRESHOLD_BYTES` (2,000
    bytes) between the PR's merge-base and its head.
 
+**With the short guide on for Claude** (`compile.shortText: true`, see
+[the short always-loaded text](../../short-always-loaded-text.md)), `CLAUDE.md` is assembled from
+`.minsky/rules/always-loaded/short.md` and not from the always-loaded rules. A rule can then grow by
+any amount and the difference measured here stays 0. What the gate still prices is growth of
+`short.md` itself, which its own limit of 32,768 bytes already bounds. The 15,000-character limit per
+rule works as before. Not priced: growth of rules that arrive with matching files or that the short
+guide only points at.
+
 **Unit note:** this gate measures BYTES: the size on disk of the compiled file, the count
 `wc -c` reports. It is NOT `content.length` (JS string length / UTF-16 code units), which is what
 the SIBLING aggregate size-budget module (`size-budget.ts`) measures and correctly calls "chars."

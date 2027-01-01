@@ -1,6 +1,7 @@
 /**
  * mt#6189: `tasks.get`, `session.start` and `tasks.claims.list` say who else is on a task.
  */
+import { captureWorkspaceEvents } from "../../../../utils/test-utils/workspace-events.ts";
 import { describe, expect, test } from "bun:test";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
@@ -291,6 +292,28 @@ describe("session.start: who else is on the task", () => {
         startSession: async () => ({ sessionId: "s-new", taskId: "mt#101" }),
       }
     ).execute({ task: "mt#101", callerActorId: ME }, MCP) as Promise<Answer>;
+
+  test("records the same actor and workspace as dispatch", async () => {
+    const { provider, events } = captureWorkspaceEvents();
+    const command = createSessionStartCommand(
+      async () => ({ sessionProvider: { listSessions: records(OPEN) } }) as never,
+      () => provider,
+      undefined,
+      {
+        peerSources: sources({ events: [] }),
+        startSession: async () => ({ sessionId: "s-new", taskId: "mt#101" }),
+      }
+    );
+    await command.execute({ task: "mt#101", callerActorId: ME }, MCP);
+    expect(events).toMatchObject([
+      {
+        eventType: "session.started",
+        actor: ME,
+        relatedTaskId: "mt#101",
+        relatedSessionId: "s-new",
+      },
+    ]);
+  });
 
   test("another actor's session is shown, the one just made is not", async () => {
     const answer = await start(

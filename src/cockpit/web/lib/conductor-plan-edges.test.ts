@@ -263,7 +263,7 @@ describe("a verdict that is unknown though the readings are fresh", () => {
     expect(view.verdict).toBe("Can't tell.");
     expect(view.tone).toBe("cant-tell");
     expect(view.sub).toBe(
-      "Usage can't be judged: the usage history can't be read. It was last read 11:40 PM."
+      "Usage can't be judged: the plan states no course. It was last read 11:40 PM."
     );
   });
   test("the readings are not called old", () => {

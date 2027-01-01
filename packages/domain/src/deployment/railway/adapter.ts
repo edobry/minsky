@@ -256,6 +256,23 @@ export interface AcquireDeploymentOptions {
   onPoll?: (message: string) => void;
 }
 
+/** Split long sleeps without issuing extra queries. Recheck the shared deadline
+ * after each chunk in case the previous timer woke late. */
+async function waitForNextPoll(
+  timing: Pick<AcquireDeploymentOptions, "sleep" | "now">,
+  intervalMs: number,
+  deadlineMs: number
+): Promise<void> {
+  const maxDelayMs = 2_147_483_647;
+  let remaining = intervalMs;
+  while (remaining > 0) {
+    const delay = Math.min(remaining, maxDelayMs, deadlineMs - timing.now());
+    if (delay <= 0) return;
+    await timing.sleep(delay);
+    remaining -= delay;
+  }
+}
+
 /**
  * Acquire the deployment a wait should track.
  *
@@ -297,7 +314,7 @@ export async function acquireDeploymentAtOrAfter(
         ? `waiting for a deployment newer than ${options.notBefore} (newest seen: ${newestSeen.createdAt})`
         : `waiting for a deployment newer than ${options.notBefore} (none seen yet)`
     );
-    await options.sleep(options.pollIntervalMs);
+    await waitForNextPoll(options, options.pollIntervalMs, options.deadlineMs);
     node = await options.fetchNewest();
     if (node) newestSeen = node;
   }
@@ -321,10 +338,13 @@ export class RailwayDeploymentAdapter implements DeploymentPlatformAdapter {
     return toRecord(latest);
   }
 
-  async waitForLatestDeployment(options?: WaitForLatestOptions): Promise<DeploymentRecord> {
+  async waitForLatestDeployment(
+    options?: WaitForLatestOptions,
+    deps = { getValidRailwayToken, fetchDeployments, fetchDeploymentById, now: Date.now, sleep }
+  ): Promise<DeploymentRecord> {
     const timeoutSeconds = options?.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
     const pollIntervalSeconds = options?.pollIntervalSeconds ?? DEFAULT_POLL_INTERVAL_SECONDS;
-    const deadline = Date.now() + timeoutSeconds * 1000;
+    const deadline = deps.now() + timeoutSeconds * 1000;
 
     // mt#3890: with `notBefore`, "latest at call time" is not good enough —
     // an old deployment must not satisfy a wait for a NEW one. Parsed up
@@ -337,15 +357,15 @@ export class RailwayDeploymentAdapter implements DeploymentPlatformAdapter {
     // deployment kicks off mid-wait (e.g., another push) we will still be
     // tracking the one that was latest at call time — by design, since the
     // caller's intent is "the deploy I just pushed."
-    const token = await getValidRailwayToken();
+    const token = await deps.getValidRailwayToken();
     const initialNode = await acquireDeploymentAtOrAfter({
-      fetchNewest: async () => (await fetchDeployments(this.config.serviceId, 1, token))[0],
+      fetchNewest: async () => (await deps.fetchDeployments(this.config.serviceId, 1, token))[0],
       notBeforeMs,
       notBefore,
       timeoutSeconds,
       deadlineMs: deadline,
-      now: () => Date.now(),
-      sleep,
+      now: deps.now,
+      sleep: deps.sleep,
       pollIntervalMs: pollIntervalSeconds * 1000,
       // mt#1576: the acquire phase is otherwise entirely silent, and it is
       // where a post-merge wait spends most of its life. Passed raw because
@@ -368,20 +388,20 @@ export class RailwayDeploymentAdapter implements DeploymentPlatformAdapter {
       return lastRecord;
     }
 
-    while (Date.now() < deadline) {
+    while (deps.now() < deadline) {
       // mt#1576: before the sleep, for the same reason as the acquire loop —
       // the transport must see activity at the START of each idle window.
       notifyProgress(
         options?.onProgress,
         `deployment ${targetId}: ${lastRecord.status} (polling every ${pollIntervalSeconds}s)`
       );
-      await sleep(pollIntervalSeconds * 1000);
+      await waitForNextPoll(deps, pollIntervalSeconds * 1000, deadline);
 
       // Fetch the targeted deployment by ID directly, so we don't depend on
       // it remaining in the service's most-recent-N deployments window —
       // high-frequency deploys would otherwise cause it to fall out of view
       // while still in progress and trip a false-CANCELLED.
-      const found = await fetchDeploymentById(targetId, token);
+      const found = await deps.fetchDeploymentById(targetId, token);
       if (!found) {
         // Railway returned no record for this deployment ID. This is genuinely
         // unusual (deletion / retention) — surface as a typed error rather

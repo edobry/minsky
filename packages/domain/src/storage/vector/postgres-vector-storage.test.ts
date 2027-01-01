@@ -292,6 +292,69 @@ function makeStorage(
   );
 }
 
+describe("exact cosine scoring of supplied candidates", () => {
+  const ids = ["parallel", "oblique", "opposite", "zero", "absent"];
+  const query = [2, 0, 0];
+  const expected = [
+    { id: "parallel", cosine: 1 },
+    { id: "oblique", cosine: 0.6 },
+    { id: "opposite", cosine: -1 },
+  ];
+
+  test("binds one candidate set and returns signed cosines without invalid vectors", async () => {
+    const recorder = newRecorder();
+    const storage = makeStorage(recorder, {
+      config: { tableName: "embeddings", idColumn: "entity_id", embeddingColumn: "embedding" },
+      rows: [...expected, { id: "zero", cosine: NaN }, { id: "absent", cosine: null }],
+    });
+
+    const scores = await storage.cosineScores(query, ids);
+
+    expect(scores).toEqual(expected);
+    expect(recorder.unsafeCalls).toHaveLength(1);
+    const call = at(recorder.unsafeCalls, 0);
+    expect(call.params).toEqual(["[2,0,0]", ...ids]);
+    expect(call.query).toContain("cosine_distance(embedding, $1::vector)");
+    expect(call.query).toContain("WHERE entity_id IN");
+    expect(call.query).not.toContain(at(ids, 0));
+  });
+
+  test("makes no SQL call when no IDs qualify", async () => {
+    const recorder = newRecorder();
+    const storage = makeStorage(recorder);
+
+    expect(await storage.cosineScores(query, [])).toEqual([]);
+    expect(recorder.unsafeCalls).toEqual([]);
+  });
+
+  test("handles non-unit vectors, missing values and excluded rows in memory", async () => {
+    const storage = new MemoryVectorStorage(3);
+    await storage.store("parallel", [9, 0, 0]);
+    await storage.store("oblique", [3, 4, 0]);
+    await storage.store("opposite", [-1, 0, 0]);
+    await storage.store("zero", [0, 0, 0]);
+    await storage.store("unrelated", query);
+
+    const scores = await storage.cosineScores(query, ids);
+
+    expect(scores).toEqual(expected);
+    expect(await storage.hasVector("parallel")).toBe(true);
+    expect(await storage.hasVector("zero")).toBe(false);
+    expect(await storage.hasVector("absent")).toBe(false);
+  });
+
+  test("checks the source vector itself without requiring a JSON metadata column", async () => {
+    const recorder = newRecorder();
+    const storage = makeStorage(recorder, { rows: [] });
+
+    expect(await storage.hasVector("unknown")).toBe(false);
+
+    const call = at(recorder.unsafeCalls, 0);
+    expect(call.params).toEqual(["unknown"]);
+    expect(call.query).toContain("vector_norm(vector) > 0");
+  });
+});
+
 describe("PostgresVectorStorage.search — dispatch", () => {
   test("an UNFILTERED search opens no transaction and issues no SET LOCAL", async () => {
     const recorder = newRecorder();

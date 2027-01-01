@@ -238,6 +238,27 @@ export const CHAT_TABLES: Record<string, ChatTable> = {
       agent_kind: NAME,
     },
   },
+  peer_messages: {
+    leave: {
+      id: ID,
+      source: NAME,
+      sender_app: NAME,
+      sender_id: ID,
+      sender_evidence: NAME,
+      recipient_app: NAME,
+      recipient_id: ID,
+    },
+  },
+  peer_message_delivery_attempts: {
+    leave: {
+      message_id: ID,
+      id: ID,
+      target_app: NAME,
+      target_id: ID,
+      outcome: NAME,
+      receipt_id: ID,
+    },
+  },
   minsky_session_links: {
     leave: { agent_session_id: ID, minsky_session_id: ID, link_type: NAME },
   },
@@ -285,6 +306,10 @@ const tables = (reason: string, names: string): Record<string, string> =>
 
 /** Tables that are not chats, with the reason. The script does not read them. */
 export const OTHER_TABLES: Record<string, string> = {
+  ...tables(
+    "Conductor scheduling IDs, times, outcomes and evidence references. Message text stays in Interchat.",
+    "conductor_decisions conductor_work_events conductor_message_refs"
+  ),
   ...tables(
     RECORD,
     "asks memories tasks task_specs task_relationships deleted_task_ids work_package_members " +

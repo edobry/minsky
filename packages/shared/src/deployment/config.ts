@@ -158,8 +158,7 @@ export interface LocalSelfRestart {
   /**
    * What triggers the restart, as a clause that reads after "it restarts
    * itself:" (lower-case start, no closing full stop). Say which changes
-   * trigger it: a change outside that set leaves the service running, and the
-   * reader is then pointed at `startCommand`.
+   * trigger it: a change outside that set leaves the service running.
    */
   how: string;
   /**
@@ -172,11 +171,8 @@ export interface LocalSelfRestart {
 }
 
 /**
- * Minutes after a checkout update past which a self-restarting service that
- * has still not restarted will not restart by waiting longer: either the
- * change did not touch what triggers its restart, or the restart failed. Five
- * times its expected delay, rounded up. One definition, so the tools that
- * quote it cannot disagree.
+ * Minutes after a checkout update at which to investigate an idle service.
+ * Five times its expected delay, rounded up. Running calls may take longer.
  */
 export function selfRestartOverdueMinutes(selfRestart: LocalSelfRestart): number {
   return Math.max(1, Math.ceil((selfRestart.expectWithinSeconds * 5) / 60));

@@ -1,6 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the default command runner starts a real shell, and the file through which the test and that shell meet has to be real too; each test has its own mkdtemp folder. */
 import { afterEach, describe, test, expect, beforeEach } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
@@ -375,14 +375,15 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       // Prints its own process id, then becomes a process that would outlive the test. The limit
       // runs on the test's clock and is reached only when the output is there.
       clock.useFakeTimers();
-      const printed = join(folder, "printed");
-      const stopped = runCommand(`echo $$; : > '${printed}'; exec sleep 60`, {
+      let output = "";
+      const stopped = runCommand("echo $$; exec sleep 60", {
         ...options,
         timeoutMs: 300,
+        onStdout: (chunk) => {
+          output += chunk;
+        },
       }).catch((error: unknown) => error);
-      await untilTrue(() => existsSync(printed));
-      // The output is in the pipe; these turns of the event loop take it out.
-      for (let turn = 0; turn < 10; turn++) await new Promise((done) => setImmediate(done));
+      await untilTrue(() => output.includes("\n"));
       clock.advanceTimersByTime(300);
       const failure = await stopped;
 

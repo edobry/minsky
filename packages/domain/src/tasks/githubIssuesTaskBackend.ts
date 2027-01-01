@@ -210,6 +210,12 @@ export class GitHubIssuesTaskBackend implements TaskBackend {
   // ---- TaskBackend Interface Methods ----
 
   async listTasks(options?: TaskListOptions): Promise<Task[]> {
+    // The issues reader can only fetch the entire inventory. An empty result
+    // on an unsupported lookup would let automated callers file duplicates.
+    if (options?.exactTitles) {
+      if (!options.exactTitles.length) return [];
+      throw new Error("GitHub Issues does not support bounded title lookup");
+    }
     try {
       const result = await this.getTasksData();
       if (!result.success) {

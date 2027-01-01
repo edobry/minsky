@@ -113,7 +113,9 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 **Status colors (healthy/warning) are a documented exception — raw Tailwind palette, never hex (mt#2641; lint-enforced via the rule's `statusFiles`/`blessedHues` options, mt#2916).** Every status widget that renders a healthy/warning indicator — `Changesets`, `McpServerStatus`, `MemoriesHealth`, `EmbeddingsPage`, and the shared `components/AnomalyBanner.tsx` and `lib/status-dot.ts` they import, and others — uses raw Tailwind palette classes for that purpose: `bg-emerald-500`/`text-emerald-500` and `bg-green-400`/`text-green-400` for healthy, `bg-amber-500`/`text-amber-500` and `bg-amber-400`/`text-amber-400` for warning. This is the BLESSED convention, not a violation of "semantic tokens only" above: that rule governs structural/surface colors (background, foreground, border) where a semantic layer is what makes dark-mode-first and per-theme evolution work. Per-status healthy/warning color is a narrower convention, already consistent across every widget that needs it, and introducing dedicated `success`/`warning` design tokens (a `tailwind.config.ts` extension plus a multi-file migration) is a bigger design-system change with no concrete driver today. Two things stay non-negotiable regardless, and both are lint-enforced with zero exceptions: (a) **error states always use the semantic `destructive` token** — never a raw color like `text-red-400` (see `ErrorState`, `src/cockpit/web/components/ErrorState.tsx`); (b) **never raw hex or arbitrary values** (`bg-[#10b981]`) — only Tailwind's named palette, and only the emerald/green/amber families, and only in the `COCKPIT_STATUS_FILES` list declared in `eslint.config.js`. A genuinely new status-indicator widget adds itself to that list (a design decision, not a lint tweak); a widget with a legitimately different raw-color need (syntax highlighting, categorical entity badges, a third-party color convention like GitHub's PR states) gets a fully-exempted file-level entry with a recorded justification instead, per the same config block. If the raw-color repetition ever becomes a real migration cost, or a widget needs a third distinct status, revisit as a `success`/`warning` token pair — `tailwind.config.ts` already carries adjacent prior art for that pattern (`warn.amber`, used by `Rail.tsx`'s attention badge, and the `liveness.*` scale used by session-liveness indicators).
 
-**Density as a feature.** Information density is rewarded. Tighter spacing than a marketing site. Tables with row-density toggles. Compact typography in data areas. Generous whitespace ONLY where it serves scanning or focus — not as default.
+**Show, then tell.** Draw a state (bar, position, mark) before you write about it. No sentence repeats a number, bar or empty cell already on screen. A mark is an icon, a color and one or two visible words. The rules and limits are in `docs/design-system.md` §8; read it before adding text to the UI.
+
+**Density as a feature.** Information density is rewarded: facts per glance, not words. Tighter spacing than a marketing site. Tables with row-density toggles. Compact typography in data areas. Generous whitespace ONLY where it serves scanning or focus — not as default.
 
 **No template defaults.** If another agent given the same prompt would produce the same output, the design has failed. The Cockpit aesthetic should feel chosen, not generated.
 
@@ -123,7 +125,7 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 **Server state via TanStack Query.** All server-state fetching goes through `useQuery`/`useMutation` (mt#1773 shipped this stack; mt#2616 finished migrating the last raw-`fetch`+`useState` holdouts). Set sensible `staleTime` and `refetchInterval` per widget. Invalidate the query cache on mutations. Do not use bare `fetch` + `useState` for server data — it doesn't compose with cache invalidation, error retry, or loading states. Use the shared `LoadingState`/`ErrorState` components (`src/cockpit/web/components/`) for `isLoading`/`isError` branches instead of hand-rolled inline text.
 
-**Accessibility-first primitives.** Use shadcn/ui's Radix-backed primitives (Button, Card, Dialog, Tabs, Command — `src/cockpit/web/components/ui/`). Every interactive element has a visible focus state. Every icon has an `aria-label`. Keyboard navigation works (Tab/Shift+Tab/Enter/Esc). Test with the browser DevTools accessibility audit.
+**Accessibility-first primitives.** Use shadcn/ui's Radix-backed primitives (Button, Card, Dialog, Tabs, Command — `src/cockpit/web/components/ui/`). Every interactive element has a visible focus state. An icon that stands alone has an accessible name; an icon beside its visible label is `aria-hidden`. Keyboard navigation works (Tab/Shift+Tab/Enter/Esc). Test with the browser DevTools accessibility audit.
 
 **Avoid waterfalls.** Don't sequence client-side data fetches when they can run in parallel. Use `Promise.all` for parallel fetches. Use `useQueries` for parallel TanStack Query calls. Pattern reference: `vercel-labs/react-best-practices`.
 
@@ -135,7 +137,7 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 **Page vs. card placement.** The home page has two tiers: a **System Status** card grid (compact status indicators — BasicHealth, Attention, Credentials) and **nav tiles** linking to feature pages. The decision criteria: **status indicators and health-check surfaces → card**. **Interactive tools with list+detail, filtering, session pickers, or multi-step workflows → dedicated page route** (`/agents`, `/context`, `/tasks`, etc.). A widget whose spec says "tab" means a page route in cockpit vocabulary. Originating incident: mt#2136 (ContextInspector was specced as a tab but placed as a card).
 
-**Progressive disclosure as state pattern.** Loading, empty, error, and success states are first-class. Show what's necessary right now; reveal more on demand. Avoid the "skeleton everywhere then fully-rendered" jump — prefer staged reveals where useful. Don't render an empty widget shell when the data isn't ready; render a meaningful placeholder.
+**Progressive disclosure as state pattern.** Loading, empty, error, and success states are first-class. Show what's necessary right now; reveal more on demand. Avoid the "skeleton everywhere then fully-rendered" jump — prefer staged reveals where useful. Don't render an empty widget shell when the data isn't ready; render a placeholder in the shape of what is coming, not an explanation.
 
 **Mental-model alignment to Minsky's domain.** Tasks, sessions, changesets, PRs, attention/asks ARE the organizing entities. Widgets respect their conventions: task IDs (`mt#X`) are universal anchors; session liveness is a first-class status; PR state maps cleanly to changeset state. Don't invent abstractions — surface the existing domain.
 
@@ -143,19 +145,27 @@ Full model — the three axes, the four amendments the codebase audit forced, th
 
 ## Operator dev loop
 
-**A merged/pulled change is usually ALREADY LIVE — don't reflexively rebuild/restart (mt#2970).**
-Under a tray-supervised cockpit (`Minsky Cockpit.app`), the tray watches the source tree and
-self-updates: `cockpit-tray/src-tauri/src/watcher_web.rs` (mt#2297) auto-rebuilds the web bundle on
-`src/cockpit/web` changes, and `cockpit-tray/src-tauri/src/watcher_backend.rs` (mt#2299)
-auto-restarts the daemon on any other module change under `src/**` or `packages/*/src` (mt#4230,
-mt#5060). The daemon spawns from SOURCE (`bun run src/cli.ts`), so a restart picks up backend TS
-with no build step. Net effect: when `main` fast-forwards to a merge touching the daemon's import
-closure, the running cockpit reflects it within seconds — no manual `cockpit:build` or restart
-needed.
+**Check the running daemon before claiming a merge is live or a restart is needed.**
+The tray rebuilds the web bundle on `src/cockpit/web` changes (`watcher_web.rs`, mt#2297).
+For backend changes, `watcher_backend.rs` asks the supervisor to restart from source
+(`bun run src/cli.ts`). A checkout update alone proves neither delivery nor a restart.
 
-- **PROBE before claiming the running cockpit is stale, or telling the operator to rebuild/restart.**
-  "It's merged, so the running cockpit must be old" is an UNVERIFIED premise — the tray has very
-  likely already applied it. Check the live daemon first: `curl http://127.0.0.1:<port>/api/tasks/<id>`
+The revision check requires a tray rebuilt and installed with mt#3589 (see mt#2962).
+With a healthy Git checkout the watcher checks HEAD every five seconds while idle and
+waits two seconds before reporting eligible committed changes missed by native notifications.
+For a single isolated fast-forward on an awake host, budget up to 80 seconds before
+stop and startup, plus scheduling and file processing. Polling, two successful Git reads
+and debounce take up to 11 seconds. During normal mid-turn work, the active-turn gate
+(mt#3048) dominates that budget with a 60-second grace, a final five-second polling
+interval and up to two seconds each for the first and last probes. This assumes a healthy
+watcher with no queued work. Read failures retry from the last known revision. A missed notification
+for an uncommitted edit in a Git checkout can still leave the daemon stale. Older trays can
+miss even a fast-forward for more than five minutes. Source installs without Git compare
+file metadata instead. If that check fails or exceeds 8,830 entries, the native watcher
+remains active and the tray discards the incomplete scan.
+
+- **Probe before intervening.** Check `/api/health` for the running revision and uptime,
+  then probe the changed behavior, for example `curl http://127.0.0.1:<port>/api/tasks/<id>`
   and confirm the changed field is present/absent. Killing a healthy daemon before reading its served
   state destroys the evidence of whether the restart was even needed. (Premise-verification family:
   memory `da2b73ea`; merged≠usable altitude: `427cdf15`.)

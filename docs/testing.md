@@ -253,6 +253,17 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ## Troubleshooting
 
+### Pending timers or children
+
+A line such as `[test-leak] example.test.ts interval=1 timeout=0 child=1` is advisory.
+It does not change the exit code. The preload observed a pending interval and child
+after allowing two event-loop turns for cleanup. This can be short-lived work.
+
+Start with the named file. Check that teardown clears timers, stops retries, and
+awaits child exit even when an assertion fails. The preload attributes a timer chain
+to the file that started it. Other asynchronous callbacks can appear under the file
+running when they scheduled work. See [what the check can miss](testing-patterns.md#pending-work-between-test-files).
+
 ### "Integration tests failing"
 
 - For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit

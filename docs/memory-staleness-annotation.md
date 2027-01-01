@@ -14,6 +14,55 @@ This annotates the record at read time with the observed delta: the tracking tas
 memory itself names has reached a completed status. It does not edit, retire, or rank the
 record.
 
+## Current and historical versions
+
+By default, `memory_search` and related results from `memory_similar` omit superseded
+versions. Both use the live memory rows to check project, type, scope and version.
+Related results also exclude the source memory, even when requested by short ID.
+
+To search history, run `minsky memory search --include-superseded` with your query or set
+`excludeSuperseded` to `false` in MCP. An explicit `excludeSuperseded` value takes precedence
+over `includeSuperseded` when both are supplied.
+
+`memory_get` still returns the version its ID names. Its `supersededBy` field points to the
+next version. Use `memory_lineage` to follow the chain. Ordinary `memory_list` results also
+include historical versions.
+
+### Interpreting search results
+
+Both reads rank by cosine. Each score uses the lengths of both vectors, so an embedding
+with a length other than one can still rank correctly. The displayed score ranges from
+zero to one. Negative cosines display as zero but retain their relative order. A minimum
+similarity includes hits exactly on the threshold.
+
+For up to 2,048 eligible IDs the service scores every available vector. Above that bound
+it also checks up to 2,048 nearest candidates from the existing L2 index. It checks their
+eligibility, reranks the combined set by cosine and marks the page `candidate-limit`.
+If the extra lookup or its eligibility check fails, the service still scores the original
+eligible IDs and keeps that warning. If scoring fails, it returns `storage-unavailable`.
+A closer memory may still be outside both windows. The service loads full bodies only for
+the final hits and the source of a related-memory lookup.
+
+An empty result without an `issue` or degradation means no match. Callers of the domain
+service can use `similarWithStatus` to get the same diagnostics as `search`. The existing
+`similar` method returns just the result array.
+
+| `issue`                 | Meaning                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `candidate-limit`       | The service reached its candidate bound. Results can be incomplete.               |
+| `index-gap`             | Some eligible rows have missing or unusable vectors. Other hits remain available. |
+| `eligibility-changed`   | A selected memory disappeared or stopped matching before its body was loaded.     |
+| `source-unindexed`      | The source has no usable vector. Its body remains available by ID.                |
+| `source-not-found`      | The supplied ID did not resolve to a memory.                                      |
+| `embedding-unavailable` | The provider failed or returned an unusable query vector.                         |
+| `storage-unavailable`   | A read failed.                                                                    |
+| `unsupported`           | The storage adapter lacks the required vector operations.                         |
+
+Before repairing an index, compare the provider, model and revision used for indexing and
+querying, the dimensions and normalization applied at each step, and the indexed content
+hash or revision against the current body. A vector's length alone cannot establish which
+model produced it or whether its source changed. Reading a memory does not reindex it.
+
 ## Which reads are annotated
 
 **Both `memory_search` and `memory_get`.** Annotating only inside `search()` would be the wrong
@@ -50,14 +99,16 @@ Two sources, in priority order.
 
 **2. Retirement-clause patterns over the body**, used when the association is absent.
 
-The association is **absent on records written before the write path derived it and not yet
-covered by the backfill** (`scripts/backfill-memory-associations.ts`, idempotent, dry-run by
-default). Until a record has an association, the text scan carries it, and source (1) takes over
-for free afterwards.
+Older records may lack `tracksTask` until the backfill runs
+(`scripts/backfill-memory-associations.ts`, idempotent and dry-run by default).
+Removing a tracking link also leaves that key absent. In both cases the reader checks
+the description and body for a retirement clause.
 
-Consequence worth stating plainly: **an absent `tracksTask` key means "not backfilled", never
-"no tracking task exists"**, so a record whose association map lacks the key falls THROUGH to
-the text scan rather than short-circuiting to "current".
+`memory_supersede` inherits omitted association keys. When the tracking task changes,
+pass the new task IDs in `associations.tracksTask` so the replacement uses them from
+its first read. To remove the link in the same write, pass `{"tracksTask":[]}` as
+`associations`. If the clause no longer applies, remove it from the replacement's
+description and body too.
 
 ### The pattern set, and why it is narrow
 
@@ -310,6 +361,25 @@ the annotation already fired.
   }
 }
 ```
+
+### Choosing which results to open
+
+By default, MCP `memory_search` returns the full `record` shown above. Leave
+`modelView` off when you need every body. For discovery, a client that offers the
+option can send `modelView: true`. The order, scores, metadata and warnings stay
+intact. The first record stays complete. A later record can have
+`contentOmitted: true` in place of `content`. An omitted body differs from an
+empty string.
+
+Before relying on an omitted record, call `memory_get` with its `id`. Compare the
+returned `id` and `updatedAt` with the search hit. Read the new warnings even
+when both fields match. A tracked task can change without an edit to the memory.
+If the lookup fails or either field differs, repeat the search without `modelView`
+and reassess the current result.
+
+Hits with freshness annotations or tracked tasks retain their bodies. History
+requests, degraded searches and unfamiliar response shapes stay complete.
+A large first result can exceed 8 KiB on its own.
 
 ### `memory_get`'s shape is ADDITIVE
 

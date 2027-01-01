@@ -1,16 +1,15 @@
 import { useState } from "react";
+import { localDateTime } from "../lib/conductor-allowance";
 import {
   basis,
   compareReset,
   elapsedPercent,
-  exampleWindows,
   fableNote,
   fableUnknownReasons,
   fableUsable,
   isAged,
   readingIssue,
   resetOptions,
-  scenarioStart,
   type PlanRow,
   type ResetTiming,
   type Snapshot,
@@ -23,13 +22,6 @@ const number = (n: number) => n.toLocaleString(undefined, { maximumFractionDigit
 const percent = (n: number) => number(n) + "%";
 const grid =
   "grid grid-cols-[1fr_auto] lg:grid-cols-[10rem_1fr_7rem_8rem] items-center gap-x-4 gap-y-1";
-const date = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 // A whole or decimal number from zero to `max`. What is typed stays in the field
 // while it is incomplete, and the last valid value stays in use. A value set from
@@ -37,6 +29,7 @@ const date = (ms: number) =>
 export function NumberField({
   id,
   value,
+  min = 0,
   max,
   step,
   className,
@@ -44,6 +37,7 @@ export function NumberField({
 }: {
   id: string;
   value: number;
+  min?: number;
   max: number;
   step: number;
   className?: string;
@@ -51,13 +45,13 @@ export function NumberField({
 }) {
   const [typed, setTyped] = useState<{ text: string; value: number } | null>(null);
   const draft = typed?.value === value ? typed.text : null;
-  const valid = (n: number) => n >= 0 && n <= max && (step !== 1 || Number.isInteger(n));
+  const valid = (n: number) => n >= min && n <= max && (step !== 1 || Number.isInteger(n));
   return (
     <input
       id={id}
       type="number"
       inputMode={step === 1 ? "numeric" : "decimal"}
-      min={0}
+      min={min}
       max={max}
       step={step}
       aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}
@@ -78,17 +72,7 @@ export function NumberField({
   );
 }
 
-function Allowance({
-  row,
-  time,
-  demo,
-  note,
-}: {
-  row: PlanRow;
-  time: number;
-  demo: boolean;
-  note: string | null;
-}) {
+function Allowance({ row, time, note }: { row: PlanRow; time: number; note: string | null }) {
   const issue = readingIssue(row, time);
   const lastSeen = issue || isAged(row, time);
   const elapsed = elapsedPercent(row, row.observedAt ?? time);
@@ -98,13 +82,13 @@ function Allowance({
     <div className={cn(grid, "border-b border-border/70 py-2 text-sm")}>
       <div>
         {row.label}
-        {!demo && (
+        {
           <div className={small}>
             {row.observedAt == null || row.observedAt > time
               ? "Time unknown"
               : "Measured " + formatDurationShort(time - row.observedAt) + " ago"}
           </div>
-        )}
+        }
       </div>
       <div className="row-start-2 lg:row-auto">
         {issue || used === null ? (
@@ -141,7 +125,7 @@ function Allowance({
             : issue
               ? "Last schedule"
               : "In " + formatDurationShort(row.resetAt - time)}
-        {!demo && row.resetAt != null && <div className={small}>{date(row.resetAt)}</div>}
+        {row.resetAt != null && <div className={small}>{localDateTime.format(row.resetAt)}</div>}
       </div>
       {note && <div className={cn(small, "col-span-full")}>{note}</div>}
     </div>
@@ -387,9 +371,9 @@ function timingNote(plan: Comparison, aged: boolean) {
   );
 }
 
-function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo: boolean }) {
+function ResetChoice({ rows, time }: { rows: PlanRow[]; time: number }) {
   const [timing, setTiming] = useState<ResetTiming>("unknown");
-  const [demand, setDemand] = useState(demo ? 20 : 0);
+  const [demand, setDemand] = useState(0);
   const plan = compareReset(rows, demand, timing, time);
   if (!plan)
     return (
@@ -524,16 +508,9 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
   );
 }
 
-export function ConductorBrief({
-  snapshots,
-  nowMs,
-}: {
-  snapshots: (Snapshot & { revision: number })[];
-  nowMs: number;
-}) {
-  const demo = !snapshots.length;
-  const time = demo ? scenarioStart : nowMs;
-  const visible = demo ? [{ ...exampleWindows, revision: 0 }] : snapshots;
+export function ConductorBrief({ snapshots, nowMs }: { snapshots: Snapshot[]; nowMs: number }) {
+  const time = nowMs;
+  const visible = snapshots;
   const [title, detail] = headline(visible, time);
   const claude = visible.find((snapshot) =>
     snapshot.rows.some((row) => row.scope === "model:fable")
@@ -556,19 +533,17 @@ export function ConductorBrief({
                 key={row.label}
                 row={row}
                 time={time}
-                demo={demo}
                 note={fableNote(row, snapshot.rows, time)}
               />
             ))}
-            {!demo && <MissingLimits snapshot={snapshot} />}
+            {<MissingLimits snapshot={snapshot} />}
           </div>
         ))}
         <div className={cn(small, "leading-relaxed")}>
-          Amber means usage is ahead of even pace.{" "}
-          {demo ? "Renewal times are illustrative." : "Only the readings above are shown."}
+          Amber means usage is ahead of even pace. Only the readings above are shown.
         </div>
       </section>
-      {claude && <ResetChoice key={claude.revision} rows={claude.rows} time={time} demo={demo} />}
+      {claude && <ResetChoice rows={claude.rows} time={time} />}
     </>
   );
 }

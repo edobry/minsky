@@ -53,6 +53,7 @@ async function probe(
     cwd: home,
     env: {
       HOME: home,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       XDG_CONFIG_HOME: home,
       PATH: "/usr/bin:/bin",
       MINSKY_STATE_DIR: join(home, ".local/state/minsky"),

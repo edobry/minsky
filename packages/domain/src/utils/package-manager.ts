@@ -18,6 +18,8 @@ export interface RunCommandOptions {
   cwd: string;
   captureOutput: boolean;
   timeoutMs: number;
+  /** Called after each chunk of standard output is captured. */
+  onStdout?: (chunk: string) => void;
   /** Variables added to the caller's own environment for this command. */
   env?: Record<string, string>;
 }
@@ -65,11 +67,14 @@ const INSTALL_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_CAPTURED_OUTPUT_CHARS = 64 * 1024 * 1024;
 
 /** Collect a stream's text, up to {@link MAX_CAPTURED_OUTPUT_CHARS}. */
-function collectText(stream: Readable | null): () => string {
+function collectText(stream: Readable | null, onChunk?: (chunk: string) => void): () => string {
   let text = "";
   stream?.setEncoding("utf8");
   stream?.on("data", (chunk: string) => {
-    if (text.length < MAX_CAPTURED_OUTPUT_CHARS) text += chunk;
+    if (text.length < MAX_CAPTURED_OUTPUT_CHARS) {
+      text += chunk;
+      onChunk?.(chunk);
+    }
   });
   return () => text;
 }
@@ -87,7 +92,7 @@ function collectText(stream: Readable | null): () => string {
  */
 function runShellCommand(
   command: string,
-  { cwd, captureOutput, timeoutMs, env }: RunCommandOptions
+  { cwd, captureOutput, timeoutMs, env, onStdout }: RunCommandOptions
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, {
@@ -96,7 +101,7 @@ function runShellCommand(
       shell: true,
       stdio: captureOutput ? ["inherit", "pipe", "pipe"] : "ignore",
     });
-    const stdout = collectText(child.stdout);
+    const stdout = collectText(child.stdout, onStdout);
     const stderr = collectText(child.stderr);
     const fail = (reason: string) =>
       reject(

@@ -158,7 +158,13 @@ export function duration(ms: number): string {
 export const num = (value: number) => String(Math.round(value * 10) / 10);
 export const pct = (value: number) => `${num(value)}%`;
 
+export const IF_NO_RESET = " if no reset is used";
+
 const REASONS: Record<string, string> = {
+  "levels-or-share-unknown": "the levels or their share of the week are unknown",
+  "plan-not-begun": "the plan has not begun",
+  "plan-states-no-start-level": "the plan states no level to start from",
+  "plan-states-no-course": "the plan states no course",
   "readings-too-old": "the last reading is too old",
   "history-unavailable": "the usage history can't be read",
   "renewed-since-last-reading": "it renewed since the last reading",

@@ -8,7 +8,9 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { createTestQueryClient } from "../test-utils/query-client";
 import { ReviewerBotStatus } from "./ReviewerBotStatus";
 
 const PROCESS_URL = "http://127.0.0.1:3000/health";
@@ -66,7 +68,10 @@ function payload(over: Record<string, unknown> = {}) {
 
 /** Renders the card over a query cache already holding `p`, so no request is made. */
 function renderCard(p: unknown) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Keep the observer's final Happy DOM timer on the fixture clock.
+  startFakeClock();
+  // Each card owns its client. No cache cleanup timer needs to outlive the render.
+  const client = createTestQueryClient({ gcTime: Infinity });
   client.setQueryData(["widget", "reviewer-bot-status"], { state: "ok", payload: p });
   return render(
     <QueryClientProvider client={client}>
@@ -79,6 +84,7 @@ function renderCard(p: unknown) {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
 });
 
 /** DB stats with nothing notable except the two timestamps A9 compares. */
@@ -107,6 +113,29 @@ function dbStats(over: Record<string, unknown> = {}) {
     ...over,
   };
 }
+
+test("the Reviewer page keeps the service scope visible during loading and unavailable reads", () => {
+  startFakeClock();
+  const client = createTestQueryClient({ gcTime: Infinity });
+  const key = ["widget", "reviewer-bot-status"];
+  client.setQueryDefaults(key, { enabled: false });
+  const service = () => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReviewerBotStatus variant="page-body" summary />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(service());
+  expect(screen.getByText("Service · all projects")).toBeDefined();
+  expect(screen.getByRole("status").textContent).toContain("Loading");
+  client.setQueryData(key, { state: "degraded", reason: "Probe unavailable." });
+  view.rerender(service());
+  expect(screen.getByText("Service · all projects")).toBeDefined();
+  expect(screen.getByText("Probe unavailable.")).toBeDefined();
+  expect(screen.queryByText("Healthy")).toBeNull();
+  expect(screen.queryByText("0")).toBeNull();
+});
 
 describe("ReviewerBotStatus webhooks (mt#5483)", () => {
   const A9 = { ...QUIET_ANOMALIES, a9WebhooksNotArriving: true };

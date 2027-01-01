@@ -1,8 +1,4 @@
-/* eslint-disable custom/no-real-fs-in-tests -- real shard processes meet through real files, in a mkdtemp folder of their own. */
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   aggregateShardResults,
   binPackFiles,
@@ -207,33 +203,38 @@ describe("runShardsConcurrently (real Bun.spawn fan-out)", () => {
   });
 
   it("runs shards concurrently, not sequentially", async () => {
-    // Each shard says that it runs and ends only once all of them do. Run one after another, the
-    // first would wait for shards that start after it, until it gives up without a summary.
-    const GIVE_UP_MS = 6_000;
-    const shardCount = 4;
-    const dir = mkdtempSync(join(tmpdir(), "run-tests-sharded-prototype-"));
+    // Each real child waits for EOF. Count launches before releasing any of them, so a
+    // serial runner records one rather than four without waiting for a test timeout.
     const shard = `
-      import { readdirSync, writeFileSync } from "node:fs";
-      const [dir, own] = process.argv.slice(-2);
-      writeFileSync(dir + "/" + own, "");
-      const givesUpAt = performance.now() + ${GIVE_UP_MS};
-      while (readdirSync(dir).length < ${shardCount}) {
-        if (performance.now() > givesUpAt) process.exit(1);
-        await Bun.sleep(5);
-      }
+      await Bun.stdin.text();
       console.log("1 pass\\n0 fail\\n1 expect() calls\\nRan 1 tests across 1 file. [1.00ms]");`;
+    const commands = Array.from({ length: 4 }, (_, i) => ({
+      label: `shard-${i}`,
+      command: ["bun", "-e", shard],
+    }));
+    const children: Bun.Subprocess<"pipe", "pipe", "pipe">[] = [];
+    let released = false;
     try {
-      const outcomes = await runShardsConcurrently(
-        Array.from({ length: shardCount }, (_, i) => ({
-          label: `shard-${i}`,
-          command: ["bun", "-e", shard, dir, String(i)],
-        }))
-      );
+      const pending = runShardsConcurrently(commands, (command) => {
+        const child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+        children.push(child);
+        // A serial implementation starts later children after the barrier has opened.
+        if (released) child.stdin.end();
+        return child;
+      });
+      const concurrent = children.length;
+      released = true;
+      for (const child of children) child.stdin.end();
+      const outcomes = await pending;
 
+      expect(concurrent).toBe(commands.length);
       expect(outcomes.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
       expect(aggregateShardResults(outcomes).passed).toBe(true);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      for (const child of children) {
+        if (child.exitCode === null) child.kill();
+      }
+      await Promise.all(children.map((child) => child.exited));
     }
   }, 30_000);
 });

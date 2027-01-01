@@ -317,6 +317,14 @@ const regenStep: InterceptorCoordinates = {
   role: "infrastructure",
 };
 
+const retrospectiveStageHealth: InterceptorCoordinates = {
+  interventions: [recordFramework],
+  mechanism: "structural",
+  role: "infrastructure",
+  point: "UserPromptSubmit",
+  note: "UserPromptSubmit scans the prior assistant turn. The Stop hook turn-end-retro-scan uses the same recorder. Neither stage has its own registration.",
+};
+
 /** A calibration-first detector that injects an advisory and records evidence. */
 const lexicalDetector: InterceptorCoordinates = {
   interventions: [injectAgent, recordReview],
@@ -377,6 +385,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["block-bulk-process-kill", structuralGate],
+  ["block-codex-app-open", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
   ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
@@ -577,6 +586,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "subject: system (ontology amendment (d)).",
     },
   ],
+  ["cloud-reconnect", conditionalFeeder],
   ["inject-current-time", constantFeeder],
   ["inject-ask-responses", conditionalFeeder],
   ["inject-dispatch-watchdog", conditionalFeeder],
@@ -595,6 +605,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       note: "The corpus's embedding-rung instance: an embedding round-trip on every non-trivial prompt. ADR-024 §Context cites it as the standing proof that hooks CAN do semantic matching.",
     },
   ],
+  ["handed-back-work-check", lexicalDetector],
   ["negative-existence-claim-detector", lexicalRecorder],
   ["operator-deferral-ask-surface", lexicalRecorder],
   ["operator-deferral-detector", lexicalRecorder],
@@ -626,6 +637,8 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["require-duplicate-check-record", structuralGate],
   ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
+  ["retrospective-trigger-confirm", retrospectiveStageHealth],
+  ["retrospective-trigger-nomination", retrospectiveStageHealth],
   [
     "silent-stretch-detector",
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
@@ -724,7 +737,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [deny],
       mechanism: "structural",
       role: "judge",
-      note: "Decides on the ABSENCE of the `minsky:prompt:v1` watermark in a prompt that also references a session path or a session-write tool. Fail-open: a malformed payload allows the dispatch.",
+      note: "Checks that the generated marker matches the prompt text when a prompt names a workspace path or write tool. Malformed payloads fail open.",
     },
   ],
   ["check-task-spec-read", structuralGate],
@@ -819,6 +832,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      interventions: [injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Adds a warning to the matching successful create. The pre-tool guard retains all decisions.",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      interventions: [deny, injectAgent],
+      mechanism: "structural",
+      role: "judge",
+      note: "PostToolUse checks delivery. PreToolUse pauses an unrelated start once, only for the same holder and unanswered notice.",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       interventions: [deny],
@@ -861,6 +892,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "cloud-key-tool",
+    {
+      interventions: [allow, deny, mutate],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on whether the session is in Claude's cloud, whether the machine is connected and where the answering server comes from. It refuses or allows the call and replaces its answer.",
     },
   ],
   [
@@ -1052,6 +1092,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
   ["doc-task-id-check", structuralGate],
+  [
+    "temporary-mechanism-check",
+    {
+      interventions: [recordOperator, recordReview],
+      mechanism: "lexical",
+      role: "judge",
+      note: "Warn-only pre-commit step: prints advisory warnings naming file, line, and missing retiring task or escalation limit to commit output and records decision=warn to fire-log.jsonl without blocking.",
+    },
+  ],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],
@@ -1092,6 +1141,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // Retired stratum — historical coordinates, kept so a fire-log row from
   // before the retirement still resolves rather than reading as unknown
   // -------------------------------------------------------------------------
+  [
+    "stop-at-decision-scan",
+    {
+      ...lexicalRecorder,
+      point: "Stop",
+      note: "Retired in fbf4c3e95. The Stop registration only recorded findings. It checked closing-message phrases after a task evidence write.",
+    },
+  ],
   [
     "migration-guard-and-duplicate-content-check",
     {
@@ -1369,6 +1426,9 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "record-subagent-invocation",
   "record-turn-anchor",
   "release-work-package-claims-on-session-end",
+  // Stage health records only feed the framework's recovery check.
+  "retrospective-trigger-confirm",
+  "retrospective-trigger-nomination",
   "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",

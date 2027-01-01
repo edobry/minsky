@@ -27,7 +27,11 @@ afterEach(() => {
   setProcessStalenessDetector(null);
 });
 
-function createServer(transportType: "stdio" | "http" = "stdio", quickReply = "ok") {
+function createServer(
+  transportType: "stdio" | "http" = "stdio",
+  quickReply = "ok",
+  pending?: Promise<void>
+) {
   DisconnectTracker.resetForTest("stale-exit-test");
   const exits: number[] = [];
   const server = createTestServer({
@@ -43,16 +47,21 @@ function createServer(transportType: "stdio" | "http" = "stdio", quickReply = "o
       properties: { forMs: { type: "number" }, timeoutSeconds: { type: "number", default: 600 } },
     },
     handler: async (args) => {
-      await new Promise((done) => setTimeout(done, (args as { forMs: number }).forMs));
+      if (pending) await pending;
+      else await new Promise((done) => setTimeout(done, (args as { forMs: number }).forMs));
       return "waited";
     },
   });
+  let quickCalls = 0;
   server.addTool({
     name: QUICK_TOOL,
     description: "Answers at once",
-    handler: async () => quickReply,
+    handler: async () => {
+      quickCalls++;
+      return quickReply;
+    },
   });
-  return { server, exits };
+  return { server, exits, quickCalls: () => quickCalls };
 }
 
 function becomeStale(server: MinskyMCPServer): void {
@@ -70,17 +79,25 @@ const pass = (ms: number, everyStep?: () => void) => passTime(ms, { stepMs: SECO
 async function listen(server: MinskyMCPServer, port = 0) {
   const app = express();
   app.use(express.json());
-  /** The method of every message that has reached this server. */
-  const received: string[] = [];
+  // Wait for the server's own close before stopping the listener. Stopping it earlier
+  // could cut off an incorrect reply and make the client retry anyway.
+  const toolClosed = Promise.withResolvers<{ complete: boolean; status: number | null }>();
   app.all("/mcp", (req, res) => {
-    received.push(req.body?.method);
+    if (req.body?.method === "tools/call") {
+      res.once("close", () =>
+        toolClosed.resolve({
+          complete: req.complete,
+          status: res.headersSent ? res.statusCode : null,
+        })
+      );
+    }
     void server.handleHttpRequest(req, res);
   });
   const listener = app.listen(port, "127.0.0.1");
   await new Promise<void>((done) => listener.on("listening", () => done()));
   return {
     port: (listener.address() as AddressInfo).port,
-    received,
+    toolClosed: toolClosed.promise,
     stop: () => {
       listener.closeAllConnections();
       listener.close();
@@ -89,15 +106,18 @@ async function listen(server: MinskyMCPServer, port = 0) {
 }
 
 /** The shim's own client, connected and ready to call tools. */
-async function connect(port: number) {
+async function connect(port: number, fetchImpl: typeof fetch = fetch) {
   const client = new DaemonClient({
     url: `http://127.0.0.1:${port}/mcp`,
     authToken: null,
+    fetchImpl,
+    // A reset alone leaves the outcome unknown, even in the test.
+    isConnectionRefused: () => false,
     onLog: () => {},
   });
   const send = async (message: JsonRpcMessage) => {
     client.observeInbound(message);
-    return (await Array.fromAsync(client.send(message))).at(-1);
+    return Array.fromAsync(client.send(message));
   };
   await send({
     jsonrpc: "2.0",
@@ -230,7 +250,9 @@ describe("a server that has to restart for new code (mt#5927)", () => {
   });
 
   test("a call that never returns gets an error at its limit that says it may have taken effect", async () => {
-    const { server, exits } = createServer("http");
+    // Hold this call until shutdown, without leaving a one-hour timer behind.
+    const stalled = Promise.withResolvers<void>();
+    const { server, exits } = createServer("http", "ok", stalled.promise);
     const { port, stop } = await listen(server);
     try {
       const call = await connect(port);
@@ -242,10 +264,13 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       internals.triggerStaleSignal(internals.server);
 
       // No limit of its own: a server that never answers runs into the test's timeout.
-      expect(JSON.stringify(await stuck)).toContain("may have taken effect");
+      const replies = await stuck;
+      expect(replies).toHaveLength(1);
+      expect(JSON.stringify(replies[0])).toContain("may have taken effect");
       await untilTrue(() => exits.length > 0, { limitMs: 12_000 });
       expect(exits).toEqual([0]);
     } finally {
+      stalled.resolve();
       stop();
       await server.close();
     }
@@ -257,7 +282,29 @@ describe("a server that has to restart for new code (mt#5927)", () => {
     const first = await listen(old.server);
     let second: Awaited<ReturnType<typeof listen>> | undefined;
     try {
-      const call = await connect(first.port);
+      const refusals: unknown[] = [];
+      const attempts: string[] = [];
+      let canReconnect = Promise.resolve();
+      const observed = (async (url: string | URL, init?: RequestInit) => {
+        // Model a client honoring Retry-After while the listener finishes its shutdown.
+        await canReconnect;
+        attempts.push((JSON.parse(String(init?.body)) as JsonRpcMessage).method ?? "");
+        const response = await fetch(url, init);
+        if (response.status === 404) {
+          const delay = response.headers.get("retry-after");
+          if (delay === "1") {
+            canReconnect = new Promise<void>((done) => setTimeout(done, Number(delay) * SECOND));
+          }
+          refusals.push({
+            body: await response.clone().json(),
+            connection: response.headers.get("connection"),
+            delay,
+          });
+        }
+        return response;
+      }) as typeof fetch;
+      const call = await connect(first.port, observed);
+      clock.useFakeTimers();
       becomeStale(old.server);
       const internals = old.server as unknown as Internals;
       internals.triggerStaleSignal(internals.server);
@@ -265,11 +312,49 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       await untilTrue(() => internals.exitCommitted, { limitMs: 12_000 });
 
       const late = call(2, QUICK_TOOL);
-      await untilTrue(() => first.received.includes("tools/call"), { limitMs: 12_000 });
+      // A reset could also follow an accepted write. Require an explicit rejection.
+      const closed = await first.toolClosed;
+      await untilTrue(() => refusals.length === 1, { limitMs: 12_000 });
+      const flushMs = 200;
+      await pass(flushMs);
+      // The real exit callback decides when the retiring listener can stop.
+      await untilTrue(() => old.exits.length > 0, { limitMs: 12_000 });
+      const exitsAtStop = [...old.exits];
       first.stop();
       second = await listen(next.server, first.port);
 
-      expect(JSON.stringify(await late)).toContain('"text":"ok from the next server"');
+      expect(attempts).toEqual(["initialize", "tools/call"]);
+      await pass(SECOND - flushMs - 1);
+      expect(attempts).toEqual(["initialize", "tools/call"]);
+      await pass(1);
+      const replies = await late;
+      expect(replies).toEqual([
+        expect.objectContaining({
+          jsonrpc: "2.0",
+          id: 2,
+          result: expect.objectContaining({
+            content: [{ type: "text", text: "ok from the next server" }],
+          }),
+        }),
+      ]);
+      expect(replies[0]).not.toHaveProperty("error");
+      expect(exitsAtStop).toEqual([0]);
+      expect(closed).toEqual({ complete: true, status: 404 });
+      expect(refusals).toEqual([
+        {
+          body: {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32001, message: "Session not found" },
+          },
+          connection: "close",
+          delay: "1",
+        },
+      ]);
+      expect(old.quickCalls()).toBe(0);
+      expect(next.quickCalls()).toBe(1);
+      expect(attempts).toEqual(["initialize", "tools/call", "initialize", "tools/call"]);
+      expect(old.exits).toEqual([0]);
     } finally {
       first.stop();
       second?.stop();

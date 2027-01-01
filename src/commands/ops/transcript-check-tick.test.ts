@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   COMPARED_SINCE_MS,
+  snapshotChat,
   type ChatSnapshot,
   type StoredChat,
 } from "@minsky/domain/transcripts/chat-file-comparison";
-import type { SaveDelayJournal } from "@minsky/domain/transcripts/save-delay-journal";
+import {
+  transcriptCheckStatePath,
+  type SaveDelayJournal,
+} from "@minsky/domain/transcripts/save-delay-journal";
 import { checkTranscripts, type TranscriptCheckDeps } from "./transcript-check-tick";
 
 const NOW = COMPARED_SINCE_MS + 48 * 3_600_000;
@@ -74,7 +78,7 @@ function setUp(
     now: () => NOW,
     loadJournal: () => (current === null ? null : JSON.stringify(current)),
     loadState: () => state.file,
-    saveState: (text) => {
+    saveState: (_path, text) => {
       state.file = text;
     },
     listFiles: async () => {
@@ -104,6 +108,50 @@ function setUp(
 }
 
 describe("transcript-check job", () => {
+  for (const code of ["EACCES", "EMFILE", "ENOENT"]) {
+    test(`opening a sampled chat returns ${code}`, async () => {
+      const { deps } = setUp();
+      deps.snapshot = (chat, id, now) =>
+        snapshotChat(chat, id, now, async () => {
+          throw Object.assign(new Error(code), { code });
+        });
+
+      const result = await checkTranscripts(deps, false);
+
+      expect(result.compared).toEqual([]);
+      if (code === "ENOENT") {
+        expect(result.failures).toEqual([]);
+        expect(result.outcome).toBe(NOTHING);
+      } else {
+        expect(result.outcome).toBe(FOUND);
+        expect(result.failures).toHaveLength(1);
+        expect(result.failures[0]).toContain(CHAT);
+        expect(result.failures[0]).toContain(code);
+      }
+    });
+  }
+
+  test("only a supervised run advances the shared record", async () => {
+    const { deps, state } = setUp();
+    const before = state.file;
+    const shared = transcriptCheckStatePath();
+    const files = new Map([[shared, before]]);
+    deps.loadState = (path) => files.get(path) ?? null;
+    deps.saveState = (path, contents) => {
+      files.set(path, contents);
+    };
+
+    await checkTranscripts(deps, false, "/state/manual.json");
+    expect(files.get(shared)).toBe(before);
+    expect(files.get("/state/manual.json.transcript-check.json")).toBeDefined();
+
+    await checkTranscripts(deps, false);
+    expect(JSON.parse(files.get(shared) ?? "")).toMatchObject({
+      takenAt: new Date(NOW).toISOString(),
+      rounds: 18_000,
+    });
+  });
+
   test("when all is well it finds nothing, files nothing and keeps the totals", async () => {
     const job = setUp();
     const result = await checkTranscripts(job.deps, true);

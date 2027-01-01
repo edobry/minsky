@@ -32,7 +32,14 @@ import {
   systemClock,
   type MergeClock,
 } from "./patience";
-import { writeRecord, type MergeTurnRecord, type WriteRecord } from "./record";
+import {
+  localMergeEvidence,
+  phaseRecorder,
+  type MergeEvidence,
+  writeRecord,
+  type MergeTurnRecord,
+  type WriteRecord,
+} from "./record";
 import { describeRefusal } from "./refusal";
 
 export const WAIT_LIMIT_MS = 10 * 60_000;
@@ -53,6 +60,8 @@ export interface MergeTurnRequest<T> {
     read: () => Promise<MergeTarget>;
   };
   source: CombinedTreeSource;
+  /** Sample task state inside the turn, before the last safety checks of each round. */
+  beforeFinalChecks?: () => Promise<void>;
   /** Merges. With a head commit, exactly that one or nothing. */
   merge: (headSha?: string) => Promise<T>;
   /** Fires when the caller cancels. */
@@ -83,6 +92,7 @@ export interface MergeTurnDeps {
   database: () => Promise<LockDatabase | "none">;
   check: (request: CombinationCheckRequest) => Promise<Verdict>;
   write: WriteRecord;
+  evidence?: MergeEvidence;
   restartIsDue: () => boolean;
   /** For the record only. */
   now: () => Date;
@@ -104,6 +114,15 @@ export class MergeTurn {
       heldMs: 0,
       outcome: "error",
     };
+    const phase = phaseRecorder(
+      this.deps.evidence,
+      turn,
+      request.target?.gated,
+      now,
+      request.source.url
+    );
+    phase("queued");
+    let started = false;
     let hasTurnSince: number | undefined;
     const afterwards: (() => Promise<void>)[] = [];
     try {
@@ -114,12 +133,24 @@ export class MergeTurn {
         hasTurnSince = clock.now();
         turn.lock = kind;
         turn.waitedMs = Math.round(hasTurnSince - startedAt);
-        return this.checkAndMerge(request, lock, turn, afterwards);
+        return this.checkAndMerge(
+          request,
+          lock,
+          turn,
+          afterwards,
+          () => phase("checking"),
+          () => {
+            started = true;
+            phase("merge-started");
+          }
+        );
       });
       turn.outcome = "merged";
+      phase("merged");
       return { result, report: reportOf(turn) };
     } catch (error) {
       if (error instanceof MergeRefusedError) turn.outcome = error.kind;
+      phase(started ? "unknown" : request.signal?.aborted ? "cancelled-before-merge" : "refused");
       throw error;
     } finally {
       // The next merge has the turn by now.
@@ -188,15 +219,25 @@ export class MergeTurn {
   }
 
   private async checkAndMerge<T>(
-    { pullRequest, target: request, source, merge, signal, onProgress }: MergeTurnRequest<T>,
+    input: MergeTurnRequest<T>,
     lock: HeldLock,
     turn: MergeTurnRecord,
-    afterwards: (() => Promise<void>)[]
+    afterwards: (() => Promise<void>)[],
+    checking: () => void,
+    starting: () => void
   ): Promise<T> {
     const { clock, check } = this.deps;
-    if (!request) {
+    const { pullRequest, target: request, source, merge, signal, onProgress } = input;
+    const confirmAndMerge = async (headSha?: string): Promise<T> => {
+      if (signal?.aborted) throw waitedInVain(undefined, signal);
       await lock.confirm();
-      return merge();
+      if (signal?.aborted) throw waitedInVain(undefined, signal);
+      starting();
+      return merge(headSha);
+    };
+    if (!request) {
+      await input.beforeFinalChecks?.();
+      return confirmAndMerge();
     }
     const { gated, read } = request;
     /** @throws when it is no longer the pull request that passed the gates. */
@@ -217,6 +258,7 @@ export class MergeTurn {
         headSha: target.headSha,
       });
       onProgress?.(`Checking PR #${pullRequest} together with the newest ${target.baseRef}`);
+      checking();
       const checkedSince = clock.now();
       const verdict = await check({
         target,
@@ -230,15 +272,12 @@ export class MergeTurn {
       const refusal = describeRefusal(verdict, pullRequest, target);
       if (refusal) throw refusal;
 
+      await input.beforeFinalChecks?.();
       const current = await readTarget();
       const isSame = current.baseSha === target.baseSha;
       // With the check off there is nothing that a move could make out of date.
       const isUnchecked = verdict.outcome === "not-needed" && verdict.why !== "contains-base";
-      if (isSame || isUnchecked) {
-        if (signal?.aborted) throw waitedInVain(undefined, signal);
-        await lock.confirm();
-        return merge(gated.headSha);
-      }
+      if (isSame || isUnchecked) return confirmAndMerge(gated.headSha);
       log.info("merge turn: the base moved during the check", { pullRequest, target, current });
       target = current;
     }
@@ -337,6 +376,7 @@ export function createMergeTurn(persistence: PersistenceProvider | undefined): M
     database: () => openLockDatabase(persistence),
     check: (request) => checkCombination(request, checkDeps),
     write: writeRecord,
+    evidence: localMergeEvidence,
     restartIsDue: isRestartDue,
     now: () => new Date(),
   });

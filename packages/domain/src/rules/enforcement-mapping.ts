@@ -91,6 +91,23 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
     ],
   },
   {
+    id: "temporary-mechanism-check",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "git-hook",
+        name: "pre-commit: temporary-mechanism-check",
+        description:
+          "Warn-only pre-commit step that reports added code comments calling a mechanism temporary without naming both a retiring task ID and an escalation limit (count or time window); logs decision=warn and never blocks",
+        notCovered:
+          "only warns and never refuses; only newly added JS/TS comments are checked (old comments, moved lines, and prose in rules/skills/specs/memories are out of scope)",
+        configPath: "src/hooks/pre-commit.ts",
+        pipelineStep: "temporary-mechanism-check",
+        portability: "portable",
+      },
+    ],
+  },
+  {
     id: "testing-standards",
     backs: { rules: ["testing-standards", "tests"] },
     mechanisms: [
@@ -157,7 +174,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[Agent]: check-prompt-watermark.ts",
         description:
-          "Denies an Agent dispatch that does session work (names a session directory or session write tools) without the minsky:prompt:v1 watermark from session_generate_prompt; read-only subagent types are exempt",
+          "For workspace paths and write tools, requires the session_generate_prompt marker and a matching prompt hash. Read-only subagent types are exempt.",
         enforces: "refuses a subagent dispatch whose prompt was not generated for it",
         configPath: ".claude/hooks/check-prompt-watermark.ts",
         portability: "harness-trapped",
@@ -442,6 +459,22 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
+    id: "standing-goal",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[session_start|tasks_dispatch|Agent|Task]: standing-goal.ts",
+        description:
+          "After confirmed delivery, pauses one unrelated start in the chat that still holds an unanswered main goal. PostToolUse checks delivery.",
+        enforces: "brings the outstanding goal back before starting other work",
+        configPath: ".claude/hooks/standing-goal.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  {
     id: "parallel-work-guard",
     backs: { rules: ["user-preferences"] },
     mechanisms: [
@@ -562,6 +595,23 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
+    id: "cloud-key-tool",
+    backs: {
+      none: "a part of connecting a Claude cloud machine, and no rule file tells an agent to do this",
+    },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse and PostToolUse[session_tailnet_key]: cloud-key-tool.ts",
+        description:
+          "Refuses the key tool on a connected machine and outside Claude cloud sessions; allows it only for a connector's server, then joins the machine with the key while replacing the answer; for another server it decides nothing before the call and does not join after it",
+        configPath: ".claude/hooks/cloud-key-tool.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  {
     id: "main-workspace-edit-guard",
     backs: { rules: ["user-preferences", "minsky-session-workflow"] },
     mechanisms: [
@@ -614,6 +664,24 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
           "only the command text is read: a script that calls minikube or docker itself, a name held in a variable given to docker, kubectl commands and a person's own terminal are not checked",
         configPath: ".claude/hooks/dispatch-pretooluse.ts",
         dispatcherGuard: "block-live-cluster-deletion",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+  {
+    id: "codex-app-open-guard",
+    backs: { none: "no rule file states that agents must not raise an app on a person's Mac" },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor]: block-codex-app-open (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies `open` with a codex: address or the ChatGPT app's name, id or path, and an osascript that activates, launches or opens the app",
+        enforces: "refuses a command that raises the ChatGPT app and takes the operator's keyboard",
+        notCovered:
+          "only the command text is read: a script or another language that calls open, a script file given to osascript, an address held in a variable and Codex chats are not checked",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "block-codex-app-open",
         portability: "harness-trapped",
       },
     ],
@@ -805,6 +873,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/compose-step.ts",
     reason:
       "mt#6182 — counts a turn's tool calls, gives one note to compose the closing message, and logs at the end of the turn whether it was composed; advisory and recording, denies nothing (hook-observers.mdc)",
+  },
+  {
+    configPath: ".claude/hooks/duplicate-check-result.ts",
+    reason:
+      "mt#4336 adds an advisory to the matching successful create after a skipped standalone duplicate check. This observer never denies or approves a call.",
   },
   {
     configPath: ".claude/hooks/record-connector-call.ts",

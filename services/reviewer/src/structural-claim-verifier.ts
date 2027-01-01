@@ -850,13 +850,16 @@ export async function fetchAndApplyStructuralClaimVerification(
    * the same opt-in shape `resolvedPaths` has on the pure function.
    */
   pathResolver?: PathResolver
-): Promise<StructuralClaimVerificationResult> {
+): Promise<StructuralClaimVerificationResult & { candidateCount: number }> {
+  let candidateCount = 0;
   const filesToFetch = new Set<string>();
   const subjectsToResolve = new Set<string>();
   for (const tc of toolCalls) {
     if (tc.name !== "submit_finding" || tc.args.severity !== "BLOCKING") continue;
     const claim = extractStructuralClaim(tc.args.summary, tc.args.details);
     if (!claim) continue;
+    // Count matching findings before deduplicating files and subjects for lookup.
+    candidateCount++;
     if (claim.claimClass === "missing-subject") {
       for (const subject of claim.subjects) subjectsToResolve.add(subject);
     } else {
@@ -865,7 +868,7 @@ export async function fetchAndApplyStructuralClaimVerification(
   }
 
   if (filesToFetch.size === 0 && subjectsToResolve.size === 0) {
-    return { toolCalls: [...toolCalls], downgrades: [] };
+    return { toolCalls: [...toolCalls], downgrades: [], candidateCount };
   }
 
   const fileContents = new Map<string, string | null>();
@@ -888,5 +891,44 @@ export async function fetchAndApplyStructuralClaimVerification(
     }
   }
 
-  return applyStructuralClaimVerification(toolCalls, fileContents, resolvedPaths);
+  return {
+    ...applyStructuralClaimVerification(toolCalls, fileContents, resolvedPaths),
+    candidateCount,
+  };
+}
+
+type StructuralClaimEvent =
+  | { event: "reviewer.structural_claim_verification_disabled" }
+  | {
+      event: "reviewer.structural_claim_verification";
+      candidateCount: number;
+      downgradeCount: number;
+      downgrades: StructuralClaimDowngradeAuditEntry[];
+    };
+
+/** Report the disabled gate separately. Only a completed pass emits a verification event. */
+export async function runStructuralClaimVerification(
+  enabled: boolean,
+  toolCalls: readonly ReviewToolCall[],
+  emit: (entry: StructuralClaimEvent) => void,
+  fileFetcher: FileContentFetcher,
+  pathResolver?: PathResolver
+): Promise<readonly ReviewToolCall[]> {
+  if (!enabled) {
+    emit({ event: "reviewer.structural_claim_verification_disabled" });
+    return toolCalls;
+  }
+
+  const result = await fetchAndApplyStructuralClaimVerification(
+    toolCalls,
+    fileFetcher,
+    pathResolver
+  );
+  emit({
+    event: "reviewer.structural_claim_verification",
+    candidateCount: result.candidateCount,
+    downgradeCount: result.downgrades.length,
+    downgrades: result.downgrades,
+  });
+  return result.toolCalls;
 }

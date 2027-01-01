@@ -60,19 +60,20 @@ function makeDb(
     insert(table: unknown) {
       return {
         values(v: Record<string, unknown>) {
+          const upsertStub = (): Promise<void> => {
+            if (opts?.throwOnStubInsert) {
+              return Promise.reject(new Error("simulated stub-insert error"));
+            }
+            stores.insertOrder.push("agent_transcripts");
+            const row = v as unknown as FakeStubRow;
+            if (!stores.stubs.has(row.agentSessionId)) {
+              stores.stubs.set(row.agentSessionId, { ...row });
+            }
+            return Promise.resolve();
+          };
           return {
             onConflictDoNothing(): Promise<void> {
-              if (table === agentTranscriptsTable) {
-                if (opts?.throwOnStubInsert) {
-                  return Promise.reject(new Error("simulated stub-insert error"));
-                }
-                stores.insertOrder.push("agent_transcripts");
-                const row = v as unknown as FakeStubRow;
-                if (!stores.stubs.has(row.agentSessionId)) {
-                  stores.stubs.set(row.agentSessionId, { ...row });
-                }
-                return Promise.resolve();
-              }
+              if (table === agentTranscriptsTable) return upsertStub();
               if (table === minskySessionLinksTable) {
                 if (opts?.throwOnLinkInsert) {
                   return Promise.reject(new Error("simulated link-insert error"));
@@ -84,6 +85,10 @@ function makeDb(
                 return Promise.resolve();
               }
               return Promise.reject(new Error("insert against an unexpected table"));
+            },
+            onConflictDoUpdate(): Promise<void> {
+              if (table === agentTranscriptsTable) return upsertStub();
+              return Promise.reject(new Error("update against an unexpected table"));
             },
           };
         },

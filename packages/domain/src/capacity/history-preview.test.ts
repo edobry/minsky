@@ -896,6 +896,7 @@ test("pins the capacity client to loopback even with a verified service certific
   expect(localHistoryOptions(dsn, deps)).toMatchObject({
     host: "127.0.0.1",
     port: 51282,
+    socket: expect.any(Function),
     ssl: { servername: "localhost", rejectUnauthorized: true },
   });
   expect(() => localHistoryOptions(dsn.replace("localhost", "remote.test"), deps)).toThrow(

@@ -128,14 +128,24 @@ minsky security check-credentials --quiet --file <file>   # exit 0 clean, 1 foun
 
 Those last two forms are allowed for every file check 1 covers.
 
+### Direct file reads
+
+For `Read`, `session_read_file` and `repo_read_file`, the guard removes trailing slashes and
+final `.` segments so that example, sample, template and public key suffixes still count.
+It checks that spelling and a lowercase copy before resolving `..`, then checks the normalized
+lowercase path. Any check can refuse the read. The refusal reports the original path. The
+protected folder takes precedence over suffix exceptions. The guard does not follow symlinks.
+
 ### The Grep tool
 
-Claude Code's own `Grep` tool is refused when it would print lines of a file that `Read` is refused
-for: `output_mode: "content"` with the file named by `path`, by `glob`, or by the two together, or
-with no `path` from inside the protected folder. The search `pattern` is never read as a path.
+Claude Code's `Grep` checks the supplied spelling without the extra lowercase and normalized
+checks for direct reads. It refuses `output_mode: "content"` when `path`, `glob` or their
+combination names a protected file, or when a search without `path` starts inside the
+protected folder. The search `pattern` is never read as a path.
 `output_mode: "files_with_matches"` (the default) and `"count"` print no line and pass. Examples,
-templates and public keys pass as they do for `Read`. A glob that starts with `!` excludes what it
-names and is not judged; a brace list (`{.env,.env.local}`) is judged by each alternative.
+templates and public keys outside protected locations pass when the supplied spelling ends
+in the exempt suffix. A glob starting with `!` excludes what it names and is not judged.
+A brace list (`{.env,.env.local}`) is judged by each alternative.
 
 ### Minsky's own file readers and searchers
 
@@ -154,8 +164,12 @@ the word `env` is a search.
   alternative of a brace list. A pattern that starts with `!`, and `exclude_pattern`, leave files
   out and are not judged. A search with no `include_pattern`, or of an ordinary folder, passes.
 - `repo_search` (`pattern`, `path`): it always returns the matching lines, so it is refused when
-  `path` names such a file. No `path`, an ordinary folder, and a pathspec that excludes (`:!path`,
-  `:(exclude)path`) pass.
+  `path` explicitly names such a file. The guard reads the name after
+  [Git pathspec modifiers](https://git-scm.com/docs/gitglossary#def_pathspec), including
+  `:(top,literal)`, `:/` and `:(icase)`. It folds case for `icase` and reports the supplied
+  pathspec. Exclusions such as `:/!path` and `:(top,exclude)path` pass. The search text
+  `pattern` is never treated as a path. The guard does not enumerate files matched by a
+  wildcard or directory search.
 
 Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; a path that reaches the
 reader through the input of `xargs`; `sh -c` inside `find -exec`; a path held in a variable

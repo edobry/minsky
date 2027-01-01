@@ -118,6 +118,8 @@ compile:
   targets:
     - claude.md
     - claude-rules
+    - agents.md
+    - cursor-rules-ts
 ```
 
 - The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
@@ -134,6 +136,46 @@ compile:
   compile with a message naming it.
 - `minsky compile --check`, the commit check and `config doctor` use the same list.
 
+### Which files to commit
+
+Commit `.gitignore`, `.minsky/config.yaml` and the project sources under `.minsky/rules/`,
+`.minsky/skills/`, `.minsky/agents/` and `.minsky/hooks/` where present. Keep
+`.minsky/config.local.yaml` local. Edit the sources and leave generated files out of commits.
+
+On a new project, `minsky init` declares the harness's targets and generates the files.
+Plain init stops early on an initialized project. To reinitialize, use `minsky init --overwrite`.
+It adds the harness's targets to the existing list and can overwrite scaffolded files.
+
+On another checkout, `minsky setup` compiles the declared targets. Unlike init, setup then
+checks for missing or stale outputs as `minsky compile --check` does. On success it reports
+the file count and target names. Without a declared list, setup skips generation and leaves
+the generated block in `.gitignore` alone. Declare `compile.targets` before running setup again.
+
+Both commands maintain the block marked `minsky: files generated from .minsky/` in the root
+`.gitignore`. Keep your own patterns outside it. Minsky lists individual files it wrote or
+recognizes by the target's banner. For example, if it generates `.claude/rules/style.md`,
+the block lists `/.claude/rules/style.md`. A handwritten `.claude/rules/house.md` beside it
+stays visible to Git. Ignoring the whole folder would hide new handwritten rules too.
+
+Git keeps tracking files it already tracks, including `style.md` in that example if you
+committed it earlier. When Minsky finds tracked outputs, it prints an optional
+`git rm --cached` command for those paths. To stop tracking them while keeping your
+local copies, review the paths, run the command and commit the change.
+If Git cannot check tracking, Minsky says so.
+
+For edits that leave output paths unchanged, run `minsky compile`. It regenerates files
+without updating the block. If a pull or local change adds, moves or removes outputs,
+run `minsky setup` to refresh the block and review the diff before committing.
+
+If setup cannot read the list, it reports a failure and skips the block update. A failed
+compile, skipped source or stale result can leave files missing or out of date. With known
+targets, even an incomplete run can update the block, retaining previously listed files still
+present in those targets. Fix the reported cause, including damaged block markers or write
+errors, then rerun `minsky setup` to regenerate, verify and refresh the block before committing.
+
+In Minsky's own source checkout, init skips this block and setup skips both this generation
+step and the block. Run `bun run src/cli.ts compile` there.
+
 ### Where the compile runs without anybody calling it
 
 In a checkout of Minsky's own source, a check that reads a generated file generates it first:
@@ -146,9 +188,6 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
 - **The size budget.** A compile that writes never fails on size: it prints a warning. Only
   `compile --check` fails when `CLAUDE.md` or `AGENTS.md` is over its budget, or one always-loaded
   rule is over the per-rule ceiling. The `static-checks` job runs it once, right after its install.
-- **The check of a pushed commit** (`scripts/push-check`) keeps one work tree and its packages
-  between checks, and git leaves ignored files alone on a checkout. It therefore compiles before
-  every check, whether or not it had to install.
 - **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
   the tree of the base branch after installing there.
 - **The builds.** `bun run build` and the native build (`bun run build:aot`, the release packages
@@ -841,7 +880,7 @@ The backend cannot tell from headers which Serve listener delivered a request: `
 through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
 proves the request came through the HTTPS listener.
 
-The verified owner can use exactly three POST routes.
+The verified owner can use these six POST routes.
 
 - `POST /api/asks/<id>/resolve` answers an ask.
 - `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
@@ -862,8 +901,19 @@ The verified owner can use exactly three POST routes.
   local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
   Codex account file before and after a read-only query to local Postgres. It returns
   percentages, window durations and times. The same listener and owner checks apply as for
-  Claude. Disabling owner access withdraws both remote reads. Direct loopback access still
-  requires the local Cockpit credential. The page makes no requests to OpenAI.
+  Claude. This read makes no request to OpenAI.
+- `POST /api/conductor/antigravity-reading` runs the host's fixed `agy usage --json` command.
+  This contacts Google for limits. The response contains the read time and separate Gemini
+  and Claude/GPT groups, with weekly and five-hour windows. Concurrent authorized requests
+  share one check. The server retains no completed result for the next request.
+- `POST /api/conductor/pace` returns the pace plan and forecast.
+- `POST /api/conductor/area-priorities` reads or replaces the [area order](conductor-pace.md#area-priorities)
+  for one project. This lets the configured owner edit the same order from a phone. The response
+  includes registered area keys, handover phases and task counts. It omits chat IDs and task text.
+  Saving changes only this preference. It cannot transfer an area or start work.
+
+Disabling owner access withdraws all remote Conductor reads and edits. Direct loopback access still
+requires the local Cockpit credential.
 
 A request is accepted only when ALL of these hold:
 
@@ -894,8 +944,9 @@ What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHe
 - **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
   reach it too, but they can already get full access through the loopback cookie, so this adds
   nothing for them.
-- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks and read the
-  host's Claude limits. Keep that account and its devices protected.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks, view the host's
+  Conductor readings and replace a project's saved area priorities. Keep that account and its
+  devices protected.
 
 Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
 the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale
@@ -931,6 +982,13 @@ cockpit:
 - Read once at startup, like the rest of this section. Restart the daemon after changing it.
 
 Building, signing and installing the app: `cockpit-android/README.md`.
+
+## Saving other apps' chats (`transcriptCapture`)
+
+The Cockpit always saves Claude Code's chats. `transcriptCapture.antigravity: true` lets it save those
+of Google's Antigravity as well, the desktop app's and the `agy` command's. Default: `false`, because
+the first pass also stores every chat that is already there. Read when the Cockpit starts. Details:
+[Antigravity, stored chats](architecture/antigravity.md#stored-chats).
 
 ## Deployment Configuration
 

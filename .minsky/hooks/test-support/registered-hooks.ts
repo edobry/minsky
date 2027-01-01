@@ -1,10 +1,10 @@
 /**
- * For tests about the hooks registered in `.claude/settings.json`: which ones run for a tool
- * name, and what one of them answers to a made-up call.
+ * Test which hooks Claude and Codex register for a tool and what they answer to a made-up call.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { claudeHookFile } from "../../../packages/domain/src/compile/targets/codex-hook-manifest";
 
 const HOOKS_DIR = join(import.meta.dir, "..");
 const SETTINGS_PATH = join(HOOKS_DIR, "..", "..", ".claude", "settings.json");
@@ -21,6 +21,7 @@ export interface Registration {
   event: string;
   matcher: string;
   hook: string;
+  command: string;
 }
 
 export interface SettingsFile {
@@ -33,7 +34,8 @@ export function registrationsIn(settings: SettingsFile): Registration[] {
       block.hooks.map((entry) => ({
         event,
         matcher: block.matcher ?? "*",
-        hook: entry.command.split("/").pop() ?? entry.command,
+        command: entry.command,
+        hook: claudeHookFile(event, entry.command),
       }))
     )
   );
@@ -111,21 +113,30 @@ function payloadOf(call: MadeUpCall, scratch: string): Record<string, unknown> {
   };
 }
 
-async function runHook(
+function runHook(
   hook: string,
   input: unknown,
   scratch: string,
   preloads: string[]
 ): Promise<HookRun> {
   const flags = preloads.flatMap((path) => ["--preload", path]);
-  const child = Bun.spawn(["bun", ...flags, join(HOOKS_DIR, hook)], {
-    cwd: scratch,
-    env: {
-      PATH: process.env.PATH,
-      HOME: scratch,
-      MINSKY_STATE_DIR: join(scratch, "state"),
-      CLAUDE_PROJECT_DIR: scratch,
-    },
+  return invokeHook(["bun", ...flags, join(HOOKS_DIR, hook)], input, scratch, {
+    PATH: process.env.PATH,
+    HOME: scratch,
+    MINSKY_STATE_DIR: join(scratch, "state"),
+    CLAUDE_PROJECT_DIR: scratch,
+  });
+}
+
+async function invokeHook(
+  command: string[],
+  input: unknown,
+  cwd: string,
+  env: Record<string, string | undefined>
+): Promise<HookRun> {
+  const child = Bun.spawn(command, {
+    cwd,
+    env,
     stdin: new Blob([JSON.stringify(input)]),
     stdout: "pipe",
     stderr: "pipe",
@@ -186,4 +197,35 @@ export async function answersOf(
   if (run.exitCode !== 0) throw new Error(`${hook} could not be started: ${run.stderr}`);
   const runs: HookRun[] = JSON.parse(run.stdout);
   return runs.map((one) => readAnswer(hook, one));
+}
+
+/** Run the manifest command with the fields and null transcript from Codex capture r9.
+ * Only the registered command goes to the shell. Proposed tool arguments stay on stdin.
+ * The caller supplies an isolated checkout and an allowlist of executables in scratch/bin.
+ */
+export async function answerOfCodex(
+  { command, hook }: Registration,
+  call: MadeUpCall,
+  scratch: string
+): Promise<HookAnswer> {
+  const input = {
+    session_id: "example-conversation",
+    turn_id: "example-turn",
+    transcript_path: null,
+    permission_mode: "default",
+    cwd: call.cwd ?? scratch,
+    hook_event_name: "PreToolUse",
+    tool_name: call.toolName,
+    tool_input: call.input,
+    tool_use_id: "example-tool-use",
+    ...(call.agentId ? { agent_id: call.agentId, agent_type: "default" } : {}),
+  };
+  const run = await invokeHook(["/bin/sh", "-c", command], input, input.cwd, {
+    PATH: join(scratch, "bin"),
+    HOME: scratch,
+    MINSKY_STATE_DIR: join(scratch, "state"),
+    GIT_CEILING_DIRECTORIES: scratch,
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+  return readAnswer(hook, run);
 }

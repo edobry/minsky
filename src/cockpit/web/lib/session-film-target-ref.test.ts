@@ -4,6 +4,7 @@
 import { describe, test, expect } from "bun:test";
 import type { EventRealm } from "@minsky/domain/transcripts/event-schema";
 import {
+  buildFilmSpawnLabels,
   deriveFilmSubjectAgentId,
   isSelfReferenceTarget,
   isUnknownRealmTarget,
@@ -222,11 +223,50 @@ describe("resolveTargetDestination (mt#3793)", () => {
     }
   });
 
-  test("a spawn target is a subagent KIND with no page — not a conversation link", () => {
-    // Pins the finding that shaped this: `agentSpawnTargetExtractor` builds the
-    // target from the tool INPUT's `subagent_type`, so `agents:Explore` names an
-    // agent TYPE. There is no child session id here to link to, and claiming
-    // otherwise would produce a link to a conversation that does not exist.
+  test("a resolved spawn target opens its child conversation", () => {
+    const child = "agent-a1234567890000001";
+    const target = { realm: "agents" as const, id: `agents:spawn:${child}:Explore` };
+
+    expect(resolveTargetDestination(target, "agents:a1")).toEqual({
+      kind: "entity",
+      type: "conversation",
+      id: child,
+    });
+  });
+
+  test("a resolved spawn shows the kind and distinguishes children with a shared prefix", () => {
+    const target = (child: string) => ({
+      realm: "agents" as const,
+      id: `agents:spawn:${child}:Explore`,
+    });
+
+    expect(targetDisplayLabel(target("agent-a1234567890000001"))).toBe("Explore · 000001");
+    expect(targetDisplayLabel(target("agent-a1234567890000002"))).toBe("Explore · 000002");
+  });
+
+  test("a film extends colliding child suffixes consistently across its events", () => {
+    const target = (child: string) => ({
+      realm: "agents" as const,
+      id: `agents:spawn:${child}:Explore`,
+    });
+    const north = target("agent-a1234567890abcdef");
+    const south = target("agent-a1234567891abcdef");
+    const west = target("agent-a1234567891abcdee");
+
+    const labels = buildFilmSpawnLabels([north, south, north, west].map((target) => ({ target })));
+
+    expect(targetDisplayLabel(north, labels)).toBe("Explore · 0abcdef");
+    expect(targetDisplayLabel(south, labels)).toBe("Explore · 1abcdef");
+    expect(targetDisplayLabel(west, labels)).toBe("Explore · abcdee");
+  });
+
+  test("an invalid child id has no destination", () => {
+    expect(
+      resolveTargetDestination({ realm: "agents", id: "agents:spawn:bad-id:Explore" }, null)
+    ).toEqual({ kind: "none", className: "subagent kind" });
+  });
+
+  test("an unresolved or legacy spawn still names the subagent kind", () => {
     expect(
       resolveTargetDestination({ realm: "agents", id: "agents:Explore" }, "agents:a1")
     ).toEqual({ kind: "none", className: "subagent kind" });

@@ -138,11 +138,15 @@ export interface ShardOutcome {
  * each shard's captured output sequentially as it completes.
  */
 export async function runShardsConcurrently(
-  shardCommands: ShardCommand[]
+  shardCommands: ShardCommand[],
+  spawn: (
+    command: string[]
+  ) => Pick<Bun.Subprocess<"ignore", "pipe", "pipe">, "stdout" | "stderr" | "exited"> = (command) =>
+    Bun.spawn(command, { stdout: "pipe", stderr: "pipe" })
 ): Promise<ShardOutcome[]> {
   return Promise.all(
     shardCommands.map(async ({ label, command }) => {
-      const proc = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
+      const proc = spawn(command);
       const [stdout, stderr, exitCode] = await Promise.all([
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),

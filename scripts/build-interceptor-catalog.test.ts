@@ -35,6 +35,41 @@ import { buildCoordinateResolutionInput } from "./interceptor-coordinate-input";
 import { derivePrecommitStepNames } from "./precommit-step-names";
 import { readSettingsHookNames } from "./interceptor-coordinate-input";
 
+// The coordinate audit also considers declared names and deliberate exceptions.
+// Exercise each command independently so the first failure cannot hide the second.
+describe("interceptor audits with a synthetic fire log", () => {
+  const unknown = "retrospective-trigger-unknown";
+  const audits = [
+    ["audit-interceptor-descriptions.ts", "undescribed"],
+    ["audit-interceptor-coordinates.ts", "unauthored"],
+  ] as const;
+
+  for (const [script, gaps] of audits) {
+    for (const fixture of ["known", "unknown"]) {
+      test(`${script} checks the ${fixture} fire-log fixture`, () => {
+        const result = Bun.spawnSync([process.execPath, `${import.meta.dir}/${script}`, "--json"], {
+          stderr: "pipe",
+          env: {
+            ...process.env,
+            MINSKY_STATE_DIR: `${import.meta.dir}/fixtures/interceptor-audits/${fixture}`,
+          },
+        });
+
+        const known = fixture === "known";
+        expect(result.exitCode, result.stderr.toString()).toBe(known ? 0 : 1);
+        expect(JSON.parse(result.stdout.toString())).toMatchObject({
+          fireLogRead: true,
+          ok: known,
+          [gaps]: known ? [] : [unknown],
+          ...(gaps === "undescribed"
+            ? { distinctFireLogNames: known ? 3 : 4, unregisteredButDescribed: 3 }
+            : { populationSource: "fire-log", incomplete: [] }),
+        });
+      });
+    }
+  }
+});
+
 /**
  * An EMPTY coordinate input, so a fixture name resolves to all-gaps.
  *

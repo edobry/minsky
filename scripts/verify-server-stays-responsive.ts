@@ -151,6 +151,7 @@ async function main(): Promise<number> {
 
     const env = {
       HOME: home,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       PATH: `${resolve(process.execPath, "..")}:/usr/bin:/bin:/usr/sbin:/sbin`,
       TMPDIR: home,
       LANG: "C",

@@ -4,8 +4,8 @@
  * Lightweight orchestration layer that coordinates the extracted git operation components.
  * This provides *FromParams functions using the modular architecture.
  *
- * Session resolution is NOT performed here — callers must resolve session UUIDs
- * to repo paths before calling these functions.
+ * The default manager expects callers to resolve workspace IDs to repository paths.
+ * A registry with a workspace provider can also resolve a merge target directly.
  */
 import {
   createAllGitOperations,

@@ -89,6 +89,33 @@ function makeSessionRecord(overrides: Partial<SessionRecord> = {}): SessionRecor
 }
 
 describe("applyPostMergeStateSync — terminal-state bypass regression (mt#3021 R1)", () => {
+  it("retains a managed workspace held by a live actor even with an override", async () => {
+    const record = makeSessionRecord({ status: SessionStatus.MERGED });
+    const sessionDB = new FakeSessionProvider({ initialSessions: [record] });
+    let released = false;
+
+    const result = await cleanupSessionImpl(
+      { sessionId: SESSION_ID, overrideReason: "confirmed terminal state" },
+      {
+        sessionDB,
+        resolveActor: async () => ({ verdict: "live", reason: "active worker" }),
+        managed: {
+          isManaged: () => true,
+          release: async () => {
+            released = true;
+            return "released";
+          },
+        },
+      }
+    );
+
+    expect(result.errors[0]).toContain("active worker");
+    expect(result.sessionDeleted).toBe(false);
+    expect(result.directoriesRemoved).toEqual([]);
+    expect(released).toBe(false);
+    expect(await sessionDB.getSession(SESSION_ID)).toEqual(record);
+  });
+
   it("completes post-merge cleanup and removes a DIRTY workspace once the session is MERGED", async () => {
     const sessionRecord = makeSessionRecord({ status: SessionStatus.PR_OPEN });
     const sessionDB = new FakeSessionProvider({ initialSessions: [sessionRecord] });

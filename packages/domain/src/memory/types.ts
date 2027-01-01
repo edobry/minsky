@@ -110,7 +110,10 @@ export interface MemoryCreateInput {
   sourceAgentId?: string | null;
   sourceSessionId?: string | null;
   confidence?: number | null;
-  /** Optional structured entity associations. Defaults to {} if not provided. */
+  /**
+   * Creation defaults to an empty map. Supersession inherits omitted keys and applies
+   * changes as in {@link MemoryUpdateInput.associations}, including removal by empty array.
+   */
   associations?: MemoryAssociations;
 }
 
@@ -181,19 +184,8 @@ export function toMemorySummary(record: MemoryRecord): MemorySummaryRecord {
 export interface MemorySearchResult {
   record: MemoryRecord;
   /**
-   * **Cosine similarity in [0, 1] — HIGHER means more similar** (mt#4787).
-   *
-   * The direction is stated here because its absence was the defect. The
-   * vector store returns an L2 DISTANCE (`<->`, lower is nearer); this field
-   * is that distance converted at the `MemoryService` boundary via
-   * {@link l2DistanceToSimilarity}, so that every consumer reads one
-   * unambiguous direction. Before mt#4787 the raw distance was passed through
-   * under this name and three separate surfaces rendered it as a similarity —
-   * the closest match displaying the smallest number.
-   *
-   * Do not reintroduce a raw distance here. If you need one, convert back with
-   * {@link similarityToL2Distance} at the point of use and name the local
-   * `distance`.
+   * Measured cosine similarity, clamped to [0, 1] for display and thresholding.
+   * Signed cosine determines rank even when two negative scores both display as zero.
    */
   score: number;
   /**
@@ -273,7 +265,7 @@ export interface MemoryListFilter {
    * Takes precedence over `projectId` when both are set.
    */
   projectScope?: import("../project/scope").ProjectScope;
-  /** When true, excludes memories that have been superseded (superseded_by IS NOT NULL) */
+  /** Search defaults to current versions. List includes history unless this is true. */
   excludeSuperseded?: boolean;
   /**
    * When true, filter to records with `last_accessed_at IS NULL OR older than
@@ -403,46 +395,34 @@ export interface MemoryListFilter {
   nameContains?: string;
 }
 
-/**
- * Options for semantic search.
- */
+/** Search and threshold use the same [0, 1] display scale. A score at the floor passes. */
 export interface MemorySearchOptions {
   limit?: number;
-  /**
-   * **Minimum cosine similarity in [0, 1]** — results scoring below it are
-   * dropped (mt#4787). Same direction as {@link MemorySearchResult.score}, so
-   * a threshold and a displayed score are directly comparable.
-   *
-   * This matches what the `memory.search` command has always DOCUMENTED
-   * ("Minimum similarity score threshold"). It did not match what the code
-   * did: the value was forwarded untouched to `VectorStorage.search`, which
-   * applies it as `score <= threshold` against an L2 DISTANCE — a maximum, and
-   * in the opposite direction. `MemoryService` now converts it with
-   * {@link similarityToL2Distance} before the store sees it.
-   *
-   * **Caller audit at the time of the change (PR #3512 R1).** Exactly ONE
-   * production caller sets this: the `memory.similar` command
-   * (`src/adapters/shared/commands/memory/index.ts:1260`), whose own parameter
-   * is described as "Minimum similarity score threshold" — so it was already
-   * asking for a similarity floor and silently receiving the inverse. This
-   * change fixes that caller rather than flipping a contract out from under
-   * it. Every other consumer passes only `limit`/`filter` and is unaffected:
-   * the `memory.search` command, the cockpit's `memories-search` and
-   * `memories-detail` widgets, the MCP enrichment and bundle middleware, and
-   * `scripts/benchmark-mcp-memory-enrichment.ts` /
-   * `scripts/principal-corpus/acceptance-tests.ts`.
-   */
   threshold?: number;
   filter?: MemoryListFilter;
 }
 
+/** Keep the direct projectScope argument used by existing related-memory callers. */
+export type MemorySimilarOptions = MemorySearchOptions & Pick<MemoryListFilter, "projectScope">;
+
 /**
- * Return value of MemoryService.search() — includes degradation metadata.
+ * Degraded responses have no usable answer. Partial responses keep usable hits and
+ * explain why the page cannot certify the full set, even if it is empty.
  */
+export type MemorySearchIssue =
+  | "unsupported"
+  | "source-not-found"
+  | "source-unindexed"
+  | "embedding-unavailable"
+  | "storage-unavailable"
+  | "candidate-limit"
+  | "index-gap"
+  | "eligibility-changed";
+
 export interface MemorySearchResponse {
   results: MemorySearchResult[];
-  /** Which backend served the results */
   backend: "embeddings" | "lexical" | "none";
-  /** True if a fallback was used (e.g., embedding service unavailable) */
   degraded: boolean;
+  /** Absent on a complete query, including a genuine no-match result. */
+  issue?: MemorySearchIssue;
 }

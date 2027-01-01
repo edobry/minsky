@@ -267,6 +267,37 @@
       "sourceFile": "block-bulk-process-kill"
     },
     {
+      "guardName": "block-codex-app-open",
+      "description": "Denies a command that brings the ChatGPT app to the front and takes the operator's keyboard: `open` with a `codex:` address or the app's name, id or path, and `osascript` that activates or opens it.",
+      "failureClasses": ["wrong-workspace"],
+      "provenance": [".minsky/hooks/block-codex-app-open.ts", ".minsky/rules/hook-files.mdc"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "block-codex-app-open"
+    },
+    {
       "guardName": "block-concurrent-bulk-mutation",
       "description": "Denies invoking a `scripts/*.ts` with an execute-class flag (`--execute`/`--apply`) while another process is already running that same script. Keys on the concurrency rather than on a curated list of dangerous scripts. First execution-surface member of the duplication-gate family — every sibling binds to a task-graph surface.",
       "failureClasses": ["duplicate-work"],
@@ -856,7 +887,7 @@
     },
     {
       "guardName": "check-prompt-watermark",
-      "description": "Denies an Agent dispatch whose prompt directs session work — naming a session path or a session-write tool — without the `minsky:prompt:v1` watermark that `session_generate_prompt` stamps. Read-only subagent types are exempt; a malformed payload allows.",
+      "description": "Denies an Agent dispatch that names a workspace path or write tool if the `session_generate_prompt` marker is missing or its hash does not match the prompt. Read-only subagent types are exempt. Malformed payloads fail open.",
       "failureClasses": ["wrong-workspace"],
       "provenance": [".minsky/hooks/check-prompt-watermark.ts"],
       "stratum": "standalone",
@@ -1014,6 +1045,77 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "detect-cli-mcp-substitution"
+    },
+    {
+      "guardName": "cloud-key-tool",
+      "description": "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
+      "failureClasses": ["secret-exposure"],
+      "provenance": [".minsky/hooks/cloud-key-tool.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Drive the exported decision function with a synthetic cloud payload.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "allow"
+        },
+        {
+          "type": "deny"
+        },
+        {
+          "type": "mutate"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-key-tool"
+    },
+    {
+      "guardName": "cloud-reconnect",
+      "description": "In a Claude cloud session, asks Claude to fetch a network key when the person's message arrives on a machine that is not connected to live Minsky.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/cloud-reconnect.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-reconnect"
     },
     {
       "guardName": "code-formatting",
@@ -1828,6 +1930,43 @@
       "sourceFile": "duplicate-check-candidate-read"
     },
     {
+      "guardName": "duplicate-check-result",
+      "description": "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      "failureClasses": ["duplicate-work"],
+      "provenance": [
+        ".minsky/hooks/duplicate-check-result.ts",
+        ".minsky/hooks/parallel-work-guard-standalone.ts"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Exercise the result observer with a synthetic one-use skip record.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "duplicate-check-result"
+    },
+    {
       "guardName": "duplicate-check-search-provenance",
       "description": "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not. When the record NAMES its query, that query is compared against the session's actual search arguments (mt#4975); when it only claims a search without quoting one, any search discharges it.",
       "failureClasses": ["duplicate-work", "unfounded-claim"],
@@ -2301,6 +2440,42 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "guard-health-escalation-detector"
+    },
+    {
+      "guardName": "handed-back-work-check",
+      "description": "Holds a closing message that hands back work or leaves a question unchecked. It can ask once more when the agent explains its own limit without checking whether you need to act.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/handed-back-work-check.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "handed-back-work-check"
     },
     {
       "guardName": "handoff-at-work-boundary",
@@ -4175,6 +4350,74 @@
       "sourceFile": "retrospective-completeness-detector"
     },
     {
+      "guardName": "retrospective-trigger-confirm",
+      "description": "Tracks provider health during assistant-turn confirmation of retrospective triggers (Rung 3).",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/retrospective-trigger-scanner.ts"],
+      "stratum": "standalone",
+      "subject": "system",
+      "note": "UserPromptSubmit scans the prior assistant turn and Stop scans the completed turn. The separate current-prompt correction check emits neither label. Failed dependencies send skips to guard-health. Clean runs write a RetrospectiveTriggerScan fire-log row that clears the stage’s failure streak.",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Confirmation health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload.",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "retrospective-trigger-scanner"
+    },
+    {
+      "guardName": "retrospective-trigger-nomination",
+      "description": "Tracks provider health during assistant-turn nomination of retrospective triggers (Rung 2).",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/retrospective-trigger-scanner.ts"],
+      "stratum": "standalone",
+      "subject": "system",
+      "note": "UserPromptSubmit scans the prior assistant turn and Stop scans the completed turn. The separate current-prompt correction check emits neither label. Failed dependencies send skips to guard-health. Clean runs write a RetrospectiveTriggerScan fire-log row that clears the stage’s failure streak.",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Nomination health is an outcome of the scanner’s provider call. It has no independent hook to invoke with a canary payload.",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "retrospective-trigger-scanner"
+    },
+    {
       "guardName": "retrospective-trigger-scanner",
       "description": "Scans the just-completed turn for user-correction and self-recognized-failure phrases and injects a reminder to run `/retrospective`, recording every evaluation.",
       "failureClasses": ["unrecorded-learning"],
@@ -4733,6 +4976,78 @@
       "sourceFile": "parallel-work-guard-standalone"
     },
     {
+      "guardName": "standing-goal",
+      "description": "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      "failureClasses": ["lost-signal", "stale-context"],
+      "provenance": [".minsky/hooks/standing-goal.ts", ".minsky/rules/hook-files.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "standing-goal"
+    },
+    {
+      "guardName": "stop-at-decision-scan",
+      "description": "Retired Stop detector that recorded evidence added to another open task without a follow-up action or a recognized recommendation in the closing message.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/known-guard-names.ts",
+        ".minsky/hooks/registry-turn-end-guards.ts"
+      ],
+      "stratum": "retired",
+      "subject": "trajectory",
+      "note": "No source module exists. Commit fbf4c3e95 retired this record-only detector on 2026-09-04 because the phrase check repeatedly missed recommendations.",
+      "provenanceStatus": "declaration-only",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Retired entities kept in the catalog so historical fire-log and canary rows still resolve to a name. There is no live mechanism to exercise. `policy-coverage` was retired by mt#4197 and its `guard_canary_runs` rows predate that; `unit-tests` and `migration-guard-and-duplicate-content-check` were superseded by successor steps.",
+        "source": "stratum"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "authored",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
+    },
+    {
       "guardName": "substrate-bypass-detector",
       "description": "Injects when a turn makes a commitment, writes retrospective prose, or reaches around the substrate instead of encoding the result in it; the post-merge-instruction leg is log-only.",
       "failureClasses": ["unrecorded-learning", "lost-signal"],
@@ -4801,6 +5116,43 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "tasks-status-set-guard"
+    },
+    {
+      "guardName": "temporary-mechanism-check",
+      "description": "Warn-only pre-commit step that reports newly added code comments calling a mechanism temporary without naming both a retiring task ID and an escalation limit (count or time window). Logs decision=warn and never blocks.",
+      "failureClasses": ["stale-context"],
+      "provenance": ["src/hooks/pre-commit.ts", "src/hooks/temporary-mechanism-detector.ts"],
+      "stratum": "precommit",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-infeasible",
+        "reason": "Pre-commit steps are stages of the single `src/hooks/pre-commit.ts` pipeline, invoked by git on every commit rather than as independently-addressable entrypoints, so there is no per-step surface for a synthetic input to enter. More decisively, the ambiguity a canary resolves does not arise for this stratum: all 27 members carry fire-log evidence (measured 2026-09-10), and the governing RFC scopes the canary to a guard with ZERO fires over a rolling window. A canary here would answer a question the fire-log already answers continuously.",
+        "source": "stratum"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "pre-commit",
+      "pointSource": "stratum",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "operator"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "lexical",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
     },
     {
       "guardName": "transcript-ingest-on-session-end",

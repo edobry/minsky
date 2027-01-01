@@ -151,6 +151,76 @@ describe("mt#5065 — classifyOutputOwnership", () => {
 // ─── guardForeignWrites ──────────────────────────────────────────────────────
 
 describe("mt#5065 — guardForeignWrites", () => {
+  const root = "/workspace";
+  const folder = `${root}/.agents/skills/linked`;
+  const entry = `${folder}/SKILL.md`;
+  const reference = `${folder}/references/doc.md`;
+
+  for (const [link, path] of [
+    [`${root}/.agents`, entry],
+    [folder, reference],
+    [entry, entry],
+    [reference, reference],
+  ] as const) {
+    it(`leaves a Codex output behind a link at ${link} untouched`, async () => {
+      const inner = makeFakeFs({ [entry]: COMPILE_GENERATED_BANNER });
+      const created: string[] = [];
+      inner.mkdir = async (dir) => {
+        created.push(dir);
+        return undefined;
+      };
+      inner.lstat = async (part) => ({
+        isDirectory: () => part !== link && part !== path,
+        isFile: () => part !== link && part === path,
+      });
+      const guard = guardForeignWrites(inner, { codexRoot: root, overwrite: true });
+      const parent = path.slice(0, path.lastIndexOf("/"));
+      await guard.fs.mkdir(parent, { recursive: true });
+      await guard.fs.writeFile(path, COMPILE_GENERATED_BANNER, "utf-8");
+
+      expect(inner.written).toEqual({});
+      expect(created).toEqual(link === path ? [parent] : []);
+      expect(guard.skipped.map((item) => item.path)).toEqual([path]);
+    });
+  }
+
+  it("refuses writes under a directory it could not create", async () => {
+    const inner = makeFakeFs({});
+    inner.mkdir = async () => {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    };
+    const guard = guardForeignWrites(inner, { codexRoot: root });
+
+    await guard.fs.mkdir(`${folder}/references`, { recursive: true });
+    await guard.fs.writeFile(reference, GENERATED, "utf-8");
+
+    expect(inner.written).toEqual({});
+    expect(guard.skipped.map((item) => item.path)).toEqual([reference]);
+  });
+
+  it("reports a refused write without claiming it overwrote the file", async () => {
+    const inner = makeFakeFs({ [entry]: "private" });
+    inner.writeFile = async () => {
+      throw Object.assign(new Error("denied"), { code: "EPERM" });
+    };
+    const guard = guardForeignWrites(inner, { codexRoot: root, overwrite: true });
+
+    await guard.fs.writeFile(entry, GENERATED, "utf-8");
+
+    expect(guard.skipped.map((item) => item.path)).toEqual([entry]);
+    expect(guard.overwritten).toEqual([]);
+  });
+
+  it("still throws unexpected errors from Codex directory creation", async () => {
+    const inner = makeFakeFs({});
+    inner.mkdir = async () => {
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    };
+    const guard = guardForeignWrites(inner, { codexRoot: root });
+
+    await expect(guard.fs.mkdir(folder, { recursive: true })).rejects.toThrow("disk full");
+  });
+
   it("writes an absent path and records nothing", async () => {
     const inner = makeFakeFs({});
     const guard = guardForeignWrites(inner);

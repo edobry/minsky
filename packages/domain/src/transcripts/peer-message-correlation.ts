@@ -5,7 +5,7 @@
  * Sibling of {@link ./peer-message-origin}, which projects ONE delivered
  * message off its `origin` object. This module joins the two HALVES of a
  * cross-session message: the sender's `tool_use` block and the receiver's
- * `user` line, which live in different conversations and share no identifier.
+ * user line or queued command, which live in different conversations and share no identifier.
  *
  * ## Neither of the obvious keys exists on both sides
  *
@@ -104,14 +104,140 @@ export interface SentPeerMessage {
   endedAtMs: number | null;
 }
 
-/** One delivered message, as read off a receiver's raw `user` line. */
+/** One delivered message, from a user line or a queued command. */
 export interface ReceivedPeerMessage {
   /** The conversation the message was delivered INTO. */
   agentSessionId: string;
   lineOrdinal: number;
   /** The line's own timestamp, in epoch ms; null when it carried none. */
   receivedAtMs: number | null;
+  /** Other recorded instants for this receipt, never a continuous interval. */
+  copyTimesMs?: readonly number[];
   origin: PeerMessageOrigin;
+}
+
+/** Identity evidence used only before matching, never exported to the feed. */
+export interface PeerReceipt extends ReceivedPeerMessage {
+  queued: boolean;
+  lineUuid: string | null;
+}
+
+/**
+ * A queued command can be written again as a user line. Prefer a readable
+ * copy, then the direct record to retain its key and timestamp. Neither
+ * the body nor the time identifies a send. Missing IDs leave both candidates
+ * visible, so an ambiguous match cannot become a pair by guessing.
+ */
+export function distinctPeerReceipts(records: readonly PeerReceipt[]): PeerReceipt[] {
+  const ordered = supportedCopies(records).sort(
+    (a, b) =>
+      Number(a.origin.body === null) - Number(b.origin.body === null) ||
+      Number(a.queued) - Number(b.queued) ||
+      a.lineOrdinal - b.lineOrdinal
+  );
+  const groups = ordered.map((record) => ({
+    record,
+    msgId: record.origin.msgId,
+    times: new Set(record.receivedAtMs === null ? [] : [record.receivedAtMs]),
+  }));
+  // A line without a message ID can still have a copy with one. Resolve
+  // line IDs first, then join the resulting groups on their peer IDs.
+  const byLine = foldCopies(groups, "line");
+  return foldCopies(byLine, "message").map(({ record, times }) => {
+    if (record.receivedAtMs !== null) times.delete(record.receivedAtMs);
+    return times.size ? { ...record, copyTimesMs: [...times] } : record;
+  });
+}
+
+function receiptKey(record: PeerReceipt, kind: "line" | "message", id: string): string {
+  return JSON.stringify([record.agentSessionId, record.origin.from, kind, id]);
+}
+
+function receiptKeys(record: PeerReceipt): string[] {
+  const keys: string[] = [];
+  if (record.lineUuid) keys.push(receiptKey(record, "line", record.lineUuid));
+  if (record.origin.msgId) keys.push(receiptKey(record, "message", record.origin.msgId));
+  return keys;
+}
+
+/**
+ * A copy without text can connect a line ID to a peer message ID. Check
+ * every record connected by either ID before learning a new alias or time.
+ * In a conflict, keep all readable records but no inference from a blank
+ * copy. With no readable evidence, keep the original textless receipts.
+ */
+function supportedCopies(records: readonly PeerReceipt[]): PeerReceipt[] {
+  const blank = records.filter((r) => r.origin.body === null);
+  if (!blank.length) return [...records];
+
+  const byKey = new Map<string, PeerReceipt[]>();
+  for (const record of records) {
+    for (const key of receiptKeys(record)) {
+      const known = byKey.get(key);
+      if (known) known.push(record);
+      else byKey.set(key, [record]);
+    }
+  }
+
+  const seen = new Set<PeerReceipt>();
+  const conflicts = new Set<PeerReceipt>();
+  for (const start of blank) {
+    if (seen.has(start)) continue;
+    const connected = new Set([start]);
+    const bodies = new Set<string>();
+    const messages = new Set<string>();
+    // Set iteration visits newly discovered members. Consume each key once.
+    for (const record of connected) {
+      seen.add(record);
+      if (record.origin.body !== null) bodies.add(record.origin.body);
+      if (record.origin.msgId) messages.add(record.origin.msgId);
+      for (const key of receiptKeys(record)) {
+        const copies = byKey.get(key);
+        if (!copies) continue;
+        byKey.delete(key);
+        for (const copy of copies) connected.add(copy);
+      }
+    }
+    if (bodies.size > 0 && (bodies.size > 1 || messages.size > 1)) {
+      for (const record of connected) {
+        if (record.origin.body === null) conflicts.add(record);
+      }
+    }
+  }
+  return records.filter((record) => !conflicts.has(record));
+}
+
+interface ReceiptGroup {
+  record: PeerReceipt;
+  msgId: string | null;
+  times: Set<number>;
+}
+
+function foldCopies(groups: ReceiptGroup[], kind: "line" | "message") {
+  const aliases = new Map<string, ReceiptGroup[]>();
+  return groups.filter((group) => {
+    const id = kind === "line" ? group.record.lineUuid : group.msgId;
+    if (!id) return true;
+    const { origin } = group.record;
+    const key = receiptKey(group.record, kind, id);
+    const known = aliases.get(key) ?? [];
+    // Readable records sort first. Conflicting text stays independent even
+    // with a reused ID. A copy cannot overwrite an existing peer ID.
+    const match = known.find(
+      (other) => origin.body === null || other.record.origin.body === origin.body
+    );
+    if (!match) {
+      known.push(group);
+      aliases.set(key, known);
+      return true;
+    }
+    // A repeat with conflicting evidence cannot contribute a timestamp
+    // or an alias to one arbitrarily selected receipt.
+    if (match.msgId !== null && group.msgId !== null && match.msgId !== group.msgId) return false;
+    match.msgId ??= group.msgId;
+    for (const time of group.times) match.times.add(time);
+    return false;
+  });
 }
 
 /**
@@ -213,9 +339,12 @@ function isCandidate(
   const receivedAt = received.receivedAtMs;
   const start = sendWindowStart(sent);
   const end = sendWindowEnd(sent);
-  if (receivedAt === null || start === null || end === null) return false;
-
-  return receivedAt >= start && receivedAt <= end + windowMs;
+  if (start === null || end === null) return false;
+  const compatible = (at: number) => at >= start && at <= end + windowMs;
+  return (
+    (receivedAt !== null && compatible(receivedAt)) ||
+    (received.copyTimesMs?.some(compatible) ?? false)
+  );
 }
 
 function toIso(ms: number | null): string | null {

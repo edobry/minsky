@@ -343,6 +343,11 @@ export function formatPlan(plan: ReplayPlan): string {
   }
   if (plan.finished.length > 0) lines.push(`Finished before: ${plan.finished.length}`);
   if (plan.beyondLimit > 0) lines.push(`Kept for a later start: ${plan.beyondLimit}`);
+  lines.push(
+    "Stopping the process can interrupt the current review.",
+    "On restart, the replay reuses only saved, completed reviews with matching inputs.",
+    "A subscription refusal stops the run after recording the failure."
+  );
   return lines.join("\n");
 }
 

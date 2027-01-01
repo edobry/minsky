@@ -88,6 +88,10 @@ function makeDb(opts: {
   const { turnRows, spawnsStore, linksStore, throwOnLinkInsert } = opts;
 
   return {
+    transaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
+      return run(this);
+    },
+    execute: async () => [],
     select(_fields?: Record<string, unknown>) {
       return {
         from: (_table: unknown) => ({
@@ -109,9 +113,11 @@ function makeDb(opts: {
           // In these fixtures the chat of every child is stored, and nothing else is.
           where: (_condition: unknown) =>
             Promise.resolve(
-              Object.keys(_fields ?? {}).join() === "agentSessionId"
-                ? [CHILD, CHILD2].map((agentSessionId) => ({ agentSessionId }))
-                : []
+              _fields && "turnIndex" in _fields
+                ? turnRows
+                : Object.keys(_fields ?? {}).join() === "agentSessionId"
+                  ? [CHILD, CHILD2].map((agentSessionId) => ({ agentSessionId }))
+                  : []
             ),
         }),
       };

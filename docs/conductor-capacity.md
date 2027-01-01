@@ -28,18 +28,42 @@ arguments.
   (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
   allowance left out counts as missing demand.
 
-The command takes no account, path, credential or time argument. It identifies the account from
-the local client itself: for Codex, the session in `CODEX_THREAD_ID` or `CODEX_SESSION_ID` (if
-both are set and differ, the answer is `identity-conflict`); for
-Claude Code, the version reported by `claude --version` and the signed-in account in its local
-config.
+The command takes no account, path, credential or time argument. It checks the signed-in
+Claude account separately from the version of the installed program. When Ops and the active
+usage checker agree about that exact executable, Conductor can reuse the supported version
+recorded when the program changed. The record must still match the file on `PATH` and
+postdate its last change. Cockpit checks those records again on each read that
+uses them. If the records stop matching, the bounded `claude --version` check
+supplies the version. Only a successful command result can be reused across
+requests while the executable stays the same.
+
+The CLI and MCP return `kind: "unknown"` when the Claude version check cannot establish
+which client to use. Check the `reason` before suggesting that someone sign in.
+
+- `version-timeout` means the two-second deadline expired while reading the version or
+  waiting for the command to finish.
+- `version-interrupted` means a signal stopped the command. The signal alone cannot tell
+  whether a deadline expired.
+- `identity-unavailable` still covers a missing executable or an unreadable version.
+
+A timeout or interruption leaves the sign-in state unknown. Neither starts usage collection.
+For these two failures, `capacity recommend` reports `provider-unavailable` for Claude and
+Cockpit reports the reading as unavailable.
+
+For Codex, both assessment and recommendation ask the local `codex app-server` for the
+signed-in account's current limits. This can contact the provider. It starts no conversation
+or model turn. A local caller outside Codex can read the same windows. When `CODEX_THREAD_ID`
+or `CODEX_SESSION_ID` is set, the conversation must belong to that account. Conflicting IDs
+stop the read. The live reply stays in memory. When the client cannot provide valid evidence,
+the result is unknown. Assessment reports the available reset count in `availableResetCredits`
+(`null` when unknown). No reset is used.
 
 Codex records a resumed conversation in a new file named
 `rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
 `rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
-against the file's `session_meta`; the second is never used as an identity. Both the live read and
+against the file's `session_meta`; the second is never used as an identity. Both the conversation identity check and
 the sampler use the newest segment of the conversation, and neither falls back to an older one when
-the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+the newest is a symlink or ambiguous (same timestamp). The identity check also refuses a malformed
 newest segment or one whose metadata names another account (the collector's checks). The sampler
 scans the dated directories once, newest day first, and uses a conversation's newest segment from
 the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the
@@ -191,7 +215,7 @@ minsky observability capacity assess anthropic --model fable \
   --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
 ```
 
-MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+Use `capacity_assess` with `resetEvidence` and `resetDemand` over MCP. The `resets` field
 (present for a scoped model or when either argument is given) in a sanitized sample, with
 50% share, 68.7% shared and 92% Fable used:
 
@@ -292,15 +316,16 @@ MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `
 - `forReset` — the provider-reported reset time, only for an exhausted allowance whose reset is
   still ahead.
 - `forRefresh` — `scheduled-check` when the opt-in Claude refresh could run a check,
-  `passive-only` for Codex (a newer reading appears only when the client next records usage),
-  `none` when no check can be scheduled.
+  `passive-only` for log-based readings and `none` when no check is scheduled. The on-demand
+  Codex read returns `none`. Ask again to fetch another live reading.
 
 `freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
 (`claude-refresh.json`), read-only, once per assessment:
 
 | `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `on-demand`   | Codex asks the signed-in client for limits each time you run the command.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `passive`     | Log-based evidence refreshes only when the client records usage.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
 | `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
@@ -352,9 +377,18 @@ at 1h.
 
 ## Limitations
 
-- Callers must be local: the CLI, or MCP over a stdio server the client spawned itself. A
-  process serving MCP over HTTP, including the shared local daemon, answers
-  `untrusted-caller`, because its environment does not describe the connected client's account.
+- Use the named MCP tools `capacity_assess`, `capacity_plans`, `capacity_pace` and
+  `capacity_recommend` to read this Mac's capacity. The personal daemon checks its own
+  bearer credential on each HTTP request. This also covers the installed worker model
+  catalog. The account comes from the provider signed in on the Mac and can differ
+  from the account on a connecting device.
+- A client can reach the personal daemon over the trusted tailnet. A network address,
+  forwarding header, tool argument or earlier request cannot supply the credential.
+  Hosted OAuth and unauthenticated HTTP requests receive no host access. An unsupported
+  caller gets `untrusted-caller` from the capacity tools. Check the connection to the
+  personal daemon if this happens. Local CLI and standalone stdio reads still work.
+- Reading capacity grants no permission to record a pace plan, promote an account,
+  collect a reset or change a worker's task permissions.
 - Freshness uses a provisional 90-second horizon for every source.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
   client. Only accepted versions are read (2.1.353 or later, below 3.0.0); others
@@ -367,7 +401,7 @@ at 1h.
   a live, verified collection; saved fallback readings report `unverified-cache`. Cadence uses the
   live frame's own fetch time (the worker's input), never retained or model-filtered rows, and only
   when the config path read is the worker's (`CLAUDE_CONFIG_DIR` can differ); no extra read is made.
-- Each on-demand collection performs one bounded read and caches readings privately under
+- On-demand Codex readings stay in memory. Claude caches readings privately under
   `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
   [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
   [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
@@ -473,18 +507,249 @@ The same numeric input, `0.25`, yields 25% from the event and 0.25% from the
 status line. Repeated receipts leave observation time unknown. The fixtures
 also exercise account changes, contradictory windows and malformed units.
 
+## Reading allowances in Cockpit
+
+The first screen draws each provider in one row. The bar and its number say how much of the
+week is left, and a thin bar below it shows the five-hour limit. A broken bar is an old
+reading, with its age under the number. An empty dashed outline means that there is no
+reading. A dark notch in Claude’s bar marks the points your plan keeps in reserve.
+
+The line covers the next seven days. The round arrow marks the next weekly renewal. A filled
+part is time measured at the current pace, up to a limit or to a renewal that needs a new
+reading. A dashed box is the day of an announced reset without an hour, and a dashed line is
+one with a time.
+
+Short marks under the name say what needs a look, such as “Checks stopped”, “Check billing”,
+“5h used up”, “Paused”, “Plan expired”, “Boost offered” or “Reset today”. A week that is used up
+or nearly so has an icon beside its number instead. A dashed outline without a mark is only
+waiting for a reading. The provider’s name and the marks open History and planning, which states
+everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
+and times from the bars.
+
+The opening comparison estimates how long Minsky can keep its current
+pace. **Observed** is the rate of completed, accepted work in the last
+measured interval. **Pace set** is the rate applied across Minsky. A plan
+alone cannot establish that setting. The two rates can lead to different
+answers.
+
+When the same mix of work can be compared across providers, the chart
+uses reference jobs per hour. **Available** shows the rates each provider
+could sustain independently. **Feasible** shows how much can run together
+after shared limits and commitments. Exempt work still uses capacity.
+
+For example, suppose 10 jobs per hour are available, 8 can run together,
+the setting is 6 and recent use was 5.5. A drop to 7 still covers both.
+At 5.75 the setting is too high, but current use can continue. A drop to
+4 is the first shortfall at current pace. Four jobs per hour can continue.
+
+The headline uses a complete, current measurement and follows successive
+forecasts for the same work. **At least** means the forecast ends while
+capacity still covers use. Overlapping ranges make the answer uncertain.
+If a shortfall starts first, the chart shades it only while the evidence
+supports it. A recovery has its own time. If the shortfall lasts through
+the forecast, the chart gives the end time. Work beyond that time or a
+missing interval is uncertain.
+
+If only some providers can be compared, the chart names them and shows
+their subtotal. Without a measured comparison, **Together** gives the time
+until the first limit or renewal at each timed provider’s own rate. One
+timed provider gets its own name. **Codex +6h** means six more hours of
+Codex’s existing work after that first event. **Until renewal** calls for
+another reading then. No job transfer or refill is assumed. An untimed
+allowance keeps its balance.
+
+Compare Claude, Codex, Gemini on Antigravity, Other models on Antigravity
+and Grok Build in that order. An allowance is the quota for one period.
+The weekly and five-hour percentages each show how much of that limit
+remains. Either limit can stop work. A provider at its five-hour limit may
+still have most of its week left. The two Antigravity groups have separate
+limits. The percentages cannot be added across providers or periods.
+
+Claude’s weekly reading remains useful without an hourly target. For
+example, with 99.7% left and 5 points reserved, 94.7 points remain before
+the worker limit. That alone gives no duration.
+
+When the reading ages, the number beside the bar stays at the last
+measurement. Below it, **5 min** gives the age and **≈89.5–89.6% now**
+shows how much would remain if recent rates held. The estimate uses
+rates from the same week and plan. One supported rate gives one number.
+Without a supported rate, you see just the measurement and its age.
+The range carries no probability and cannot authorize more work.
+
+### History and planning
+
+Open **History and planning** to inspect the underlying readings, plan
+and alternative scenarios. **Back to capacity** returns to the comparison.
+
+**Forecast across providers** normally opens with the next 24 hours.
+When a Codex reset has been announced, the chart opens on **7 days** if
+the announcement or a Codex renewal falls later in that week. Once you
+choose a range, the chart keeps it as readings arrive.
+
+A flag on the Codex row marks the announced reset time. A diamond marks
+a regular weekly renewal and a circle marks a five-hour renewal. The
+announcement and the account's own renewal can fall at the same time.
+The flag stays separate from the balance until the account shows a refill.
+The clock starts at Now. Dashed lines lead to renewal dates even when
+there is no measured usage rate. The solid bar shows the
+time supported by recent usage, up to the first constraint. An × marks
+projected exhaustion. A bar ending at renewal means the pace needs to be
+assessed again then. A renewal changes one limit and may leave another
+restriction in place. Times are local. The list uses calendar dates for events a day or more away
+and includes the year when it changes. Times outside the selected range stay
+in the list.
+
+Each provider's balances, timeline and renewal dates share one row on the
+phone and desktop. Week comes first and 5h follows whenever the provider
+reports it. If a balance is available without a renewal time, the balance
+stays visible. Collapse the forecast to keep the balances and shortfalls.
+
+The step chart counts allowances with a time estimate. **Together** lasts
+until the first of them runs out or needs a new reading at renewal. Select the
+chart to see which allowances have time left after that change and which
+lack estimates. The chart assumes each keeps its own recent workload. For
+example, if two allowances last two and eight hours, they support two hours
+together, followed by six hours on the second one. It assumes no job moves.
+
+**If Codex resets** shows what would change if a full week replaced the
+current week at the announced time. The dashed line uses the same recent
+pace. **Scheduled for** gives a specific time. **Due by** gives a deadline.
+The reset could happen earlier, so a gap before the deadline is possible.
+Gaps shorter than a minute show as **<1 min**.
+
+If the five-hour limit renews first, check it again at the time shown.
+A new reading is needed to tell whether Codex can keep going through the
+deadline. There is no dashed extension in this case. When a comparison
+expires, the extension disappears. The first screen always covers seven days,
+so the solid bar does not grow. The
+ordinary forecast still uses the regular weekly renewal. New readings
+supersede the comparison.
+
+**Pace and decisions** shows recorded history on the left of Now. Choose an
+allowance and switch between **Pace**, in percentage points of that allowance
+per hour, and **Balance**, the percentage left. A dashed target can appear
+even when there is no measured pace history in the selected range. A recent
+measurement in the reset estimate can still be available. Dated markers include changes to targets, budget choices,
+recommendations, issued instructions, planned resets and observed refills.
+Select a marker to inspect the evidence. If it contains several changes,
+select it again to cycle through them, or open **All changes** for the list.
+The first observation, confirmation and announced deadline can all differ.
+An instruction alone cannot establish the actual pace.
+
+If Codex refills early, the chart can show both weeks when the service
+confirms which week replaced the previous one. The line stops at the last
+reading of the old week and starts again at the first reading of the new
+week. The gap marks time without observations. Only measurements within
+the new week can describe the current weekly pace.
+
+Claude and Codex can supply an optional `outlook` beside the existing
+reading. The page matches the provider, observations and renewals to the
+reported limits. Antigravity can supply a separate rate for each window
+of each model group. Both windows need matching estimates to contribute
+time together. Older servers can report renewals without an observed rate.
+
+The count includes only options with confirmed room. They need a current
+weekly reading and more than 5% left in each reported window. A missing Codex
+five-hour reading gives no assurance about that window. A budget pause or a
+confirmed stop can exclude a provider even when its counters are positive.
+Low balances appear in amber and empty ones in red. Older readings are dated.
+Open **Limits, renewals and last readings** for the observation times.
+
+Claude’s shared limits apply across models. Fable is part of Claude. Its
+ceiling accounts for both weekly limits and a Claude pause includes Fable. The shared week and five-hour balance each show their own renewal. A zero
+balance in either window pauses use. The raw Fable cap appears in the
+expanded readings.
+
+Antigravity loads automatically while Conductor is visible. The host can
+contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
+Other models includes Claude on Antigravity. If a request fails, the page says
+**Limits unavailable** and stops scheduled checks until you return.
+Antigravity needs both renewal times for an allowance to count. A full balance
+can still appear when its renewal time is unknown. A passed renewal needs a
+newer reading.
+
+Grok Build shows one weekly allowance. On the X subscription, Grok Bot,
+the editor, the terminal client and the Grok apps [share this pool](https://docs.grok.com/build/agents-window/models-and-pricing).
+Expand **Limits, renewals and last readings** to see the plan, the signed-in
+Grok CLI source and the observation time. A renewal marks when to check
+again. The row needs a new reading to show a refill.
+
+The private page runs `grok usage --json` on the host when you open
+Conductor. This can contact Grok without starting a model turn. After a
+successful read, the visible tab checks again every 90 seconds. A failed
+read stops the timer. Returning to the tab or reconnecting checks again.
+For a missing reading, check that the unified 2.x CLI is installed and
+signed in with `grok login` on the host.
+
+**Not counted** beside a positive Grok balance can mean the CLI did not
+confirm that pay-as-you-go is disabled. When billing is unverified,
+Conductor shows the CLI’s pay-as-you-go reading if available. Even when
+the CLI reports zero, [Usage & Billing](https://grok.com/dashboard/usage)
+can show additional usage. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+before assigning work. Zero spending so far does not establish a spending
+cap. The balance alone cannot authorize a worker or predict how long it
+can run.
+
+When a global **Codex reset** is announced, the notice distinguishes the public
+deadline from a refill observed on this account.
+Only the latter confirms a new balance. With a supported estimate and an
+active, attributed deadline, the Codex row compares the two and links to the
+announcement. A disputed deadline cannot support that comparison.
+Room for extra work is a share of the
+Codex week after reserving ordinary use. It expires at the displayed cutoff.
+**In use** shows the last confirmed pace and **Recommended** shows the target.
+Open the notice for the announcement time, recent use and total target rate. One weekly point is 1% of the weekly allowance.
+
+**Claude budget and usage history** holds the detailed weekly plan. Claude
+reports a budget and a series of readings that support this additional view.
+When projected usage falls below the budget, the summary shows how much
+could remain at renewal. The history graph uses the share already spent to
+compare it with the budget. Any decision needed from you stays visible when
+the history is closed.
+
+**Estimate a workload** opens the calculator for one provider at a time.
+Choose Claude or Codex when both have readings. Changing the run count or
+estimated costs leaves live balances unchanged. The comparisons below it
+show how fast the allowances would need to be spent to run out, usage
+relative to elapsed time and, when supported, a Fable reset scenario.
+The calculator is hidden when neither provider reports limits.
+
 ## Keeping Claude and Codex limits current
 
-The Conductor page asks the cockpit for both readings, and for the plan read
-its plan view shows (see "The plan view" below), when it opens, again
-every 30 seconds while the tab is visible, and when the tab becomes visible
-again. A hidden or closed page makes
-no requests. These are local reads of the signed-in account's recorded usage;
-they send nothing to the provider and do not change the background collection
-schedule.
+Open Conductor and leave the tab visible. Cockpit checks for saved Claude
+and Codex readings every five seconds. It checks the plan and Antigravity
+every 30 seconds while available. Hidden tabs pause periodic checks. If an
+Antigravity read fails, return to the tab to try that source again.
+
+**Checking for updates** stays visible while any request is in progress.
+**Last check** shows when Cockpit last checked for saved Claude or Codex
+readings, even if the values stayed the same. Each provider's observation
+time stays with its own limits. If your device loses its connection, the
+page waits for it to return and checks again automatically.
+
+The initial visible Claude request and a return to the page
+send `X-Minsky-Conductor-Refresh: visit`. The host decides whether a new
+observation is due and allowed. Interval reads stay passive. The earliest
+possible check is not a scheduled update.
+
+A dot beside Claude identifies a check in progress. During a check, the
+collector protects against a crash by recording the attempt as incomplete.
+Cockpit recognises a recent live attempt on the same verified enrollment.
+That display preserves the collector's crash protection. A stopped check
+still shows a warning and the time of the last saved reading.
+
+A check that a visit starts keeps running to its end even if Cockpit restarts
+or stops, and ends itself after about a minute at most. If a check is cut off
+all the same (killed, overrunning that limit, the Mac losing power, Ops forced to
+stop), the warning can show until the next scheduled run, within a minute or two.
+The checker then goes on by itself and tries again after a wait of 10 to 60
+minutes. See [the history guide](conductor-history.md) for the details.
+A warning that stays has another cause.
+`bun --no-env-file scripts/refresh-claude-usage.ts --status` names it and says
+whether `--rearm` may lift it.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the
-  renewal comparison, the Fable reset comparison and the headline answer from
+  renewal comparison, and the Fable reset comparison use
   the last known balances, however old. Once a reading is older than 90 seconds,
   each of them says "Based on your balance at <time>, <age>" and words the
   balance as last seen. When the balances were observed at different times, the
@@ -492,8 +757,7 @@ schedule.
   age. Beside a current balance the line covers only the last-seen ones. Age is judged from the source's own observation time, so
   receiving the same old response again never makes it look newer. Past the
   hourly idle interval the page also says that no newer Claude reading has
-  arrived. A reading the person imported never renews on its own, and the page
-  says so.
+  arrived.
 - **What still withholds a comparison.** A row whose scheduled renewal has
   passed reads "Check renewal"; no balance is assumed to have refilled. A row
   that is Unavailable, needs a model specified, has an unverified time or is
@@ -520,8 +784,9 @@ schedule.
   delegation offer keep their own freshness rules. This page only lets a person
   explore plans and starts no work.
 - **Automatic Claude checks have stopped.** This notice can appear even when
-  the last reading is fresh. Reloading the page only reads saved limits. It
-  cannot trigger a new provider check. If the notice is absent, the checker
+  the last reading is fresh. A reload marks a visible visit. The host prevents
+  collection when checks are stopped, enrollment is absent or the daily limit
+  has been reached. If the notice is absent, the checker
   may be configured or its status may be unknown. Neither confirms that
   checks are succeeding.
 - **Stable inputs.** A re-read that reports the same observations leaves the
@@ -529,28 +794,35 @@ schedule.
   time advances.
 - **Failures.** A network or collection failure keeps the last Claude reading and says
   the renewal failed. Denied access, a signed-out account or a missing usage
-  record removes the automatic reading; nothing private is retained. A reading
-  imported by hand always takes priority over the automatic one.
-- **Codex** updates when activity on the host produces a new local sample.
+  record removes the automatic reading; nothing private is retained.
+- **Codex on the Cockpit page** updates when activity on the host produces a new local sample.
+  The separate assessment and recommendation commands read live limits on demand.
   Idle time alone never makes an automatic Codex reading overdue. The private
   route checks the host's owner-only, file-backed ChatGPT sign-in before and
   after looking up that account in local Postgres. Only windows recorded
   together for the regular Codex allowance appear. No active provider request
-  is made. A failed check clears the automatic balance. For another credential
-  store or a different conversation, an explicit import remains available.
+  is made. A transport failure removes Codex from calculations. The overview
+  can retain its dated last reading. Loss of access clears it.
   Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
   the binding and display parser without printing balances or identifiers.
-- **Version evidence.** The route needs the installed Claude Code version on
-  every read. It runs `claude --version` once and reuses the result while the
-  executable's resolved path and file stamp are unchanged. If either cannot be
-  read, the version is treated as unknown instead of reusing a remembered one.
+- **Version evidence.** Simultaneous owner reads share the same version lookup.
+  A matching local record can avoid starting `claude --version` on a cold read.
+  Each read checks the signed-in account independently.
+  Cockpit reuses a successful result while the resolved path and file stamp match.
+  If the two-second deadline expires, the executable changes during a check, or
+  its identity cannot be read, Cockpit cannot confirm current Claude limits.
+  Keep any earlier reading dated and out of current recommendations. A later
+  read can retry. A private diagnostic distinguishes a version failure from a
+  failure to collect usage. Neither means the account ran out of quota.
 
 ### The plan view
 
-The page opens with the plan view: what was decided, the pace, and when the
-allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
-asked as often as the two readings above. The calculators follow it under the
-heading "Work out another plan" ("Work out a plan" when no plan is set).
+The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
+requested every 30 seconds while visible. Open **Forecast assumptions and history** for the underlying
+decision, budget, usage rate, reset assumptions and earlier plans.
+
+The separate [Area priorities](conductor-pace.md#area-priorities) panel before the calculator
+stores a project's order and compares hypothetical schedules. It does not change the account plan.
 
 - **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
   The view then says "Can't tell" with the reason (the cockpit did not answer,
@@ -565,13 +837,15 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   forecast, the reset, who works, what needs you, the plans so far, the
   readings and the events). A part with a value this version of the page has
   never seen reads "unknown: this page does not know this part of the read" in
-  its own row or line, and the other parts show as they came. When that part
-  is the verdict, the verdict is "Can't tell". Only an answer that is not a
+  its own row or line. When the plan is unread, Working also says that the
+  plan is unknown. When the verdict is unread, it says "Can't tell". Only an answer that is not a
   pace read at all, or one in which no part is known, is "Can't tell" as a
   whole.
 - **Unknown values** are shown as "unknown" with the read's reason, never as
   0 or as a calm line. Just after a reset, for example, the pace and every
-  forecast time are unknown until enough new readings exist.
+  forecast time are unknown until enough new readings exist. When the read
+  gives a reason why it cannot say the plan’s pace, the Pace row explains it.
+  An unknown level gives its reason.
 - **An old reading.** The view says when usage was last read and gives every
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
@@ -580,7 +854,19 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   which week level runs out first only when its range ends before the other's
   begins. When the plan aims to have the level the verdict names used up by a
   time, and that level's whole range lies before or after it, the verdict says
-  how much earlier or later, also when the two weeks' ranges overlap.
+  how much earlier or later, also when the two weeks' ranges overlap. When
+  the target lies inside a closed range, the verdict says when the plan sets
+  it. With a reset left, a week level's forecast and a verdict that quotes
+  that forecast say "if no reset is used" where that is what the read assumes.
+  When overlapping run-out ranges come from different reset scenarios, the
+  verdict gives the times separately.
+- **Reset loss.** While a reset is left, the Reset row says what using it now
+  would give up. A whole-week reset names the unused part of each week. A
+  Fable reset gives one loss and its equivalent in shared-week points. The
+  row leaves out zero amounts and explains gaps in what it can report.
+- **Open questions.** The You row links the named question when it has an
+  address or UUID. With a short ID it shows the ID and links to Open questions.
+  With no question named it says so and links to the same list.
 
 ## Promotions and reset grants
 
@@ -607,11 +893,35 @@ and how old it is. Ask it instead of guessing from file names.
 ```bash
 minsky observability capacity plans
 minsky observability capacity plans reviewer
+minsky observability capacity plans antigravity
+minsky observability capacity plans grok
+MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
-The optional word is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings` or `summaries`. The
-command line prints text. Over MCP the same answer also comes as rows. Like `capacity.assess` it
-serves only a local command line or a stdio MCP process. Any process that serves HTTP is refused.
+The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`,
+`antigravity` or `grok`. The command line prints text. MCP returns the same answer as rows.
+The `capacity_plans` tool checks the same host read permission as `capacity_assess` before
+opening files or starting a child process.
+
+Selecting `grok` reads the same weekly allowance as private Conductor.
+The unfiltered command does not start Grok. A successful check returns the
+plan, fraction remaining and renewal, with `basis` set to `own-sign-in`.
+A zero balance is `exhausted`. An expired, missing or invalid reading is
+`unknown`. Only an explicit disabled payment mode sets `includedOnly` to true.
+
+Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
+The response reports limits but leaves the plan name unknown. To record Google AI Pro for the
+calling process, set `MINSKY_ANTIGRAVITY_PLAN=pro`. This also includes Antigravity in the
+unfiltered list. With no record, the unfiltered list stays offline.
+
+Gemini has its own weekly and five-hour limits. Claude and GPT share a separate pair inside
+Antigravity. For each group the row gives the fraction left and the renewal time for each window.
+Both windows need a positive reading and a future renewal for `headroom`. If agy omits the
+renewal, the fraction still appears with `resetsAt` set to null. A zero in either window means
+`exhausted`. Otherwise a missing, invalid or expired reading or renewal leaves availability
+`unknown`. Overall headroom means at least
+one group has room. If agy is missing or fails, availability is `unavailable` and the command
+still returns the recorded plan.
 
 - **The plan name** is read when you ask, from Claude Code's state file and from Codex's sign-in.
   Both keep the name from when they last fetched it, so the answer gives that time.
@@ -632,10 +942,18 @@ When the plan is unknown, the answer gives one of these reasons:
 | `no-login-in-sign-in`   | The reviewer's sign-in holds no verified login.                                      |
 | `company-plan`          | Codex is on a company plan. One login can hold a personal plan beside it.            |
 | `not-visible-from-here` | The sign-in names no plan that this command knows.                                   |
+| `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-No login, account id, token or balance is returned or logged. Nothing is written, no token is
-renewed and no request is made.
+Minsky omits logins, account IDs and tokens. The Grok row can include
+the CLI’s `payAsYouGo` mode, `usedCents` and `limitCents`. Unknown amounts
+are `null`. The command shows dollar amounts when it explains a billing
+warning. These figures describe the CLI meter. Check the dashboard for
+account usage and [invoices](https://grok.com/dashboard/billing#invoices)
+for charges.
+
+Minsky reads the other sign-ins locally without writing, renewing a token
+or making a request.
 
 Limits:
 

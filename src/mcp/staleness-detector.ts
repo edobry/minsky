@@ -156,7 +156,9 @@ export class StalenessDetector {
    * What `/health` says about the wait for a restart (mt#5830): nothing looks
    * for new code until a request does, so report when one last did.
    */
-  restartWait(nowMs: number = Date.now()): RestartWait {
+  restartWait(nowMs: number = Date.now()): RestartWait | undefined {
+    // The move was already detected. Only a real hold can still explain a delayed exit.
+    if (this.isStale) return undefined;
     return {
       waitsFor: "request",
       checkIntervalSeconds: CHECK_INTERVAL_MS / 1000,

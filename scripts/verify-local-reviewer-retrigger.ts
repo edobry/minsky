@@ -200,6 +200,7 @@ async function main(): Promise<number> {
     const env: Env = {
       PATH: bin,
       HOME: root,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       TMPDIR: root,
       XDG_STATE_HOME: join(root, "state"),
       BUN_OPTIONS: `--no-env-file --preload=${join(REPO_ROOT, "scripts/lib/fake-github-preload.ts")}`,

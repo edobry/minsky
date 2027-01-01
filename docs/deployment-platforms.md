@@ -455,9 +455,9 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   - Which files a service loads is worked out from its imports (see
     [Which files restart a local service](#which-files-restart-a-local-service)).
     The check after a merge names a local service by the same rule, so every
-    service it names restarts for that merge. For a restart that failed, the
-    error says what a service that has still not restarted after five times
-    its declared delay means, and names the command that forces a restart.
+    service it names restarts for that merge. After five times the declared
+    delay, the error advises checking for running calls and letting them
+    finish. If the service is idle, check the restart trigger and logs.
   - A local service that does not declare it is replaced only when someone
     restarts it, so the error names the restart command and directory. One that
     declares `local.rollout` (the reviewer) gets no restart advice: the error

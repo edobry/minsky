@@ -1,9 +1,8 @@
 #!/usr/bin/env bun
 /**
- * Turns the records of the quick check's trial into its report: docs/push-check.md.
- *
- *   bun scripts/push-check-report.ts --fetch-ci     asks GitHub for the runs of ci.yml, then reports
- *   bun scripts/push-check-report.ts                reports with the runs it fetched last time
+ * Read the retired quick check's trial records and saved CI runs offline by default.
+ * The optional --fetch-ci requests GitHub run metadata and replaces ci-runs.json.
+ * Neither mode starts a check or watcher. See docs/push-check.md.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -25,7 +24,7 @@ async function main(): Promise<number> {
   });
   const { records, unreadable } = readRecordLines(values.state);
   if (records.length === 0) {
-    console.error(`no records in ${values.state}: the watcher has checked nothing yet`);
+    console.error(`No trial records in this archive: ${values.state}`);
     return 2;
   }
   const runsFile = join(values.state, "ci-runs.json");
@@ -40,7 +39,7 @@ async function main(): Promise<number> {
     writeFileSync(runsFile, JSON.stringify(runs));
   }
   const runs: CiRun[] = existsSync(runsFile) ? JSON.parse(String(readFileSync(runsFile))) : [];
-  if (runs.length === 0) console.error("no runs of ci.yml are known: run it with --fetch-ci");
+  if (runs.length === 0) console.error("No saved CI runs are available for comparison.");
   const report = render(compare(records, runs), availableParallelism(), {
     unseen: unseen(records, runs).length,
     unreadable,

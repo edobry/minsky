@@ -9,7 +9,7 @@
 set -euo pipefail
 umask 077
 repo=$PWD
-root=$(mktemp -d /tmp/claude-refresh.XXXXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/claude-refresh.XXXXXXXX")
 tool="$repo/scripts/refresh-claude-usage.ts"
 bin="$root/fake"
 state="$root/.local/state/minsky/conductor"
@@ -112,7 +112,7 @@ usage_wait=""
 run() {
   local code=0 label
   if [ "$1" = -e ]; then label="inline bun script"; else label="refresh-claude-usage.ts ${*:2}"; fi
-  env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private ${usage_wait:+CAPACITY_REFRESH_USAGE_MS="$usage_wait"} bun --no-env-file "$@" >>"$root/out" 2>&1 || code=$?
+  env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private ${usage_wait:+CAPACITY_REFRESH_USAGE_MS="$usage_wait"} bun --no-env-file "$@" >>"$root/out" 2>&1 || code=$?
   # A file, not a variable: a request runs inside a command substitution, and what a
   # subshell assigns never reaches the exit report.
   echo "$label (exit $code)" >"$root/last_call"
@@ -257,14 +257,20 @@ act --rearm
 tick
 ledger_is '.gate=="cap" and (.attempts|length)==150'
 expect_count 2
-echo "PASS interruption and explicit rearm preserve 150 reservations"
+step="interrupted command, then the next tick by itself"
+jq '.halted="incomplete"|.failures=0' "$ledger" >"$root/new"
+mv "$root/new" "$ledger"
+tick
+ledger_is '.halted==null and .gate=="cap" and .failures==1 and (.attempts|length)==150'
+expect_count 2
+echo "PASS interruption, explicit rearm and recovery by itself preserve 150 reservations"
 
 # Kill only the disposable helper. The launched process stays alive while
 # all later ticks and operator actions attempt to acquire its durable lease.
 for mode in hold-auth hold-usage;do
  step="helper killed while its client is held: $mode"
  reset_fixture "$mode"
- env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 bun --no-env-file "$tool" --tick "$bin" "$pin" 2.1.353 >>"$root/out" 2>&1 &
+ env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH="$PATH" CAPACITY_OPS=1 bun --no-env-file "$tool" --tick "$bin" "$pin" 2.1.353 >>"$root/out" 2>&1 &
  helper=$!
  for i in {1..200};do if test -s "$root/child";then break;fi;sleep .05;done
  test -s "$root/child" || fail "the fixture client never started"
@@ -282,12 +288,15 @@ for mode in hold-auth hold-usage;do
  touch "$root/release"
  for i in {1..200};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
  rm "$root/child" "$root/release"
+ # The client is gone: the next tick goes on by itself, one failed check later.
+ tick
+ ledger_is '.halted==null and .clientPid==null and .failures==1 and .gate=="wait" and (.attempts|length)==1'
  act --disable
  act --rearm
  ledger_is '.halted==null and .clientPid==null and (.attempts|length)==1'
 done
 expect_count 3
-echo "PASS killed helper during auth and usage, locked out until client exit, preserved reservation"
+echo "PASS killed helper during auth and usage, locked out until client exit, then recovered by itself"
 step="account switch during authentication"
 reset_fixture signout
 refused tick
@@ -432,7 +441,7 @@ last_output_is '.result=="binding-mismatch"'
 jq --arg p "$pin" '.pin[1]=$p | .pin[2]="2.1.353"' "$ledger" >"$root/new";mv "$root/new" "$ledger"
 echo "PASS rearm refuses a changed client pin"
 # Explicit local request: same protected path, no CAPACITY_OPS, no caller-supplied identity.
-request_raw() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
+request_raw() { env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
 # A request whose answer a step captures. The answer and the request's stderr also go to the
 # helper output, and the command is recorded like every other helper call, so a request that
 # exits non-zero is the one the exit report shows. No step here expects that exit.

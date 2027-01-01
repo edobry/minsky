@@ -17,10 +17,15 @@ import {
   type FsLike,
 } from "../find-related-tests";
 
-const CODE = /\.(ts|tsx|js|mjs)$/;
+export const DEPENDENCY_SOURCE = /\.(ts|tsx|js|mjs)$/;
 export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
-/** `"package.json"` or `"run.ts"`: a file named without its folder, in quotes. */
-const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
+// Consume the entire quoted string before deciding whether it is a bare filename.
+// Otherwise a title with spaces can leave its closing quote paired with the next opener.
+const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g;
+// Keep comments as separate spans. Their quoted names still count, but an apostrophe in
+// a comment cannot consume a script's opening quote beyond the end of the comment.
+const COMMENT = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\//;
+const SOURCE = new RegExp(`${QUOTED.source}|${COMMENT.source}`, "g");
 
 /** Where a path is put together from parts. */
 const JOINS = /\b(?:join|resolve)\(/g;
@@ -143,6 +148,8 @@ export interface FileFacts {
 export type FactsOf = (file: string, work: () => FileFacts) => FileFacts;
 
 export interface ReadOptions {
+  /** Let callers that can run the full suite detect an incomplete workspace graph. */
+  strictWorkspace?: boolean;
   /** Lets a caller keep the facts of a file that has not changed since it last asked. */
   factsOf?: FactsOf;
   /**
@@ -163,10 +170,24 @@ export interface ReadOptions {
   foldersInQuotes?: boolean;
 }
 
+function bareNames(text: string, pattern = SOURCE): string[] {
+  const names: string[] = [];
+  for (const [span, , value] of text.matchAll(pattern)) {
+    if (value === undefined) {
+      names.push(...bareNames(span, QUOTED));
+      continue;
+    }
+    if (!value) continue;
+    if (!/[\s/]/.test(value)) names.push(value);
+    // Tests also embed source snippets in strings. Scan only within this pair so a stray
+    // apostrophe in a title cannot consume the opening quote of a later argument.
+    if (/["'`]/.test(value)) names.push(...bareNames(value, QUOTED));
+  }
+  return names;
+}
+
 export function readFacts(file: string, text: string): FileFacts {
-  const bare = TEST_FILE.test(file)
-    ? [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name)
-    : [];
+  const bare = TEST_FILE.test(file) ? bareNames(text) : [];
   return {
     ...readImportKinds(file, text),
     names: [...new Set([...extractPathLiterals(text), ...bare])],
@@ -199,6 +220,16 @@ function follow(edges: Edges, start: Iterable<string>): Set<string> {
     for (const next of edges.get(file) ?? []) reached.add(next);
   }
   return reached;
+}
+
+/** Import resolution must still see files that the change removes. */
+export function withRemoved(root: string, removed: readonly string[], fs: FsLike): FsLike {
+  const gone = new Set(removed.map((file) => `${root}/${file}`));
+  return {
+    ...fs,
+    statSync: (path) =>
+      gone.has(path) ? { isFile: () => true, isDirectory: () => false } : fs.statSync(path),
+  };
 }
 
 export class Dependencies {
@@ -250,15 +281,16 @@ export class Dependencies {
       factsOf = (_file, work) => work(),
       dataPathsInAllCode = false,
       foldersInQuotes = false,
+      strictWorkspace = false,
     }: ReadOptions = {}
   ): Dependencies {
     const known = new Set([...files, ...removed]);
     const inFolder = foldersInQuotes ? filesByFolder(known) : undefined;
-    const packages = loadPackageExportsMaps(root, fs);
+    const packages = loadPackageExportsMaps(root, fs, strictWorkspace);
     const all = new Dependencies();
 
     for (const file of files) {
-      if (!CODE.test(file)) continue;
+      if (!DEPENDENCY_SOURCE.test(file)) continue;
       const facts = factsOf(file, () =>
         readFacts(file, String(fs.readFileSync(`${root}/${file}`)))
       );
@@ -279,7 +311,7 @@ export class Dependencies {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
           if (!used || used === file || !known.has(used)) continue;
-          if (isTest || !CODE.test(used)) all.add(file, used, "name");
+          if (isTest || !DEPENDENCY_SOURCE.test(used)) all.add(file, used, "name");
         }
       }
       if (inFolder === undefined) continue;
@@ -292,7 +324,7 @@ export class Dependencies {
           for (const used of inFolder.get(named) ?? []) {
             // Not the code in it, for a test neither: one test that names `"scripts/"` would
             // reach every script, and with one of them a computed import that nobody described.
-            if (!CODE.test(used)) all.add(file, used, "folder");
+            if (!DEPENDENCY_SOURCE.test(used)) all.add(file, used, "folder");
           }
         }
       }

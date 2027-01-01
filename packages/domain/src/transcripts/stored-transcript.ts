@@ -20,6 +20,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 import type { ConversationId } from "../ids";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "../storage/schemas/transcript-lines-schema";
+import { extractMetadata } from "./metadata-extractor";
 import { QUEUED_COMMAND_ATTACHMENT_TYPE, belongsInTranscript } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
 
@@ -96,6 +97,47 @@ export async function appendWaitingLines(
   });
 }
 
+/** Extract only the incoming lines. Merge with the reference arrays in the same write as the
+ * transcript, so a concurrent capture cannot replace references from another batch. */
+export function referencesForAppend(lines: RawTurnLine[]) {
+  const metadata = extractMetadata(lines);
+  const relatedTaskIds = metadata.task_ids;
+  const relatedPrNumbers = metadata.pr_numbers.map(String);
+  const columns = agentTranscriptsTable;
+
+  // PR numbers are stored as decimal strings. Sort by length and then text to preserve
+  // the extractor's numeric ordering without casting existing values to integers.
+  function merge(
+    column: typeof columns.relatedTaskIds | typeof columns.relatedPrNumbers,
+    added: string[],
+    order: SQL
+  ) {
+    return sql`ARRAY(
+      SELECT ref FROM (
+        SELECT DISTINCT unnest(${column} || ${sql.param(added, column)}::text[]) AS ref
+      ) refs ORDER BY ${order}
+    )`;
+  }
+
+  return {
+    insert: { relatedTaskIds, relatedPrNumbers },
+    update: {
+      ...(relatedTaskIds.length
+        ? { relatedTaskIds: merge(columns.relatedTaskIds, relatedTaskIds, sql`ref`) }
+        : {}),
+      ...(relatedPrNumbers.length
+        ? {
+            relatedPrNumbers: merge(
+              columns.relatedPrNumbers,
+              relatedPrNumbers,
+              sql`length(ref), ref`
+            ),
+          }
+        : {}),
+    },
+  };
+}
+
 /** Like {@link appendWaitingLines}, for a transaction that holds the chat already. */
 export async function appendWaitingLinesLocked(
   tx: PostgresJsDatabase,
@@ -111,6 +153,7 @@ export async function appendWaitingLinesLocked(
     .set({
       ...(waiting.length > 0
         ? {
+            ...referencesForAppend(waiting).update,
             transcript: sql`COALESCE(${transcript}, '[]'::jsonb) || ${JSON.stringify(waiting)}::jsonb`,
           }
         : {}),

@@ -18,7 +18,12 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the parent of that scratch directory.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findProcessListingReads, run, OVERRIDE_ENV_VAR } from "./block-secret-file-read";
+import {
+  findForCall,
+  findProcessListingReads,
+  run,
+  OVERRIDE_ENV_VAR,
+} from "./block-secret-file-read";
 import { GUARD_REGISTRY, getGuardsForEvent } from "./registry";
 import type { DispatchContext } from "./registry";
 import { canonicalMinskyToolName } from "./types";
@@ -487,6 +492,49 @@ const minskyCall = (tool: string, toolInput: Record<string, unknown>, server = "
 
 type Call = [tool: string, toolInput: Record<string, unknown>];
 
+describe.each(["Read", SESSION_READ, REPO_READ])("%s direct path checks", (reader) => {
+  const classify = (path: string) =>
+    findForCall(
+      reader === "Read"
+        ? input(reader, { file_path: path })
+        : input(`mcp__minsky__${reader}`, { path, sessionId: WORKSPACE })
+    );
+
+  test.each([
+    ["certs/key.pem", "certs/KEY.Pem"],
+    [THROWAWAY_ENV, `${THROWAWAY_ENV}//`],
+    [".env.local", ".env.local/./."],
+    [".aws/credentials", ".AWS/tmp/../Credentials"],
+    [".npmrc", ".NPMRC/."],
+    [".mcp.json", ".MCP.JSON"],
+    [`${FOLDER}/notes.pub`, `${FOLDER.toUpperCase()}/notes.PUB`],
+  ])("denies %s and reports the original spelling of %s", (canonical, variant) => {
+    for (const path of [canonical, variant]) {
+      expect(classify(path)).toEqual([{ segment: path, reader, path, kind: "file-read" }]);
+    }
+  });
+
+  test.each([
+    THROWAWAY_EXAMPLE,
+    ".ENV.SAMPLE",
+    ".MCP.JSON.Template",
+    ".mcp.json.template/.",
+    ".MCP.JSON.Template//./",
+    "certs/ID_RSA.PUB",
+    "certs/id_rsa.pub/",
+    "certs/ID_RSA.PUB/./.",
+    "src/../src/main.ts",
+    "docs/environment.md",
+  ])("allows %s", (path) => {
+    expect(classify(path)).toEqual([]);
+  });
+
+  test("keeps an existing denial even when the normalized path looks ordinary", () => {
+    expect(classify(".npmrc/../notes.md")).toHaveLength(1);
+    expect(classify(".NPMRC/../notes.md")).toHaveLength(1);
+  });
+});
+
 describe("round three: a protected file read through Minsky's file readers", () => {
   const refused: Call[] = [
     [SESSION_READ, { sessionId: WORKSPACE, path: ".env" }],
@@ -586,6 +634,58 @@ describe("round three: a protected file read through Minsky's file readers", () 
 
   test.each(allowed.slice(0, 8))("allows %s %j under another server name", (tool, toolInput) => {
     expect(minskyCall(tool, toolInput, CONNECTOR)).toBeNull();
+  });
+});
+
+describe("repository search pathspecs", () => {
+  const search = (path: string, cwd = "/repo") =>
+    findForCall(input(`mcp__minsky__${REPO_SEARCH}`, { path, pattern: ":(top).env" }, cwd));
+
+  test.each([
+    ":(top).env",
+    ":/.npmrc",
+    ":/:.env.local",
+    "::.mcp.json",
+    ":(literal).netrc",
+    ":(icase)docs/KEY.PEM",
+    ":(icase,top,literal).ENV",
+    ":(literal,top).config/minsky/notes.pub",
+    ":(icase).AWS/CREDENTIALS",
+    ":(attr:label=a\\,exclude,icase).ENV",
+    ":/:!folder/.env",
+  ])("reports the supplied pathspec when it names a protected file %s", (path) => {
+    expect(search(path)).toEqual([{ segment: path, reader: REPO_SEARCH, path, kind: "file-read" }]);
+  });
+
+  test.each([
+    ":/!docs/.env",
+    ":/^:docs/.npmrc",
+    ":(top,exclude)docs/.env",
+    ":(exclude,literal)key.pem",
+    ":(icase,exclude,top).config/minsky/anything",
+    ":(literal).env.example",
+    ":(icase,top)ID_RSA.PUB",
+    ":/src/main.ts",
+    ":(literal)docs/credentials.md",
+  ])("allows exclusions and ordinary paths even with a protected-looking pattern %s", (path) => {
+    expect(search(path)).toEqual([]);
+  });
+
+  test("ignores a protected-looking attribute value when checking the search path", () => {
+    expect(search(":(attr:label=key.pem)src/main.ts")).toEqual([]);
+  });
+
+  test.each([":(top)", ":/"])("resolves %s from the repository root", (prefix) => {
+    const cwd = "/repo/.config/minsky";
+    expect(search(`${prefix}src/main.ts`, cwd)).toEqual([]);
+    expect(search(`${prefix}.config/minsky/notes.md`, cwd)).toHaveLength(1);
+  });
+
+  test("resolves the unprefixed path in a protected folder", () => {
+    const path = ":(literal)../minsky/notes.md";
+    expect(search(path, "/repo/.config/other")).toEqual([
+      { segment: path, reader: REPO_SEARCH, path, kind: "file-read" },
+    ]);
   });
 });
 

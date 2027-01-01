@@ -306,6 +306,7 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
   test("re-resolves the stamped agentId on EVERY frame, not once at startup", async () => {
     const sent: JsonRpcMessage[] = [];
     const client = {
+      closeSession: async () => {},
       observeInbound: () => {},
       send: async function* (msg: JsonRpcMessage) {
         sent.push(msg);
@@ -317,6 +318,9 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
     let current = FIRST;
     const stdin = makeStdin();
 
+    const originalTerm = process.listeners("SIGTERM");
+    const originalInterrupt = process.listeners("SIGINT");
+    const handlers = new Map<string, () => void>();
     runShim(
       { url: "http://127.0.0.1:1/mcp", tokenPath: "/nonexistent/token" },
       {
@@ -325,8 +329,17 @@ describe("runShim — per-frame identity resolution (mt#4440)", () => {
         stdout: { write: () => true } as unknown as NodeJS.WriteStream,
         stderr: { write: () => true } as unknown as NodeJS.WriteStream,
         resolveAgentId: () => current,
+        onSignal: (name, handler) => handlers.set(name, handler),
       }
     );
+
+    expect(process.listeners("SIGTERM")).toEqual(originalTerm);
+    expect(process.listeners("SIGINT")).toEqual(originalInterrupt);
+    expect([...handlers.keys()].sort()).toEqual(["SIGINT", "SIGTERM"]);
+    const interrupt = handlers.get("SIGINT");
+    const terminate = handlers.get("SIGTERM");
+    if (!interrupt || !terminate) throw new Error("Missing shim shutdown handler");
+    expect(interrupt).toBe(terminate);
 
     // Wait on the OBSERVABLE (a frame reaching the client), not on a fixed
     // number of microtask ticks (PR #3403 R1). `runShim` dispatches each line

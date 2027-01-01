@@ -79,6 +79,36 @@ minsky session pr [session-name] [options]
 - `--base-branch <branch>`: Base branch for PR (defaults to main)
 - `--debug`: Enable debug output
 - `--no-status-update`: Skip updating task status
+- `--skip-conflict-check` skips the trial merge during the update before PR creation.
+
+**Remote checks during updates**
+
+`minsky session update` and the update inside `minsky session pr create` take
+the base branch from `origin`. Git must map that branch to its matching
+remote-tracking ref using the standard all-branches mapping or an exact
+branch mapping, without exclusions. This check also applies to `--dry-run`
+and `--no-push`. A forced update uses the local base branch instead.
+
+When the update can push, the destination remote must have one effective
+fetch URL and one identical push URL. Split URLs, multiple URLs and a custom
+`remote.<name>.push` mapping stop the update. Preview and `--no-push` skip
+these publication checks. A successful preview therefore does not guarantee
+that publication will succeed. If the remote tip changes before the push,
+inspect the new history and repeat the update with the current branch.
+
+**Conflict checks during updates**
+
+By default, `minsky session update` and the update inside `minsky session pr create`
+stop before the real merge if the conflict prediction cannot run. Pass
+`--skip-conflict-check` to either command (or `skipConflictCheck: true` to
+`session_update` or `session_pr_create`) to let Git attempt the merge directly.
+
+Git can still report conflicts. The command then stops with a merge in progress
+in the workspace. Check `git status`, resolve and commit the affected files or
+abort the merge, and check for stashed work before retrying.
+
+`minsky session update --dry-run` still predicts conflicts even when you pass
+`--skip-conflict-check`. It never attempts the real merge.
 
 **Example:**
 
@@ -180,6 +210,17 @@ This command:
 4. Records merge metadata (commit hash, date, author) when applicable
 
 Note: Persistence and any commits are handled by the task backend (e.g., Markdown or GitHub Issues). The session workflow does not perform git commits for task updates.
+
+### When a merge finishes the last step of a goal
+
+On a successful `session_pr_merge`, check the result for two optional fields.
+`goalsWithoutSteps` lists the ID and message for each marked goal that this merge
+left open without another open task below it. The CLI prints each message.
+If the check fails or times out, `goalCheckError` says the result is unknown.
+An unavailable check cannot tell you whether the goal has more steps.
+
+Neither field changes merge success or the outcome of task and workspace updates.
+See [Standing goals](standing-goals.md) for what counts as an open step.
 
 ## Error Codes
 

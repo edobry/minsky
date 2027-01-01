@@ -1,4 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  buildMockProvider,
+  listenOnEphemeralPort,
+} from "../../mcp/test-support/create-test-server";
 import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { spawn } from "child_process";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
@@ -46,30 +50,6 @@ import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
 // peer session's `mcp start --http` holding one of the fixed literals.
 // Mirrors src/cockpit/port-recovery.test.ts's bind-0-then-read pattern.
 // ---------------------------------------------------------------------------
-
-/**
- * Bind an in-process HTTP app on an OS-assigned port and return the app's
- * server plus the concrete port it landed on. Awaits the `listening` event so
- * `server.address()` is populated before the port is read.
- */
-async function listenOnEphemeralPort(app: {
-  listen: (port: number, host: string, cb: () => void) => import("http").Server;
-}): Promise<{ server: import("http").Server; port: number }> {
-  const server = await new Promise<import("http").Server>((resolve, reject) => {
-    // Bind 127.0.0.1 (IPv4) EXPLICITLY, not the default any-interface bind: the
-    // fetch URLs below all target `http://127.0.0.1:${port}`, and an unspecified
-    // host can land on `::1` (IPv6), producing a bound port the IPv4 fetch cannot
-    // reach. Explicit host keeps listen and fetch on the same interface
-    // (PR #2259 R1 non-blocking).
-    const s = app.listen(0, "127.0.0.1", () => resolve(s));
-    s.once("error", reject);
-  });
-  const addr = server.address();
-  if (!addr || typeof addr === "string") {
-    throw new Error(`Expected AddressInfo from server.address(), got: ${String(addr)}`);
-  }
-  return { server, port: addr.port };
-}
 
 /**
  * Find an unused TCP port WITHOUT holding it: bind 0, read the assigned port,
@@ -1106,40 +1086,6 @@ const AUDIENCE_MISMATCH = "audience_" + "mismatch";
 const VALIDATE_TEST_SUB = "user-abc";
 const VALIDATE_TEST_AGENT_ID = `oauth:claude-ai:user-${VALIDATE_TEST_SUB}`;
 
-/** Build a minimal mock OAuthIdentityProvider that returns a fixed validateToken result. */
-function buildMockProvider(validateResult: OAuthValidationResult): OAuthIdentityProvider {
-  return {
-    async discoveryMetadata(_req) {
-      return {
-        issuer: "https://example.com",
-        authorization_endpoint: "https://example.com/oauth/authorize",
-        token_endpoint: "https://example.com/oauth/token",
-        response_types_supported: ["code"],
-      };
-    },
-    async protectedResourceMetadata(_req) {
-      return {
-        resource: "https://example.com/mcp",
-        authorization_servers: ["https://example.com"],
-      };
-    },
-    async registerClient(_body) {
-      return {
-        client_id: "c",
-        redirect_uris: [],
-        grant_types: [],
-        token_endpoint_auth_method: "none",
-      };
-    },
-    async authorize(_req, _res) {},
-    async token(_req, _res) {},
-    async forwardInteraction(_req, _res) {},
-    async validateToken(_bearer) {
-      return validateResult;
-    },
-  };
-}
-
 describe("validateOAuthBearer (mt#1666)", () => {
   test("returns ok=true with agentId when token is valid and audience matches", async () => {
     const provider = buildMockProvider({
@@ -1842,7 +1788,7 @@ class ScriptedPersistenceProvider extends PersistenceProvider {
   };
   private callCount = 0;
 
-  constructor(private readonly behaviors: Array<() => Promise<unknown>>) {
+  constructor(private readonly behaviors: Array<() => Promise<object>>) {
     super();
   }
 
@@ -1860,7 +1806,7 @@ class ScriptedPersistenceProvider extends PersistenceProvider {
     return this.callCount;
   }
 
-  async getDatabaseConnection(): Promise<unknown> {
+  async getDatabaseConnection(): Promise<object> {
     const index = Math.min(this.callCount, this.behaviors.length - 1);
     const behavior = this.behaviors[index];
     this.callCount++;
@@ -1894,6 +1840,22 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     SubagentDispatchTracker.resetUnwiredForTest();
   });
 
+  test("a legacy null connection leaves dispatch tracking unwired until a healthy retry", async () => {
+    SubagentDispatchTracker.resetUnwiredForTest();
+    const persistence = new ScriptedPersistenceProvider([
+      // @ts-expect-error The injected provider predates the non-null connection contract.
+      async () => null,
+      async () => ({}),
+    ]);
+    const container = makeContainer(persistence) as AppContainerInterface;
+
+    expect(await wireSubagentDispatchTrackerWithRetry(container)).toBe(false);
+    expect(SubagentDispatchTracker.isWired()).toBe(false);
+    expect(await wireSubagentDispatchTrackerWithRetry(container)).toBe(true);
+    expect(SubagentDispatchTracker.isWired()).toBe(true);
+    expect(persistence.calls).toBe(2);
+  });
+
   test("buildSubagentDispatchTracker: a single failed getDatabaseConnection() attempt leaves the singleton unwired", async () => {
     SubagentDispatchTracker.resetUnwiredForTest();
     const persistence = new ScriptedPersistenceProvider([
@@ -1916,7 +1878,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
       async () => {
         throw new Error("transient connection hiccup");
       },
-      async () => ({}) as unknown, // "healthy" connection on the second attempt
+      async () => ({}), // "healthy" connection on the second attempt
     ]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
@@ -1959,7 +1921,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // has a chance to resolve -- correctness here doesn't depend on how
     // fast/slow getDatabaseConnection() resolves (mt#3044 R1 NON-BLOCKING:
     // removes the timing dependency entirely rather than tuning a sleep).
-    const persistence = new ScriptedPersistenceProvider([async () => ({}) as unknown]);
+    const persistence = new ScriptedPersistenceProvider([async () => ({})]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
     const first = wireSubagentDispatchTrackerWithRetry(container);
@@ -1982,7 +1944,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
         connectionAsked.resolve();
         return new Promise(() => {}); // never resolves — simulates a hung connection attempt
       },
-      async () => ({}) as unknown, // healthy on the next attempt
+      async () => ({}), // healthy on the next attempt
     ]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
@@ -2011,7 +1973,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // call, so it keeps running in the background and could, without the
     // guard, call setInstance a second time once it finally resolves.
     const connectionAsked = Promise.withResolvers<void>();
-    const staleConnection = Promise.withResolvers<unknown>();
+    const staleConnection = Promise.withResolvers<object>();
     const stalePersistence = new ScriptedPersistenceProvider([
       () => {
         connectionAsked.resolve();
@@ -2034,7 +1996,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // A second, independent (newer) attempt succeeds and wires the
     // singleton -- simulating a subsequent retry winning the race while the
     // stale attempt above is still silently pending.
-    const freshPersistence = new ScriptedPersistenceProvider([async () => ({}) as unknown]);
+    const freshPersistence = new ScriptedPersistenceProvider([async () => ({})]);
     const freshContainer = makeContainer(freshPersistence) as AppContainerInterface;
     const freshResult = await wireSubagentDispatchTrackerWithRetry(freshContainer);
     expect(freshResult).toBe(true);
@@ -2046,7 +2008,7 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // Without the R1 BLOCKING #1 guard in buildSubagentDispatchTracker, this
     // would call setInstance again and silently replace the newer,
     // already-wired instance with a redundant one.
-    staleConnection.resolve({} as unknown);
+    staleConnection.resolve({});
     // `true` says that it got as far as the guard: every earlier way out is `false`.
     expect(await staleAttempt).toBe(true);
 

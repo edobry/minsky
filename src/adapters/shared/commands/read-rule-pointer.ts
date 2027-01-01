@@ -1,7 +1,10 @@
 /**
- * How a tool's text points to a rule (mt#6236). The text is served to clients that have no
- * Minsky checkout, so it names the rule and both ways to read it.
+ * The MCP server and client can have different working directories. Neither is guaranteed
+ * to contain the rule, even after `minsky init`.
  */
 export function readRulePointer(name: string): string {
-  return `read the rule \`${name}\` (with \`rules_get\`, or at \`.minsky/rules/${name}.mdc\`)`;
+  return (
+    `read the rule \`${name}\` if available (use the listed MCP tool \`rules_get\` or \`rules.get\` ` +
+    `in the server's working directory or check \`.minsky/rules/${name}.mdc\` in your project)`
+  );
 }

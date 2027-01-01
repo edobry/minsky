@@ -88,6 +88,15 @@ const NEEDS_INPUT_CLEARED: RunStatePatch = {
   needsInputAt: null,
 };
 
+// A worker can keep the conversation busy or need operator input. Its own prompt,
+// context and termination say nothing about the parent's lifecycle.
+const SHARED_WORKER_EVENTS: ReadonlySet<string> = new Set([
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "PermissionRequest",
+]);
+
 /**
  * Map one observed harness event to its column patch.
  *
@@ -102,6 +111,9 @@ export function mapHookEventToRunState(
   payload: HookPayload,
   observedAt: Date
 ): RunStatePatch | null {
+  // A parent may set agent_type too. Only a nonempty agent_id marks a worker.
+  if (str(payload, "agent_id") && !SHARED_WORKER_EVENTS.has(eventName)) return null;
+
   switch (eventName) {
     case "UserPromptSubmit":
       return {

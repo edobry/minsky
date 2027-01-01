@@ -141,24 +141,32 @@ interface ReviewerBotStatusBodyProps {
   query: UseQueryResult<WidgetData, Error>;
 }
 
-function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
-  if (query.isError) {
-    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
+function ReviewerBotStatusBody({
+  query,
+  summary,
+}: ReviewerBotStatusBodyProps & { summary: boolean }) {
+  const scope = summary && <span className="text-xs font-medium">Service · all projects</span>;
+  function message(text: string, loading = false) {
+    return (
+      <div className={summary ? "flex flex-wrap items-center gap-x-4 gap-y-1" : undefined}>
+        {scope}
+        <p
+          role={summary ? (loading ? "status" : "alert") : undefined}
+          className="text-muted-foreground text-sm [overflow-wrap:anywhere]"
+        >
+          {text}
+        </p>
+      </div>
+    );
   }
 
-  if (query.isLoading || !query.data) {
-    return <p className="text-muted-foreground text-sm">Loading…</p>;
-  }
-
-  if (query.data.state === "degraded") {
-    return <p className="text-muted-foreground text-sm">{query.data.reason}</p>;
-  }
+  if (query.isError && !query.data) return message(`Failed to load: ${query.error.message}`);
+  if (query.isLoading || !query.data)
+    return message(summary ? "Loading service status…" : "Loading…", true);
+  if (query.data.state === "degraded") return message(query.data.reason);
 
   const payload = query.data.payload as ReviewerBotStatusPayload;
   const { health, db, anomalies } = payload;
-  // The process probe when the server reports the two probes apart; otherwise
-  // the one probe an older server made.
-  const processProbe = payload.runtime?.reachability.process ?? health;
   // Answering, but behind its checkout or its schema: not "Healthy".
   const outOfDate = Boolean(anomalies.a7RestartOverdue || anomalies.a8SchemaNotCurrent);
   // Answering between crashes is not "Healthy" either, and it is the more urgent of the two.
@@ -174,27 +182,37 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
 
   return (
     <>
-      {/* Status badge */}
-      <div className="flex items-center gap-1.5 mb-2">
-        <span
-          className={cn(
-            "inline-block h-2 w-2 rounded-full",
-            failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
-          )}
-          aria-label={`Status: ${badgeLabel}`}
-        />
-        <span
-          className={cn(
-            "text-xs px-1.5 py-0.5 rounded",
-            failing
-              ? "bg-destructive/10 text-destructive"
-              : outOfDate
-                ? "bg-amber-500/10 text-amber-500"
-                : "bg-emerald-500/10 text-emerald-500"
-          )}
-        >
-          {badgeLabel}
-        </span>
+      {query.isRefetchError && (
+        <AnomalyBanner message="Refresh failed. Showing stale reviewer data." />
+      )}
+      <div
+        className={summary ? "flex flex-col gap-2 lg:flex-row lg:items-center lg:gap-5" : "mb-2"}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 lg:flex-col lg:items-start lg:gap-1">
+          {scope}
+          <div className="flex items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-block h-2 w-2 rounded-full",
+                failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
+              )}
+              aria-label={`Status: ${badgeLabel}`}
+            />
+            <span
+              className={cn(
+                "text-xs px-1.5 py-0.5 rounded",
+                failing
+                  ? "bg-destructive/10 text-destructive"
+                  : outOfDate
+                    ? "bg-amber-500/10 text-amber-500"
+                    : "bg-emerald-500/10 text-emerald-500"
+              )}
+            >
+              {badgeLabel}
+            </span>
+          </div>
+        </div>
+        {summary && <ReviewerSummary payload={payload} />}
       </div>
 
       {/* mt#2758 — query-layer-failure indicator. Distinguishes "the DB
@@ -286,6 +304,44 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         />
       )}
 
+      {!summary && <ReviewerFields payload={payload} />}
+    </>
+  );
+}
+
+function ReviewerSummary({ payload: { health, db } }: { payload: ReviewerBotStatusPayload }) {
+  const started = db?.lastReviewStartedAt;
+  return (
+    <dl className="grid min-w-0 flex-1 grid-cols-3 gap-x-2 gap-y-1.5 text-xs tabular-nums sm:grid-cols-[1fr_.8fr_1.3fr_2fr] lg:border-l lg:pl-5 [&_dt]:text-muted-foreground [&_dd]:mt-0.5 [&_dd]:font-medium">
+      <div>
+        <dt>Last probe</dt>
+        <dd title={health.lastProbeAt}>{formatTimestampAgo(health.lastProbeAt)}</dd>
+      </div>
+      <div>
+        <dt>In flight</dt>
+        <dd>{health.inflightCount ?? "—"}</dd>
+      </div>
+      <div>
+        <dt>Latest start · 24h</dt>
+        <dd title={started ?? undefined}>
+          {started ? formatTimestampAgo(started) : "Activity unavailable"}
+        </dd>
+      </div>
+      <div className="col-span-full flex flex-wrap items-baseline justify-between gap-x-1 sm:col-auto sm:block">
+        <dt>Configured provider / model</dt>
+        <dd className="font-mono [overflow-wrap:anywhere]">
+          {health.provider ?? "—"} / {health.model ?? "—"}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+function ReviewerFields({ payload }: { payload: ReviewerBotStatusPayload }) {
+  const { health, db, anomalies } = payload;
+  const processProbe = payload.runtime?.reachability.process ?? health;
+  return (
+    <>
       {/* Field rows — 14 v1 fields */}
       <dl>
         {/* Field 1: Health check (with probe recency) */}
@@ -529,9 +585,14 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
 interface Props {
   variant?: WidgetVariant;
   title?: string;
+  summary?: boolean;
 }
 
-export function ReviewerBotStatus({ variant = "card", title = "Reviewer Bot" }: Props) {
+export function ReviewerBotStatus({
+  variant = "card",
+  title = "Reviewer Bot",
+  summary = false,
+}: Props) {
   const query = useQuery<WidgetData, Error>({
     queryKey: ["widget", "reviewer-bot-status"],
     queryFn: () => fetchWidgetData("reviewer-bot-status"),
@@ -541,7 +602,7 @@ export function ReviewerBotStatus({ variant = "card", title = "Reviewer Bot" }: 
 
   return (
     <WidgetShell variant={variant} title={title}>
-      <ReviewerBotStatusBody query={query} />
+      <ReviewerBotStatusBody query={query} summary={summary} />
     </WidgetShell>
   );
 }

@@ -15,12 +15,14 @@ chat is handed a text as start context. No model writes it. It is put together f
 - the chat's **note for compactions** (`/smart-compact`), when it keeps one;
 - the chat's **own file**, which holds everything the person typed, also from before the compaction.
 
-Every other start (`startup`, `resume`, `clear`, a fork) gets nothing, and the module is not loaded.
+Every other start (`startup`, `resume`, `clear`, a fork) gets nothing from this module, and it is not
+loaded. On a Claude cloud machine every start, this one included, also gets a short text about the
+machine from the same hook (`docs/claude-cloud-environment.md`).
 
 ## A worker's compaction
 
 A worker (a subagent) that compacts fires the same event with `source: compact`, and its input
-carries the `session_id` and `transcript_path` of the chat that started it. It gets nothing:
+carries the `session_id` and `transcript_path` of the chat that started it. It gets no such text:
 handed the chat's note, it would take up the chat's work a second time. No note is read and no
 log line is written. The worker's own brief is what its summary keeps.
 
@@ -56,6 +58,24 @@ shown.
 
 Words of other chats, of workers and of hooks are never shown as the person's.
 
+## Which turn started before compaction
+
+On Codex, a message that started the open turn can follow a scheduled check still visible in
+the history. With or without a note, the opening then identifies the message as the trigger
+and asks the chat to recheck unfinished authorized work against current instructions and limits.
+This says nothing about whether work remains or what the chat did next.
+
+The hook still gathers typed messages from every readable copy. Only the file named by the
+hook supplies turn evidence. A missing or unreadable named file leaves the turn unknown.
+A user message carrying another turn ID rules out the advice even before a turn context appears.
+
+A scheduled `task_started` must have a matching
+`task_complete` by turn ID. The open turn must have a different ID and a
+`turn_attribution.turn_trigger` of `app_tool_send_message`, or a `composer` or `remote_android`
+trigger with a matching turn context followed by a user message. A message delivered during a
+scheduled check leaves its trigger unchanged. Missing or conflicting evidence gives no advice.
+The advice copies no message or identifier and adds no log fields.
+
 ## Size
 
 Claude Code passes on at most 10,000 characters of one hook's text. Of a longer one it passes on the
@@ -63,6 +83,8 @@ first 2,000 and a file path that the chat is not asked to read. So:
 
 - The text is at most 9,500 bytes. It is counted in bytes, of which there are never fewer than
   characters.
+- On a cloud machine the text about the machine follows it, in the same 10,000 characters. This text
+  stays whole; the one about the machine gets the room that is left and is cut there.
 - Items 1 to 3 stand within the first 2,000 characters: long titles and goal lines are cut there.
 - "Limits" is shown whole or not at all. Limits in part would read as all of them. When they cannot
   fit, the text says so within the first 2,000 characters, with their size, and step 1 prints them.
@@ -114,7 +136,10 @@ they do.
 
 ## Failure
 
-It never blocks a start and never throws. A chat file that cannot be read costs only the typed
+It never blocks a start and never throws. A lookup of the main goal that was given up may still be
+open after its five seconds, so the hook program ends itself once the text is written and does not
+wait for it. On a cloud machine the text is handed over also when the preparation of the machine
+breaks off. A chat file that cannot be read costs only the typed
 messages; the note is still shown. An empty or broken chat file counts as one that cannot be read:
 the text then says that what the person typed could not be read, never that nothing was typed, and
 the log line carries the reason. A broken copy is passed over while another copy of the chat is

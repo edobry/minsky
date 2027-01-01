@@ -83,15 +83,20 @@ export function endsWith(lines: RawTurnLine[], end: CapturedEnd): boolean {
   return lines[last]?.uuid === end.uuid && lines.length - 1 - last === end.linesAfter;
 }
 
-/** Insert captured raw lines, in chunks. */
+/** A strict append must run in the caller's transaction so conflicts roll back every chunk. */
 export async function writeCapturedLines(
   db: PostgresJsDatabase,
-  rows: NewTranscriptLineRecord[]
+  rows: NewTranscriptLineRecord[],
+  conflict: "ignore" | "reject" = "ignore"
 ): Promise<void> {
   for (let i = 0; i < rows.length; i += CAPTURE_INSERT_CHUNK_SIZE) {
-    await db
-      .insert(transcriptLinesTable)
-      .values(rows.slice(i, i + CAPTURE_INSERT_CHUNK_SIZE))
-      .onConflictDoNothing();
+    const chunk = rows.slice(i, i + CAPTURE_INSERT_CHUNK_SIZE);
+    const insert = db.insert(transcriptLinesTable).values(chunk).onConflictDoNothing();
+    if (conflict === "ignore") {
+      await insert;
+    } else {
+      const inserted = await insert.returning({ ordinal: transcriptLinesTable.lineOrdinal });
+      if (inserted.length !== chunk.length) throw new Error("Concurrent transcript capture");
+    }
   }
 }
