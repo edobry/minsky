@@ -26,7 +26,14 @@
  * project's asks under the operator's current selection.
  */
 import type { ReactNode } from "react";
-import { ChevronRight, CircleCheck, KeyRound, ListChecks, MessageSquareText } from "lucide-react";
+import {
+  ChevronRight,
+  CircleCheck,
+  FolderSearch,
+  KeyRound,
+  ListChecks,
+  MessageSquareText,
+} from "lucide-react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
@@ -153,7 +160,38 @@ function TierBadge({ tier }: { tier: DisplayTier }) {
 
 type LinkedWork = (workspaceId: string) => ReactNode;
 
+/** Where the ask record says to act — from its question text, not parentage or evidence alone. */
+export type HomeResolutionPath = "inline" | "workspace" | "unknown";
+
+export function homeResolutionPath(ask: Pick<AskItem, "question">): HomeResolutionPath {
+  const text = ask.question?.trim().toLowerCase();
+  if (!text) return "unknown";
+  if (text.includes("no workspace visit is needed")) return "inline";
+  if (text.includes("answer here without opening")) return "inline";
+  if (text.includes("reply here to choose")) return "inline";
+  if (text.includes("before replying") && text.includes("workspace")) return "workspace";
+  if (text.includes("inspect the workspace before")) return "workspace";
+  if (text.includes("in this workspace before replying")) return "workspace";
+  if (text.includes("inspect the logs before replying")) return "workspace";
+  if (text.includes("open the workspace and inspect")) return "workspace";
+  return "unknown";
+}
+
+function workspaceEvidenceRefs(ask: AskItem): string[] {
+  const refs = new Set<string>();
+  if (Array.isArray(ask.contextRefs)) {
+    for (const item of ask.contextRefs) {
+      if (item?.kind === "session" && typeof item.ref === "string" && item.ref.trim())
+        refs.add(item.ref.trim());
+    }
+  }
+  return [...refs];
+}
+
 function decisionAction(ask: AskItem) {
+  if (homeResolutionPath(ask) === "workspace") {
+    return { icon: FolderSearch, label: "Check workspace first" };
+  }
   switch (answerModeFor(ask)) {
     case "panel":
       return { icon: KeyRound, label: "Review access" };
@@ -172,15 +210,10 @@ function decisionAction(ask: AskItem) {
 // A workspace cited as evidence is a place to investigate. Parentage alone
 // says where a question came from, not that it needs work there.
 function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
-  const refs = new Set<string>();
-  if (Array.isArray(ask.contextRefs)) {
-    for (const item of ask.contextRefs) {
-      if (item?.kind === "session" && typeof item.ref === "string" && item.ref.trim())
-        refs.add(item.ref.trim());
-    }
-  }
+  const refs = workspaceEvidenceRefs(ask);
+  const path = homeResolutionPath(ask);
   const parent = ask.parentSessionId?.trim();
-  const showParent = parent && !refs.has(parent);
+  const showParent = parent && !refs.includes(parent) && path !== "inline";
   const question = ask.question?.trim();
   const instruction =
     question === ask.title.trim() ? null : question || "Workspace requirement unknown";
@@ -190,7 +223,8 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   const answer = (
     <TriageRow ask={ask} linkedWork={linkedWork} instruction={expandedText ? null : instruction} />
   );
-  if (!refs.size && !showParent && !expandedText) return answer;
+  const showEvidenceLinks = path === "workspace" && refs.length > 0;
+  if (!showEvidenceLinks && !showParent && !expandedText) return answer;
   return (
     <div>
       {answer}
@@ -213,16 +247,17 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
           <ChevronRight className="size-4" aria-hidden="true" />
         </Link>
       )}
-      {[...refs].map((id, index) => (
-        <Link
-          key={id}
-          to={entityToPath("session", id)}
-          className="flex min-h-11 items-center gap-2 px-3 text-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Inspect workspace{refs.size > 1 ? ` ${index + 1}` : ""}
-          <ChevronRight className="size-4" aria-hidden="true" />
-        </Link>
-      ))}
+      {showEvidenceLinks &&
+        refs.map((id, index) => (
+          <Link
+            key={id}
+            to={entityToPath("session", id)}
+            className="flex min-h-11 items-center gap-2 px-3 text-sm font-medium text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Inspect workspace{refs.length > 1 ? ` ${index + 1}` : ""}
+            <ChevronRight className="size-4" aria-hidden="true" />
+          </Link>
+        ))}
     </div>
   );
 }

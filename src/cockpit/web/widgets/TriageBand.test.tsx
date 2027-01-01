@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   TriageBand,
   displayTier,
+  homeResolutionPath,
   rankAsks,
   groupByKind,
   FLOOD_THRESHOLD,
@@ -58,6 +59,20 @@ const HIGH_NEW = ask({
 // ---------------------------------------------------------------------------
 // Pure functions
 // ---------------------------------------------------------------------------
+
+describe("homeResolutionPath", () => {
+  test("reads inline versus workspace disposition from the ask question only", () => {
+    expect(
+      homeResolutionPath({
+        question: "Reply here with your choice. No workspace visit is needed.",
+      })
+    ).toBe("inline");
+    expect(
+      homeResolutionPath({ question: "Compare the labels in this workspace before replying." })
+    ).toBe("workspace");
+    expect(homeResolutionPath({ question: "" })).toBe("unknown");
+  });
+});
 
 describe("displayTier", () => {
   test("collapses the 7-band kind priority into 3 display tiers", () => {
@@ -188,8 +203,13 @@ describe("TriageBand component", () => {
     expect(
       screen.getByText("Workspace requirement unknown").closest("a")?.getAttribute("href")
     ).toBe("/ask/unspecified");
-    expect(screen.getAllByText("Write a reply")).toHaveLength(3);
-    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(3);
+    expect(first.closest("a")?.textContent).toContain("Check workspace first");
+    expect(first.closest("a")?.textContent).not.toContain("Write a reply");
+    expect(screen.getByText(inline).closest("a")?.textContent).toContain("Write a reply");
+    expect(screen.getByText(inline).closest("a")?.textContent).not.toContain(
+      "Check workspace first"
+    );
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
   });
 
   test("shows instructions even without a parent workspace or evidence link", async () => {
@@ -235,20 +255,28 @@ describe("TriageBand component", () => {
     expect(details?.querySelector("summary")?.textContent).toBe("Read full instructions");
     expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/inline");
     expect(screen.queryByText("Workspace requirement unknown")).toBeNull();
-    expect(screen.getAllByText("Write a reply")).toHaveLength(2);
+    expect(screen.getByText(inline).closest("a")?.textContent).toContain("Write a reply");
+    expect(
+      screen.getByText("Ask packing", { selector: "a *" }).closest("a")?.textContent
+    ).toContain("Check workspace first");
   });
 
-  test("offers workspace inspection for explicit evidence without changing the answer mode", async () => {
+  test("offers workspace inspection only when the record calls for it", async () => {
     const base = {
       kind: "direction.decide" as const,
       createdAt: "2026-07-01T00:00:00Z",
       parentSessionId: "parent-only",
     };
     stubAsks([
-      ask({ ...base, id: "here" }),
+      ask({
+        ...base,
+        id: "here",
+        question: "Reply here with your choice. No workspace visit is needed.",
+      }),
       ask({
         ...base,
         id: "inspect",
+        question: "Compare the labels in this workspace before replying.",
         contextRefs: [
           { kind: "session", ref: "check-12", description: "Compare the two logs" },
           { kind: "session", ref: "check-12" },
@@ -260,8 +288,10 @@ describe("TriageBand component", () => {
     expect(target.getAttribute("href")).toBe("/agents/check-12");
     expect(target.parentElement?.querySelector('a[href="/ask/inspect"]')).not.toBeNull();
     expect(target.parentElement?.querySelector('a[href="/ask/here"]')).toBeNull();
-    expect(target.parentElement?.closest("a")).toBeNull();
-    expect(screen.getAllByText("Write a reply")).toHaveLength(2);
+    const here = screen.getByText(/Reply here with your choice/).closest("a");
+    expect(here?.textContent).toContain("Write a reply");
+    const inspect = screen.getByText(/Compare the labels/).closest("a");
+    expect(inspect?.textContent).toContain("Check workspace first");
     expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
   });
 
