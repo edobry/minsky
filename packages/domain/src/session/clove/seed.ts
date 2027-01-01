@@ -128,10 +128,14 @@ export function checkGolden(value: unknown, commit: string) {
 const SECRET =
   /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.mcp\.json|.*\.(?:pem|key)|id_rsa|id_ed25519)$/i;
 
+/** Only a completed tree inspection can establish that ordinary checkout is needed. */
+export class UnsupportedSeedTreeError extends Error {}
+
 /** Inspect the complete tree before Clove can copy files or start the installer. */
 export function checkTree(tree: string) {
   const rows = tree.split("\0");
-  if (rows.pop() !== "" || !rows.length) throw new Error("Missing or unsafe seed tree");
+  if (rows.pop() !== "" || !rows.length)
+    throw new UnsupportedSeedTreeError("Missing or unsafe seed tree");
   for (const row of rows) {
     const file = /^(?:100644|100755) blob [a-f0-9]{40}\t(.+)$/s.exec(row)?.[1];
     const name = file?.split("/").at(-1);
@@ -142,7 +146,7 @@ export function checkTree(tree: string) {
       file.includes("\uFFFD") ||
       (SECRET.test(name) && !/^\.env(?:\.\w+)*\.example$/.test(name))
     ) {
-      throw new Error("Missing or unsafe seed entry");
+      throw new UnsupportedSeedTreeError("Missing or unsafe seed entry");
     }
   }
 }

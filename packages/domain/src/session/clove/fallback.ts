@@ -6,10 +6,10 @@ import type { GitServiceInterface } from "../../git";
 import type { FallbackPin } from "./checkout";
 import { absent, create, owned, read, replaceOwner } from "./host";
 import {
-  compareLiveCloveInputs,
+  type compareLiveCloveInputs,
   confirmFallbackHead,
   confirmFallbackTarget,
-  confirmRevision,
+  confirmFallbackInputs,
 } from "./completion";
 import { CloveStartError, type WorkspaceIdentity, type WorkspaceSetup } from "./workspace";
 
@@ -95,11 +95,15 @@ export interface FallbackChecks {
   verify(dir: string, target: WorkspaceIdentity): Promise<void>;
 }
 
+// There is no reusable installation on a failed ordinary clone. Always run both installers,
+// even if the checkout has no image-compatible tree to compare or HEAD did not move.
+const repairOnly: typeof compareLiveCloveInputs = async () => "unsupported-install";
+
 const checks: FallbackChecks = {
   files: local,
   verifyHead: confirmFallbackHead,
   verifyTarget: confirmFallbackTarget,
-  verify: confirmRevision,
+  verify: confirmFallbackInputs,
 };
 
 /**
@@ -132,8 +136,8 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
   return {
     resume: async () => confirm(previous),
     verifyTarget,
-    verify: async (input: WorkspaceIdentity) => io.verify(dir, input),
-    compare: compareLiveCloveInputs,
+    verifyInputs: async (input: WorkspaceIdentity) => io.verify(dir, input),
+    compare: repairOnly,
     async begin(input: WorkspaceIdentity) {
       await verifyTarget(input);
       files.replace(path, previous, pending);
@@ -149,6 +153,10 @@ export function fallbackRepair(id: string, dir: string, io: FallbackChecks = che
         confirmOwner,
         release() {
           active = false;
+        },
+        async verifyInputs(identity: WorkspaceIdentity) {
+          await confirmOwner();
+          await io.verify(dir, identity);
         },
         async verify(identity: WorkspaceIdentity) {
           await confirmOwner();

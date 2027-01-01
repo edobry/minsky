@@ -47,7 +47,11 @@ export function checkCompilerLink(repo: string, target: string, mode: number) {
   }
 }
 
-function checkWorkspaceLinks(repo: string, members: Record<string, { name: string }>) {
+function checkWorkspaceLinks(
+  repo: string,
+  members: Record<string, { name: string }>,
+  beforeUpdate: boolean
+) {
   const expected = new Set(Object.keys(members));
   if (!expected.delete("")) throw new Error("Missing root workspace");
   checkLifecycle(decode(read(join(repo, MANIFEST))), true);
@@ -65,6 +69,8 @@ function checkWorkspaceLinks(repo: string, members: Record<string, { name: strin
       owned(path, "dir");
       checkLifecycle(decode(read(file)), false);
       const link = join(repo, MODULES, member.name);
+      // A just-committed member may not have been installed yet. Never accept a redirected link.
+      if (beforeUpdate && absent(link)) continue;
       const real = realpathSync(link);
       checkLink(repo, link, readlinkSync(link), real);
       if (real !== path) throw new Error("Workspace points to another checkout");
@@ -73,6 +79,7 @@ function checkWorkspaceLinks(repo: string, members: Record<string, { name: strin
   if (expected.size) throw new Error("Incomplete workspace");
   if (members[COMPILER_WORKSPACE]) {
     const link = join(repo, MODULES, BIN, "tsgo");
+    if (beforeUpdate && absent(link)) return;
     const target = realpathSync(link);
     checkLink(repo, link, readlinkSync(link), target);
     checkCompilerLink(repo, target, owned(target).mode);
@@ -183,12 +190,16 @@ export function ensureInstallScratch(
 export async function checkWorkerDependencies(
   verifyOwner: InstallHost["verifyOwner"],
   bun: string,
-  mode: "prepare" | "verify"
+  mode: "prepare" | "verify" | "before-update"
 ) {
   const { repo, device } = await verifyOwner();
   const modules = join(repo, MODULES);
   checkBin(repo);
-  const { root, home, backup, verifyDirectory } = ensureInstallScratch(modules, device, mode);
+  const { root, home, backup, verifyDirectory } = ensureInstallScratch(
+    modules,
+    device,
+    mode === "before-update" ? "verify" : mode
+  );
   const run = (args: string[]) => {
     verifyDirectory(root);
     verifyDirectory(home);
@@ -198,7 +209,7 @@ export async function checkWorkerDependencies(
       privateBunEnvironment(home, bun)
     );
   };
-  const inventory = async () => {
+  const inputs = () => {
     for (const file of [
       ".npmrc",
       "bun.lockb",
@@ -210,8 +221,18 @@ export async function checkWorkerDependencies(
     }
     const lock = parseInstall(read(join(repo, "bun.lock")), read(join(repo, "bunfig.toml")));
     if (!lock) throw new Error("Unreadable or unsupported install inputs");
-    checkWorkspaceLinks(repo, lock.workspaces);
+    checkWorkspaceLinks(repo, lock.workspaces, mode === "before-update");
     checkBin(repo);
+    return lock;
+  };
+  if (mode === "before-update") {
+    inputs();
+    await checkOutputs(repo, home);
+    await verifyOwner();
+    return;
+  }
+  const inventory = async () => {
+    const lock = inputs();
     const trusted = parseDefaultTrust(await run(["pm", "default-trusted"]));
     return { packages: lock.packages, trusted };
   };

@@ -57,17 +57,13 @@ import { fallbackRepair, type FallbackChecks } from "./clove/fallback";
 import { resumeCloveWorkspace } from "./clove/storage";
 import { commitId } from "./clove/volume";
 import { compareLiveCloveInputs } from "./clove/completion";
-import {
-  beginCloveUpdate,
-  verifyCloveUpdateTarget,
-  verifyPreparedCloveWorkspace,
-} from "./clove/local";
+import { beginCloveUpdate, verifyCloveUpdateTarget, verifyCloveUpdateInputs } from "./clove/local";
 import type { WorkspaceSetup } from "./clove/workspace";
 
 const liveClove = {
   resume: resumeCloveWorkspace,
   verifyTarget: verifyCloveUpdateTarget,
-  verify: verifyPreparedCloveWorkspace,
+  verifyInputs: verifyCloveUpdateInputs,
   begin: beginCloveUpdate,
   compare: compareLiveCloveInputs,
 };
@@ -493,7 +489,7 @@ export async function updateSessionImpl(
         const target = workspaceIdentity(preUpdateSha);
         await managed.verifyTarget(target);
         // Without a stash, dirty install inputs would be visible to the merge and installer.
-        if (!canStash) await managed.verify(target);
+        if (!canStash) await managed.verifyInputs(target);
       } catch {
         throw new MinskyError(
           `Cannot verify managed workspace '${sessionId}' before update. Check for an incomplete or active update.`
@@ -910,7 +906,7 @@ export async function updateSessionImpl(
         // Verification and the merge's own fetch can fail before HEAD moves. Only
         // after a successful stash decision can a handled failure permit another update.
         failedPhase = "unmerged";
-        if (canStash) await update.verify(workspaceIdentity(preUpdateSha));
+        if (canStash) await update.verifyInputs(workspaceIdentity(preUpdateSha));
       }
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);

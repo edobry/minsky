@@ -4,6 +4,7 @@ import {
   type CheckoutDependencies,
   type CheckoutRequest,
 } from "./checkout";
+import { checkTree } from "./seed";
 
 const MAIN = "a".repeat(40);
 const BRANCH = "b".repeat(40);
@@ -162,6 +163,47 @@ describe("checkout of a private Clove workspace", () => {
     expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({
       status: ORDINARY,
       reason: "missing-reference-object",
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("a tree outside the seed policy falls back only with the original pin and no owner", async () => {
+    const { refs, calls, deps } = fixture();
+    deps.available = async () => {
+      checkTree(`120000 blob ${BRANCH}\tlink\0`);
+      return true;
+    };
+    expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({
+      status: ORDINARY,
+      reason: "unsupported-tree",
+      pin: { target: { main: MAIN, commit: BRANCH } },
+    });
+    expect(calls).toEqual([]);
+    const unsupported = deps.available;
+    deps.available = async (target) => {
+      refs.branch = OLD;
+      return unsupported(target);
+    };
+    expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({
+      status: STOP,
+      reason: "target",
+    });
+    refs.branch = BRANCH;
+    deps.available = async (target) => {
+      calls.push(RESERVED);
+      return unsupported(target);
+    };
+    expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({ status: RETAINED });
+  });
+
+  test("an object inspection error is not a policy rejection or proof of a missing object", async () => {
+    const { calls, deps } = fixture();
+    deps.available = async () => {
+      throw new Error("ls-tree failed");
+    };
+    expect(await checkoutCloveWorkspace(REQUEST, deps)).toMatchObject({
+      status: STOP,
+      reason: "reference-inspection",
     });
     expect(calls).toEqual([]);
   });

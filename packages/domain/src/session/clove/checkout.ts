@@ -6,6 +6,7 @@ import {
   type CloveHost,
   type CloveVolume,
 } from "./volume";
+import { UnsupportedSeedTreeError } from "./seed";
 
 const REPOSITORY = "https://github.com/edobry/minsky";
 const ORDINARY = "ordinary";
@@ -137,8 +138,17 @@ export async function checkoutCloveWorkspace(
       }
     };
     const fallback = { target, confirm: checkTarget };
-    reason = "missing-reference-object";
-    if (!(await deps.available(target))) return ordinary(fallback);
+    reason = "reference-inspection";
+    try {
+      if (!(await deps.available(target))) {
+        reason = "missing-reference-object";
+        return ordinary(fallback);
+      }
+    } catch (error) {
+      if (!(error instanceof UnsupportedSeedTreeError)) throw error;
+      reason = "unsupported-tree";
+      return ordinary(fallback);
+    }
     reason = "profile-lock";
     const guarded: CloveHost = {
       root: host.root,

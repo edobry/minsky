@@ -306,7 +306,12 @@ export function createSessionStartCommand(
           clove
         );
       } catch (error) {
-        return { ...cloveFailure(error), taskId: params.task };
+        return {
+          ...cloveFailure(error),
+          taskId: params.task,
+          ...(params.json === true && { json: true }),
+          ...(params.quiet === true && { quiet: true }),
+        };
       }
 
       // Best-effort informational event (mt#2487). Never blocks session start.

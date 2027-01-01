@@ -59,7 +59,8 @@ export const MAIN_WORKSPACE_KEY = "main";
  * Returns the workspace key for `cwd`:
  *   - When inside a session workspace (path under `getSessionsDir()`), the
  *     session ID (first path segment after the sessions dir).
- *   - Otherwise, the literal string `"main"`.
+ *   - Outside a workspace, the literal string `"main"`.
+ * An unverified managed location throws. Read-only callers use lookupWorkspaceKey.
  */
 export function resolveWorkspaceKey(
   cwd: string,
@@ -69,10 +70,21 @@ export function resolveWorkspaceKey(
 }
 
 function cockpitLocation(cwd: string, map: WorkspacePathMapper) {
+  const location = findCockpitLocation(cwd, map);
+  // An ambiguous mount must never select main's state for writes or removal.
+  if (!location) throw new Error("Cannot verify cockpit workspace path");
+  return location;
+}
+
+/** An unavailable mount has no local state. Only URL discovery may fall back to main. */
+export function lookupWorkspaceKey(cwd: string): string | undefined {
+  return findCockpitLocation(cwd, mapWorkspacePath)?.key;
+}
+
+function findCockpitLocation(cwd: string, map: WorkspacePathMapper) {
   const sessions = getSessionsDir();
   const logical = map(cwd, sessions);
-  // An ambiguous mount must never select main's state for writes or removal.
-  if (!logical) throw new Error("Cannot verify cockpit workspace path");
+  if (!logical) return;
   const key = logical.startsWith(sessions + path.sep)
     ? logical.slice(sessions.length + 1).split(path.sep)[0]
     : undefined;
@@ -282,5 +294,6 @@ export function removeCurrentCockpitState(current?: string | CockpitState): void
 
 /** Read the cockpit state file for the current workspace. */
 export function readCurrentCockpitState(cwd: string = process.cwd()): CockpitState | null {
-  return readCockpitState(resolveWorkspaceKey(cwd));
+  const key = lookupWorkspaceKey(cwd);
+  return key ? readCockpitState(key) : null;
 }

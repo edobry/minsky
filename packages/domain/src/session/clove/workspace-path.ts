@@ -158,6 +158,28 @@ function managedPath(
   return logicalPath + suffix;
 }
 
+// Normalize an ordinary path only if every parent step stays inside the original
+// checkout. A link before a parent step can change where the OS resolves it.
+function ordinaryPath(
+  root: string,
+  remainder: string[],
+  probe: WorkspacePathProbe
+): string | undefined {
+  if (probe.entryDevice(root) !== undefined && probe.canonical(root) !== root) return;
+  let current = root;
+  for (const part of remainder) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (current === root) return;
+      current = dirname(current);
+    } else {
+      current = join(current, part);
+      if (probe.entryDevice(current) !== undefined && probe.canonical(current) !== current) return;
+    }
+  }
+  return current;
+}
+
 function inspectWorkspacePath(
   path: string,
   sessionsDir: string,
@@ -191,13 +213,19 @@ function inspectWorkspacePath(
     const rest = path.slice(physical ? mounts.length : sessions.length + 1);
     const [id] = rest.split("/");
     if (!id) return path === `${sessions}/` ? path : undefined;
-    if (id === "." || path.split("/").includes("..")) return;
+    if (id === "." || id === "..") return;
     const key = id.toLowerCase();
     if (
       key.endsWith(DELETING_SUFFIX) &&
       workspaceId.safeParse(key.slice(0, -DELETING_SUFFIX.length)).success
     ) {
       return;
+    }
+    const parts = rest.split("/");
+    if (parts.includes("..")) {
+      const checkout = join(sessions, id);
+      if (physical || probe.reserved(checkout, key, state)) return;
+      return ordinaryPath(checkout, parts.slice(1), probe);
     }
     if (!workspaceId.safeParse(key).success) return physical ? undefined : path;
     if (!physical && !probe.reserved(join(sessions, key), key, state)) return path;

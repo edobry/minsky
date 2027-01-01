@@ -72,7 +72,11 @@ export function isWorkspacePackageRoot(path: string): boolean {
 }
 
 /** Preserve tabs and newlines. Require complete ls-tree or unmerged-free ls-files --stage output. */
-function parseTree(output: string, index = false): Files | undefined {
+function parseTree(
+  output: string,
+  index = false,
+  profile: "image" | "ordinary" = "image"
+): Files | undefined {
   const record = index
     ? /^(100644|100755|120000) ([0-9a-f]{40}) 0\t(.+)$/s
     : /^(100644|100755|120000) blob ([0-9a-f]{40})\t(.+)$/s;
@@ -91,7 +95,7 @@ function parseTree(output: string, index = false): Files | undefined {
     if (mode === "120000" || files.has(path)) return;
     files.set(path, { mode, oid });
   }
-  return REQUIRED.every((path) => files.has(path)) ? files : undefined;
+  return profile === "ordinary" || REQUIRED.every((path) => files.has(path)) ? files : undefined;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -290,9 +294,13 @@ function sameInputs(before: Files, after: Files): boolean {
 }
 
 /** Return committed blob identities only after comparing every staged install input. */
-export function checkedWorkspaceInstallInputs(tree: string, index: string) {
-  const committed = parseTree(tree);
-  const staged = parseTree(index, true);
+export function checkedWorkspaceInstallInputs(
+  tree: string,
+  index: string,
+  profile: "image" | "ordinary" = "image"
+) {
+  const committed = parseTree(tree, false, profile);
+  const staged = parseTree(index, true, profile);
   if (!committed || !staged || !sameInputs(committed, staged))
     throw new Error("Unverified staged install inputs");
   return committed;

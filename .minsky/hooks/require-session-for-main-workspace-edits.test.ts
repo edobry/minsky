@@ -115,6 +115,27 @@ describe("mounted edits with separate hook state", () => {
     );
   }
 
+  it("normalizes parent steps only inside one ordinary checkout", () => {
+    const ordinary = { ...probe, reserved: () => false, canonical: (path: string) => path };
+    const sub = `${logical}/packages/../web`;
+    expect(check(sub, logical, ordinary).denied).toBe(false);
+    expect(check(`${state}/sessions/legacy/a/..`, logical, ordinary).denied).toBe(false);
+    expect(check(sub, logical, probe).denied).toBe(true);
+    expect(check(`${volume.repoPath}/packages/../web`, logical, probe).denied).toBe(true);
+    expect(check(`${logical}/../other`, logical, ordinary).denied).toBe(true);
+    expect(check(`${logical}/../${id}`, logical, ordinary).denied).toBe(true);
+    const redirected = {
+      ...ordinary,
+      canonical: (path: string) => path.replace("/packages", "/redirected"),
+    };
+    expect(check(sub, logical, redirected).denied).toBe(true);
+    const redirectedRoot = {
+      ...ordinary,
+      canonical: (path: string) => (path === logical ? volume.repoPath : path),
+    };
+    expect(check(sub, logical, redirectedRoot).denied).toBe(true);
+  });
+
   it.each([logical, volume.repoPath])("allows a verified checkout through %s", (target) => {
     expect(check(target, logical, probe).denied).toBe(false);
   });

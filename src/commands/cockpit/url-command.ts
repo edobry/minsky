@@ -2,7 +2,7 @@ import { Command } from "commander";
 import {
   MAIN_WORKSPACE_KEY,
   readCockpitState,
-  resolveWorkspaceKey,
+  lookupWorkspaceKey,
   type CockpitState,
 } from "../../cockpit/lifecycle";
 import { isProcessAlive } from "../../cockpit/port-recovery";
@@ -46,13 +46,13 @@ export function resolveRunningCockpit(
   cwd: string,
   deps: ResolveDeps = DEFAULT_DEPS
 ): ResolvedCockpit | null {
-  const workspaceKey = resolveWorkspaceKey(cwd);
+  const workspaceKey = lookupWorkspaceKey(cwd);
   const live = (key: string): CockpitState | null => {
     const state = deps.readState(key);
     return state && deps.isAlive(state.pid) ? state : null;
   };
 
-  const own = live(workspaceKey);
+  const own = workspaceKey ? live(workspaceKey) : null;
   if (own) return { state: own, source: "workspace" };
 
   if (workspaceKey === MAIN_WORKSPACE_KEY) return null;

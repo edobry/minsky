@@ -62,6 +62,10 @@ read the workspace ID and path from `session_start` or `session_dir`. For an
 unverified allocation, keep the copy and follow the
 [ownership and recovery checks](../../clove-pilot.md#ownership-and-recovery).
 An ownership failure can occur even when the directory exists.
+A completed release leaves a receipt. When it matches the workspace and the
+logical link, mountpoint and backing clone are gone, both old names stay
+unusable. Use `session_dir` to locate the current checkout. There is no
+allocation to recover at the released path.
 
 **Error handling** lets the tool proceed if the hook cannot parse its input or
 its outer handler throws. A missing directory or an unverified mapping is a

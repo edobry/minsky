@@ -35,6 +35,7 @@ import { existsSync } from "node:fs";
 import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 import {
   mapWorkspacePath,
+  workspaceWasReleased,
   type WorkspacePathMapper,
 } from "@minsky/domain/session/clove/workspace-path";
 import { collectStrings, readInput } from "./types";
@@ -82,7 +83,7 @@ export interface MissingSessionRef {
   /** The `<sessionId>` segment of that path. */
   sessionId: string;
   /** Omitted for an absent directory with no allocation evidence. */
-  reason?: "unverified";
+  reason?: "unverified" | "released";
 }
 
 // ---------------------------------------------------------------------------
@@ -96,7 +97,8 @@ export interface MissingSessionRef {
 export function findMissingSessionPaths(
   text: string,
   exists: (p: string) => boolean = existsSync,
-  map: WorkspacePathMapper = mapWorkspacePath
+  map: WorkspacePathMapper = mapWorkspacePath,
+  released: (path: string, sessions: string) => boolean = workspaceWasReleased
 ): MissingSessionRef[] {
   const missing: MissingSessionRef[] = [];
   if (!text.includes("/minsky/")) return missing;
@@ -131,7 +133,8 @@ export function findMissingSessionPaths(
       // A reservation can precede either path. Mapping the logical name checks the owner
       // even then. A missing physical path alone cannot distinguish a guess from an owner.
       if (configured && map(present ? fullPath : logical, sessions) !== logical) {
-        missing.push({ path: fullPath, sessionId, reason: "unverified" });
+        const reason = !present && released(fullPath, sessions) ? "released" : "unverified";
+        missing.push({ path: fullPath, sessionId, reason });
       } else if (!present) {
         missing.push({ path: fullPath, sessionId });
       }
@@ -146,6 +149,7 @@ export { collectStrings };
 /** Give each refusal its own remedy, even if one command names both kinds. */
 export function buildDenialReason(refs: MissingSessionRef[]): string {
   const missing = refs.filter((ref) => !ref.reason);
+  const released = refs.filter((ref) => ref.reason === "released");
   const unverified = refs.filter((ref) => ref.reason === "unverified");
   const describe = (ref: MissingSessionRef) => `  - ${ref.path}  (sessionId: ${ref.sessionId})`;
   const lines: string[] = [];
@@ -156,8 +160,16 @@ export function buildDenialReason(refs: MissingSessionRef[]): string {
       "Keep the allocation and follow the checks in docs/clove-pilot.md#ownership-and-recovery."
     );
   }
+  if (released.length > 0) {
+    if (lines.length) lines.push("");
+    lines.push(
+      "These Clove workspaces have been released.",
+      ...released.map(describe),
+      "Use `session_dir` to find the current workspace. Do not reuse a released path."
+    );
+  }
   if (missing.length > 0) {
-    if (unverified.length > 0) lines.push("");
+    if (lines.length) lines.push("");
     lines.push(
       "This session path does not exist. Use the path returned by `session_start` or `session_dir`",
       "for the missing workspace. Never assemble a workspace path from a guessed id.",
@@ -165,7 +177,7 @@ export function buildDenialReason(refs: MissingSessionRef[]): string {
       "Nonexistent session path(s):",
       ...missing.map(describe)
     );
-    if (!unverified.length) {
+    if (!unverified.length && !released.length) {
       lines.push(
         "",
         `Override (only if the path is intentionally absent): set ${OVERRIDE_ENV_VAR}=1.`

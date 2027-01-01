@@ -53,6 +53,21 @@ export function getSessionCustomizations(): {
               return;
             }
 
+            // Quiet callers consume stdout as a directory. A retained workspace is not usable.
+            if (result.success === false) {
+              const session = result.session as
+                | { sessionId?: string; setup?: { reason?: string } }
+                | undefined;
+              const id = session?.sessionId ?? result.sessionId;
+              const reason = session?.setup?.reason ?? result.reason ?? "unverified setup";
+              log.cliError(
+                typeof result.error === "string"
+                  ? result.error
+                  : `Workspace ${id ?? ""} is not ready (${reason}). Check setup before using it.`
+              );
+              return;
+            }
+
             // Check if quiet mode was requested
             if (result.quiet) {
               // In quiet mode, only output session directory path

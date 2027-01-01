@@ -45,20 +45,16 @@ export interface CommandGeneratorDependencies {
   getContainer?: () => import("@minsky/domain/composition/types").AppContainerInterface | undefined;
 }
 
-/** The lint command returns findings normally. Preserve any earlier failure from the CLI. */
+/** Lint and workspace start can report a failure without throwing. Preserve an earlier exit code. */
 export function shouldSetFailureExitCode(
   commandId: string,
   result: unknown,
   current: typeof process.exitCode
 ): boolean {
   if (current !== undefined && current !== 0 && current !== "0") return false;
-  return (
-    commandId === "validate.lint" &&
-    typeof result === "object" &&
-    result !== null &&
-    "status" in result &&
-    result.status === "fail"
-  );
+  if (typeof result !== "object" || result === null) return false;
+  if (commandId === "session.start") return "success" in result && result.success === false;
+  return commandId === "validate.lint" && "status" in result && result.status === "fail";
 }
 
 /**

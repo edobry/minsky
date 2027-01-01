@@ -330,6 +330,17 @@ describe("writeCurrentCockpitState / readCurrentCockpitState / removeCurrentCock
     expect(readCurrentCockpitState(cwd)?.port).toBe(3838);
   });
 
+  test("records the resolved logical path instead of the caller's spelling", () => {
+    const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const root = path.join(getSessionsDir(), id);
+    const state = writeCurrentCockpitState(
+      { pid: 22, port: 3838, url: "http://localhost:3838" },
+      `${root}/packages/../web`
+    );
+    expect(state.workspaceId).toBe(id);
+    expect(readCockpitState(id)?.workspacePath).toBe(path.join(root, "web"));
+  });
+
   test("write fills startedAt with an ISO timestamp by default", () => {
     const cwd = FAKE_MAIN_CWD;
     const before = new Date().toISOString();
@@ -341,6 +352,15 @@ describe("writeCurrentCockpitState / readCurrentCockpitState / removeCurrentCock
     // Lexicographic comparison is valid for ISO-8601 strings.
     expect(state.startedAt >= before).toBe(true);
     expect(state.startedAt <= after).toBe(true);
+  });
+
+  test("an unverifiable location has no port authority, even if main owns the port", () => {
+    const mount = path.join(path.dirname(getSessionsDir()), "clove", "mounts", "missing", "repo");
+    const main = sampleState();
+    writeCockpitState(main);
+    expect(readCurrentCockpitState(mount)).toBeNull();
+    expect(() => writeCurrentCockpitState(main, mount)).toThrow("workspace path");
+    expect(readCockpitState(MAIN_WORKSPACE_KEY)).toEqual(main);
   });
 
   test("shutdown uses the recorded workspace even after the mount disappears", () => {

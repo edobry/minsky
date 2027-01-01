@@ -411,6 +411,19 @@ function completionOperations(fixture?: Fixture) {
     await confirmRevision((await verify()).repo, input);
   }
 
+  // A local commit can change the lock or add a member before this update. Prove
+  // the live checkout and existing links now, and installed versions after refresh.
+  async function verifyInputs({ verify, executable }: PreparedCopy, input: WorkspaceIdentity) {
+    await confirmRevision((await verify()).repo, input);
+    if (!fixture) await checkWorkerDependencies(verify, executable, "before-update");
+  }
+
+  async function verifyCloveUpdateInputs(input: WorkspaceIdentity) {
+    await withPreparedCopy(fixture, input.id, input.logicalPath, (copy) =>
+      verifyInputs(copy, input)
+    );
+  }
+
   async function verifyPreparedCloveWorkspace(input: WorkspaceIdentity) {
     await withPreparedCopy(fixture, input.id, input.logicalPath, (copy) =>
       verifyInstall(copy, input)
@@ -490,6 +503,10 @@ function completionOperations(fixture?: Fixture) {
         installedCommit: pending.commit,
         release: copy.release,
         confirmOwner,
+        async verifyInputs(identity: WorkspaceIdentity) {
+          await confirmOwner();
+          await verifyInputs(copy, identity);
+        },
         async verify(identity: WorkspaceIdentity) {
           await confirmOwner();
           await verifyInstall(copy, identity);
@@ -530,6 +547,7 @@ function completionOperations(fixture?: Fixture) {
     verifyLocalCloveDependencies,
     publishCloveWorkspace,
     verifyCloveUpdateTarget,
+    verifyCloveUpdateInputs,
     beginCloveUpdate,
   };
 }
@@ -540,6 +558,7 @@ export const {
   verifyLocalCloveDependencies,
   publishCloveWorkspace,
   verifyCloveUpdateTarget,
+  verifyCloveUpdateInputs,
   beginCloveUpdate,
 } = completionOperations();
 

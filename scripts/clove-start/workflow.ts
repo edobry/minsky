@@ -244,7 +244,7 @@ export function workflow(state: string, binary: string, project: Project) {
             ensure(key === id && path === workspacePath(key));
             return fixtureOperation(state, key, "resume");
           },
-          verify: installation.verifyPreparedCloveWorkspace,
+          verifyInputs: installation.verifyCloveUpdateInputs,
           verifyTarget: completion.verifyCloveUpdateTarget,
           begin: completion.beginCloveUpdate,
           compare: compareLiveCloveInputs,

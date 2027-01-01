@@ -95,6 +95,25 @@ describe("findMissingSessionPaths", () => {
     }
   );
 
+  test.each([logicalPath, mountPath])(
+    "a confirmed release at %s remains unusable without sending the caller to recovery",
+    (path) => {
+      const refs = findMissingSessionPaths(
+        `cd ${path}`,
+        () => false,
+        () => undefined,
+        (candidate, sessions) => candidate === path && sessions === getSessionsDir()
+      );
+      expect(refs).toEqual([{ path, sessionId: reservedId, reason: "released" }]);
+      const message = buildDenialReason(refs);
+      expect(message).toContain("released");
+      expect(message).toContain("session_dir");
+      expect(message).not.toContain("Keep the allocation");
+      expect(message).not.toContain(RECOVERY_GUIDE);
+      expect(message).not.toContain(OVERRIDE_ENV_VAR);
+    }
+  );
+
   test("a missing physical path without an allocation still reports a guessed id", () => {
     const refs = findMissingSessionPaths(
       `cd ${mountPath}`,

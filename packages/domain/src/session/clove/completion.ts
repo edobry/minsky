@@ -97,11 +97,16 @@ async function confirmInstallInputs(
   repo: string,
   commit: string,
   git: (...args: string[]) => Promise<string>,
-  disk: InputDisk
+  disk: InputDisk,
+  profile: "image" | "ordinary" = "image"
 ) {
   const tree = await git("ls-tree", "-rz", "--full-tree", commit);
-  checkTree(tree);
-  const remaining = checkedWorkspaceInstallInputs(tree, await git("ls-files", "--stage", "-z"));
+  if (profile === "image") checkTree(tree);
+  const remaining = checkedWorkspaceInstallInputs(
+    tree,
+    await git("ls-files", "--stage", "-z"),
+    profile
+  );
   const directories = [""];
   for (const directory of directories) {
     for (const { name, kind } of await disk.entries(join(repo, directory))) {
@@ -203,6 +208,18 @@ export async function confirmFallbackTarget(
 ) {
   await confirmFallbackHead(repo, input, git);
   await confirmNoMerge(git);
+}
+
+/** An ordinary clone may use another package manager or have source links.
+ * Verify the actual install files without requiring a Clove seed or its Bun profile. */
+export async function confirmFallbackInputs(
+  repo: string,
+  input: WorkspaceIdentity,
+  git = readGit(repo),
+  disk: InputDisk = localInputs
+) {
+  await confirmFallbackTarget(repo, input, git);
+  await confirmInstallInputs(repo, input.commit, git, disk, "ordinary");
 }
 
 async function confirmNoMerge(git: ReturnType<typeof readGit>) {

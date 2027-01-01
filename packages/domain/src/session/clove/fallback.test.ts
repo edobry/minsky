@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { confirmFallbackHead, confirmFallbackTarget } from "./completion";
-import { beginFallback, readFallbackSetup, type FallbackFiles } from "./fallback";
+import {
+  confirmFallbackHead,
+  confirmFallbackInputs,
+  confirmFallbackTarget,
+  confirmRevision,
+} from "./completion";
+import { beginFallback, fallbackRepair, readFallbackSetup, type FallbackFiles } from "./fallback";
 
 const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
 const dir = "/mock/worker";
@@ -29,6 +34,18 @@ describe("ordinary fallback setup", () => {
     const files = receipt();
     beginFallback(id, dir, files);
     expect(readFallbackSetup(id, "/other", files)).toBeUndefined();
+  });
+
+  test("an ordinary repair always requires the private installer without reading an image", async () => {
+    const files = receipt();
+    beginFallback(id, dir, files)({ source, ready: false, reason: "install" });
+    const repair = fallbackRepair(id, dir, {
+      files,
+      verifyHead: confirmFallbackHead,
+      verifyTarget: confirmFallbackTarget,
+      verify: confirmFallbackInputs,
+    });
+    expect(await repair?.compare(dir, "a".repeat(40), "b".repeat(40))).toBe("unsupported-install");
   });
 
   test("a retry sees only the recorded outcome for its own copy", () => {
@@ -91,6 +108,59 @@ describe("ordinary repair target", () => {
       }
     }
   );
+  // An ordinary checkout can have a different lockfile and a tracked source link.
+  // Its install still has to correspond to the files on disk and in the index.
+  const manifest = "package.json";
+  const lockfile = "pnpm-lock.yaml";
+  const blob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+  function ordinary(changed?: string) {
+    const names = [manifest, lockfile];
+    const git = async (...args: string[]) => {
+      const command = args.join(" ");
+      if (command in clean) {
+        const value = clean[command as keyof typeof clean];
+        return value ? `${value}\n` : "";
+      }
+      if (args[0] === "ls-tree") {
+        return [
+          ...names.map((name) => `100644 blob ${blob}\t${name}\0`),
+          `120000 blob ${blob}\tdoc-link\0`,
+        ].join("");
+      }
+      if (command === "ls-files --stage -z") {
+        const oid = changed === "index" ? target.commit : blob;
+        return [
+          ...names.map((name) => `100644 ${oid} 0\t${name}\0`),
+          `120000 ${blob} 0\tdoc-link\0`,
+        ].join("");
+      }
+      throw new Error("Unexpected git read");
+    };
+    const disk = {
+      entries: async () => names.map((name) => ({ name, kind: "file" })),
+      read: async (path: string) => ({
+        mode: 0o644,
+        bytes: new TextEncoder().encode(path === `${dir}/${changed}` ? "changed" : ""),
+      }),
+    };
+    return { disk, git };
+  }
+
+  test("ordinary input checks accept this checkout but keep the image checks strict", async () => {
+    const { disk, git } = ordinary();
+    await expect(confirmRevision(dir, target, false, git, undefined, disk)).rejects.toThrow(
+      "seed entry"
+    );
+    await expect(confirmFallbackInputs(dir, target, git, disk)).resolves.toBeUndefined();
+  });
+  test.each([manifest, lockfile, "index"])(
+    "an ordinary repair refuses drift in %s",
+    async (changed) => {
+      const { disk, git } = ordinary(changed);
+      await expect(confirmFallbackInputs(dir, target, git, disk)).rejects.toThrow(/install input/);
+    }
+  );
+
   test("accepts the expected branch and exact checkout", async () => {
     await expect(verify()).resolves.toBeUndefined();
   });

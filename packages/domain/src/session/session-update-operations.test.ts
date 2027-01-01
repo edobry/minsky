@@ -142,8 +142,12 @@ describe("managed workspace dependency refresh", () => {
       };
     });
     gitService.smartSessionUpdate = merge;
-    const verifyTarget = mock(async () => {});
-    const verify = mock(async () => {});
+    const verifyTarget = mock(
+      async (
+        _identity: Parameters<NonNullable<UpdateSessionDependencies["clove"]>["verifyTarget"]>[0]
+      ) => {}
+    );
+    const verify = mock(async (_identity: Parameters<typeof verifyTarget>[0]) => {});
     const complete = mock(async (_commit: string) => {});
     const finishUnready = mock(async (_commit: string) => {});
     const claim = {
@@ -152,7 +156,9 @@ describe("managed workspace dependency refresh", () => {
       complete,
       finishUnready,
       confirmOwner: (): Promise<string | undefined> => clove.resume(sessionId, WORKDIR),
-      verify: (identity: Parameters<typeof clove.verify>[0]) => clove.verify(identity),
+      verifyInputs: (identity: Parameters<typeof clove.verifyInputs>[0]) =>
+        clove.verifyInputs(identity),
+      verify: (identity: Parameters<typeof clove.verifyInputs>[0]) => verify(identity),
       release: mock(() => {}),
     };
     const begin = mock(async () => ({ ...claim }));
@@ -167,7 +173,7 @@ describe("managed workspace dependency refresh", () => {
       resume: async () => WORKDIR,
       begin,
       verifyTarget,
-      verify,
+      verifyInputs: verify,
       compare: async () => "inputs-changed",
     };
     const deps: UpdateSessionDependencies = {
@@ -337,13 +343,14 @@ describe("managed workspace dependency refresh", () => {
         return {
           ...claim,
           confirmOwner: check,
+          verifyInputs: verify,
           verify,
           release,
           complete: publish,
           finishUnready: publish,
         };
       };
-      clove.verify = async () => {
+      clove.verifyInputs = async () => {
         if (held) throw new Error("Clove profile busy");
       };
       clove.resume = async () => {
@@ -400,16 +407,8 @@ describe("managed workspace dependency refresh", () => {
       reason: "already in base",
     });
     const installer = makeInstallDeps({});
-    deps.refreshDependencies = (dir, git, initial, _, env, _compare, repair) =>
-      refreshDependenciesIfLockfileChanged(
-        dir,
-        git,
-        initial,
-        installer.deps,
-        env,
-        async () => "matching-inputs",
-        repair
-      );
+    deps.refreshDependencies = (dir, git, initial, _, env, compare, repair) =>
+      refreshDependenciesIfLockfileChanged(dir, git, initial, installer.deps, env, compare, repair);
     return {
       deps,
       gitService,
@@ -567,13 +566,13 @@ describe("managed workspace dependency refresh", () => {
       const { deps, clove, gitService, merge, state, retry, refresh, finishUnready, complete } =
         retryableWorkspace();
       const pop = localEdit(gitService, stashed);
-      const verify = clove.verify;
+      const verify = clove.verifyInputs;
       const error = new Error(`failed ${phase} before merge`);
       const fetchBase = mock(async () => {
         throw error;
       });
       if (phase === "verify") {
-        clove.verify = async () => {
+        clove.verifyInputs = async () => {
           throw error;
         };
       } else if (phase === "fetch") {
@@ -604,7 +603,7 @@ describe("managed workspace dependency refresh", () => {
       expect(finishUnready).toHaveBeenCalledTimes(1);
       expect(finishUnready).toHaveBeenCalledWith(before, "preserve");
 
-      clove.verify = verify;
+      clove.verifyInputs = verify;
       gitService.hasUncommittedChanges = async () => false;
       await retry();
       expect(refresh.mock.calls[0]?.[2]).toBe(before);
@@ -836,8 +835,8 @@ describe("managed workspace dependency refresh", () => {
       deps.refreshDependencies = async () => ({ checked: true, changed: true, installed: false });
       await updateSessionImpl(params, deps);
       expect(state()).toBe(NEEDS_INSTALL);
-      const installed = clove.verify;
-      clove.verify = async () => {
+      const installed = clove.verifyInputs;
+      clove.verifyInputs = async () => {
         throw new Error("missing dependency");
       };
       deps.refreshDependencies = refresh;
@@ -853,7 +852,7 @@ describe("managed workspace dependency refresh", () => {
       expect(state()).toBe(NEEDS_INSTALL);
 
       // The worker repaired the unsafe path. A verified refresh is still mandatory.
-      clove.verify = installed;
+      clove.verifyInputs = installed;
       deps.gitService.hasUncommittedChanges = async () => false;
       const result = await updateSessionImpl(params, deps);
       expect(result.setup?.ready).toBe(true);
@@ -892,7 +891,7 @@ describe("managed workspace dependency refresh", () => {
         return { workdir: WORKDIR, stashed: true };
       };
       deps.refreshDependencies = async () => ({ checked: true, changed: false, installed: false });
-      clove.verify = async (input) => {
+      clove.verifyInputs = async (input) => {
         const git = async (verb: string) => {
           if (verb === "rev-parse") return input.commit;
           if (verb === "symbolic-ref") return `refs/heads/${branch}\n`;
@@ -917,6 +916,12 @@ describe("managed workspace dependency refresh", () => {
         });
       };
 
+      // The restored edit must pass the same file proof after full output verification.
+      const beginUpdate = clove.begin;
+      clove.begin = async (input) => ({
+        ...(await beginUpdate(input)),
+        verify: clove.verifyInputs,
+      });
       const result = await updateSessionImpl(params, deps);
       expect(result.stashRestore?.restored).toBe(true);
       expect(merge).toHaveBeenCalledTimes(1);
@@ -957,6 +962,54 @@ describe("managed workspace dependency refresh", () => {
     await expect(updateSessionImpl(params, deps)).rejects.toThrow();
     expect(merge).not.toHaveBeenCalled();
   });
+
+  test.each([false, true])(
+    "refreshes changed committed inputs before verifying installed outputs (noStash %s)",
+    async (noStash) => {
+      const { deps, clove, claim, complete, gitService } = workspace();
+      const installedCommit = "d".repeat(40);
+      const inputs = mock(async () => {});
+      const installer = makeInstallDeps({});
+      const outputs = mock(async () => {
+        if (!installer.installDependencies.mock.calls.length)
+          throw new Error("New workspace member has no link before reinstall");
+      });
+      clove.verifyInputs = inputs;
+      clove.begin = async () => ({
+        ...claim,
+        installedCommit,
+        verifyInputs: inputs,
+        verify: outputs,
+      });
+      // A previous conflict is already committed. Nothing further needs to merge.
+      gitService.smartSessionUpdate = async () => ({
+        workdir: WORKDIR,
+        updated: false,
+        skipped: true,
+        reason: "already in base",
+      });
+      const compare = mock(async () => "inputs-changed");
+      clove.compare = compare;
+      deps.refreshDependencies = (dir, git, initial, _, env, compareInputs, repair) =>
+        refreshDependenciesIfLockfileChanged(
+          dir,
+          git,
+          initial,
+          installer.deps,
+          env,
+          compareInputs,
+          repair
+        );
+      const result = await updateSessionImpl({ ...params, noStash }, deps);
+      expect(inputs).toHaveBeenCalled();
+      expect(compare).toHaveBeenCalledWith(WORKDIR, installedCommit, before);
+      expect(installer.installDependencies).toHaveBeenCalledTimes(1);
+      expect(installer.deps.installNestedDependencies).toHaveBeenCalledTimes(1);
+      expect(outputs).toHaveBeenCalledTimes(1);
+      expect(result.setup).toEqual({ source: "clove", ready: true, reason: "refreshed" });
+      expect(complete).toHaveBeenCalledWith(before);
+    }
+  );
 
   test("uses the completed install as baseline after a manual commit", async () => {
     const { deps, clove, refresh, claim } = workspace();
@@ -1049,10 +1102,10 @@ describe("managed workspace dependency refresh", () => {
   });
 
   test.each(["force", "noStash"])(
-    "requires a verified install before claiming an update without a stash (%s)",
+    "requires verified inputs before claiming an update without a stash (%s)",
     async (flag) => {
       const { deps, clove, merge, begin } = workspace();
-      clove.verify = async () => {
+      clove.verifyInputs = async () => {
         throw new Error("dirty manifest");
       };
 
