@@ -184,6 +184,15 @@ change in a watched object. It cannot tell you whether a hook ran. A category
 does not authorize a repeat. Leave older refusals with their original evidence.
 Never include settings, source paths or an exception in a supervisor report.
 
+A `settings-shape` rejection may also include `settingsFailure`. The reader reports
+`non-object` for a value that is not an object, `unsupported-field` for an unknown
+field, `invalid-value` for a malformed preference, and `incompatible-policy` for
+a conflicting restriction or a recognized access, plugin or hook selector.
+`mixed` means more than one group failed. These categories describe the local
+check. They establish neither the cause of an older rejection nor permission
+to change settings. To investigate compatibility, compare a documented example
+with the same check using invented inputs. Leave the original attempt closed.
+
 Only the executable itself treats attribute events separately. On this Mac, executing
 the binary sent an attribute event even for `--version`. Its pinned device, inode,
 owner, mode, link count, size and timestamps must stay the same. Every hook-source

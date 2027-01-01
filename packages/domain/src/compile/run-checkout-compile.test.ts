@@ -591,6 +591,23 @@ describe("a checkout whose packages are not installed", () => {
     expect(PACKAGES_NOT_INSTALLED).toContain("bun install");
   });
 
+  test("the native manifest is embedded, but an explicit checkout still needs packages", () => {
+    // A compiled Bun executable has Minsky's package.json and no node_modules directory.
+    const manifestOnly: CheckoutFiles = {
+      read: (path) => {
+        expect(path).toBe(join(CODE_ROOT, "package.json"));
+        return DECLARES;
+      },
+      exists: () => false,
+    };
+    // The module is also used by hooks before install. Use Bun's built-in runtime fact.
+    const hasEmbeddedFiles = true;
+    expect(codeCheckoutNotInstalled(undefined, manifestOnly)).toBe(true);
+    expect(codeCheckoutNotInstalled(undefined, manifestOnly, hasEmbeddedFiles)).toBe(false);
+    expect(codeCheckoutNotInstalled(ROOT, files(uninstalled), hasEmbeddedFiles)).toBe(true);
+    expect(packagesNotInstalled(ROOT, files(uninstalled))).toBe(true);
+  });
+
   test("the running command line asks about the folder of Minsky's own package", async () => {
     const manifest = (await Bun.file(join(CODE_ROOT, "package.json")).json()) as { name: string };
     expect(manifest.name).toBe(MINSKY_PACKAGE_NAME);

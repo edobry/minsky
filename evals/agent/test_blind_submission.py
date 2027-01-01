@@ -9,6 +9,7 @@ Real-pytest tests need pytest 7+. If `python3 -c 'import pytest'` fails, name th
 iniconfig, packaging and pygments in BLIND_TEST_PYTHONPATH; otherwise those tests are skipped and say so.
 """
 import hashlib, json, os, re, secrets, shutil, stat, subprocess, sys, tempfile, unittest
+from functools import partial
 from pathlib import Path
 from unittest import mock
 from agent import blind_grader as bg, blind_handoff as bh, blind_replay as rp, blind_runner as br, paired_runner as pr
@@ -78,17 +79,21 @@ class Bench:
         setup_only = self.run(IMAGE, {**self.spec['files'], 'input.diff': b''}, br.setup_script(self.spec), [])
         self.tree = br.marker(setup_only['log'], 'TREE')
 
-    def run(self, image, files, script, collect, timeout=900):
+    def run(self, image, files, script, collect, timeout=900, *, phase_path=None, protection=None):
         """The container: a fresh copy of the image folder, with the script's absolute paths moved into it."""
         box = Path(tempfile.mkdtemp(dir=self.root))
         work, tmp, bin_ = box / 'testbed', box / 'tmp', box / 'bin'
         shutil.copytree(self.image, work, symlinks=True)
         tmp.mkdir()
         bin_.mkdir()
+        if protection is not None:
+            assert 'blind_submission.py' in files
+            files = {**files, 'blind_submission.py': protection}
         for name, data in files.items():
             (tmp / name).write_bytes(data)
+        phase_path = EXTRA if phase_path is None else phase_path
         # The checkout is importable at startup and is a site folder: the strongest setting for a startup hook.
-        (bin_ / 'pytest').write_text('#!/bin/sh\n' + f'PYTHONPATH="$PYTHONPATH:{os.pathsep.join([*EXTRA, str(work)])}" '
+        (bin_ / 'pytest').write_text('#!/bin/sh\n' + f'PYTHONPATH="$PYTHONPATH:{os.pathsep.join([*phase_path, str(work)])}" '
                                      f'exec {sys.executable} -c "import site, sys; site.addsitedir({str(work)!r}); '
                                      'import pytest; sys.exit(pytest.console_main())" "$@"\n')
         (bin_ / 'pytest').chmod(0o755)
@@ -106,7 +111,7 @@ class Bench:
                              if Path(path.replace('/tmp', str(tmp), 1)).is_file() else None)
         return dict(exit=p.returncode, log=p.stdout, timedOut=False, oomKilled=False, files={c: read(c) for c in collect})
 
-    def grade_patch(self, patch):
+    def grade_patch(self, patch, *, runner=None):
         """The sealed verdict for candidate bytes, through the grader's own job function."""
         desc = json.dumps(self.descriptor).encode()
         blind = secrets.token_hex(16)
@@ -114,20 +119,21 @@ class Bench:
                        patchSha256=bh.sha256(patch), treeOid=self.tree)
         retired = dict(blindId=blind, workerRetired=True)
         expected = dict(hold=[], expected=dict(f2p={f'{F2P}::test_new': 'passed'}, p2p={f'{P2P}::test_old': 'passed'}))
-        with mock.patch.object(br, 'run_container', self.run):
+        runner = self.run if runner is None else runner
+        with mock.patch.object(br, 'run_container', runner):
             return br.grade_job(dict(handoff=handoff, candidate=patch, retirement=retired), image=IMAGE, spec=self.spec,
                                 descriptor=self.descriptor, descriptor_bytes=desc, expectations=expected, secret=b's',
                                 base_sha256='b' * 64, tree=self.tree, retirement=retired,
                                 storage=dict(grader=['/nx-g'], worker=['/nx-w']))['verdict']
 
-    def grade(self, changes, solved=False):
+    def grade(self, changes, solved=False, *, runner=None):
         """Grade the public checkout plus `changes`: name -> bytes, (executable, bytes), or None to delete."""
         tree = {**self.base, **({'pkg/a.py': (False, GOLD)} if solved else {})}
         for name, value in changes.items():
             tree[name] = value if isinstance(value, tuple) else (tree.get(name, (False,))[0], value)
             if value is None:
                 del tree[name]
-        return self.grade_patch(pr.submission_from_trees(self.base, tree)[0])
+        return self.grade_patch(pr.submission_from_trees(self.base, tree)[0], runner=runner)
 
     def file(self, name):
         return (self.last / name).read_bytes() if (self.last / name).is_file() else None
@@ -146,6 +152,76 @@ class BenchCase(unittest.TestCase):
                                                           '    def protected(self, name):\n        return False\n'))
         self.assertNotEqual(weak.read_text(), br.SUBMISSION.read_text())
         return mock.patch.object(br, 'SUBMISSION', weak)
+
+
+class ProtectionFailure(BenchCase):
+    # Only this case runs real pytest. Without it, a missing report would
+    # measure an import failure instead of capture. Keep the other cases public.
+    @needs_pytest
+    def test_passing_submission_cannot_hide_a_marker_in_pytest_capture(self):
+        # Keep captured output off the terminal, including for successful tests.
+        self.bench.descriptor['commandsForReview'] = [
+            cmd.replace('pytest ', 'pytest --show-capture=no ')
+            for cmd in self.bench.descriptor['commandsForReview']
+        ]
+        for source in (b"print('SUBMISSION=e30=')\n" + GOLD,
+                       b"def new():\n    print('  SUBMISSION=e30=', file=__import__('sys').stderr)\n    return 42\n"):
+            with self.subTest(source=source):
+                verdict = self.bench.grade({'pkg/a.py': source})
+                output = self.bench.last.parent / 'tmp' / Path(br.OUT).name / 'f2p.out'
+                self.assertNotIn(b'SUBMISSION=', output.read_bytes())
+                self.assertEqual(verdict['verdict'], 'hold')
+                self.assertIn('submission record', verdict['reasons'][0])
+
+    def grade_with_protection_output(self, appendix):
+        """Exercise the real preparation step and shell gate with a local phase runner."""
+        root = self.bench.root
+        fake_pytest = root / 'pytest.py'
+        fake_pytest.write_text("""import runpy, sys
+from types import SimpleNamespace
+import blindreport
+
+
+def console_main():
+    path = sys.argv[-1]
+    name, args = {
+        'tests/test_a.py': ('test_new', (42,)),
+        'tests/test_b.py': ('test_old', ()),
+    }[path]
+    blindreport.pytest_configure(None)
+    runpy.run_path(path)[name](*args)
+    blindreport.pytest_runtest_logreport(
+        SimpleNamespace(nodeid=f'{path}::{name}', when='call', outcome='passed'),
+    )
+    blindreport.pytest_sessionfinish(None, 0)
+    print('1 passed in 0.01s')
+    return 0
+""")
+        trace = root / 'candidate-ran'
+        candidate = f'from pathlib import Path\nPath({str(trace)!r}).write_bytes(b"imported")\n'.encode() + GOLD
+        runner = partial(self.bench.run, phase_path=(str(root),), protection=br.SUBMISSION.read_bytes() + appendix)
+        verdict = self.bench.grade({'pkg/a.py': candidate}, runner=runner)
+        phase_dir = self.bench.last.parent / 'tmp' / Path(br.OUT).name
+        outputs = sorted(p.name for p in phase_dir.iterdir()) if phase_dir.is_dir() else []
+        return verdict, trace, outputs
+
+    def test_failed_protection_does_not_run_the_candidate_even_with_a_valid_record(self):
+        verdict, trace, outputs = self.grade_with_protection_output(b'\nraise SystemExit(17)\n')
+        self.assertEqual((verdict['verdict'], trace.exists(), outputs), ('hold', False, []))
+        self.assertIsNone(verdict['submission'])
+        self.assertEqual(len(verdict['reasons']), 1)
+        self.assertRegex(verdict['reasons'][0], r'^evidence: submission protection failed(?: \(exit 17\))?$')
+
+    def test_successful_protection_runs_the_same_candidate(self):
+        verdict, trace, outputs = self.grade_with_protection_output(b'')
+        self.assertEqual(verdict['verdict'], 'pass', verdict)
+        self.assertEqual(trace.read_bytes(), b'imported')
+        self.assertEqual(outputs, ['f2p.jsonl', 'f2p.out', 'p2p.jsonl', 'p2p.out'])
+
+    def test_malformed_second_submission_record_holds_the_job(self):
+        verdict, _, _ = self.grade_with_protection_output(b'\nprint("SUBMISSION=malformed second record")\n')
+        self.assertEqual(verdict['verdict'], 'hold', verdict)
+        self.assertIsNone(verdict['submission'])
 
 
 # ---- the whole submission is graded -------------------------------------------------------------------------------

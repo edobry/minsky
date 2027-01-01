@@ -69,9 +69,9 @@ const debugSystemInfoParams = {
 /**
  * Register the debug commands in the shared command registry
  */
-export function registerDebugCommands(): void {
+export function registerDebugCommands(registry = sharedCommandRegistry): void {
   // Register debug.listMethods command
-  sharedCommandRegistry.registerCommand(
+  registry.registerCommand(
     defineCommand({
       id: "debug.listMethods",
       category: CommandCategory.DEBUG,
@@ -82,9 +82,12 @@ export function registerDebugCommands(): void {
       execute: async (params, context) => {
         log.debug("Executing debug.listMethods command", { params });
 
-        // Get all commands from the registry
-        const allCommands = sharedCommandRegistry.getAllCommands();
-        const methodNames = allCommands.map((cmd) => cmd.id).sort();
+        // An MCP request with no catalog must not inherit the broader CLI registry.
+        const methods =
+          context.interface === "mcp"
+            ? (context.getMcpCatalog?.() ?? [])
+            : registry.getAllCommands();
+        const methodNames = methods.map((method) => method.id).sort();
 
         log.debug("Listing all registered methods", {
           count: methodNames.length,
@@ -101,7 +104,7 @@ export function registerDebugCommands(): void {
   );
 
   // Register debug.echo command
-  sharedCommandRegistry.registerCommand(
+  registry.registerCommand(
     defineCommand({
       id: "debug.echo",
       category: CommandCategory.DEBUG,
@@ -128,7 +131,7 @@ export function registerDebugCommands(): void {
   );
 
   // Register debug.systemInfo command
-  sharedCommandRegistry.registerCommand(
+  registry.registerCommand(
     defineCommand({
       id: "debug.systemInfo",
       category: CommandCategory.DEBUG,

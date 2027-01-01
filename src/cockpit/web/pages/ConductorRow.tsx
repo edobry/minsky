@@ -15,6 +15,7 @@ import {
 import type { PaceRead } from "../lib/conductor-plan";
 import { recentEstimate, reserveFor, windowOf } from "../lib/conductor-week";
 import { cn } from "../lib/utils";
+import type { DisplayLane } from "./ConductorDuration";
 import { limitStatus, refillMotion, type ComparisonLane } from "./WorkTimeline";
 
 export const LINE_MS = 7 * 24 * 3_600_000;
@@ -157,11 +158,18 @@ function Bar({
 }
 
 /** Position on the line carries the time. The accessible name carries the exact one. */
-function WeekLine({ item, now, until }: { item: ComparisonLane; now: number; until?: number }) {
+function WeekLine({ item, now, until }: { item: DisplayLane; now: number; until?: number }) {
   const { announcement, projection, dueUntil } = item.entry;
   const renewsAt = windowOf(item, WEEK)?.resetAt;
   const at = (time: number) => `${Math.min(100, Math.max(0, (100 * (time - now)) / LINE_MS))}%`;
   const runsOut = item.lane.kind === "runs-out";
+  const endpoint = item.workerLimit
+    ? item.earliest
+      ? "Earliest worker limit"
+      : "Worker limit"
+    : runsOut
+      ? "Limit"
+      : "Recheck";
   const first = announcement && until && runsOut && until < announcement.at;
   return (
     <div className="relative h-6">
@@ -170,7 +178,7 @@ function WeekLine({ item, now, until }: { item: ComparisonLane; now: number; unt
         <div
           data-through={until}
           role="img"
-          aria-label={`${runsOut ? "Limit" : "Recheck"} in ${timeLeft(until - now)}, ${localDateTime.format(until)}`}
+          aria-label={`${endpoint} in ${timeLeft(until - now)}, ${localDateTime.format(until)}`}
           className="absolute left-0 top-2 h-2 rounded-sm bg-primary"
           style={{ width: at(until) }}
         />
@@ -244,7 +252,7 @@ export function ConductorRow({
   jobsPerHour,
   outside,
 }: {
-  item: ComparisonLane;
+  item: DisplayLane;
   now: number;
   read: PaceRead | null;
   until?: number;

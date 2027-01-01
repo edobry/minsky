@@ -39,7 +39,7 @@ export async function memoriesFor(
       found = !entry.skipped;
       const { skipReason } = entry;
       if (!found && !NOTHING_TO_ADD.has(skipReason)) report(`memory lookup: ${skipReason}`);
-      (deps.write ?? writeLog)(entry);
+      (deps.write ?? writeLog)({ ...entry, client: "antigravity" });
     },
     emit: async () => {},
   });
