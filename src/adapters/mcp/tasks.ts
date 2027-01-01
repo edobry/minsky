@@ -10,7 +10,7 @@ import { registerTaskEditTools } from "./task-edit-tools";
 import { log } from "@minsky/shared/logger";
 
 const MANY_TO_READ =
-  "For many statuses use `refs_status`; to change kind or tags on many tasks, `tasks_bulk-edit`.";
+  "`refs_status` for many. `tasks_bulk-edit` to change kind or tags on many tasks";
 const MANY_TO_CHANGE =
   "To change kind or tags on many tasks use `tasks_bulk-edit`; for many statuses, `refs_status`.";
 
@@ -94,11 +94,10 @@ export function registerTaskTools(
         },
       },
       "tasks.get": {
-        description: `Get a specific task by ID. ${MANY_TO_READ}`,
+        description: `Get a specific task by ID. See modelView. ${MANY_TO_READ}`,
         modelView: {
           description:
-            "With includeSpec, keep the full spec in spec and replace its copy in message " +
-            "with a reference. Omit for the original response.",
+            "Set includeSpec and modelView to true for one full copy in `spec`. Omit if reading only message.",
           project: taskGetModelView,
         },
       },

@@ -64,7 +64,13 @@ function taskTool(answer?: unknown) {
   const tools = registeredTools(registry);
   const tool = tools.get(command.id);
   if (!tool?.handler) throw new Error("Missing tasks.get handler");
-  return { command, call: tool.handler, schema: tool.inputSchema, calls };
+  return {
+    command,
+    call: tool.handler,
+    schema: tool.inputSchema,
+    description: tool.description,
+    calls,
+  };
 }
 
 describe("tasks.get model view", () => {
@@ -99,6 +105,23 @@ describe("tasks.get model view", () => {
     expect(() => registeredTools(registry)).toThrow("modelView would shadow");
   });
 
+  test("shows the single-copy call at selection without growing the two descriptions", () => {
+    const { description, schema } = taskTool();
+    // Keep the bulk guidance within its own limit and put the full recipe on the option.
+    expect(description).toContain("Get a specific task by ID");
+    expect(description).toContain("See modelView.");
+    expect(description).toContain("refs_status");
+    expect(description).toContain("tasks_bulk-edit");
+    const option = (schema as { properties: { modelView: { description: string } } }).properties
+      .modelView.description;
+    expect(option).toContain("Set includeSpec and modelView to true");
+    expect(option).toContain("one full copy in `spec`");
+    expect(option).toContain("Omit if reading only message.");
+    // The combined UTF-8 size of the two descriptions before the guidance changed.
+    const previousBytes = 246;
+    expect(Buffer.byteLength(description + option)).toBeLessThanOrEqual(previousBytes);
+  });
+
   test("advertises an MCP opt-in and leaves the shared command and its input intact", async () => {
     const { command, call, calls, schema } = taskTool();
     expect(schema).toMatchObject({
@@ -111,6 +134,12 @@ describe("tasks.get model view", () => {
     const projected = await call(view);
     expect(original).toMatchObject({ spec, message: expect.stringContaining(spec) });
     expect(projected).toMatchObject({ spec, message: expect.stringContaining(marker) });
+    expect(projected).toMatchObject({ message: expect.not.stringContaining(spec) });
+    const saved =
+      Buffer.byteLength(JSON.stringify(original)) - Buffer.byteLength(JSON.stringify(projected));
+    expect(saved).toBe(
+      Buffer.byteLength(JSON.stringify(spec)) - Buffer.byteLength(JSON.stringify(marker))
+    );
     expect(calls).toEqual([expect.objectContaining(read), expect.objectContaining(read)]);
     const [normal, optedIn] = calls;
     if (!normal || !optedIn) throw new Error("Expected both task reads");
