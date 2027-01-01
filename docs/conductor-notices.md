@@ -81,7 +81,10 @@ installed reader supplies no such grant or confirmation. Older notices without t
 stay pending. The scheduled sender skips them when selecting or suppressing notices, so
 later eligible messages can still go out. If evidence for a selected message disappears
 before sending, Ops defers that message for the rest of this run and continues with the
-others. A channel failure still stops the run.
+others. After six failed Codex checks in a run, matching the daily message limit, it
+checks only Claude messages for the rest of that run. The next run starts after the last
+deferred change and circles back to older pending changes. Failed checks use no delivery
+slots. A channel failure still stops the run.
 
 The coordinator also needs a separate protected delivery route and its own receipt. A saved
 ID proves neither delivery nor permission to resume work.

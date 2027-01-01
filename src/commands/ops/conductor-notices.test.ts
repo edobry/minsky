@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
 import {
+  MAX_MESSAGES_PER_DAY,
   noticeOutbox,
   NOTICES_INCOMPLETE_EXIT,
 } from "../../../packages/domain/src/capacity/notice-outbox";
@@ -231,6 +232,64 @@ test("a pending raw notice without its original pages does not block a later Cla
     { requestId, personal: null, lookupOnly: false },
     { requestId: newRequest, personal: "sent" },
   ]);
+});
+
+test("a backlog with missing archives cannot monopolize this tick or the next", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { source } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const count = MAX_MESSAGES_PER_DAY + 1;
+  const prior = sample(NOW, 2);
+  const first = parseCodexPage({ index: 0, prior: null, references: [], records: [prior] });
+  let head = first;
+  let missing = false;
+  let checks = 0;
+  const bound = {
+    ...source,
+    requestId: () => crypto.randomUUID(),
+    async read(index?: number) {
+      if (index === undefined) return head;
+      if (!missing) return first;
+      checks++;
+      return null;
+    },
+    personalSnapshot: (indices: readonly number[]) => ({
+      owner,
+      head,
+      archives: indices.map(() => (missing ? null : first)),
+    }),
+  };
+  const now = () => head.records.at(-1)?.checkedAt ?? NOW;
+  const record = () => sendNotices(box, deps, now, { ...bound, allowsPersonal: () => false });
+  await record();
+  const records = Array.from({ length: count }, (_, i) =>
+    sample(NOW + (i + 1) * MINUTE, (i % 2) + 1)
+  );
+  head = parseCodexPage({ index: 1, prior, references: [], records });
+  await record();
+  const pending = box.codex.since(0);
+  expect(pending).toHaveLength(count);
+  missing = true;
+  head = parseCodexPage({ ...head, records: [...records, sample(now() + MINUTE, 0)] });
+  await record();
+  const later = { ...notice("quiet", false), triggeredAt: now() + 1 };
+  box.record({ notices: [], judged: ["renewed"], incomplete: false }, now());
+  box.record({ notices: [later], judged: ["renewed"], incomplete: false }, now() + 1);
+  const tick = (outbox: ReturnType<typeof noticeOutbox>) =>
+    sendNotices(outbox, deps, () => now() + 2, bound);
+  await expect(tick(box)).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  expect(requests.map((r) => r.text)).toEqual([later.text]);
+  expect(box.codex.since(0).slice(0, count)).toEqual(pending);
+  checks = 0;
+  using copy = Database.deserialize(db.serialize());
+  const reopened = noticeOutbox(copy);
+  await expect(tick(reopened)).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+  expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
+  expect(requests).toHaveLength(2);
+  expect(reopened.codex.since(0).slice(0, count)).toEqual(pending);
+  expect(reopened.codex.since(0).at(-1)?.personal).toBe("sent");
 });
 
 test("an unavailable original archive defers only its Codex notice for the tick", async () => {

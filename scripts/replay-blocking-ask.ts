@@ -113,6 +113,7 @@ try {
     question: "May I proceed with the isolated replay?",
     whyOperator: "Only the fixture owner can authorize the simulated change.",
     whyNow: "The replay is waiting for this simulated permission.",
+    whyNotCovered: "A made-up replay has no request behind it. Searched this script.",
     downsideIfWrong: "The replay would replace the last saved fixture report.",
     options: [
       { label: "Proceed", value: "approve" },

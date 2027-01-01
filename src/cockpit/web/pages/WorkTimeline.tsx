@@ -19,7 +19,7 @@ import {
 import type { upcomingReset } from "./CodexResetOutlook";
 import { useId, useState, type ReactNode } from "react";
 import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as dated,
   FIVE_HOURS,
@@ -41,11 +41,26 @@ export const serviceNames: Record<WorkRoute, string> = {
 const muted = "text-xs text-muted-foreground";
 const order: WorkRoute[] = ["claude", "codex", "gemini", "other", "grok"];
 
+/** The bar fills once when the page opens. The reset it stands for is a recorded event. */
+export const refillMotion = "origin-left motion-safe:animate-refill";
+
 export type Comparison = {
   route: WorkRoute;
   rows: PlanRow[];
   pending?: boolean;
   message?: ReactNode;
+  /** A small sign beside the name. Unlike a message, it does not stand in for an estimate. */
+  mark?: ReactNode;
+  /** Marks for the first screen. The message states the same in full. */
+  alerts?: Alert[];
+  /** Added to the limit mark when a confirmed limit outlives the counter. */
+  limitNote?: string;
+  /** Suggested for compatible work while others have room too. */
+  recommended?: string;
+  /** End of the day for which a reset is announced without an hour. */
+  dueUntil?: number;
+  /** The current week was refilled within the last day. */
+  refilledAt?: number;
   checking?: boolean;
   details?: ReactNode;
   stamped?: boolean;
@@ -75,7 +90,9 @@ function Balance({
   first,
   name,
   open,
+  refilled,
 }: {
+  refilled: boolean;
   pace?: Series;
   row: PlanRow;
   now: number;
@@ -130,7 +147,8 @@ function Balance({
             className={cn(
               "h-full rounded-sm bg-current",
               value > 0 && "min-w-px",
-              previous && "opacity-70"
+              previous && "opacity-70",
+              refilled && refillMotion
             )}
             style={{ width: value + "%" }}
           />
@@ -357,6 +375,7 @@ function BalanceRow({
         ) : (
           <State lane={lane} rows={rows} now={now} />
         )}
+        {entry.mark}
         {!incompleteRenewals &&
           lane.state === "unknown" &&
           !pending &&
@@ -387,6 +406,7 @@ function BalanceRow({
             name={label}
             pace={entry.history?.find((series) => series.duration === row.durationMinutes)}
             open={open}
+            refilled={entry.refilledAt !== undefined && row.durationMinutes === WEEK}
           />
         ))
       )}

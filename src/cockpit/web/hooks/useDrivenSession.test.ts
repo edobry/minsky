@@ -828,3 +828,184 @@ describe("useDrivenSession — live reconnect backoff (mt#7076)", () => {
     expect(nthWs(2).sent).toHaveLength(0);
   });
 });
+
+describe("useDrivenSession — a drive that is resumed under an open view (mt#6900)", () => {
+  beforeEach(() => startFakeClock());
+  afterEach(() => {
+    cleanup();
+    stopFakeClock();
+  });
+
+  // The saved history has another shape than the live frames: one block for each item, and
+  // extra fields. So nothing here can be recognized by comparing whole blocks.
+  const saved = (role: "user" | "assistant", text: string) => ({
+    id: `saved-${role}-${text}`,
+    type: role === "user" ? "user-prompt" : "assistant-text",
+    source: "observed",
+    content: { stop_reason: "end_turn", content: [{ type: "text", text }] },
+    timestamp: "2026-12-31T10:00:00Z",
+  });
+  const savedTool = {
+    id: "saved-tool",
+    type: "assistant-text",
+    source: "observed",
+    // Codex uses its call id for the live tool call and for the saved one.
+    content: { content: [{ type: "tool_use", id: "t1", name: "shell", input: {} }] },
+    timestamp: "2026-12-31T10:00:00Z",
+  };
+  const history = (...blocks: unknown[]) => ({ type: "minsky_history", blocks });
+  const operator = (text: string) => ({ type: "minsky_operator_input", text });
+  const reply = (text: string) => ({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+  });
+  const tool = [
+    { sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", status: "in_progress" },
+    { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" },
+  ];
+  const done = { type: "minsky_acp_prompt_result", stopReason: "end_turn" };
+  const opened = { type: "minsky_acp_session_new", sessionId: "codex-1" };
+  const resumed = { type: "minsky_acp_session_resumed", sessionId: "codex-1" };
+  const crash = { type: "minsky_error", message: "Sign-in changed", sessionId: "codex-1" };
+  type View = { current: ReturnType<typeof useDrivenSession> };
+  const texts = (view: View) =>
+    view.current.blocks.flatMap((block) =>
+      (block.content as { content: { type: string; text?: string }[] }).content.flatMap((item) =>
+        item.type === "text" ? [item.text] : []
+      )
+    );
+  const toolCalls = (view: View) =>
+    view.current.blocks.flatMap((block) =>
+      (block.content as { content: { type: string; id?: string }[] }).content.flatMap((item) =>
+        item.type === "tool_use" ? [item.id] : []
+      )
+    );
+  const feed = (index: number, ...frames: unknown[]) =>
+    act(() => {
+      if (nthWs(index).readyState !== StubWebSocket.OPEN) nthWs(index).simulateOpen();
+      for (const frame of frames) nthWs(index).simulateMessage(frame);
+    });
+  const swap = (index: number) => {
+    act(() => nthWs(index).simulateCodedClose(4001));
+    act(() => clock.advanceTimersByTime(300));
+  };
+
+  test("a crashed view becomes live, opens the composer and shows each turn once", () => {
+    const { result } = renderHook(() => useDrivenSession("swap-crashed"));
+    feed(0, opened, operator("Q1"), reply("checking"), ...tool, reply("A1"), done, crash);
+    expect([result.current.status, result.current.interactionState]).toEqual(["crashed", "exited"]);
+    swap(0);
+    // The old driver's end no longer describes this drive.
+    expect(result.current.status).toBe("reconnecting");
+    expect(result.current.interactionState).toBe("awaiting-input");
+    expect(texts(result)).toEqual(["Q1", "checking", "A1"]);
+    feed(1, resumed);
+    expect(result.current.status).toBe("live");
+    expect(result.current.errorMessage).toBeNull();
+    expect(result.current.harnessSessionId).toBe("codex-1");
+    feed(1, operator("Q2"), reply("A2"), done);
+    // The history is read from disk, so it can arrive after live frames.
+    feed(
+      1,
+      history(
+        saved("user", "Q1"),
+        saved("assistant", "checking"),
+        savedTool,
+        saved("assistant", "A1")
+      )
+    );
+    expect(texts(result)).toEqual(["Q1", "checking", "A1", "Q2", "A2"]);
+    expect(toolCalls(result)).toEqual(["t1"]);
+    expect(new Set(result.current.blocks.map((block) => block.id)).size).toBe(
+      result.current.blocks.length
+    );
+    expect(result.current.interactionState).toBe("awaiting-input");
+
+    // An ordinary connection drop afterwards doubles nothing either.
+    act(() => nthWs(1).simulateCodedClose(1006));
+    act(() => clock.advanceTimersByTime(500));
+    feed(2, resumed, operator("Q2"), reply("A2"), done);
+    feed(
+      2,
+      history(
+        saved("user", "Q1"),
+        saved("assistant", "checking"),
+        savedTool,
+        saved("assistant", "A1")
+      )
+    );
+    expect(texts(result)).toEqual(["Q1", "checking", "A1", "Q2", "A2"]);
+  });
+
+  test.each([undefined, 1])(
+    "an open page shows each turn once after a daemon restart resumed the drive (driver %p before)",
+    (before) => {
+      const { result } = renderHook(() => useDrivenSession("restart"));
+      const driver = (generation: number) => ({ type: "minsky_driver", generation });
+      if (before !== undefined) feed(0, driver(before), history(saved("user", "Q0")));
+      feed(0, resumed, operator("Q1"), reply("checking"), ...tool, reply("A1"), done);
+      // The daemon ends without a word, so this is an ordinary drop, not a swap.
+      act(() => nthWs(0).simulateCodedClose(1006));
+      act(() => clock.advanceTimersByTime(500));
+      const older = before === undefined ? [] : [saved("user", "Q0")];
+      const all = [
+        ...older,
+        saved("user", "Q1"),
+        saved("assistant", "checking"),
+        savedTool,
+        saved("assistant", "A1"),
+      ];
+      const expected = [...(before === undefined ? [] : ["Q0"]), "Q1", "checking", "A1", "Q2"];
+      feed(1, driver(2), resumed, operator("Q2"), history(...all));
+      expect(texts(result)).toEqual(expected);
+      expect(result.current.status).toBe("live");
+      // The same driver again: its log repeats what the page has.
+      act(() => nthWs(1).simulateCodedClose(1006));
+      act(() => clock.advanceTimersByTime(500));
+      feed(2, driver(2), resumed, operator("Q2"), history(...all));
+      expect(texts(result)).toEqual(expected);
+    }
+  );
+
+  test("text that the saved history lacks stays where it was", () => {
+    const { result } = renderHook(() => useDrivenSession("swap-unsaved"));
+    feed(0, opened, operator("old"), reply("older than the saved part"), done);
+    feed(0, operator("go"), reply("went"), done, operator("go"), reply("half a rep"), crash);
+    swap(0);
+    feed(1, resumed, history(saved("user", "go"), saved("assistant", "went")));
+    // The second "go" is a message of its own, although its words are saved once already.
+    expect(texts(result)).toEqual([
+      "old",
+      "older than the saved part",
+      "go",
+      "went",
+      "go",
+      "half a rep",
+    ]);
+  });
+
+  test("without a saved history the shown turns stay, and a repeated message is not merged", () => {
+    const { result } = renderHook(() => useDrivenSession("swap-no-history"));
+    feed(0, opened, operator("go"), crash);
+    swap(0);
+    feed(1, resumed, operator("go"), reply("went"), done);
+    expect(texts(result)).toEqual(["go", "go", "went"]);
+    feed(1, crash);
+    expect(result.current.status).toBe("crashed");
+    swap(1);
+    feed(2, resumed, history(saved("user", "go"), saved("assistant", "went")));
+    expect(result.current.status).toBe("live");
+    // The first "go" never reached the agent. It keeps its place beside the saved one.
+    expect(texts(result)).toEqual(["go", "go", "went"]);
+  });
+
+  test("a message typed while the drive is being replaced is sent to the new one", () => {
+    const { result } = renderHook(() => useDrivenSession("swap-queue"));
+    feed(0, opened, crash);
+    act(() => nthWs(0).simulateCodedClose(4001));
+    act(() => result.current.sendText("hello again"));
+    act(() => clock.advanceTimersByTime(300));
+    feed(1, resumed);
+    expect(nthWs(1).sent.map((frame) => JSON.parse(frame))).toEqual([{ text: "hello again" }]);
+  });
+});

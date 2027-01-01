@@ -223,7 +223,10 @@ export function CoverageHeading({
   total,
   fallback,
   now,
+  short = false,
 }: {
+  /** The duration alone. The rows below draw what ends it and when. */
+  short?: boolean;
   steps: Steps;
   total: number;
   fallback: string;
@@ -244,6 +247,7 @@ export function CoverageHeading({
   const measured = first.items.length;
   const title =
     timeLeft(first.to - now) + (measured > 1 ? " together" : " on " + names(first.items));
+  if (short) return <h1 className={heading}>{title}</h1>;
   return (
     <>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">

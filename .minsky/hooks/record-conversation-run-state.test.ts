@@ -3,6 +3,7 @@ import {
   JOIN_MARKER,
   START_MARKER,
   writeJoinMessage,
+  writeSettingsMessage,
   writeStartMessage,
 } from "../../packages/domain/src/session/cloud/join-message";
 import {
@@ -117,6 +118,7 @@ describe("buildIngestBody", () => {
       "a key message",
       writeJoinMessage({ key: "tskey-auth-kMadeUp-InventedForThisTest", suffix: "ab12cd34" }),
     ],
+    ["a settings message", writeSettingsMessage()],
     ["a start marker alone", START_MARKER],
     ["a join marker with a carriage return", `${JOIN_MARKER}\r\nanything`],
     ["a marker of another version", "minsky-cloud-join v2"],
@@ -238,6 +240,39 @@ describe("buildIngestBody", () => {
     expect(buildIngestBody({ hook_event_name: "Stop" } as ClaudeHookInput, AT)).toBeNull();
     expect(buildIngestBody({ session_id: "c" } as ClaudeHookInput, AT)).toBeNull();
     expect(buildIngestBody(undefined as unknown as ClaudeHookInput, AT)).toBeNull();
+  });
+});
+
+describe("the answer of the cloud key tool", () => {
+  const key = "tskey-auth-INVENTED-runstate123";
+  const answer = writeJoinMessage({ key, suffix: "abc12345" }, "tool-answer");
+  const call = {
+    session_id: "conv-1",
+    hook_event_name: "PostToolUse",
+    cwd: "/repo",
+    tool_name: "mcp__Minsky__session_tailnet_key",
+    tool_input: { cloudSession: "cse_invented01" },
+    tool_response: [{ type: "text", text: answer }],
+    tool_result: { content: answer },
+  } as ClaudeHookInput;
+
+  test("is not sent to the cockpit; the rest of the event is", () => {
+    for (const env of [{ CLAUDE_CODE_REMOTE: "true" }, {}]) {
+      const body = buildIngestBody(call, AT, env);
+      expect(JSON.stringify(body)).not.toContain(key);
+      expect(body?.["payload"]).toEqual({
+        session_id: "conv-1",
+        hook_event_name: "PostToolUse",
+        cwd: "/repo",
+        tool_name: "mcp__Minsky__session_tailnet_key",
+        tool_input: { cloudSession: "cse_invented01" },
+      });
+    }
+  });
+
+  test("another tool's answer is sent as before", () => {
+    const other = { ...call, tool_name: "mcp__Minsky__tasks_get" } as ClaudeHookInput;
+    expect(JSON.stringify(buildIngestBody(other, AT, {}))).toContain(key);
   });
 });
 

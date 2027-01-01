@@ -11,6 +11,7 @@ import {
 } from "../../../packages/domain/src/capacity/codex-observation";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
+  MAX_MESSAGES_PER_DAY,
   openNoticeOutbox,
   type NoticeOutbox,
   type StoredNotice,
@@ -169,7 +170,7 @@ export async function sendNotices(
   let failure: string | undefined;
   const deferred: string[] = [];
   for (;;) {
-    if (codex) {
+    if (codex && deferred.length < MAX_MESSAGES_PER_DAY) {
       const reason = await recordCodex(outbox, codex, now);
       failure ??= reason;
     }
@@ -191,7 +192,7 @@ export async function sendNotices(
       // No transport attempt. Leave this key pending for a new tick, but
       // still let independent notices use the channel on this one.
       deferred.push(next.key);
-      outbox.settle(next.key, "retry");
+      outbox.settle(next.key, "deferred");
       continue;
     }
     outbox.settle(next.key, result);

@@ -1047,6 +1047,77 @@
       "sourceFile": "detect-cli-mcp-substitution"
     },
     {
+      "guardName": "cloud-key-tool",
+      "description": "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
+      "failureClasses": ["secret-exposure"],
+      "provenance": [".minsky/hooks/cloud-key-tool.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Drive the exported decision function with a synthetic cloud payload.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "allow"
+        },
+        {
+          "type": "deny"
+        },
+        {
+          "type": "mutate"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-key-tool"
+    },
+    {
+      "guardName": "cloud-reconnect",
+      "description": "In a Claude cloud session, asks Claude to fetch a network key when the person's message arrives on a machine that is not connected to live Minsky.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/cloud-reconnect.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "cloud-reconnect"
+    },
+    {
       "guardName": "code-formatting",
       "description": "Runs the formatter over staged files and re-stages the result — auto-fix-and-restage, not detect-and-block.",
       "failureClasses": ["broken-main"],

@@ -87,8 +87,8 @@ export interface NoticeOutbox {
   record(decision: NoticeDecision, now: number): void;
   /** Takes the next message to send, or null when none may be sent now. */
   claim(now: number, deferredCodex?: readonly string[]): StoredNotice | null;
-  /** What became of a claimed message. `retry` = it certainly did not arrive. */
-  settle(key: string, result: "sent" | "unconfirmed" | "retry"): void;
+  /** A retry never arrived. A deferred check never attempted transport. */
+  settle(key: string, result: "sent" | "unconfirmed" | "retry" | "deferred"): void;
   /** Every notice decided since then, oldest first. */
   since(at: number): readonly StoredNotice[];
   /** Keeps the levels of the newest reading for readers without a database. */
@@ -244,7 +244,9 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
         db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
         // Only a sender with current evidence may settle a Codex notice, even by suppression.
-        const scope = deliveryScope(now);
+        // Failed checks consume no delivery slots. Stop considering Codex for
+        // this tick once as many checks failed as could have sent in a day.
+        const scope = deferredCodex.length >= MAX_MESSAGES_PER_DAY ? "none" : deliveryScope(now);
         const deferred = JSON.stringify(deferredCodex);
         db.run(
           `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?3 AND ${ELIGIBLE}`,
@@ -264,10 +266,19 @@ export function noticeOutbox(db: Database): NoticeOutbox {
              AND ${ELIGIBLE}`,
           [scope, deferred, Number(full), Number(saidStopped), NEVER_HELD_BACK]
         );
+        // Resume after the last failed proof, even on a new connection. Keep
+        // ring priority and wrap around to older pending changes after that.
         const next = db
           .query<Row, [string, string]>(
             `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND ${ELIGIBLE}
-             ORDER BY ring DESC, decided_at, rowid LIMIT 1`
+             ORDER BY ring DESC,
+               CASE WHEN ?1 = 'scheduled' AND kind = 'codex-change' AND
+                 (decided_at, rowid) <= (
+                   SELECT n.decided_at, n.rowid FROM notice n
+                   JOIN kept k ON k.name = 'codex-deferred' AND k.value = n.key
+                   WHERE n.outcome IS NULL
+                 ) THEN 1 ELSE 0 END,
+               decided_at, rowid LIMIT 1`
           )
           .get(scope, deferred);
         if (next === null) return;
@@ -279,7 +290,8 @@ export function noticeOutbox(db: Database): NoticeOutbox {
 
     settle(key, result) {
       db.transaction(() => {
-        if (result === "retry") {
+        if (result === "retry" || result === "deferred") {
+          if (result === "deferred") keep("codex-deferred", key);
           db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
           return;
         }
