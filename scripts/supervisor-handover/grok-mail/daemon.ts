@@ -3,6 +3,8 @@ import net from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { GROK_SCRIPT_MESSAGE_MODEL_ID } from "./types";
+
 export type DaemonCall = (path: string, body: unknown) => Promise<{ status: number; data: string }>;
 
 export type DaemonClient = {
@@ -66,7 +68,11 @@ export function createDaemonClient(deps?: {
       return result.status === 200 && result.data.includes('"exists":true');
     },
     async sendMessage(sessionId, text) {
-      const result = await call("/agent.v1.AgentHostService/SendMessage", { sessionId, text });
+      const result = await call("/agent.v1.AgentHostService/SendMessage", {
+        sessionId,
+        text,
+        modelId: GROK_SCRIPT_MESSAGE_MODEL_ID,
+      });
       let parsed: SendMessageBody = {};
       try {
         parsed = JSON.parse(result.data) as SendMessageBody;
