@@ -191,18 +191,20 @@ function diagnose(
       });
     }
   }
+  // A split matcher shares the Claude key. Keep distinct values from either step.
+  const differences = new Set<string>();
   for (const key of turnedOn) {
     const entry = claude.find((e) => sameEntry(e, key));
     if (!entry) continue;
     for (const field of ["timeout", "statusMessage"] as const) {
       if (entry[field] !== key[field]) {
-        out.push({
-          kind: "differs-from-claude",
-          text: `${describeKey(key)}: ${field} is ${JSON.stringify(entry[field])} for Claude and stays ${JSON.stringify(key[field])} for Codex`,
-        });
+        differences.add(
+          `${describeKey(key)}: ${field} is ${JSON.stringify(entry[field])} for Claude and stays ${JSON.stringify(key[field])} for Codex`
+        );
       }
     }
   }
+  for (const text of differences) out.push({ kind: "differs-from-claude", text });
   return out;
 }
 
@@ -334,6 +336,8 @@ function renderWithheld(
     "# Claude hook entries that Codex does not run",
     "",
     `\`.claude/settings.json\` has ${entries.length} hook entries. \`.codex/hooks.json\` has ${counts.emitted} of them.`,
+    `These map to ${turnedOn.length} registrations. Some checks use several tool matchers.`,
+    "Listing is separate from trust. Review new entries in Codex with `/hooks`.",
     "The rest are below. Codex does not read this file.",
     "",
     "To turn an entry on for Codex, add it to",
@@ -368,10 +372,6 @@ function renderWithheld(
     "",
     `For each of these: ${NOT_TURNED_ON_REASON}. An entry added to Claude's list lands here.`,
     "",
-    "The `dispatch-*` entries run every check registered with the guard dispatcher, among them the",
-    "ones against printing secret files and against killing many processes. None of those checks",
-    "runs on Codex.",
-    "",
     ...list(
       of("not-turned-on").map((e) =>
         e.reason === NOT_TURNED_ON_REASON ? entryLine(e) : `${entryLine(e)} (${FIRING_NOT_KNOWN})`
@@ -380,14 +380,28 @@ function renderWithheld(
     "",
     "## Narrower than Claude",
     "",
-    "These run on Codex, but for fewer tools than on Claude.",
+    "These entries cover fewer tools or checks. The list alone cannot establish enforcement.",
+    "",
+    ...(turnedOn.some((e) => e.script === "dispatch-pretooluse")
+      ? [
+          "- `dispatch-pretooluse` selects seven reviewed checks for Codex. Sharing a matcher with",
+          "  one of them does not turn on any of the other dispatcher checks.",
+        ]
+      : []),
+    ...(turnedOn.some((e) => e.script === "dispatch-intent-write-gate")
+      ? [
+          "- The write gate needs a worker identity field, a resolvable workspace and a current",
+          "  declaration. It does not authenticate the worker or constrain arbitrary shell writes.",
+        ]
+      : []),
     "",
     ...list(narrowerLines(turnedOn)),
     "",
     "Not run, so not certain:",
     "",
     "- `session_edit_file` and `session_edit-file`: Codex turns `-` into `_`, and when two names",
-    "  become equal it adds a hash to both. The matchers that name `session_edit_file` may miss both.",
+    "  become equal it can add a suffix to both. The generated-file and worker checks accept",
+    "  twelve hexadecimal digits after `session_edit_file_`. Other checks may miss these names.",
     "- With a model name Codex does not know, file edits go through the shell. Hooks see `Bash`, and",
     "  no edit hook runs.",
     "- The `mcp__github__` matchers match only where a server named `github` is configured.",

@@ -3308,7 +3308,7 @@
         },
         {
           "name": "ps",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0).",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0).",
           "options": [
             {
               "flags": ["--session-id"],
@@ -3333,7 +3333,7 @@
         },
         {
           "name": "attached",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0). (alias of `session ps`)",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0). (alias of `session ps`)",
           "options": [
             {
               "flags": ["--session-id"],
@@ -4715,6 +4715,11 @@
               "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
               "takesValue": true,
               "values": ["subscription"]
+            },
+            {
+              "flags": ["--worker-checkout"],
+              "description": "A verified project worker in an existing checkout. Omit for local preparation. Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,cleanup,tools,steps}}. Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. Use a nonsecret label for the worker MCP connection in binding. In routes supply {binding,host,root,read} per prescribed tool. session_read_file reads shellMarker. When commands are required, session_exec reads fileMarker before edits. For session_write_file and session_search_replace record before and read in the worker shell. The writer changes fileMarker to writeMarker, then replacement changes writeMarker to replaceMarker. Use distinct markers. If the worker publishes, resolve session_commit and session_pr_create separately without publishing. For each name supply observed.publication[name]={operation,binding,host,root,repository,revision,runId,taskId,sessionId,read}. Use that operation's destination to read replaceMarker. Stop if inspection is unavailable. After all reads remove only the two probes. Supply observed.cleanup={host,root,before,after}. Before probing and after cleanup, record probesAbsent=true and matching SHA-256 digests for index and worktree including untracked files. Map tools to exercised, unverified or unavailable. Project receipts require memory_search and memory_get. List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. Optional steps contain {name,host,durationMs}. Use relative file scope. Confirm handoff.checkout matches the current run before sending. Recheck on resume. No launch or permission change.",
+              "takesValue": true
             },
             {
               "flags": ["--model"],
@@ -6738,7 +6743,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. A missing count or estimate means unknown. Pre-model skips are counted separately. Uses the daemon's database connection.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. Stored API equivalents cannot establish paid charges. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6752,7 +6757,7 @@
             },
             {
               "flags": ["--json"],
-              "description": "Return the full structured report instead of the human-readable summary. mt#3654 needs to paste actual output into a findings section, so both shapes are supported."
+              "description": "Return the structured report with denominators, nullable estimates and provenance."
             }
           ],
           "commandId": "observability.reviewer-cost"
