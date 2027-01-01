@@ -37,7 +37,7 @@ const mcpRegisterParams = composeParams(
   {
     client: {
       schema: z.string().optional(),
-      description: "The MCP client to register with (e.g., cursor, claude-desktop)",
+      description: "The MCP client to register with (e.g., cursor, claude-desktop, grok)",
       required: false,
     },
   }
