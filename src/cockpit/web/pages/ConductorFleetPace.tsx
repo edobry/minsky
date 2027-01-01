@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { measuredDuration, type MeasuredDuration } from "../lib/conductor-duration";
 import type { FleetInterval, FleetPace, FleetRate } from "../lib/conductor-fleet";
 import {
   clockOptions,
@@ -164,7 +166,57 @@ function Evidence({ data, active, now }: { data: FleetPace; active: Interval; no
   );
 }
 
-function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
+function observedOutlook(duration: MeasuredDuration, now: number) {
+  const { at, observed, kind } = duration;
+  const remaining = timeLeft(at - now);
+  if (kind === "idle") {
+    return { title: "No jobs accepted", note: "Work in progress can still use capacity." };
+  }
+  if (kind === "through") {
+    return {
+      title: "At least " + remaining + " at current pace",
+      note: (
+        <>
+          Coverage for {perHour(observed)} through <Clock at={at} />.
+        </>
+      ),
+    };
+  }
+  if (kind === "uncertain") {
+    return {
+      title: at > now ? remaining + " before uncertainty" : "Current pace may exceed capacity",
+      note: (
+        <>
+          The ranges for use and capacity overlap from <Clock at={at} />.
+        </>
+      ),
+    };
+  }
+  return {
+    title: at > now ? remaining + " at current pace" : "Current pace exceeds capacity",
+    note: (
+      <>
+        <Clock at={at} /> · {formatJobRate(duration.feasible)} of {perHour(observed)} can continue.
+        {kind === "gap" && (
+          <>
+            {" "}
+            Back to pace <Clock at={duration.returns} />.
+          </>
+        )}
+      </>
+    ),
+  };
+}
+
+function Scale({
+  data,
+  series,
+  measured,
+}: {
+  data: FleetPace;
+  series: Interval[];
+  measured: MeasuredDuration | null;
+}) {
   const start = series[0]?.startAt ?? data.asOf;
   const end = series.at(-1)?.endAt ?? data.asOf;
   const maximum = Math.max(
@@ -176,7 +228,13 @@ function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
   const x = (at: number) => (100 * (at - start)) / (end - start);
   const y = (v: number) => 100 - (100 * v) / maximum;
   const split = x(data.asOf);
-  const deficit = data.firstUncoveredAt;
+  const continuing = measured && measured.at > data.asOf && measured.observed > 0 ? measured : null;
+  const caption = "Measured use and projected capacity in reference jobs per hour";
+  const deficit = measured
+    ? measured.kind === "limit" || measured.kind === "gap"
+      ? measured.at
+      : null
+    : data.firstUncoveredAt;
   // Use the same scale as the plotted intervals. Keep clock labels apart on
   // the narrowest phone. The table retains every boundary, including close ones.
   const ticks: number[] = [];
@@ -198,7 +256,9 @@ function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
         ))}
         <svg
           role="img"
-          aria-label="Measured use and projected capacity in reference jobs per hour"
+          aria-label={
+            continuing ? caption + ". Dotted line shows demand if current use continues." : caption
+          }
           viewBox="0 0 100 100"
           preserveAspectRatio="none"
           className="size-full overflow-visible"
@@ -215,40 +275,43 @@ function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
               vectorEffect="non-scaling-stroke"
             />
           ))}
-          {series.map((s) => (
-            <g key={s.startAt}>
-              {deficit !== null &&
-                s.startAt >= deficit &&
-                s.feasibleCeiling &&
-                s.effectivePace &&
-                s.feasibleCeiling.value < s.effectivePace.value && (
-                  <rect
-                    className="fill-warn-amber/20"
-                    x={x(s.startAt)}
-                    y={y(s.effectivePace.value)}
-                    width={x(s.endAt) - x(s.startAt)}
-                    height={y(s.feasibleCeiling.value) - y(s.effectivePace.value)}
-                  />
-                )}
-              {metrics.map((k) => {
-                const rate = s[k];
-                if (!rate || rate.lower === rate.upper) return null;
-                return (
-                  <rect
-                    key={k}
-                    data-range={k}
-                    className={colors[k]}
-                    x={x(s.startAt)}
-                    width={x(s.endAt) - x(s.startAt)}
-                    y={y(rate.upper)}
-                    height={y(rate.lower) - y(rate.upper)}
-                    fill="currentColor"
-                    opacity={0.16}
-                  />
-                );
-              })}
-            </g>
-          ))}
+          {series.map((s) => {
+            const demand = measured?.observed ?? s.effectivePace?.value;
+            return (
+              <g key={s.startAt}>
+                {deficit !== null &&
+                  s.startAt >= deficit &&
+                  s.feasibleCeiling &&
+                  demand != null &&
+                  s.feasibleCeiling.value < demand && (
+                    <rect
+                      className="fill-warn-amber/20"
+                      x={x(s.startAt)}
+                      y={y(demand)}
+                      width={x(s.endAt) - x(s.startAt)}
+                      height={y(s.feasibleCeiling.value) - y(demand)}
+                    />
+                  )}
+                {metrics.map((k) => {
+                  const rate = s[k];
+                  if (!rate || rate.lower === rate.upper) return null;
+                  return (
+                    <rect
+                      key={k}
+                      data-range={k}
+                      className={colors[k]}
+                      x={x(s.startAt)}
+                      width={x(s.endAt) - x(s.startAt)}
+                      y={y(rate.upper)}
+                      height={y(rate.lower) - y(rate.upper)}
+                      fill="currentColor"
+                      opacity={0.16}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
           <line
             data-as-of=""
             x1={split}
@@ -305,6 +368,21 @@ function Scale({ data, series }: { data: FleetPace; series: Interval[] }) {
               })}
             </g>
           ))}
+          {continuing && (
+            <line
+              data-constant-use=""
+              x1={split}
+              x2={x(continuing.at)}
+              y1={y(continuing.observed)}
+              y2={y(continuing.observed)}
+              className={colors.observedRate}
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeDasharray="1 5"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
         </svg>
       </div>
       <div
@@ -383,14 +461,34 @@ export function ConductorFleetPace({
   data,
   active,
   now,
+  native,
 }: {
+  native?: ReactNode;
   data: FleetPace;
   active: Interval;
   now: number;
 }) {
   const past = data.history.at(-1);
   const series = [...data.history, ...data.outlook];
-  const decision = outlook(data, active, now);
+  const setting = outlook(data, active, now);
+  const measured = measuredDuration(data, now);
+  const decision = measured ? observedOutlook(measured, now) : setting;
+  // Work in flight can consume quota before the first accepted result.
+  const showNative = native && (!measured || measured.kind === "idle");
+  // A setting by itself gives a horizontal line and no comparison. Keep it
+  // beside the timed allowances without drawing an otherwise empty axis.
+  if (!measured && native && !series.some((s) => s.availableRate || s.observedRate)) {
+    return (
+      <figure className="mb-3 space-y-2" aria-label="Pace across Minsky">
+        <figcaption>{native}</figcaption>
+        <div className="text-sm text-muted-foreground">
+          {active.effectivePace && <p>Pace set · {perHour(active.effectivePace.value)}</p>}
+          <Evidence data={data} active={active} now={now} />
+        </div>
+        <AccessibleIntervals series={series} />
+      </figure>
+    );
+  }
   const meaning = {
     availableRate: "Independent rates",
     feasibleCeiling: "After shared limits",
@@ -404,10 +502,23 @@ export function ConductorFleetPace({
   return (
     <figure className="mb-5 space-y-3 border-b pb-4" aria-label="Pace across Minsky">
       <figcaption className="space-y-1">
-        <h1 className="text-balance text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
-          {decision.title}
-        </h1>
-        <p className="text-sm leading-5">{decision.note}</p>
+        {showNative ? (
+          native
+        ) : (
+          <>
+            <h1 className="text-balance text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
+              {decision.title}
+            </h1>
+            <p className="text-sm leading-5">{decision.note}</p>
+          </>
+        )}
+        {(measured || native) && (
+          <p className="text-xs text-muted-foreground">
+            {showNative && measured?.kind === "idle" && "No jobs accepted in the last interval. "}
+            {showNative && !active.feasibleCeiling ? "Partial work forecast" : setting.title}
+            <span className="sr-only">. {setting.note}</span>
+          </p>
+        )}
         {active.startAt > data.asOf && (
           <p className="text-sm text-muted-foreground">
             Projected for <Clock at={active.startAt} /> to <Clock at={active.endAt} /> using the
@@ -445,7 +556,7 @@ export function ConductorFleetPace({
           );
         })}
       </dl>
-      <Scale data={data} series={series} />
+      <Scale data={data} series={series} measured={measured} />
       <AccessibleIntervals series={series} />
     </figure>
   );
