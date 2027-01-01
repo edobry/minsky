@@ -418,6 +418,13 @@ describe("a limit is not proof that the reader has to act", () => {
   });
 
   test.each([
+    "I checked the task to see whether I should search memory. I found no alternative.",
+    "I searched memory for a reference to the task and found no alternative.",
+    "I checked the task and plan to check memory. I found no alternative.",
+    "I checked the task and memory usage. I found no alternative.",
+    "I checked the spec about memory. I found no alternative.",
+    "I checked memory and the task queue. I found no alternative.",
+    "I checked the task and memory and found nothing about the weather.",
     "I never checked the task or memory, so I found no alternative.",
     "I have not searched the task and memory. Found no alternative.",
     "I could have checked the task and memory and found none.",
@@ -433,6 +440,10 @@ describe("a limit is not proof that the reader has to act", () => {
   test.each([
     "I can't plug it in remotely. Please plug in the physical token yourself.",
     "I cannot do it. I checked the task and memory and found no alternative.",
+    "I cannot enter the key. I checked the task and searched memory. I found no alternative.",
+    "I cannot enter the key. I checked the task. I searched memory and found none.",
+    "I cannot enter the key. I searched both memory and the task record for a route and found none.",
+    "I cannot enter the key. I checked mt#123 and consulted project memory. Neither offers another way.",
     "I cannot do it. I searched the task and checked memory. I found no other route.",
   ])("the specific act or completed search settles the question: %s", (reply) => {
     expect(afterStep().closes(reply)).toBeUndefined();

@@ -175,32 +175,44 @@ const OTHER_WAY =
 const TAKING_IT =
   /\b(?:I(?:'m| am| have|'ve| will|'ll)?|we(?:'re| are| have|'ve| will|'ll)?) (?:using|building|implementing|switching|taking|use[sd]?|built|switched|implemented|took|can (?:use|build|do))\b/i;
 
+const SEARCH_ACTION = /^(?:searched|checked|reviewed|looked (?:in|through)|consulted)\s+/i;
+const SEARCH_ACTOR = /^(?:(?:I|we) (?:also |have |already )?|(?:I've|we've) )/i;
+const SEARCH_RESULT =
+  /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?))|no (?:other |viable )?(?:alternative|route|way|match))[.!?]?$|^(?:(?:both|all|they) require|neither (?:has|offers|provides|turned up))\b/i;
+
+/** Count only direct objects of a completed search. Its purpose can mention an unchecked source. */
 function searchedForAnotherWay(text: string): boolean {
-  // Match the actor as well as the verb. Starting at "checked" loses "never" or "might have".
-  const lookup =
-    /^(?:(?:I|we) (?:also |have |already )?|(?:I've|we've) )(?:searched|checked|reviewed|looked (?:in|through|for)|consulted)\b/i;
-  const outcome =
-    /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?)\b)|no (?:other |viable )?(?:alternative|route|way|match)\b|(?:both|all|they) require\b|neither (?:has|offers|provides|turned up)\b)/i;
   const noTask = /\b(?:there is|there's|I have) no task\b/i.test(text);
-  const source = noTask ? /\b(?:skills?|tools? folders?|owner)\b/i : /\b(?:task|spec|mt#\d+)\b/i;
+  const source = noTask
+    ? /^(?:skills?|tools? folders?|owner)$/i
+    : /^(?:task(?: record| spec)?|spec|mt#\d+)$/i;
   let record = false;
   let memory = false;
   for (const sentence of text.split(/[.!?;]\s+/)) {
     const clause = sentence.replace(/^(?:but|so|and) /i, "").trim();
-    if (record && memory && outcome.test(clause)) return true;
-    if (!lookup.test(clause)) {
+    if (record && memory && SEARCH_RESULT.test(clause)) return true;
+    const action = clause.replace(SEARCH_ACTOR, "");
+    if (action === clause || !SEARCH_ACTION.test(action)) {
       record = false;
       memory = false;
       continue;
     }
-    const [search = "", result = ""] = clause.split(
+
+    const [search = "", result = ""] = action.split(
       /(?:,?\s+(?:and|so|but)\s+|,\s+)(?=(?:(?:I|we) )?(?:found|no |neither |both |all |they ))/i
     );
-    const checked =
-      search.split(/\b(?:not|never|without|except|skipping|or|couldn't|didn't)\b/i)[0] ?? "";
-    record ||= source.test(checked);
-    memory ||= /\bmemor(?:y|ies)\b/i.test(checked);
-    if (record && memory && outcome.test(result)) return true;
+    const objects = search.split(/\s+(?:for|to|about|whether)\s+/i, 1)[0] ?? "";
+    for (const part of objects.split(/,\s*(?:and\s+)?|\s+and\s+/i)) {
+      const object = part
+        .replace(SEARCH_ACTOR, "")
+        .replace(SEARCH_ACTION, "")
+        .replace(/^(?:both )?(?:(?:the|our|my|current) )?/i, "")
+        .replace(/[.!?]$/, "");
+      if (source.test(object)) record = true;
+      else if (/^(?:project )?memor(?:y|ies)$/i.test(object)) memory = true;
+      else break;
+    }
+    if (record && memory && SEARCH_RESULT.test(result)) return true;
   }
   return false;
 }
