@@ -6,6 +6,7 @@ import {
   readPublicReviewInput,
 } from "./public-review-input";
 import type { ProjectContext } from "../types/project";
+import { discoveryCatalog, type DiscoveryScope } from "./discovery-catalog";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { convertBooleanText, findBooleanParams, type BooleanTextLog } from "./boolean-text";
 import type { MinskyMCPServer, ToolDefinition, ToolProgressReporter } from "./server";
@@ -301,6 +302,11 @@ export class CommandMapper {
    */
   private normalizeMethodName(methodName: string): string {
     return methodName.replace(/[^a-zA-Z0-9._-]/g, "");
+  }
+
+  /** Unlike the diagnostic name list, this reflects only accepted registrations. */
+  getDiscoveryCatalog(scope?: DiscoveryScope) {
+    return discoveryCatalog(this.server.getTools(), scope);
   }
 
   /**

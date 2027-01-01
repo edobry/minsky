@@ -114,8 +114,10 @@ function failureTable() {
       if (statement.startsWith("INSERT INTO reviewer_inflight_reviews")) return [{ id: "marker" }];
       if (statement.startsWith("INSERT INTO reviewer_submission_failures")) {
         // What the emulation below does, so that it cannot drift from the statement.
+        // mt#4955: OR EXCLUDED.circuit_open opens immediately on conflict for limit-1 classes (diff_too_large).
         expect(statement).toContain(
           "circuit_open = reviewer_submission_failures.circuit_open" +
+            " OR EXCLUDED.circuit_open" +
             " OR (reviewer_submission_failures.error_class = EXCLUDED.error_class" +
             " AND reviewer_submission_failures.consecutive_count + 1 >= $9)" +
             " OR reviewer_submission_failures.consecutive_count + 1 >= $10,"
@@ -128,6 +130,7 @@ function failureTable() {
           before === undefined
             ? initialOpen
             : before.circuitOpen ||
+              initialOpen ||
               (before.errorClass === errorClass && count >= sameClassLimit) ||
               count >= limit;
         rows.set(keyOf(params), {

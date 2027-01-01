@@ -1,11 +1,9 @@
 ---
 name: catch-up
 description: >-
-  Re-orient the principal mid-conversation: what we were doing, WHY, state now,
-  what's next. Use on "catch me up", "what were we doing", "where are we",
-  "remind me why", or a summary request while work is in flight. Unlike
-  /handoff, writes nothing — it is chat for the principal, not a record for the
-  next agent.
+  Use on "update me", "catch me up", "what were we doing", "where are we",
+  "remind me why" or a summary request during ongoing work. Explain the goal,
+  progress, current state and next step in chat. Unlike /handoff, save nothing.
 user-invocable: true
 ---
 
@@ -36,10 +34,28 @@ Also distinct from `/retrospective` (analysis of a failure, to produce a durable
 `/incident-memo` (cross-incident synthesis). Both look backward to LEARN. This looks backward to
 ORIENT, and then forward.
 
+## Choose what belongs before drafting
+
+Answer a narrow question directly. For "update me" during ongoing work, recover the
+original goal. Use the requested time range first. Otherwise start from the last
+relevant human direction or contact. Peer messages, timers, assistant updates and
+compaction do not move that boundary. Never assume what the reader saw. If the
+boundary is uncertain, name the earliest reliable point and the gaps.
+
+Use only permitted records. Make an independent list of material events before
+choosing references. Include completed work, failed attempts that changed the plan,
+recovery and its effects, interrupted workers, open work, decisions and next steps.
+Explain each case ID by the work it represents.
+
+Check claims about the whole effort against earlier results and the decisions they
+informed. Follow a pointer to its evidence or state the gap. A missing score says
+nothing about completion. Keep studies separate. For a bounded report, label any
+earlier context needed to explain today's direction and keep it outside the count.
+
 ## The four parts
 
-Answer all four, in this order, in plain prose. Each is 1–3 sentences unless the principal asked
-for depth.
+For a general catch-up, cover these in order, in plain prose. Allow 1–3 sentences
+each unless the principal asks for depth.
 
 1. **What we were doing** — the concrete work. Name the tasks.
 2. **Why** — the originating request or trigger, and the chain from it to here. Quote the
@@ -51,19 +67,31 @@ for depth.
    (below).
 4. **What's next** — the honest next move, including "nothing here; start fresh" when that is true.
 
-## Re-derive statuses; do not recall them
+## Verify the answer
 
-Before writing part 3, run `refs_status` over every task, PR, and ask you are about to mention.
+Run `refs_status` on every task, PR and Ask you plan to mention. Check other
+claims at their source, including deployments and service health. Mark anything
+you could not verify as unknown. Compare the draft with the event list, restore
+missing work and verify any references you add.
 
-This is not diligence theater. In a fast-moving parallel-agent graph, a task THIS conversation
-filed may have been picked up and finished by someone else while you worked. That is not
-hypothetical: in the conversation that produced this skill, mt#4541 was filed mid-session and went
-TODO → DONE under another actor before the catch-up was written. A recalled status would have
-reported it as open work waiting for the principal.
+### Example with invented records
 
-The same applies to anything the conversation only _believes_ about the world — a deploy that was
-green an hour ago, a PR that was awaiting review, a service that was healthy. Check what is cheap
-to check, and mark what you did not check as unverified rather than dropping it.
+For "update me" after yesterday's work, an open review alone would miss four merges.
+
+> You asked for faster search without losing matches. Before yesterday, a filter
+> raised recall by nine points, so you chose to keep it. Yesterday we merged
+> indexing, caching, deduplication and pagination. I fixed the setup failure and
+> resumed the checks. A worker stopped before reporting, so its edits are unverified.
+> The ranking change is in review. Its comparison has no score yet. I'll check
+> whether it finished and inspect the interrupted edits.
+
+For "Did yesterday's comparison finish?" answer just that question.
+
+> I couldn't verify completion. There's no score yet.
+
+If only a pointer to the earlier study is available, qualify the claim.
+
+> I found a reference to the earlier study but couldn't verify its result.
 
 ## Shape and register
 
