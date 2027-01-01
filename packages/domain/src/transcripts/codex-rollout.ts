@@ -212,6 +212,42 @@ function publicQuestion(input: unknown) {
   return questions.length ? { questions } : null;
 }
 
+/** A peer-only audit needs a real delivery. A tool name alone can also accompany
+ * an acknowledgement, a malformed envelope or a control message. */
+export function hasCodexPeerDelivery(records: readonly unknown[]): boolean {
+  let delivered = false;
+  for (const record of records) {
+    const kind = readField(record, "type");
+    const payload = readField(record, "payload");
+    const type = readField(payload, "type");
+    if (kind === "session_meta" || kind === "turn_context" || kind === "compacted") continue;
+    if (kind === "event_msg") {
+      // A user event alone cannot establish what the person said. Real requests
+      // are read from their response items and never need the empty-chat rule.
+      if (type === "user_message") return false;
+      continue;
+    }
+    if (kind !== "response_item" || typeof type !== "string") return false;
+    const tool = readField(payload, "name");
+    if (type === "message") {
+      const role = readField(payload, "role");
+      if (role === "developer" || role === "system") continue;
+      if (role !== "user" && role !== "assistant") return false;
+      if (!partsOf(payload).length) return false;
+    }
+    if (type === "function_call" && tool === CODEX_QUESTION_TOOL) {
+      const args = parseJsonlLine(String(readField(payload, "arguments")));
+      if (!publicQuestion(args)?.questions.every(({ title }) => title.trim())) return false;
+    }
+    if (type !== "function_call_output" || !TOOLS_OF_OTHER_CHATS.includes(tool)) continue;
+    const output = readField(payload, "output");
+    if (typeof output !== "string" || !PEER_ENVELOPE.test(output) || !peerText(output))
+      return false;
+    delivered = true;
+  }
+  return delivered;
+}
+
 /** One parsed rollout file. The caller supplies parts in their original order. */
 export interface CodexRolloutPart {
   records: readonly unknown[];

@@ -58,6 +58,7 @@ import {
   type AuditMessage,
   type ChatLines,
 } from "@minsky/domain/request-audit/messages";
+import { hasCodexPeerDelivery, isCodexRollout } from "@minsky/domain/transcripts/codex-rollout";
 import { claudeChatFiles } from "@minsky/domain/principal-words/chat-file";
 import { parseJsonlLine, readField } from "@minsky/domain/transcripts/transcript-line-fields";
 
@@ -135,18 +136,26 @@ function codexFiles(id: string, io: AuditIo): string[] {
     .sort((a, b) => (basename(a) < basename(b) ? -1 : 1));
 }
 
-function findChat(
-  source: string,
-  io: AuditIo
-): { id: string; files: string[]; full?: StepSource } | undefined {
+interface OrdinaryChat {
+  id: string;
+  files: string[];
+  /** An explicitly named file that is absent from the Codex inventory. */
+  unbound?: boolean;
+}
+
+function findChat(source: string, io: AuditIo): (OrdinaryChat & { full?: StepSource }) | undefined {
   if (isTranscript(source)) {
     const full = antigravitySource(source, io, false);
     if (full) return { id: full.id, files: [full.path], full };
     const id = codexChatOf(source) ?? basename(source, ".jsonl");
     const files = codexFiles(id, io);
-    return { id, files: files.includes(source) ? files : [source] };
+    return files.includes(source) ? { id, files } : { id, files: [source], unbound: true };
   }
-  const files = [...claudeChatFiles(source, io), ...codexFiles(source, io)];
+  const claude = claudeChatFiles(source, io);
+  const codex = codexFiles(source, io);
+  if (claude.length && codex.length)
+    throw new AuditInputError("Ambiguous Claude and Codex conversation. Specify a file.");
+  const files = codex.length ? codex : claude;
   const full = antigravitySource(source, io, files.length > 0);
   if (full) return { id: full.id, files: [full.path], full };
   return files.length ? { id: source, files } : undefined;
@@ -155,10 +164,12 @@ function findChat(
 // A renamed full or short step log must never be interpreted as a silent
 // Claude chat. A known chat elsewhere in the chain proves nothing about it.
 function* openChats(
-  chats: readonly { id: string; files: string[] }[],
-  io: AuditIo
+  chats: readonly OrdinaryChat[],
+  io: AuditIo,
+  peerEvidence: Map<string, boolean>
 ): Generator<ChatLines> {
-  for (const { id, files } of chats) {
+  for (const { id, files, unbound } of chats) {
+    const codex = files.every((path) => codexChatOf(path) === id);
     const lines = files.flatMap((path) => {
       const text = io.read(path);
       if (text === null) throw new AuditInputError(`Cannot read ${path}.`);
@@ -178,11 +189,20 @@ function* openChats(
           "Unbound Antigravity transcript. Supply the canonical full export."
         );
       if (rows.includes(null)) throw new AuditInputError(`Unreadable transcript for ${id}.`);
+      if (
+        codex &&
+        (!isCodexRollout(rows[0]) ||
+          rows.some((row) => isCodexRollout(row) && readField(row?.payload, "id") !== id))
+      ) {
+        throw new AuditInputError(`Codex identity mismatch for ${id}.`);
+      }
       return rows;
     });
+    if (codex) peerEvidence.set(id, !unbound && hasCodexPeerDelivery(lines));
     // A continued Codex chat can include a rollout with only metadata. Check
     // for real messages across that chat, never across different chats.
     if (
+      !peerEvidence.get(id) &&
       !lines.some(
         (row) =>
           row?.type === "user" ||
@@ -200,20 +220,30 @@ function readMessages(
   io: AuditIo,
   reviews: Record<string, unknown> = {}
 ): Found {
-  const ordinary: { id: string; files: string[] }[] = [];
+  const ordinary: OrdinaryChat[] = [];
   const complete = new Map<string, StepSource>();
   for (const source of sources) {
     const chat = findChat(source, io);
     if (!chat) throw new AuditInputError(`No transcript found for chat ${source}.`);
-    const { id, files, full } = chat;
-    if (complete.has(id) || (full && ordinary.some((entry) => entry.id === id))) {
-      throw new AuditInputError("Ambiguous repeated Antigravity conversation.");
+    const { id, full } = chat;
+    const previous = ordinary.find((entry) => entry.id === id);
+    if (complete.has(id) || (previous && (full || !Bun.deepEquals(previous.files, chat.files)))) {
+      throw new AuditInputError("Ambiguous repeated conversation.");
     }
+    if (previous) continue;
     if (full) complete.set(id, full);
-    else ordinary.push({ id, files });
+    else ordinary.push(chat);
   }
-  const found: Found = readChats(openChats(ordinary, io));
-  if (ordinary.length && found.messages.length === 0)
+  // Each Codex chat must supply its own evidence. Claude and Antigravity
+  // retain their own checks. Forked copies are already counted in the chain.
+  const peerEvidence = new Map<string, boolean>();
+  const found: Found = readChats(openChats(ordinary, io, peerEvidence));
+  const represented = new Set(found.messages.map((message) => message.chat));
+  for (const { id, leftOut } of found.chats) {
+    if (!represented.has(id) && !leftOut.copy && peerEvidence.get(id) === false)
+      throw new AuditInputError(`Unverified peer input for ${id}.`);
+  }
+  if (found.messages.length === 0 && ordinary.some(({ id }) => !peerEvidence.get(id)))
     throw new AuditInputError(
       "These chats hold no message to or from him. Either the ids are wrong or the transcript format has changed."
     );
@@ -231,7 +261,15 @@ function save(folder: string, sources: readonly string[], found: Found, io: Audi
 }
 
 function extract(chats: readonly string[], io: AuditIo): number {
-  const thisChat = io.env["CLAUDE_CODE_SESSION_ID"];
+  const claude = io.env["CLAUDE_CODE_SESSION_ID"];
+  const codex = io.env["CODEX_THREAD_ID"];
+  if (!chats.length && codex) {
+    if (claude && claude !== codex)
+      throw new AuditInputError("Conflicting chat identities. Specify a conversation ID.");
+    if (!codexFiles(codex, io).length)
+      throw new AuditInputError("Cannot identify the current Codex conversation.");
+  }
+  const thisChat = codex || claude;
   const named = chats.length === 0 && thisChat ? [thisChat] : chats;
   if (named.length === 0) throw new AuditInputError(USAGE);
   const sources = named.map((chat) => (isTranscript(chat) ? resolve(chat) : chat));
