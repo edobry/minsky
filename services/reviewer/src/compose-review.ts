@@ -8,6 +8,7 @@
  */
 
 import type { ReviewToolCall, SubmitFindingArgs, SubmitInlineCommentArgs } from "./output-tools";
+import { bindSameReviewFindingCorrections } from "./finding-correction-binding";
 import { isResolutionNoteText } from "./resolution-note-guard";
 import { SYNTHESIZED_FINDING_FILE, RECOVERY_FIRE_MARKER_PREFIX } from "./empty-findings-recovery";
 
@@ -201,6 +202,10 @@ export function composeReviewBody(
   toolCalls: ReviewToolCall[],
   options?: ComposeReviewBodyOptions
 ): ComposeReviewResult {
+  const { toolCalls: correctedToolCalls, bindings: findingCorrectionBindings } =
+    bindSameReviewFindingCorrections(toolCalls);
+  toolCalls = correctedToolCalls;
+
   // ------------------------------------------------------------------
   // Empty-input fast path
   // ------------------------------------------------------------------
@@ -312,6 +317,16 @@ export function composeReviewBody(
   // Build body sections
   // ------------------------------------------------------------------
   const sections: string[] = [];
+
+  if (findingCorrectionBindings.length > 0) {
+    const sites = findingCorrectionBindings.map((b) => `${b.file}:${b.line}`).join(", ");
+    sections.push(
+      `ℹ️ **Same-review correction applied (mt#7234).** ` +
+        `${findingCorrectionBindings.length} earlier BLOCKING finding(s) at ${sites} ` +
+        `were retracted by a later correction note at the same location; they are ` +
+        `counted as NON-BLOCKING for this review's terminal event.`
+    );
+  }
 
   // Section -1: Reconciliation notice (mt#2655 upward; mt#3202 downward) —
   // surfaced FIRST, ahead of the executive summary, so the disagreement
