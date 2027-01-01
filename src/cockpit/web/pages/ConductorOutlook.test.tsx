@@ -1414,12 +1414,12 @@ test("a low or exhausted five-hour window cannot stand in for the whole Gemini w
 // mt#6931. An unverified renewal cannot guarantee the later interval.
 test("the opening comparison asks for a recheck before promising post-renewal time", () => {
   const scheduled = timing("codex", 8);
-  render(
+  const comparison = (budget: typeof plan) => (
     <ConductorOutlook
       executive
       pools={[pools[0]!, { name: "Codex", rows: [row, short] }]}
       now={now}
-      plan={plan}
+      plan={budget}
       timings={{
         claude: timing("claude", 5),
         codex: {
@@ -1438,7 +1438,25 @@ test("the opening comparison asks for a recheck before promising post-renewal ti
       }}
     />
   );
-  // Was a paragraph about the renewal. The line now names a recheck, never more time after it.
+  // The original plan protects 15 points on a different week at 34% used.
+  // Only Codex is timed until the Claude plan matches the 20% meter.
+  const { rerender } = render(comparison(plan));
+  expect(firstLine()).toBe("2h on Codex");
+  expect(
+    overview().getByRole("row", { name: "Claude" }).querySelector("[data-through]")
+  ).toBeNull();
+  const matched = structuredClone(plan);
+  const week = matched.read.levels.find((l) => l.level === "shared-week");
+  if (week?.state !== "read" || matched.read.plan.state !== "active")
+    throw new Error("Expected a week");
+  week.usedPercent = 20;
+  week.renewsAt = renewal;
+  matched.read.levels = [week, { level: "five-hour", state: "unknown", reason: "no-reading" }];
+  matched.read.verdict = { value: "no-pace-target", usedPercent: 20 };
+  matched.read.plan.reservePoints = { known: true, value: 0 };
+  matched.read.plan.stopLinePercent = { known: true, value: 100 };
+  rerender(comparison(matched));
+  // The recheck is visible without promising more time after the renewal.
   expect(firstLine()).toBe("2h together");
   const codex = within(overview().getByRole("row", { name: "Codex" }));
   expect(codex.getByRole("img", { name: /^Recheck in 2h/ })).toBeDefined();
