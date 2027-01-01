@@ -5593,6 +5593,41 @@
       "description": "PERSISTENCE commands",
       "subcommands": [
         {
+          "name": "preview-migrations",
+          "description": "Compare committed Minsky migrations with local origin/main. Source only. Does not check the target ledger, grant approval or apply migrations.",
+          "options": [
+            {
+              "flags": ["--project-id"],
+              "description": "Expected project UUID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--base-commit"],
+              "description": "Full verified origin/main commit ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--head-commit"],
+              "description": "Full committed workspace head ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--tree"],
+              "description": "Minsky tree only",
+              "takesValue": true,
+              "values": ["minsky"]
+            }
+          ],
+          "arguments": [
+            {
+              "name": "workspaceId",
+              "required": true,
+              "description": "Full registered workspace UUID"
+            }
+          ],
+          "commandId": "persistence.preview-migrations"
+        },
+        {
           "name": "migrate",
           "description": "Migrate session database between backends, or run schema migrations when no target is provided",
           "options": [
