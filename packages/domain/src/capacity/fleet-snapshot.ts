@@ -537,7 +537,9 @@ function projection(
   }
   // A pause prevents starts but does not itself attest an applied rate.
   // A claimed zero still has to pass the normal mix, time and evidence checks.
-  const applied = interval.setting;
+  // A missing contributor leaves this workload's applied total unverified.
+  // A missing price alone need not invalidate a separate setting.
+  const applied = missing.length ? null : interval.setting;
   const allPaused = work.queue.pace === "paused" || paused.size === work.routes.length;
   const setting =
     allPaused && !(applied?.kind === "applied" && applied.upper === 0) ? null : applied;

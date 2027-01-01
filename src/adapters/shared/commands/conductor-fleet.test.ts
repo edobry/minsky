@@ -347,6 +347,7 @@ test("an omitted route stays missing unless independently excluded for the same 
     });
     expect(point?.availableRate).toBeNull();
     expect(point?.feasibleCeiling).toBeNull();
+    expect(point?.effectivePace).toBeNull();
     expect(point?.sources.find((s) => s.route === route)?.periods).toHaveLength(
       route === "grok" ? 0 : 1
     );
@@ -354,6 +355,7 @@ test("an omitted route stays missing unless independently excluded for the same 
   const excluded = await slice("excluded");
   expect(excluded?.coverage).toMatchObject({ included: ["claude"], missing: [] });
   expect(excluded?.availableRate?.value).toBe(1);
+  expect(excluded?.effectivePace?.value).toBe(1);
   for (const mode of ["wrong-mix", "unverified", "conflict"] as const) {
     expect(await slice(mode)).toBeNull();
   }
