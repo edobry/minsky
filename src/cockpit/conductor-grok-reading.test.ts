@@ -1,6 +1,30 @@
 import { expect, test } from "bun:test";
 import { createGrokReader } from "./conductor-grok-reading";
 
+test("passes the CLI meter through the private reader without client diagnostics", async () => {
+  const now = Date.parse("2026-12-28T03:00:00Z");
+  const meter = { mode: "limited", usedCents: 0, limitCents: 100 };
+  const read = createGrokReader(
+    async () =>
+      JSON.stringify({
+        status: "ok",
+        period: "weekly",
+        plan: "Ultra",
+        partialFailure: null,
+        usedPercent: 10,
+        resetsAt: new Date(now + 60_000).toISOString(),
+        payAsYouGo: { ...meter, account: "private" },
+      }),
+    () => now
+  );
+  const result = await read();
+  expect(result).toMatchObject({ payAsYouGo: meter, includedOnly: false, paidUsage: "unverified" });
+  expect(result).toMatchObject({
+    billingNotice: expect.stringContaining("Grok CLI reports $0.00 of $1.00"),
+  });
+  expect(JSON.stringify(result)).not.toContain("private");
+});
+
 test("shares only a pending Grok read and retires the balance at renewal", async () => {
   let now = Date.parse("2026-12-28T03:00:00Z");
   const end = now + 60_000;
