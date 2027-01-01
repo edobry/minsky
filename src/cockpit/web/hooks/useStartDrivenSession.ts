@@ -21,6 +21,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 export interface StartDrivenSessionInput {
+  /** Omitted fields retain the daemon's Claude Code subscription default. */
+  harnessKind?: "claude-code" | "codex" | "claude-code-acp";
+  transportId?: "claude-stream-json" | "acp";
+  authMode?: "subscription" | "api-key";
   /** Task-bound launch — mutually exclusive with cwd (server-enforced). */
   taskId?: string;
   /** Explicit-directory launch. Omit BOTH fields for a scratch session. */
@@ -35,10 +39,9 @@ export interface StartDrivenSessionInput {
    */
   model?: string;
   /**
-   * Client-side only (mt#2986): pre-fill the driven-session composer with this
-   * text after landing on /driven/:id (e.g. "/plan-task mt#X" for the plan
-   * action). Never sent to the server; never auto-submitted — the operator
-   * reviews and sends it themselves.
+   * Client-side only (mt#2986): the first message, e.g. "/plan-task mt#X" for the
+   * plan action. Not part of the launch request. The drive page sends it once the
+   * conversation opens (mt#3375).
    */
   composePrefill?: string;
 }

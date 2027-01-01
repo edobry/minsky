@@ -223,6 +223,7 @@ export class TranscriptFtsService {
           sessionStartedAt: agentTranscriptsTable.startedAt,
           sessionModel: agentTranscriptsTable.model,
           sessionCwd: agentTranscriptsTable.cwd,
+          sessionHarness: agentTranscriptsTable.harness,
           relatedTaskIds: agentTranscriptsTable.relatedTaskIds,
           relatedPrNumbers: agentTranscriptsTable.relatedPrNumbers,
         })
@@ -276,7 +277,7 @@ export class TranscriptFtsService {
           relatedPrNumbers: row.relatedPrNumbers,
           parentAgentSessionId: null, // mt#1327 scope; not yet populated
         },
-        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd),
+        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd, row.sessionHarness),
       }));
     } catch (err) {
       throw new Error(`TranscriptFtsService.searchText: query failed: ${getErrorMessage(err)}`, {
@@ -337,6 +338,7 @@ export class TranscriptFtsService {
           sessionStartedAt: agentTranscriptsTable.startedAt,
           sessionModel: agentTranscriptsTable.model,
           sessionCwd: agentTranscriptsTable.cwd,
+          sessionHarness: agentTranscriptsTable.harness,
           relatedTaskIds: agentTranscriptsTable.relatedTaskIds,
           relatedPrNumbers: agentTranscriptsTable.relatedPrNumbers,
         })
@@ -370,7 +372,7 @@ export class TranscriptFtsService {
           relatedPrNumbers: row.relatedPrNumbers,
           parentAgentSessionId: null, // mt#1327 scope
         },
-        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd),
+        resumeHint: buildResumeHint(row.agentSessionId, row.sessionCwd, row.sessionHarness),
       }));
     } catch (err) {
       // Re-throw the "session not found" error as-is; wrap everything else.

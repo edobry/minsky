@@ -340,6 +340,30 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Before filing a decision
+
+The owner of the work checks the current task, prior decisions and any open question first.
+When resuming older work, verify that the answer would still change what happens next.
+Keep missing evidence with the owner. The asks supervisor checks a disputed or unowned
+question before bringing it back to the operator. Age alone grants no permission.
+
+First look at what the operator already asked for. If their request includes the step, there
+is nothing to ask: do it and report it. Otherwise quote the request in `whyNotCovered`
+(`--why-not-covered`) and say why it does not include the step. The quotation stands in double
+quotation marks and has at least three words. When there are no such words, name the places you
+searched. A limit that an agent wrote in a task, a brief or a memory is no
+reason. Without this text nothing is filed, and the refusal shows the operator's recorded
+words for the task.
+
+For an ordinary `direction.decide` or `authorization.approve` request, also give `asks_create`
+two distinct reasons. In `whyOperator`, say what only the operator can decide. In `whyNow`,
+name the current work the answer changes. The CLI flags are `--why-operator` and `--why-now`.
+A permission request still needs `downsideIfWrong`. An operator incident can go through
+without these texts. Acknowledging a wording warning cannot replace them.
+
+If the command identifies an existing open decision, read that ask and update its evidence
+as needed. This response gives you neither a new wait nor the authority to use an old answer.
+
 #### Waiting after the turn has ended
 
 Claude Code starts a new turn in a chat when a background command of that chat ends,
@@ -418,7 +442,8 @@ This bounds the sleep budget even for clients without progress support.
 Polling never consumes a decision, even when a client times out and the server
 keeps polling. On `ready`, immediately repeat the wait with `claim: true` to
 take the decision. Only an `answered` result carries a recorded operator response. Check the exact
-choice against the original scope. The `approved` field recognizes explicit
+choice against the original scope. Read any `response.note` alongside the choice and
+respect its limits. A note cannot turn a refusal into permission. The `approved` field recognizes explicit
 authorization responses and conveys no permission by itself. All existing
 permission checks still apply. Ignore duplicate enrichment for the same id.
 Cancellation, expiry, a changed question, lost ownership or an error grants nothing.

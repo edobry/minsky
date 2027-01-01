@@ -15,6 +15,10 @@ import {
 } from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { NOTICES_INCOMPLETE_EXIT } from "../../../packages/domain/src/capacity/notice-outbox";
+import {
+  compareCoordination,
+  type CoordinationInput,
+} from "../../../packages/domain/src/capacity/coordination-cycle";
 import { sendWaitingNotices } from "./conductor-notices";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
@@ -134,7 +138,11 @@ const NOTICE_CHILD_MS = 30_000;
  * stopped sampler is seen without the database), and the tick still counts as failed. After any
  * other failure nothing is sent.
  */
-export function createNoticesTick(spawn: () => Child, deliver: () => Promise<void>) {
+export function createNoticesTick(
+  spawn: () => Child,
+  deliver: () => Promise<void>,
+  compare?: () => Promise<void>
+) {
   let exitCode: number | undefined;
   const decide = createConductorTick(() => {
     const child = spawn();
@@ -155,6 +163,7 @@ export function createNoticesTick(spawn: () => Child, deliver: () => Promise<voi
     }
     await deliver();
     if (incomplete !== undefined) throw incomplete;
+    if (compare) await compare();
   };
 }
 
@@ -177,6 +186,21 @@ export function capacityHelper(moduleDir: string, script: string, packaged: bool
     : resolve(moduleDir, "../../../scripts", script);
 }
 
+type ComparisonReader = Parameters<typeof compareCoordination>[0] & {
+  read(): Promise<CoordinationInput | null>;
+};
+
+function comparisonTick(source: ComparisonReader | (() => Promise<void>) | undefined) {
+  if (!source || typeof source === "function") return source;
+  return async () => {
+    const input = await source.read();
+    if (!input) throw new Error("Missing coordinator comparison evidence");
+    const outcome = await compareCoordination(source, input);
+    if (outcome.kind !== "recorded" && outcome.kind !== "replayed")
+      throw new Error(`Coordinator comparison not recorded: ${outcome.kind}`);
+  };
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
@@ -189,7 +213,9 @@ export function conductorLoops(
   deliver: () => Promise<void> = read === readMarker
     ? sendWaitingNotices
     : () => Promise.reject(new Error("no notice delivery injected")),
-  release: string | null = macServiceCommit
+  release: string | null = macServiceCommit,
+  // Only the isolated host supplies this comparison. Enrollment never opts a caller in.
+  compare?: ComparisonReader | (() => Promise<void>)
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -276,7 +302,8 @@ export function conductorLoops(
             env: capacityEnvironment(),
             ipc: () => {},
           }),
-        deliver
+        deliver,
+        comparisonTick(compare)
       ),
     },
     {

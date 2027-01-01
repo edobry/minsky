@@ -83,13 +83,14 @@ describe("over Claude's real list", () => {
   });
 
   test("the generated notes distinguish selected denials from the rest of the dispatcher", () => {
-    expect(real.withheld).toContain("six reviewed checks");
+    // The app focus check joins the six original dispatcher denials.
+    expect(real.withheld).toContain("seven reviewed checks");
     expect(real.withheld).toContain("worker identity");
     expect(real.withheld).not.toContain("None of those checks");
     expect(real.withheld).toContain(`${groups.length} registrations`);
     expect(real.withheld).toContain("twelve hexadecimal digits");
     const fixture = build({ [PRE]: [GUARD_GROUP] });
-    expect(fixture.withheld).not.toContain("six reviewed checks");
+    expect(fixture.withheld).not.toContain("seven reviewed checks");
   });
 
   test("every emitted entry is classified as firing", () => {

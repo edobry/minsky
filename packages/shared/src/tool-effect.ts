@@ -322,6 +322,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "session.migrate-backend": "mutates",
   "session.repair": "mutates",
   "session.start": "mutates",
+  "session.tailnet_key": "mutates", // creates a one-time Tailnet key
   "session.update": "mutates",
   "session.attached": "reads",
   "session.conflicts": "reads",

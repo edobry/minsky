@@ -384,7 +384,7 @@ function renderWithheld(
     "",
     ...(turnedOn.some((e) => e.script === "dispatch-pretooluse")
       ? [
-          "- `dispatch-pretooluse` selects six reviewed checks for Codex. Sharing a matcher with",
+          "- `dispatch-pretooluse` selects seven reviewed checks for Codex. Sharing a matcher with",
           "  one of them does not turn on any of the other dispatcher checks.",
         ]
       : []),

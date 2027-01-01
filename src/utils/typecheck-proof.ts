@@ -22,7 +22,12 @@ import {
   interpreterSearchPath,
   localLookups,
 } from "./typecheck-inputs";
-import { ALWAYS_CHECKED } from "./typecheck-projects";
+import {
+  ALWAYS_CHECKED,
+  CONDITIONAL_PROOF_PROJECTS,
+  OWN_FOLDERS,
+  isTypecheckInput,
+} from "./typecheck-projects";
 import {
   TSGO_BIN_RELATIVE,
   TSGO_COMPILER,
@@ -52,6 +57,7 @@ export interface RecordPass {
 }
 
 export interface ProofStore {
+  collectFor?: (config: string) => boolean;
   interpreter?: string;
   lock(
     key: string,
@@ -167,6 +173,66 @@ function verifiedLauncher(root: string, checker: string) {
   return { interpreter, identity: JSON.stringify([identity, process.env.PATH, files]) };
 }
 
+// Match the standalone hook's Git deadline. Bound both the status output and each saved
+// input list independently. A larger project can still be checked normally.
+const GIT_TIMEOUT_MS = 3_000;
+const MAX_RESULT_BYTES = 4 * 1024 * 1024;
+
+/** A hint for whether to collect a new result. Git never establishes a match. */
+export function collectionHint(readStatus: () => string): (config: string) => boolean {
+  let paths: string[] | undefined;
+  return (config) => {
+    if (!paths) {
+      paths = [];
+      try {
+        const status = readStatus();
+        // Porcelain v1 with -z and --no-renames has one XY-prefixed record per path.
+        if (status.endsWith("\0")) {
+          paths = status
+            .split("\0")
+            .map((entry) => entry.slice(3))
+            .filter(isTypecheckInput);
+        }
+      } catch {
+        // intentional-swallow: the ordinary check runs without recording a result.
+      }
+    }
+    const own = OWN_FOLDERS[config] ?? [];
+    return paths.some((path) => path === config || own.some((prefix) => path.startsWith(prefix)));
+  };
+}
+
+function changedInputs(root: string): string {
+  const inputs = CONDITIONAL_PROOF_PROJECTS.flatMap((config) => [
+    config,
+    ...(OWN_FOLDERS[config] ?? []),
+  ]);
+  const result = Bun.spawnSync(
+    [
+      "git",
+      "--no-optional-locks",
+      "-c",
+      "core.preloadIndex=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--no-renames",
+      "--untracked-files=all",
+      "--",
+      ...inputs,
+    ],
+    {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: MAX_RESULT_BYTES,
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  if (result.exitCode !== 0 || result.signalCode || result.stderr.length) return "";
+  return result.stdout.toString();
+}
+
 /** Keep branch files, including a symlinked cache and another user's cache, out of the trust path. */
 export function localTypecheckStore(
   root: string,
@@ -202,6 +268,7 @@ export function localTypecheckStore(
     return {
       interpreter,
       now: Date.now,
+      collectFor: collectionHint(() => changedInputs(root)),
       async lock(key, waitUntil, reportWait) {
         const dir = join(base, key);
         privateFolder(dir);
@@ -214,13 +281,14 @@ export function localTypecheckStore(
       read(key) {
         const path = file(key);
         const stat = lstatSync(path, { throwIfNoEntry: false });
-        if (!stat) return "";
+        if (!stat || stat.size > MAX_RESULT_BYTES) return "";
         if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== uid || stat.mode & 0o077) {
           throw new Error("Untrusted typecheck result");
         }
         return readFileSync(path, "utf8");
       },
       write(key, value) {
+        if (Buffer.byteLength(value) > MAX_RESULT_BYTES) return;
         const temp = join(base, key, randomUUID());
         writeFileSync(temp, value, { mode: 0o600, flag: "wx" });
         renameSync(temp, file(key));
@@ -246,7 +314,7 @@ function isList(value: unknown, root: string): value is string[] {
 
 function matches(store: ProofStore, key: string, request: TypecheckRequest): boolean {
   const raw = store.read(key);
-  if (!raw) return false;
+  if (!raw || Buffer.byteLength(raw) > MAX_RESULT_BYTES) return false;
   const proof: unknown = JSON.parse(raw);
   if (
     !proof ||
@@ -283,10 +351,14 @@ export async function runWithProof(
 ): Promise<void> {
   if (!store) return run();
   const { root, checker, args, waitUntil } = request;
-  // Only pay the proof cost for projects that every commit will repeat.
+  // A commit has already selected its projects. It can read an existing result
+  // without paying for Git or collecting the compiler’s resolution trace.
   const project = args.indexOf("-p");
   const config = project < 0 ? undefined : args[project + 1];
-  if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) return run();
+  if (!ALWAYS_CHECKED.some(({ tsconfig }) => tsconfig === config)) {
+    if (!config || !CONDITIONAL_PROOF_PROJECTS.includes(config)) return run();
+    if (request.caller === "validation" && !store.collectFor?.(config)) return run();
+  }
   // Distinct runtime selections must not share a pass. Inert PATH entries
   // can differ between the CLI and hook when both select the same binary.
   const key = digest([11, root, checker, store.interpreter, args, LIST_INPUTS]);

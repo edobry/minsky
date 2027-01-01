@@ -138,6 +138,9 @@ export const READ_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {
   "session.pr.drive":
     "It waits for the review, the checks and the deploys and reports them. It changes nothing " +
     "and never merges.",
+  "session.tailnet_key":
+    "It makes a one-time network key for the cloud machine that runs the worker and changes " +
+    "nothing in a workspace.",
 };
 
 /**

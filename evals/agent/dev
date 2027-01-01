@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 const args = Bun.argv.slice(2);
-const hook = Bun.argv[1].endsWith("/bunx") || Bun.argv[1].endsWith("/tsgo");
-if (hook && JSON.stringify(args)!==JSON.stringify(["--noEmit"]) && JSON.stringify(args) !== JSON.stringify(["@typescript/native-preview","--noEmit"])) {
+// The typecheck hooks' compiler is this file, planted where they look (agent/development.py hook_compiler).
+const hook = /\/node_modules\/@typescript\/typescript-[^/]+\/lib\/tsc$/.test(Bun.argv[1]);
+// What the hooks send (checkArgs in .minsky/hooks/typecheck-proof.ts): with CI unset, and with CI set.
+const sent = [["--noEmit","--checkers","2"], ["--noEmit"]];
+if (hook && !sent.some(a => JSON.stringify(a) === JSON.stringify(args))) {
   console.error("Unsupported offline hook command");
   process.exit(1);
 }

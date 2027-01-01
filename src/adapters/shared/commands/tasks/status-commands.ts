@@ -13,7 +13,11 @@ import { getTaskStatusFromParams, setTaskStatusFromParams } from "@minsky/domain
 import { ValidationError } from "@minsky/domain/errors/index";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
 import { BaseTaskCommand } from "./base-task-command";
-import { tasksStatusGetParams, tasksStatusSetParams } from "./task-parameters";
+import {
+  CODEX_SPEC_READ_HELP,
+  tasksStatusGetParams,
+  tasksStatusSetParams,
+} from "./task-parameters";
 import { isInteractive } from "../../../../utils/interactive";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { emitTaskStatusChangedEvent } from "@minsky/domain/events/emit-best-effort";
@@ -114,7 +118,9 @@ type StatusSetOptions = { now?: () => Date; readSizing?: SizingReader };
 export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSetParams> {
   readonly id = "tasks.status.set";
   readonly name = "set";
-  readonly description = "Set the status of a task";
+  readonly description = `Set the status of a task. Before READY verify the final spec, references, approach, scope, blockers and owner. ${
+    CODEX_SPEC_READ_HELP
+  }`;
   readonly parameters = tasksStatusSetParams;
 
   constructor(

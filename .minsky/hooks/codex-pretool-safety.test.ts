@@ -16,6 +16,7 @@ const SHELL_CHECKS = [
   BULK_CHECK,
   "block-bulk-process-kill",
   "block-live-cluster-deletion",
+  "block-codex-app-open",
 ];
 
 // Use the real guards and dispatcher. Only the process listing is synthetic.

@@ -239,7 +239,7 @@
           {
             "type": "command",
             "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/dispatch-pretooluse.ts\"",
-            "timeout": 44,
+            "timeout": 46,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           }
         ]
@@ -285,6 +285,17 @@
             "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/dispatch-intent-write-gate.ts\"",
             "timeout": 30,
             "statusMessage": "Checking dispatch-intent write gate..."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__minsky__session_tailnet_key",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/cloud-key-tool.ts\"",
+            "timeout": 15,
+            "statusMessage": "Checking a cloud key call..."
           }
         ]
       }

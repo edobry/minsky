@@ -29,6 +29,8 @@ const TARGET_SOURCES = {
   "claude-hooks": "hooks",
   "codex-hooks": "hooks",
   "codex-agents": "agents",
+  "antigravity-rules": "rules",
+  "antigravity-hooks": "hooks",
 } satisfies Record<string, CompileSource>;
 
 export const COMPILE_TARGET_ORDER = Object.keys(TARGET_SOURCES);
@@ -129,6 +131,13 @@ export function selectDeclaredTargets(
       `compile.targets in .minsky/config.yaml names claude-rules but not claude.md, and ` +
         `CLAUDE.md is a file Minsky generated, so nothing would keep it up to date. Add ` +
         `claude.md to the list, or remove CLAUDE.md.`
+    );
+  }
+
+  if (declared.includes("antigravity-hooks") && !declared.includes("claude-hooks")) {
+    throw new Error(
+      `compile.targets in .minsky/config.yaml names antigravity-hooks but not claude-hooks, whose ` +
+        `script copies in .claude/hooks/ it runs. Add claude-hooks to the list.`
     );
   }
 

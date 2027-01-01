@@ -26,6 +26,7 @@
 mod tray_log;
 
 mod deeplink;
+mod draw_watch;
 mod hotkey;
 mod launchd;
 mod menu;
@@ -170,6 +171,16 @@ fn main() {
             // native because WKWebView never surfaces these buttons to the DOM
             // (tauri#10936 -- see mouse_nav.rs for the measurement).
             mouse_nav::install(&handle);
+
+            // Replace the page of a visible window that no longer draws
+            // (mt#7145). Without a window the checks do nothing.
+            draw_watch::start(
+                handle.clone(),
+                menu::COCKPIT_WINDOW_LABEL,
+                draw_watch::TIMING,
+                || deeplink::daemon_accepting(port::cockpit_port()),
+                deeplink::recover_replaced_page,
+            );
 
             // Command channel: menu handler (main thread) → supervisor thread.
             supervisor::spawn(handle, spawned_setup.clone(), ownership);

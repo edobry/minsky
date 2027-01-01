@@ -17,6 +17,7 @@ const CODEX_DENIALS: ReadonlySet<string> = new Set([
   "block-concurrent-bulk-mutation",
   "block-bulk-process-kill",
   "block-live-cluster-deletion",
+  "block-codex-app-open",
   "require-duplicate-check-record",
 ]);
 

@@ -2,6 +2,8 @@
  * Tests for the Conductor pace route (mt#6285). Made-up values only.
  */
 import { describe, expect, test } from "bun:test";
+import type { FleetReading, PrivateFleetInput } from "./conductor-fleet-source";
+import { HOUR_MS } from "@minsky/domain/capacity/pace-measure";
 import { buildPaceRead } from "@minsky/domain/capacity/pace-read";
 import type { PaceReadResult } from "@minsky/domain/capacity/pace-read-types";
 import {
@@ -13,6 +15,7 @@ import { createConductorPaceHandler } from "./conductor-pace";
 
 const MAIN_PORT = 3737;
 const NOW = Date.parse("2026-03-10T12:00:00Z");
+const UNPUBLISHED_PATH = "unpublished-path";
 const NO_STORE = "no-store";
 const DENIED = { status: "denied" };
 
@@ -56,13 +59,15 @@ const PAYLOAD = buildPaceRead({
 
 async function call(
   req: ConductorAccessRequest,
-  read: (now: number) => Promise<PaceReadResult> = async () => PAYLOAD
+  read: (now: number) => Promise<PaceReadResult> = async () => PAYLOAD,
+  readFleet?: (now: number) => Promise<FleetReading | null>
 ) {
   let reads = 0;
   const handler = createConductorPaceHandler({
     mainPort: MAIN_PORT,
     identityPolicy: null,
     now: () => NOW,
+    ...(readFleet ? { readFleet } : {}),
     read: (now) => {
       reads++;
       return read(now);
@@ -120,4 +125,179 @@ describe("POST /api/conductor/pace", () => {
     expect(out.body).toEqual({ kind: "unknown", reason: "store-unavailable", assembledAt: NOW });
     expect(JSON.stringify(out.body)).not.toContain("private");
   });
+});
+
+function knownFleet(at: number): PrivateFleetInput {
+  const endAt = at + HOUR_MS;
+  const mixId = "accepted-mix";
+  const one = { value: 1, lower: 1, upper: 1 };
+  return {
+    asOf: at,
+    codex: {
+      program: "codex" as const,
+      resource: "private-owner",
+      recordedAt: at,
+      calculatedAt: at,
+      checkedAt: at,
+      withdrawalReason: null,
+      windows: [
+        {
+          scope: "none",
+          durationMinutes: 300,
+          coverage: "current" as const,
+          observedAt: at,
+          resetAt: at + 4 * HOUR_MS,
+          balancePoints: 45,
+          expiresAt: endAt,
+          mode: "available" as const,
+          until: at + 4 * HOUR_MS,
+          pointsPerHour: 45 / 4,
+        },
+      ],
+    },
+    mixId,
+    history: [],
+    outlook: [
+      {
+        startAt: at,
+        endAt,
+        shared: { observedAt: at, validUntil: at + HOUR_MS, limits: [] },
+        demand: null,
+        measured: null,
+        setting: null,
+        sources: [
+          {
+            route: "codex",
+            resource: "private-owner",
+            mixId,
+            observedAt: at,
+            validUntil: endAt,
+            periods: [
+              {
+                startAt: at - HOUR_MS,
+                endAt: at + 4 * HOUR_MS,
+                limit: "short",
+                scope: "shared",
+                observedAt: at,
+                remainingPoints: 45,
+              },
+            ],
+            available: one,
+            residual: one,
+            exempt: { lower: 0, upper: 0, value: 0 },
+            reason: null,
+            bindingLimit: "short",
+          },
+        ],
+      },
+    ],
+  };
+}
+test("one authorized clock serves the native response and an optional independent pace", async () => {
+  const times: number[] = [];
+  const readFleet = async (at: number) => {
+    times.push(at);
+    return knownFleet(at);
+  };
+  const out = await call(localReq(), undefined, readFleet);
+  expect(out.status).toBe(200);
+  expect(out.body).toMatchObject({
+    ...PAYLOAD,
+    fleetPace: { version: 1, asOf: NOW, mixId: "accepted-mix" },
+  });
+  expect(JSON.stringify(out.body)).not.toContain("private-owner");
+  expect(out.headers["Cache-Control"]).toBe(NO_STORE);
+  expect(times).toEqual([NOW]);
+});
+test("independent information survives sign-out and store errors under the same private status", async () => {
+  for (const read of [
+    async () => ({ kind: "unknown", reason: "not-signed-in", assembledAt: NOW }) as const,
+    async () => {
+      throw new Error(UNPUBLISHED_PATH);
+    },
+  ]) {
+    const out = await call(localReq(), read, async (at) => knownFleet(at));
+    expect(out.status).toBe(503);
+    expect(out.body).toMatchObject({ kind: "unknown", assembledAt: NOW, fleetPace: { asOf: NOW } });
+    expect(JSON.stringify(out.body)).not.toContain(UNPUBLISHED_PATH);
+    expect(out.headers["Cache-Control"]).toBe(NO_STORE);
+  }
+});
+test("a refused or untrusted request never invokes the optional source", async () => {
+  let seen = 0;
+  const readFleet = async (at: number) => {
+    seen++;
+    return knownFleet(at);
+  };
+  const denied = await call(localReq({ method: "GET" }), undefined, readFleet);
+  expect([denied.status, denied.body, denied.reads()]).toEqual([403, DENIED, 0]);
+  const unknown: PaceReadResult = { kind: "unknown", reason: "untrusted-caller", assembledAt: NOW };
+  expect((await call(localReq(), async () => unknown, readFleet)).body).toEqual(unknown);
+  expect(seen).toBe(0);
+});
+test("an optional failure or unsuitable clock preserves every native field", async () => {
+  const sources = [
+    async () => {
+      throw new Error(UNPUBLISHED_PATH);
+    },
+    async () => null,
+    async () => knownFleet(NOW + 1),
+    async () => ({ ...knownFleet(NOW), mixId: "unconverted" }),
+    async () => ({ ...knownFleet(NOW), outlook: [] }),
+  ];
+  for (const source of sources) {
+    const out = await call(localReq(), undefined, source);
+    expect(out.body).toEqual(PAYLOAD);
+    expect(out.status).toBe(200);
+    expect(out.reads()).toBe(1);
+  }
+});
+
+test("a missing Codex report never passes through a supplied rate", async () => {
+  const out = await call(localReq(), undefined, async (at) => ({ ...knownFleet(at), codex: null }));
+  expect(out.status).toBe(200);
+  expect(out.body).toMatchObject({
+    fleetPace: {
+      outlook: [{ availableRate: null, coverage: { included: [], knownSubtotal: null } }],
+    },
+  });
+});
+
+test("unpriced evidence retains its named mix and missing route on the private response", async () => {
+  const out = await call(localReq(), undefined, async (at) => ({
+    asOf: at,
+    project: "private-project",
+    mix: {
+      id: "accepted-mix",
+      fixedAt: at - HOUR_MS,
+      criterion: "reviewed",
+      parts: [{ kind: "implementation", size: "s", count: 1 }],
+    },
+    history: [],
+    outlook: [
+      {
+        startAt: at,
+        endAt: at + HOUR_MS,
+        shared: { observedAt: at, validUntil: at + HOUR_MS, limits: [] },
+        demand: null,
+        setting: null,
+        measured: null,
+        sources: [{ route: "claude", method: "aggregate", query: null, windows: [], receipts: [] }],
+      },
+    ],
+  }));
+  expect(out.status).toBe(200);
+  expect(out.body).toMatchObject({
+    ...PAYLOAD,
+    fleetPace: {
+      mixId: "accepted-mix",
+      outlook: [
+        {
+          availableRate: null,
+          coverage: { included: [], missing: [{ route: "claude", reason: "missing" }] },
+        },
+      ],
+    },
+  });
+  expect(JSON.stringify(out.body)).not.toContain("private-project");
 });

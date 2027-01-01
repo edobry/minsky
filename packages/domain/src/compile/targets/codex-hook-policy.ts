@@ -226,13 +226,13 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 30,
     statusMessage: "Checking for an unanswered main goal...",
   },
-  // Only the six reviewed refusals run in the Codex dispatcher. Its other checks share
+  // Only the seven reviewed refusals run in the Codex dispatcher. Its other checks share
   // these Claude matchers but depend on different inputs or send advisory text.
   {
     event: PRE,
     script: "dispatch-pretooluse",
     claudeMatcher: SHELL,
-    timeout: 44,
+    timeout: 46,
     statusMessage: "Running guard dispatcher (PreToolUse)...",
   },
   {
@@ -276,6 +276,14 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
       "^(?:mcp__.+__session_apply_post_merge_state_sync|mcp__.+__session_cleanup|mcp__.+__session_commit|mcp__.+__session_delete|mcp__.+__session_edit-file|mcp__.+__session_migrate|mcp__.+__session_migrate-backend|mcp__.+__session_repair|mcp__.+__session_start|mcp__.+__session_update|mcp__.+__session_pr_approve|mcp__.+__session_pr_check_run_submit|mcp__.+__session_pr_close|mcp__.+__session_pr_create|mcp__.+__session_pr_edit|mcp__.+__session_pr_review_dismiss|mcp__.+__session_pr_review_thread_resolve|mcp__.+__session_write_file|mcp__.+__session_delete_file|mcp__.+__session_create_directory|mcp__.+__session_edit_file|mcp__.+__session_search_replace|mcp__.+__session_move_file|mcp__.+__session_rename_file)$",
     timeout: 30,
     statusMessage: "Checking dispatch-intent write gate...",
+  },
+  // Codex gets the local refusal only. The cloud join belongs to Claude.
+  {
+    event: PRE,
+    script: "cloud-key-tool",
+    claudeMatcher: "^mcp__.+__session_tailnet_key$",
+    timeout: 15,
+    statusMessage: "Checking a cloud key call...",
   },
   {
     event: POST,
@@ -387,6 +395,14 @@ const AGENT_NEEDS =
 
 /** Entries of the earlier hand-made Codex list that cannot do their job there. */
 export const CODEX_LEFT_OUT: readonly LeftOutEntry[] = [
+  {
+    event: POST,
+    script: "cloud-key-tool",
+    claudeMatcher: "^mcp__.+__session_tailnet_key$",
+    reason:
+      "Only a Claude cloud machine uses the reply. Codex must refuse the call before it runs.",
+    needs: "A cloud environment with a verified way to keep the key out of the conversation.",
+  },
   ...["check-prompt-watermark", "block-nested-fork-dispatch", "warn-bare-prohibition-dispatch"].map(
     (script) => ({
       event: PRE,

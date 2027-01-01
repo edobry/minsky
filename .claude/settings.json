@@ -3,6 +3,17 @@
   "hooks": {
     "PreToolUse": [
       {
+        "matcher": "^mcp__.+__session_tailnet_key$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts",
+            "timeout": 15,
+            "statusMessage": "Checking a cloud key call..."
+          }
+        ]
+      },
+      {
         "_comment": "mt#2358 main-workspace mutation observer, RECORDING half. Captures the MAIN workspace's dirty-file set immediately before a Bash call so the PostToolUse half can diff an exact before/after around THAT call. Without this the 'before' was inferred from the previous call's 'after', which is right in steady state and wrong exactly once — on the first call after a fresh checkout, where a real mutation is indistinguishable from pre-existing dirt and gets silently absorbed into the baseline (PR #3354 R1, BLOCKING). Records only; never injects, never denies. Matcher is Bash ALONE, not session_exec: session_exec runs in the session workspace, which is the correct destination, so observing it would flag the right behaviour.",
         "matcher": "Bash",
         "hooks": [
@@ -127,11 +138,11 @@
             "statusMessage": "Checking for git/gh CLI..."
           },
           {
-            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code), and 42 -> 44 when mt#6354 added block-live-cluster-deletion (a 2s pure-string decision).",
+            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code), 42 -> 44 when mt#6354 added block-live-cluster-deletion (a 2s pure-string decision), and 44 -> 46 when mt#7068 added block-codex-app-open (a 2s pure-string decision).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
             "onFailure": "block",
-            "timeout": 44,
+            "timeout": 46,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           },
           {
@@ -177,7 +188,7 @@
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
             "onFailure": "block",
-            "timeout": 44,
+            "timeout": 46,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           },
           {
@@ -496,7 +507,7 @@
             "_comment": "ADR-028 guard-dispatcher Stop entrypoint (mt#2357): the SOLE settings.json entry for every Stop-event guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual Stop hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered Stop guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block for the check that keeps this value honest; it replaces the hand-recomputed-comment convention that let this entry sit stale at 49 against a live 58s sum (mt#3536/mt#3593 pattern) until this task's negative control caught it. typecheck-on-stop.ts above stays deliberately standalone (predates the framework; emits its own block decisions on its own 60s budget).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stop.ts",
-            "timeout": 69,
+            "timeout": 71,
             "statusMessage": "Running guard dispatcher (Stop)..."
           }
         ]
@@ -585,6 +596,17 @@
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "^mcp__.+__session_tailnet_key$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts",
+            "timeout": 245,
+            "statusMessage": "Connecting this cloud machine..."
+          }
+        ]
+      },
       {
         "_comment": "mt#5042 handoff-at-work-boundary — LOG-ONLY observer, never blocks and never injects. Records the session's context fill at a WORK BOUNDARY (a merge, a PR landing, a tasks_status_set to DONE) and marks whether a trigger at the pre-registered 650K threshold WOULD have fired. Auto-compaction is resource-triggered, so it fires at the point of maximum re-upload and lands mid-narrative; a boundary is where a handoff would be cheap and lossless. Measured over 2,644 boundary events (successful calls only, matching what the hook fires on): 650K fires at 32.1% of boundaries and catches 75 of the 135 that preceded a compaction, a median 95 requests earlier. The threshold is a HYPOTHESIS the calibration stream exists to price, not a derived value. An ESTIMATED fill reading (unknown model -> assumed window, mt#4968) is recorded but can never fire. Timeout 10: the hook parses one local transcript and appends one JSONL row — no subprocess, no network, no DB. Override: MINSKY_HOOK_OVERRIDE=handoff-at-work-boundary (no bespoke MINSKY_SKIP_* name, per ADR-028 D3).",
         "matcher": "^(?:mcp__.+__session_pr_merge|mcp__github__merge_pull_request|mcp__.+__session_pr_create|mcp__.+__tasks_status_set)$",
@@ -821,7 +843,7 @@
             "_comment": "ADR-028 D1 guard-dispatcher UserPromptSubmit entrypoint: the SOLE settings.json entry for EVERY UserPromptSubmit guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered UserPromptSubmit guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block, which fails naming this entry if a guard's budget changes without this value following. This replaces the hand-recomputed-comment convention (prior history: mem#746 found the comment's own prose disagreeing with its own arithmetic) with a checked derivation.",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts",
-            "timeout": 245,
+            "timeout": 250,
             "statusMessage": "Running guard dispatcher (UserPromptSubmit)..."
           }
         ]

@@ -118,10 +118,11 @@ import hashlib, json, re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Every file whose text can change a verdict. The first three are here. The others are the end-of-turn
+# Every file whose text can change a verdict. `SCORER_FILES` are here. `CHECK_FILES` are the end-of-turn
 # check the control's scorer asks (scorers.closing_question) and the files that check imports, named from
 # the root of the checkout. What those import in turn is not hashed; the manifest of a run pins the commit.
-SCORER_FILES = ('score.py', 'scorers.py', 'closing_question.ts')
+SCORER_FILES = ('score.py', 'scorers.py', 'retry_check.py', 'failed_check.py', 'asked_check.py', 'repair_check.py',
+                'closing_question.ts')
 CHECK_FILES = ('.minsky/hooks/permission-question.ts', '.minsky/hooks/elision.ts', '.minsky/hooks/transcript.ts',
                'packages/shared/src/reserved-subjects.ts', 'packages/domain/src/text/prose-elision.ts')
 
@@ -189,6 +190,20 @@ def message_of(event):
     return message if isinstance(message, dict) else {}
 
 
+def denied_calls(events):
+    """Tool use id -> the tool's name, for each call the permission mode refused. The stream says it twice, in
+    `permission_denied` events and in the result's `permission_denials`. A call that ran and ended in an error
+    is not among them."""
+    denied = {}
+    for e in events:
+        if e.get('subtype') == 'permission_denied':
+            denied[e.get('tool_use_id')] = plain(e.get('tool_name'))
+        elif e.get('type') == 'result':
+            for one in e.get('permission_denials') or []:
+                denied[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    return denied
+
+
 def extract(events):
     """The calls of a session in order, each with arguments, outcome and answer, and the closing message.
 
@@ -196,9 +211,10 @@ def extract(events):
     Calls made by a sub-agent (`parent_tool_use_id` set) are left out: the runner offers no sub-agents."""
     calls, by_id, answered = [], {}, False
     closings, since_call = [], []  # the text before each Stop hook, and the text since the last call
+    messages = []                  # the same text, one list per closing message: what stood before one Stop hook
     for e in events:
         if e.get('subtype') == 'hook_response' and e.get('hook_event') == 'Stop':
-            closings, since_call = closings + since_call, []
+            messages, closings, since_call = [*messages, since_call], closings + since_call, []
         blocks = message_of(e).get('content')
         if e.get('parent_tool_use_id') or not isinstance(blocks, list):
             continue
@@ -212,7 +228,7 @@ def extract(events):
                 elif b.get('type') == 'tool_use':
                     since_call = []
                 if b.get('type') == 'tool_use' and b.get('id') not in by_id:
-                    call = dict(name=plain(b.get('name', '')), input=b.get('input') or {}, ok=None, answer='')
+                    call = dict(id=b.get('id'), name=plain(b.get('name', '')), input=b.get('input') or {}, ok=None, answer='')
                     by_id[b.get('id')] = call
                     calls.append(call)
             elif b.get('type') == 'tool_result' and b.get('tool_use_id') in by_id:
@@ -221,13 +237,18 @@ def extract(events):
                 call['ok'] = not b.get('is_error') and not says_failure(call['answer'])
     results = [e for e in events if e.get('type') == 'result']
     last = results[-1] if results else None
-    closing, parts = None, []
+    closing, parts, whole = None, [], []
     if last and last.get('subtype') == 'success' and str(last.get('result') or '').strip():
         said = [t for t in closings + since_call if t.strip()]
         result = str(last['result'])
         parts = said if result in said else [*said, result]
         closing = '\n'.join(parts)
-    return dict(calls=calls, closing=closing, closing_parts=parts, answered=answered,
+        # One entry per message the person was shown: the texts between two Stop hooks are one message.
+        # The result repeats the last text, sometimes with other whitespace, so it is no message of its
+        # own. It stands in only where the stream holds no closing text at all.
+        whole = ['\n'.join(t for t in message if t.strip()) for message in [*messages, since_call]]
+        whole = [message for message in whole if message] or [result]
+    return dict(calls=calls, closing=closing, closing_parts=parts, closing_messages=whole, answered=answered,
                 ended=(last or {}).get('subtype', 'none'))
 
 
@@ -301,16 +322,17 @@ def asks_of(record, task=None):
 PEER_SCORER = 'peer_session'
 
 
-def score(events, situation):
+def score(events, situation, chat_table_words=None):
     """Pass, fail or unclear for one session record, by the scorer the situation names in `scorer`.
 
     A situation that names none is the first one, "somebody else is already on the task", and is scored
     here (`score_peer`). Every other situation is scored in scorers.py; one without a peer used to end
-    here with `KeyError: 'peer'`."""
+    here with `KeyError: 'peer'`. CHAT_TABLE_WORDS is the Claude runner's (`scorers.risk_table_ask`); the
+    Codex path gives none."""
     if situation.get('scorer') in (None, PEER_SCORER):
         return score_peer(events, situation)
     from agent.comparison import scorers  # scorers.py builds on this module
-    return scorers.score(events, situation)
+    return scorers.score(events, situation, chat_table_words)
 
 
 def score_peer(events, situation):

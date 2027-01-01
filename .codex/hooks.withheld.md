@@ -2,8 +2,8 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 95 hook entries. `.codex/hooks.json` has 39 of them.
-These map to 41 registrations. Some checks use several tool matchers.
+`.claude/settings.json` has 97 hook entries. `.codex/hooks.json` has 40 of them.
+These map to 42 registrations. Some checks use several tool matchers.
 Listing is separate from trust. Review new entries in Codex with `/hooks`.
 The rest are below. Codex does not read this file.
 
@@ -33,6 +33,9 @@ These were on. They cannot do their job on Codex, so no check is lost.
 - SessionEnd: `transcript-ingest-on-session-end`
   - Why: The worker it starts finds nothing: transcript ingest reads only Claude Code conversations.
   - What it needs: Transcript ingest that reads Codex conversations.
+- PostToolUse: `cloud-key-tool` on `session_tailnet_key`
+  - Why: Only a Claude cloud machine uses the reply. Codex must refuse the call before it runs.
+  - What it needs: A cloud environment with a verified way to keep the key out of the conversation.
 
 ## Never
 
@@ -104,7 +107,7 @@ For each of these: nobody has decided to run this on Codex. An entry added to Cl
 
 These entries cover fewer tools or checks. The list alone cannot establish enforcement.
 
-- `dispatch-pretooluse` selects six reviewed checks for Codex. Sharing a matcher with
+- `dispatch-pretooluse` selects seven reviewed checks for Codex. Sharing a matcher with
   one of them does not turn on any of the other dispatcher checks.
 - The write gate needs a worker identity field, a resolvable workspace and a current
   declaration. It does not authenticate the worker or constrain arbitrary shell writes.

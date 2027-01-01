@@ -57,6 +57,12 @@ describe("ProjectContext", () => {
       const result = validateRepositoryPath("/mock/projects/minsky", { fs: syncFs });
       expect(result).toBe(true);
     });
+
+    test("returns false for a path that is a file", () => {
+      const filePath = "/mock/projects/minsky/package.json";
+      mockFs.writeFileSync(filePath, "{}");
+      expect(validateRepositoryPath(filePath, { fs: syncFs })).toBe(false);
+    });
   });
 
   describe("createProjectContext", () => {
@@ -96,6 +102,13 @@ describe("ProjectContext", () => {
       expect(context).toBeDefined();
       expect(context.repositoryPath).toBeDefined();
       expect(typeof context.repositoryPath).toBe("string");
+    });
+
+    test("returns a ProjectContext whose repositoryPath equals process.cwd()", () => {
+      const context = createProjectContextFromCwd({ fs: syncFs });
+
+      // What the mocked process.cwd() returns (see beforeEach).
+      expect(context).toEqual({ repositoryPath: "/mock/projects/minsky" });
     });
   });
 });

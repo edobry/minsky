@@ -75,15 +75,24 @@ skipped with a warning — keep exactly one.
 
 ### Vendored community skills (third category)
 
-Distinct from Minsky-authored skills: ~12 **vendored community skills** live
-committed under `.claude/skills/<name>/` with a `_VENDORED.md` provenance marker
-(source URL + commit SHA), sourced from upstream repos (e.g. `anthropics/skills`).
-These are **upstream-canonical** — they are NOT authored under `.minsky/` and are
-NOT compiled from it; update them by refetching from the upstream source URL. Do
-not create a `.minsky/` source for a vendored skill (it would falsely claim
-authorship and break refetch-update). The unified handling of vendored skills
-across the compile pipeline + third-party installer is owned by the RFC that unifies the compile
-pipeline and the third-party skill installer. See ADR-015 for the carve-out.
+Distinct from Minsky-authored skills: 14 **vendored community skills** live
+under `.minsky/skills/<name>/SKILL.md` alongside a `_VENDORED.md` provenance
+marker (upstream source URL, commit SHA when known or vendored date with SHA
+explicitly marked unknown when unavailable, local modifications, and refresh
+procedure), sourced from upstream repos (e.g. `anthropics/skills`,
+`vercel-labs/agent-skills`). These remain
+**upstream-canonical** for content — update them by refetching from the
+upstream source URL into `.minsky/skills/<name>/SKILL.md`, re-applying any
+documented local strip, and running `minsky compile`. Placing vendored sources in `.minsky/skills/` keeps `.claude/skills/` strictly
+compile-output-only (0 sourceless orphans, enforced by
+`packages/domain/src/compile/skill-source-coverage.test.ts`) and compiles
+vendored skills into both `.claude/skills/` and `.agents/skills/` (where
+Minsky-managed compiled copies coexist with any unrelated or linked third-party
+installations) while preserving arbitrary upstream frontmatter (`license`,
+`version`, `metadata`, `triggers`, `argument-hint`) and folder names. The `_VENDORED.md` marker stays beside the source in `.minsky/skills/`
+(not emitted into output) and classifies the skill as `[vendored]` for the
+listing-description budget (counted in the listing total, exempt from the
+owned per-description cap). See ADR-015 for the amended policy.
 
 ## Codex project skills in `.agents/skills/`
 
@@ -149,8 +158,7 @@ Codex looks for repository skills in `.agents/skills/`. So the Harbor eval's
 Codex Minsky arm (`evals/agent/client.py`) creates that directory inside each
 disposable trial checkout. It fills it with a copy of the compiled
 `.claude/skills/`, the same set the Claude arm gets. That copy lives only in the
-trial. It does not read the checkout's ignored `.agents/` directory. The
-trial can include vendored skills that have no Minsky source.
+trial. It does not read the checkout's ignored `.agents/` directory.
 
 ## Skills in a project Minsky manages
 
@@ -204,13 +212,13 @@ Not handled yet:
 
 ## Quick reference
 
-| Question                              | `.minsky/skills/`         | `.agents/skills/`                         |
-| ------------------------------------- | ------------------------- | ----------------------------------------- |
-| Canonical authoring location?         | Yes                       | No                                        |
-| Compiled by `bun run minsky compile`? | Used as input             | Yes, for Minsky skills in this repository |
-| Checked into git?                     | Yes                       | No (gitignored)                           |
-| Active?                               | Yes                       | Yes                                       |
-| Read by any agent surface?            | Yes (via compiled output) | Codex, including staged evals             |
+| Question                              | `.minsky/skills/`                            | `.claude/skills/`                              | `.agents/skills/`                                                            |
+| ------------------------------------- | -------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------- |
+| Canonical authoring location?         | Yes (Minsky-owned + vendored `_VENDORED.md`) | No (compile output only; 0 sourceless orphans) | No (Minsky compile outputs; unrelated/linked third-party skills may coexist) |
+| Compiled by `bun run minsky compile`? | Used as input                                | Yes (`claude-skills`, all 62 skills)           | Yes (`codex-skills`, all 62 skills in this repository)                       |
+| Checked into git?                     | Yes                                          | Yes (until untracked)                          | No (gitignored)                                                              |
+| Active?                               | Yes                                          | Yes                                            | Yes                                                                          |
+| Read by any agent surface?            | Yes (via compiled output)                    | Claude Code                                    | Codex, including staged evals                                                |
 
 ## Cross-references
 
