@@ -63,6 +63,11 @@ ends it. An answer settles a question and nothing else.
 1. `bun scripts/request-audit.ts extract` lists his messages, what the chat said that he never
    answered, and Codex inputs whose author is unverified. For a move, include every old chat and
    its predecessors back to the first with `extract <chat id> ...`.
+   A Codex chat can show zero personal messages when its local identity matches and a
+   recognized delivery from another chat accounts for the input. The peer count tells you
+   how many messages were excluded from his words. Still judge unanswered questions, check
+   every predecessor and account for the delegated work. A zero count settles none of these.
+   If a continuation is missing or changed, recover it before relying on the audit.
 2. Judge each message as the command explains and record where each chat came from.
    For `from: "unverified"`, keep the text and ID. A sender label may be a paste. Neither matching
    words nor timing proves who sent it. Account for a possible request and keep it open as a gap
