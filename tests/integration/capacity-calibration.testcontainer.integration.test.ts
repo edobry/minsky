@@ -26,9 +26,9 @@ import {
   removeThrowawayPostgres,
   startThrowawayPostgres,
 } from "../../scripts/lib/throwaway-postgres";
-import { passwordOf } from "../../scripts/lib/database-logins-lab";
-
 const ROOT = resolve(import.meta.dir, "../..");
+/** Throwaway clusters never install client pass files; set one password after logins.sql. */
+const FIXTURE_LOGIN_PASSWORD = "calibration-fixture-test-only";
 const folder = join(ROOT, MINSKY_MIGRATIONS.sourceDir);
 const purpose = "capacity-calibration";
 const image = "pgvector/pgvector:pg17";
@@ -78,7 +78,7 @@ function connect(port: number, database: string, username = admin) {
     port,
     database,
     username,
-    password: username === admin ? undefined : passwordOf(username),
+    password: username === admin ? undefined : FIXTURE_LOGIN_PASSWORD,
     ssl: false,
     max: 1,
     connect_timeout: 5,
@@ -187,6 +187,9 @@ async function install(sql: postgres.Sql, upgrade: boolean) {
     await assertPrivate(sql);
   }
   await sql.unsafe(logins).simple();
+  for (const login of writers) {
+    await sql.unsafe(`alter role ${login} password '${FIXTURE_LOGIN_PASSWORD}'`);
+  }
   await assertPrivate(sql);
 }
 
@@ -289,36 +292,33 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   await sql`select public.capacity_confirm_promotion(
     (select promotion_revision from public.capacity_calibration where singleton),
     ${projection.checksum})`;
+  const conflictProjection = projectPromotions({
+    events: new Map(),
+    marks: [
+      {
+        provider: "openai",
+        limitId: "codex",
+        scope: "none",
+        durationMinutes: 300,
+        observedAt: cutoff - 1_000,
+        recordId: "fixture-mark",
+        binding: "fixture-binding",
+      },
+    ],
+  });
+  expect(conflictProjection.checksum).not.toBe(projection.checksum);
   expect(
-    await publishProjection(db, {
-      token: await token(),
-      projection: { ...projection, checksum: "f".repeat(64) },
-    })
-  ).toBe("unavailable");
+    await publishProjection(db, { token: await token(), projection: conflictProjection })
+  ).toBe("conflict");
 
   const [before] = await sql`select latest from public.capacity_calibration where singleton`;
-  const bogus = JSON.stringify({
-    token: await token(),
-    aggregate: {
-      reportVersion: 1,
-      rows: 0,
-      promotional: { status: "applied", isolated: 0 },
-      bursts: {
-        policyVersion: "burst-v1",
-        activation: false,
-        silent: true,
-        cutoffMs: cutoff,
-        groups: [],
-      },
-      cutoffMs: cutoff,
-      fromMs: cutoff - 31_536_000_000,
-      criteria: "provisional",
-      groups: [],
-    },
-  });
-  await sql.unsafe("begin");
-  await sql.unsafe("select public.capacity_store_calibration($1::jsonb)", [bogus]);
-  await sql.unsafe("rollback");
+  const staleToken = await token();
+  const [rejected] = await sql`select public.capacity_store_calibration(${JSON.stringify({
+    token: { ...staleToken, quotaRevision: 0 },
+    checksum: projection.checksum,
+    report: expected,
+  })}::text::jsonb) as saved`;
+  expect(rejected?.saved).toBe(false);
   const [after] = await sql`select latest from public.capacity_calibration where singleton`;
   expect(after?.latest).toEqual(before?.latest);
 
