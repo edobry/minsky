@@ -17,6 +17,27 @@
  * | `session_pr_create` | 35 | 12,063 | 6,297 |
  * | `session_pr_checks` | 429 | 4,860 | 3,157 |
  *
+ * Separate historical sample (mt#3842, all tool results in 662 transcripts):
+ *
+ * | tool | samples | max chars | avg bytes |
+ * | --- | --- | --- | --- |
+ * | `memory_search` | 902 | unknown | 24.4 KB |
+ *
+ * Separate matched example (mt#4664): the same eight invented searches, in
+ * compact JSON. The average here is bytes per response. Neither sample
+ * estimates the historical maximum, adoption or the model's token usage.
+ *
+ * | memory_search mode | samples | max chars | avg bytes |
+ * | --- | --- | --- | --- |
+ * | default | 8 | 29,989 | 15,037 |
+ * | explicit modelView | 8 | 17,980 | 9,588 |
+ *
+ * Keep memory.search outside the array cap. Its large bodies appear in
+ * short arrays. Discovery can omit later bodies, but one warning or a
+ * single matching body can still exceed the budget. Including request
+ * arguments and opening all 21 omitted bodies increased this sample from
+ * 120,508 to 131,588 bytes. Use full results for exhaustive reads.
+ *
  * Everything outside the top handful is under 1.4 KB and needs nothing.
  *
  * **These are one defect, not four.** Each of those commands ends its JSON
