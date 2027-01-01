@@ -2,7 +2,7 @@ import type { FleetPace } from "./conductor-fleet";
 
 type Shortfall = { at: number; observed: number; feasible: number };
 export type MeasuredDuration =
-  | (Shortfall & { kind: "limit" })
+  | (Shortfall & { kind: "limit"; until: number })
   | (Shortfall & { kind: "unresolved"; until: number })
   | (Shortfall & { kind: "gap"; returns: number })
   | { kind: "idle"; at: number; observed: number }
@@ -59,6 +59,6 @@ export function measuredDuration(data: FleetPace, now: number): MeasuredDuration
     }
     cursor = slice.endAt;
   }
-  if (loss) return { ...loss, kind: "limit" };
+  if (loss) return { ...loss, kind: "limit", until: cursor };
   return cursor > now ? { kind: "through", at: cursor, observed } : null;
 }

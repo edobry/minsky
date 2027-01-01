@@ -66,6 +66,17 @@ test("recent work can continue past a shortfall at the chosen pace", () => {
   expect(figure().textContent).toContain("5.5 jobs/h");
   expect(figure().textContent).toContain("1h at the set pace");
   expect(figure().textContent).toContain(when(2));
+  // Keep the measured cutoff in the caption, including for a screen reader.
+  // A tick on the image alone cannot tell us when the shortfall evidence ends.
+  const caption = figure().querySelector("figcaption");
+  const end = caption?.querySelector(
+    'time[datetime="' + new Date(observation + 3 * hour).toISOString() + '"]'
+  );
+  expect(end?.textContent).toBe(when(3));
+  expect(end?.closest('[aria-hidden="true"], [hidden], .sr-only')).toBeNull();
+  expect(end?.closest("p")?.textContent).toContain(
+    "The forecast ends " + when(3) + " with a shortfall. Later coverage is unknown."
+  );
 });
 
 test("a later range or missing interval cannot extend a confirmed shortfall", () => {

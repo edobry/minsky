@@ -197,6 +197,13 @@ function observedOutlook(duration: MeasuredDuration, now: number) {
     note: (
       <>
         <Clock at={at} /> · {formatJobRate(duration.feasible)} of {perHour(observed)} can continue.
+        {kind === "limit" && (
+          <>
+            {" "}
+            The forecast ends <Clock at={duration.until} /> with a shortfall. Later coverage is
+            unknown.
+          </>
+        )}
         {kind === "unresolved" && (
           <>
             {" "}
@@ -242,7 +249,7 @@ function Scale({
   const deficitEnd =
     measured?.kind === "gap"
       ? measured.returns
-      : measured?.kind === "unresolved"
+      : measured && "until" in measured
         ? measured.until
         : end;
   // Use the same scale as the plotted intervals. Keep clock labels apart on

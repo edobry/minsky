@@ -26,6 +26,8 @@ test("keeps the current draw steady past a provider change and ignores the setti
   expect(measuredDuration(data, now)).toMatchObject({
     kind: "limit",
     at: now + 2 * hour,
+    // The last low interval only supports a shortfall through this boundary.
+    until: now + 3 * hour,
     observed: 5.5,
     feasible: 4,
   });

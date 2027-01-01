@@ -546,8 +546,9 @@ The headline uses a complete, current measurement and follows successive
 forecasts for the same work. **At least** means the forecast ends while
 capacity still covers use. Overlapping ranges make the answer uncertain.
 If a shortfall starts first, the chart shades it only while the evidence
-supports it. A recovery has its own time. A missing interval cannot show
-whether a shortfall persists.
+supports it. A recovery has its own time. If the shortfall lasts through
+the forecast, the chart gives the end time. Work beyond that time or a
+missing interval is uncertain.
 
 If only some providers can be compared, the chart names them and shows
 their subtotal. Without a measured comparison, **Together** gives the time
