@@ -13,8 +13,9 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import {
   discoveryReason,
-  HookDiscoveryRefused,
   inspectHookSources,
+  sanitizedDiscoveryRefusal,
+  settingsFailure,
   type DiscoverySource,
 } from "./gemini-hook-sources";
 import { HookSourceChanged, openChangeMonitor } from "./macos-vnode-watch";
@@ -149,6 +150,14 @@ export function observationFailure(error: unknown) {
   return error instanceof HookSourceChanged ? ("monitor-event" as const) : discoveryReason(error);
 }
 
+export function observationDetails(error: unknown) {
+  const category = observationFailure(error);
+  const detail = settingsFailure(error);
+  return detail
+    ? { observationFailure: category, settingsFailure: detail }
+    : { observationFailure: category };
+}
+
 export function openGeminiHookObserver(cwd: string) {
   const files = observeFiles();
   let stage = "home";
@@ -196,7 +205,7 @@ export function openGeminiHookObserver(cwd: string) {
   } catch (error) {
     files.close();
     if (error instanceof HookSourceChanged) throw new HookSourceChanged("Hook source changed.");
-    if (stage === "discovery") throw new HookDiscoveryRefused(discoveryReason(error));
+    if (stage === "discovery") throw sanitizedDiscoveryRefusal(error);
     throw new Error(`Cannot establish Gemini hook coverage at ${stage}.`);
   }
 }

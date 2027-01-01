@@ -285,6 +285,31 @@ defined in `src/cockpit/web/index.css` and documented in
 [`docs/brand-system.md`](brand-system.md) §2. They follow the brand system's
 semantic-token discipline — no raw hex on the surface.
 
+## Calibration reviews (`/interceptors`)
+
+Activity and costs cover the period shown on the page. The review count covers
+all calibration logs declared for this project, including logs with no matching
+catalog entry. A single interceptor can have several logs. The number of reviews
+due can therefore differ from the number of rows you see.
+
+Expand the excluded logs warning to see which counts are missing. Cockpit leaves
+a log out of the review count if the file is missing, unreadable, contains data
+but no valid records, or has unreadable review history. If only some logs can be
+checked, the count covers those logs. If none can be checked, the count is
+unavailable. A readable empty log really has zero records.
+
+Open an interceptor to see its logs. **Records** counts the observations in the
+current log. **New** counts records since the last review. **Counted as injected**
+uses the review command's convention, which includes records with no recorded
+suppression outcome. The figure alone cannot tell you how many messages a
+person saw.
+
+When review history cannot be read, the current total can still be known. If
+the log is shorter than at the last review, for example after rotation, the old
+review position is beyond the end of the file. Review is due, but neither count
+since that review can be calculated. Opening the page leaves the review position
+unchanged.
+
 ## Agents / unified run list (`/agents`)
 
 The Agents page merges every kind of active work into one list — Minsky workspace

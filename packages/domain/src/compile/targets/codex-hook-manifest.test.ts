@@ -13,7 +13,14 @@ import {
   type ClaudeHooksBlock,
   type CodexHookManifest,
 } from "./codex-hook-manifest";
-import { CODEX_TURNED_ON, type LeftOutEntry, type TurnedOnEntry } from "./codex-hook-policy";
+import {
+  CODEX_LEFT_OUT,
+  CODEX_REGISTRATIONS,
+  CODEX_TURNED_ON,
+  type CodexRegistration,
+  type LeftOutEntry,
+  type TurnedOnEntry,
+} from "./codex-hook-policy";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 const PRE = "PreToolUse";
@@ -40,7 +47,7 @@ const GUARD_GROUP = group("guard", "Bash", { timeout: 30, statusMessage: "Guardi
 
 function build(
   hooks: ClaudeHooksBlock,
-  turnedOn: readonly TurnedOnEntry[] = [GUARD],
+  turnedOn: readonly CodexRegistration[] = [GUARD],
   leftOut: readonly LeftOutEntry[] = []
 ): CodexHookManifest {
   const result = buildCodexHookManifest(hooks, { turnedOn, leftOut });
@@ -78,8 +85,22 @@ describe("over Claude's real list", () => {
     const narrower = real.withheld.split("## Narrower than Claude")[1]?.split("Not run,")[0];
     expect(narrower).not.toContain("check-task-spec-read");
     expect(groups.map((g) => [g.event, g.hooks[0]?.command])).toEqual(
-      CODEX_TURNED_ON.map((e) => [e.event, codexHookCommand(e.script)])
+      CODEX_REGISTRATIONS.map((e) => [e.event, codexHookCommand(e.script)])
     );
+  });
+
+  test("the connector follows the earlier 27 pre-tool groups without moving a trusted command", () => {
+    const prior = build(settings.hooks, CODEX_TURNED_ON, CODEX_LEFT_OUT);
+    const now = parse(real.json).hooks;
+    for (const [event, earlier] of Object.entries(parse(prior.json).hooks)) {
+      // New entries may follow these. A reordered command invalidates the trust at its position.
+      expect(now[event]?.slice(0, earlier.length)).toEqual(earlier);
+    }
+    const extra = now[PRE]?.[27];
+    expect(extra?.hooks[0]?.command).toBe(codexHookCommand("block-github-mcp-pr-writes"));
+    expect(extra?.matcher).toContain("mcp__codex_apps__github__convert_pull_request_to_draft");
+    expect(real.counts).toEqual(prior.counts);
+    expect(real.withheld).toContain("1 Codex-only registration");
   });
 
   test("the generated notes distinguish selected denials from the rest of the dispatcher", () => {
@@ -130,6 +151,80 @@ describe("over Claude's real list", () => {
     expect(real.json).not.toContain("_comment");
     // An unknown top-level field makes Codex drop the whole file.
     expect(Object.keys(parse(real.json))).toEqual(["description", "hooks"]);
+  });
+});
+
+describe("tools that only Codex has", () => {
+  const ask = "request_user_input";
+  const notify = "send_message_to_user_async";
+  const entry = {
+    event: PRE,
+    script: "message-check",
+    codexTools: [ask, notify],
+    timeout: 12,
+    statusMessage: "Checking a message...",
+  } as const;
+  const input = { [PRE]: [GUARD_GROUP] };
+
+  test("adds exactly one command without changing the Claude inventory or trusted groups", () => {
+    const before = build(input);
+    const after = build(input, [GUARD, entry]);
+    const original = parse(before.json).hooks[PRE] ?? [];
+    expect(parse(after.json).hooks[PRE]).toEqual([
+      ...original,
+      {
+        matcher: [ask, notify].join("|"),
+        hooks: [
+          {
+            type: "command",
+            command: codexHookCommand(entry.script),
+            timeout: entry.timeout,
+            statusMessage: entry.statusMessage,
+          },
+        ],
+      },
+    ]);
+    expect(after.entries).toEqual(before.entries);
+    expect(after.counts).toEqual(before.counts);
+    expect(after.diagnostics).toEqual(before.diagnostics);
+    expect(after.withheld).toContain("1 Codex-only registration");
+    expect(after.withheld).toContain(notify);
+  });
+
+  test("a native matcher cannot satisfy a missing Claude entry or identify a different project", () => {
+    const duplicate = { ...GUARD, script: entry.script };
+    expect(() => build(input, [GUARD, entry, duplicate])).toThrow(/message-check.*no longer/);
+    expect(() => build({ [PRE]: [GUARD_GROUP, GUARD_GROUP] }, [GUARD, entry])).toThrow(
+      /found 2 times/
+    );
+    const unrelated = buildCodexHookManifest(
+      { [PRE]: [group(entry.script)] },
+      { turnedOn: [GUARD, entry], leftOut: [] }
+    );
+    expect(unrelated.kind).toBe("none");
+  });
+
+  test("keeps later registrations after a Codex-only entry", () => {
+    const second = { ...GUARD, script: "second" };
+    const manifest = build({ [PRE]: [GUARD_GROUP, group(second.script, "Bash")] }, [
+      GUARD,
+      entry,
+      second,
+    ]);
+    expect(parse(manifest.json).hooks[PRE]?.map((g) => g.hooks[0]?.command)).toEqual(
+      [GUARD, entry, second].map((item) => codexHookCommand(item.script))
+    );
+  });
+
+  test("rejects catch-alls, expressions, repeats and ambiguous sources", () => {
+    for (const tools of [[], [""], ["*"], ["bad|Bash"], ["mcp__.*"], [ask, ask]]) {
+      // Malformed runtime input must never turn into an unfiltered hook.
+      const malformed = { ...entry, codexTools: tools } as unknown as CodexRegistration;
+      expect(() => build(input, [GUARD, malformed])).toThrow(/Codex-only/);
+    }
+    const mixed = { ...entry, claudeMatcher: "Bash" } as unknown as CodexRegistration;
+    expect(() => build(input, [GUARD, mixed])).toThrow(/Codex-only/);
+    expect(() => build(input, [GUARD, entry, entry])).toThrow(/Codex-only/);
   });
 });
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { selectWorker } from "@minsky/domain/session/worker-preparation";
 import { preparedWorker } from "../../src/adapters/shared/commands/session/worker-handoff";
+import { HookDiscoveryRefused, inspectHookSources } from "./gemini-hook-sources";
 import { openChangeMonitor } from "./macos-vnode-watch";
 import { checkRestrictedGemini, type ReviewHost } from "./restricted-gemini";
 
@@ -207,6 +208,75 @@ test("private offline run withholds restored hook and in-place settings changes"
     transient: "rejected",
     settings: "rejected",
   });
+});
+
+test("only observed settings failures reach the parent, before any decision", async () => {
+  const marker = "invented-private-value";
+  const home = "/private/home";
+  const cli = `${home}/.gemini/antigravity-cli`;
+  const directories = new Set(["/", "/private", "/private/tmp", cwd, home, `${home}/.gemini`, cli]);
+  let decisions = 0;
+  let launches = 0;
+  let reads = 0;
+  async function rejected(open: ReviewHost["open"]) {
+    const result = await checkRestrictedGemini(
+      {
+        ...packet,
+        get handoff() {
+          reads++;
+          return packet.handoff;
+        },
+      },
+      cwd,
+      () => {
+        decisions++;
+        return undefined;
+      },
+      {
+        open,
+        async launch() {
+          launches++;
+          throw new Error("Unexpected invocation");
+        },
+      }
+    );
+    expect([reads, decisions, launches]).toEqual([0, 0, 0]);
+    expect(result).toMatchObject({ state: "rejected", mayRetry: false });
+    expect(result).not.toHaveProperty("answer");
+    expect(result).not.toHaveProperty("accept");
+    const visible = JSON.stringify(result);
+    for (const value of [marker, home, cwd, "modelProvider"]) expect(visible).not.toContain(value);
+    return result;
+  }
+  const inspect = (manifest: () => unknown) =>
+    rejected(() => {
+      inspectHookSources(
+        { home, cwd },
+        {
+          guard: (path) =>
+            directories.has(path)
+              ? "directory"
+              : path === `${cli}/settings.json`
+                ? "file"
+                : "absent",
+          entries: () => [],
+          manifest,
+        }
+      );
+      throw new Error("Unexpected discovery success");
+    });
+  const mixed = await inspect(() => ({ [marker]: { nested: marker }, modelProvider: marker }));
+  expect(mixed).toMatchObject({ observationFailure: "settings-shape", settingsFailure: "mixed" });
+  const malformed = await inspect(() => JSON.parse(marker));
+  expect(malformed).toMatchObject({ observationFailure: "settings-unreadable" });
+  expect(malformed).not.toHaveProperty("settingsFailure");
+  for (const category of ["settings-shape", "hook-source"] as const) {
+    const injected = await rejected(() => {
+      throw Object.assign(new HookDiscoveryRefused(category), { settingsFailure: marker });
+    });
+    expect(injected).toMatchObject({ observationFailure: category });
+    expect(injected).not.toHaveProperty("settingsFailure");
+  }
 });
 
 test("a failed observer contributes only a verified category to the parent", async () => {
