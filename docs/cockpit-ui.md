@@ -336,17 +336,20 @@ header ("Collapsed rendering under a narrow filter").
 
 ## Services (`/services`)
 
-The home page shows service health as one calm line when everything is fine,
-and expands a service's full status card only when something is off. **Services**
-is the page for reading a healthy service: it always renders the MCP server,
-reviewer bot, ops daemon, cockpit daemon and embeddings cards, each with its
-normal healthy or anomalous presentation. The ops daemon's card lists the
-background loops it runs: whether each is enabled, whether it would write
-(`execute`) or only log its plan (`dry-run`), its interval, when it last ran
-and how many times it has failed since the daemon started. Reach it from the **Services** entry in the rail, from the command
-palette (Cmd-K, "Services"), or from the home page: each service name in the calm
-line links to that service's card (`/services#<widget-id>`), and `details →`
-opens the page itself.
+Home lists only services with a verified healthy reading. **Checking** means
+the first reading is still pending. **Unavailable** means Home could not verify
+the current reading, even if the last check succeeded. Neither means the
+service is down. An explicit alarm expands the status card. If the card lacks
+the data it needs, the **Alarm** link still opens the service.
+
+On Home, **Reviewer** opens `/reviewer`. Other service names link to their
+cards at `/services#<widget-id>`. The `details →` link opens **Services**,
+also available in the rail and command palette (Cmd-K, "Services").
+
+**Services** shows all five cards, including healthy ones. The Ops card lists
+each background loop, whether it is enabled, whether it can write (`execute`)
+or only log its plan (`dry-run`), its interval, its last run and the number of
+failures since the daemon started.
 
 Above the cards, Services shows the Mac’s most recent completed sleep since
 boot. The start time appears in your local time zone. The duration comes from
