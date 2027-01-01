@@ -66,8 +66,9 @@ export function validateHomeResolutionDestination(input: {
 }
 
 export function validateCreateHomeResolution(params: Record<string, unknown>): void {
+  const pathParam = params[HOME_RESOLUTION_PATH_PARAM] as AskHomeResolutionPath | undefined;
   validateHomeResolutionDestination({
-    path: params[HOME_RESOLUTION_PATH_PARAM] as AskHomeResolutionPath | undefined,
+    path: pathParam ?? readAskHomeResolutionPath(params.metadata),
     parentSessionId: params.parentSessionId as string | undefined,
     contextRefs: params.contextRefs as Array<{ kind?: string; ref?: string }> | undefined,
   });
@@ -82,7 +83,10 @@ export function validateEditHomeResolution(
   }
 ): void {
   const pathParam = params[HOME_RESOLUTION_PATH_PARAM] as AskHomeResolutionPath | undefined;
-  const path = pathParam ?? readAskHomeResolutionPath(existing.metadata);
+  const metadataPath = readAskHomeResolutionPath(params.metadata ?? existing.metadata);
+  const path =
+    pathParam ??
+    (metadataPath !== "unknown" ? metadataPath : readAskHomeResolutionPath(existing.metadata));
   const contextRefs =
     (params.contextRefs as Array<{ kind?: string; ref?: string }> | undefined) ??
     existing.contextRefs;

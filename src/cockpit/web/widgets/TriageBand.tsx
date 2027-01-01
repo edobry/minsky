@@ -46,6 +46,7 @@ import { entityToPath } from "../lib/entity-codec";
 import { answerModeFor } from "../lib/ask-groups";
 import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 import { filterParamKey } from "../lib/useListControls";
+import { Prose } from "../components/Prose";
 
 // ---------------------------------------------------------------------------
 // Display tiers
@@ -209,22 +210,25 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   // Keep the complete condition on Home. Only the request text is shown,
   // never access-panel fields. A link alone cannot establish a requirement.
   const expandedText = instruction && instruction.length > 180 ? instruction : null;
-  const answer = (
-    <TriageRow ask={ask} linkedWork={linkedWork} instruction={expandedText ? null : instruction} />
-  );
+  const shortInstruction = expandedText ? null : instruction;
+  const answer = <TriageRow ask={ask} linkedWork={linkedWork} />;
   const showEvidenceLinks = refs.length > 0 && path !== "inline";
-  if (!showEvidenceLinks && !showParent && !expandedText) return answer;
   return (
     <div>
       {answer}
+      {shortInstruction && (
+        <div className="px-3 pb-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <Prose className="text-xs text-muted-foreground">{shortInstruction}</Prose>
+        </div>
+      )}
       {expandedText && (
         <details className="group/instructions px-3 text-sm [overflow-wrap:anywhere]">
           <summary className="min-h-11 cursor-pointer py-3 font-medium text-primary focus-visible:ring-2 focus-visible:ring-ring">
             Read full instructions
           </summary>
-          <p className="hidden whitespace-pre-wrap pb-2 group-open/instructions:block">
-            {expandedText}
-          </p>
+          <div className="hidden pb-2 group-open/instructions:block">
+            <Prose className="text-sm text-muted-foreground">{expandedText}</Prose>
+          </div>
         </details>
       )}
       {showParent && (
@@ -251,15 +255,7 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   );
 }
 
-function TriageRow({
-  ask,
-  linkedWork,
-  instruction,
-}: {
-  ask: AskItem;
-  linkedWork?: LinkedWork;
-  instruction: string | null;
-}) {
+function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
   const deadline = formatDeadlineRemaining(ask.deadline);
   const { projects, selectedSlug } = useProject();
   const project = shouldShowProjectIndicator(projects, selectedSlug)
@@ -285,11 +281,6 @@ function TriageRow({
               className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
             />
           </div>
-          {instruction && (
-            <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-              {instruction}
-            </p>
-          )}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="font-medium text-foreground" title={ask.kind}>
               {label}

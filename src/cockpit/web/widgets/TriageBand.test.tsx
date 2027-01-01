@@ -181,6 +181,23 @@ describe("TriageBand component", () => {
     expect(screen.getAllByText("mt#42")).toHaveLength(2);
   });
 
+  test("renders an Ask question as Markdown instead of literal syntax", async () => {
+    stubAsks([
+      ask({
+        id: "md",
+        kind: "direction.decide",
+        createdAt: "2026-07-01T00:00:00Z",
+        title: "Pick a label order",
+        question: "Use **season** order, not `size`.",
+      }),
+    ]);
+    renderBand();
+    const strong = await screen.findByText("season");
+    expect(strong.tagName).toBe("STRONG");
+    expect(screen.queryByText("Use **season** order, not `size`.")).toBeNull();
+    expect(screen.getByText("size").tagName).toBe("CODE");
+  });
+
   test("shows the actual workspace instructions separately from the response control and evidence", async () => {
     const common = {
       kind: "direction.decide" as const,
@@ -206,18 +223,18 @@ describe("TriageBand component", () => {
       ask({ ...common, id: "unspecified", question: "" }),
     ]);
     renderBand();
-    const first = await screen.findByText(required);
-    expect(first.closest("a")?.getAttribute("href")).toBe("/ask/compare");
-    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/choose");
-    expect(
-      screen.getByText("Workspace requirement unknown").closest("a")?.getAttribute("href")
-    ).toBe("/ask/unspecified");
-    expect(first.closest("a")?.textContent).toContain("Check workspace first");
-    expect(first.closest("a")?.textContent).not.toContain("Write a reply");
-    expect(screen.getByText(inline).closest("a")?.textContent).toContain("Write a reply");
-    expect(screen.getByText(inline).closest("a")?.textContent).not.toContain(
-      "Check workspace first"
-    );
+    await screen.findByText(required);
+    expect(screen.getByText(inline)).toBeDefined();
+    expect(screen.getByText("Workspace requirement unknown")).toBeDefined();
+    const compare = document.querySelector('a[href="/ask/compare"]');
+    const choose = document.querySelector('a[href="/ask/choose"]');
+    expect(compare?.getAttribute("href")).toBe("/ask/compare");
+    expect(choose?.getAttribute("href")).toBe("/ask/choose");
+    expect(document.querySelector('a[href="/ask/unspecified"]')).not.toBeNull();
+    expect(compare?.textContent).toContain("Check workspace first");
+    expect(compare?.textContent).not.toContain("Write a reply");
+    expect(choose?.textContent).toContain("Write a reply");
+    expect(choose?.textContent).not.toContain("Check workspace first");
     expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(2);
   });
 
@@ -244,17 +261,13 @@ describe("TriageBand component", () => {
       ask({ ...common, id: "long", question: "A long conditional request. ".repeat(10) }),
     ]);
     renderBand();
-    expect((await screen.findByText(required)).closest("a")?.getAttribute("href")).toBe(
-      "/ask/logs"
-    );
-    expect(screen.getByText(required).closest("a")?.textContent).toContain(
-      "Workspace visit required"
-    );
-    expect(screen.getByText(required).closest("a")?.textContent).not.toContain("Write a reply");
-    expect(screen.getByText(required).closest("a")?.textContent).not.toContain(
-      "Check workspace first"
-    );
-    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/color");
+    await screen.findByText(required);
+    const logs = document.querySelector('a[href="/ask/logs"]');
+    expect(logs?.getAttribute("href")).toBe("/ask/logs");
+    expect(logs?.textContent).toContain("Workspace visit required");
+    expect(logs?.textContent).not.toContain("Write a reply");
+    expect(logs?.textContent).not.toContain("Check workspace first");
+    expect(document.querySelector('a[href="/ask/color"]')?.getAttribute("href")).toBe("/ask/color");
     // Long instructions remain readable without leaving Home, even without a workspace ID.
     const long = screen.getByText("A long conditional request. ".repeat(10).trim());
     expect(
@@ -291,9 +304,11 @@ describe("TriageBand component", () => {
     const details = screen.getByText(required).closest("details");
     expect(details?.closest("a")).toBeNull();
     expect(details?.querySelector("summary")?.textContent).toBe("Read full instructions");
-    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/inline");
+    expect(document.querySelector('a[href="/ask/inline"]')?.getAttribute("href")).toBe(
+      "/ask/inline"
+    );
     expect(screen.queryByText("Workspace requirement unknown")).toBeNull();
-    expect(screen.getByText(inline).closest("a")?.textContent).toContain("Write a reply");
+    expect(document.querySelector('a[href="/ask/inline"]')?.textContent).toContain("Write a reply");
     expect(
       screen.getByText("Ask packing", { selector: "a *" }).closest("a")?.textContent
     ).toContain("Check workspace first");
@@ -328,10 +343,12 @@ describe("TriageBand component", () => {
     expect(target.getAttribute("href")).toBe("/agents/check-12");
     expect(target.parentElement?.querySelector('a[href="/ask/inspect"]')).not.toBeNull();
     expect(target.parentElement?.querySelector('a[href="/ask/here"]')).toBeNull();
-    const here = screen.getByText(/Reply here with your choice/).closest("a");
-    expect(here?.textContent).toContain("Write a reply");
-    const inspect = screen.getByText(/Compare the labels/).closest("a");
-    expect(inspect?.textContent).toContain("Check workspace first");
+    expect(screen.getByText(/Reply here with your choice/)).toBeDefined();
+    expect(document.querySelector('a[href="/ask/here"]')?.textContent).toContain("Write a reply");
+    expect(screen.getByText(/Compare the labels/)).toBeDefined();
+    expect(document.querySelector('a[href="/ask/inspect"]')?.textContent).toContain(
+      "Check workspace first"
+    );
     expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
   });
 

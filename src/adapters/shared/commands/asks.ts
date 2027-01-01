@@ -2551,7 +2551,11 @@ export function registerAsksCommands(
           });
         }
 
-        if (params.homeResolutionPath !== undefined || params.contextRefs !== undefined) {
+        if (
+          params.homeResolutionPath !== undefined ||
+          params.contextRefs !== undefined ||
+          params.metadata !== undefined
+        ) {
           const repo = await buildAskRepository(container);
           const resolvedId = await resolveAskIdInput(params.id as string, container);
           const existing = repo ? await repo.getById(resolvedId) : null;
@@ -2597,6 +2601,17 @@ export function registerAsksCommands(
             id,
             params.options as Array<{ label: string; value?: unknown }>
           );
+        }
+
+        if (
+          params.homeResolutionPath !== undefined ||
+          params.contextRefs !== undefined ||
+          params.metadata !== undefined
+        ) {
+          const existing = await repo.getById(id);
+          if (existing) {
+            validateEditHomeResolution(params as Record<string, unknown>, existing);
+          }
         }
 
         const edited = await editAskContent(repo, {

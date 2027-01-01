@@ -37,6 +37,12 @@ function createCommand() {
   return command;
 }
 
+function editCommand() {
+  const command = sharedCommandRegistry.getCommand("asks.edit");
+  if (!command) throw new Error("asks.edit is not registered");
+  return command;
+}
+
 describe("asks.create: homeResolutionPath wiring", () => {
   afterAll(unregisterAsks);
 
@@ -68,9 +74,7 @@ describe("asks.edit: homeResolutionPath wiring", () => {
   test("the parameter is part of the command", () => {
     unregisterAsks();
     registerAsksCommands(undefined, { repo: new FakeAskRepository() });
-    const command = sharedCommandRegistry.getCommand("asks.edit");
-    if (!command) throw new Error("asks.edit is not registered");
-    expect(command.parameters).toHaveProperty(HOME_RESOLUTION_PATH_PARAM);
+    expect(editCommand().parameters).toHaveProperty(HOME_RESOLUTION_PATH_PARAM);
   });
 
   test("homeResolutionPath is stored on metadata when edited", async () => {
@@ -84,9 +88,7 @@ describe("asks.edit: homeResolutionPath wiring", () => {
       } as never,
       {} as never
     )) as { id: string };
-    const edit = sharedCommandRegistry.getCommand("asks.edit");
-    if (!edit) throw new Error("asks.edit is not registered");
-    await edit.execute(
+    await editCommand().execute(
       { id: created.id, [HOME_RESOLUTION_PATH_PARAM]: "workspace" } as never,
       {} as never
     );
@@ -114,5 +116,26 @@ describe("homeResolutionPath workspace destination", () => {
       message = (error as Error).message;
     }
     expect(message).toContain("parentSessionId or a session in contextRefs");
+  });
+
+  test("asks.edit execute refuses workspace without a session destination", async () => {
+    unregisterAsks();
+    const repo = new FakeAskRepository();
+    registerAsksCommands(undefined, { repo });
+    const created = (await createCommand().execute(LABEL_ORDER_ASK as never, {} as never)) as {
+      id: string;
+    };
+    let message = "";
+    try {
+      await editCommand().execute(
+        { id: created.id, [HOME_RESOLUTION_PATH_PARAM]: "workspace" } as never,
+        {} as never
+      );
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("parentSessionId or a session in contextRefs");
+    const stored = await repo.getById(created.id);
+    expect(stored?.metadata?.[ASK_HOME_RESOLUTION_PATH_KEY]).toBeUndefined();
   });
 });
