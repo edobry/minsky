@@ -224,8 +224,8 @@ integers. The service checks these at startup, even when recovery is off.
 | Setting                                        | Default   | Effect                                                                                                                       |
 | ---------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `REVIEWER_BOOT_RECOVERY_ENABLED`               | Enabled   | Recovers interrupted reviews at startup. Only the exact value `false` disables recovery.                                     |
-| `REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`            | `3600000` | Oldest interrupted review to recover, in milliseconds (one hour).                                                            |
-| `REVIEWER_BOOT_RECOVERY_MAX_ROWS`              | `20`      | Maximum deliveries to recover at startup, excluding manual requests made during a hold. The age limit still applies to both. |
+| `REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`            | `3600000` | Age limit in milliseconds (one hour) for all recovery candidates, including requests exempt from the row limit.              |
+| `REVIEWER_BOOT_RECOVERY_MAX_ROWS`              | `20`      | Caps ordinary candidate rows before filtering and grouping. Both stored `/review` and held `/retrigger` requests are exempt. |
 | `REVIEWER_INFLIGHT_MARKER_TTL_MS`              | `180000`  | Time to expiry after a claim or heartbeat, in milliseconds. Values below `120000` select the default.                        |
 | `MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS` | `90`      | Age in days beyond which the daily cleanup removes webhook events.                                                           |
 
@@ -247,11 +247,15 @@ either value selects one repository, using the fallback for the missing part.
 The [merge-state sweeper](#recovery-layer-activation) uses each workspace’s
 repository URL and falls back to that pair only if it cannot identify the repository.
 
+For non-draft PRs, the review sweeper reads only the tier marker in the PR
+body. It skips Tier 1 and checks Tier 3. Without a marker, it applies the
+Tier 2 setting even if the webhook would classify the PR as Tier 3.
+
 | Setting                                    | Default    | Effect                                                                                                                              |
 | ------------------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `SWEEPER_REPO_OWNER`                       | `edobry`   | Owner to use when selecting a single repository or falling back.                                                                    |
 | `SWEEPER_REPO_NAME`                        | `minsky`   | Repository name to use with that owner.                                                                                             |
-| `SWEEPER_ENABLED`                          | `false`    | Checks for PR heads that still need a review.                                                                                       |
+| `SWEEPER_ENABLED`                          | `false`    | Checks non-draft PRs for missing reviews. Skips Tier 2 and unmarked PRs unless `MINSKY_REVIEWER_TIER2_ENABLED` is on.               |
 | `SWEEPER_INTERVAL_MS`                      | `600000`   | Time between review sweeps in milliseconds (ten minutes). Positive intervals below `300000` trigger a warning.                      |
 | `SWEEPER_BOOT_CATCHUP_ENABLED`             | `true`     | Runs a review sweep at startup if the review sweeper is enabled.                                                                    |
 | `MERGE_STATE_SWEEPER_BOOT_CATCHUP_ENABLED` | `true`     | Runs a merge-state sweep at startup if the merge-state sweeper is enabled.                                                          |
