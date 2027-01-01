@@ -128,12 +128,12 @@ minsky init
 minsky setup
 ```
 
-For Claude Code and Cursor, `minsky setup` writes a shim entry that talks to the
+For Claude Code, Cursor, and Grok Build, `minsky setup` writes a shim entry that talks to the
 shared local MCP daemon at `http://127.0.0.1:48765/mcp`. Setup tries to start that
 daemon if it is not already running, and warns if it cannot. Check it with
 `minsky mcp status`, or start it with `minsky mcp start --http --local-daemon`.
-`minsky mcp register --client cursor` writes the same Cursor shim and does not
-start the daemon; start it yourself before opening a chat. See
+`minsky mcp register --client cursor` and `minsky mcp register --client grok` write the same
+shim and do not start the daemon; start it yourself before opening a chat. See
 [The local shared MCP daemon](docs/local-mcp-daemon.md).
 
 #### What to commit
@@ -194,9 +194,9 @@ Grok Build and Cursor agents read generated rules from `.cursor/rules/` and skil
 `.minsky/rules/` and `.minsky/skills/`. After a fresh clone, run `minsky setup` so those
 outputs exist, then `minsky compile` after you edit a source.
 
-MCP for both clients is the project file `.cursor/mcp.json`, written by
-`minsky setup --client cursor` or `minsky mcp register --client cursor` until a Grok client
-exists. The attach path, folder trust, and desktop approval are in
+MCP for both clients is the project file `.cursor/mcp.json`. Cursor uses
+`minsky setup --client cursor` or `minsky mcp register --client cursor`. Grok Build uses
+`minsky setup --client grok` or `minsky mcp register --client grok`. The attach path, folder trust, and desktop approval are in
 [The local shared MCP daemon](docs/local-mcp-daemon.md). A nested workspace may be untrusted:
 project rules and MCP load only from a trusted folder.
 
