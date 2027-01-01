@@ -235,6 +235,18 @@ test("the configuration schema knows the key", () => {
   expect(configurationSchema.safeParse({ compile: { target: [] } }).success).toBe(false);
 });
 
+test("embedded Grok adapter text matches the runnable adapter source", () => {
+  const source = readFileSync(
+    join(REPO, "packages/domain/src/compile/grok-hook-adapter.ts"),
+    "utf8"
+  );
+  const embedded = readFileSync(
+    join(REPO, "packages/domain/src/compile/grok-hook-adapter.txt"),
+    "utf8"
+  );
+  expect(embedded).toBe(source);
+});
+
 describe("this repository, with its generated outputs removed", () => {
   const CURSOR_HOOK_LIST = ".cursor/hooks.json";
   const CURSOR_HOOK_DIR = ".cursor/hooks";

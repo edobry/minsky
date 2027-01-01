@@ -436,7 +436,7 @@
       },
       {
         "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/two-strikes-record.ts\"",
-        "matcher": "(?:Bash|Shell)|Edit|Write|Read|Grep|Glob|mcp__.*",
+        "matcher": "(?:Bash|Shell)|Edit|Write|Read|Grep|Glob|(?:mcp__.*|MCP:.*)",
         "timeout": 5
       },
       {
@@ -451,7 +451,7 @@
       },
       {
         "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
-        "matcher": "mcp__.*",
+        "matcher": "(?:mcp__.*|MCP:.*)",
         "timeout": 30
       }
     ],

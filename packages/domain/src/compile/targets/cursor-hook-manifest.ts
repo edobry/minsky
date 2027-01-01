@@ -40,6 +40,7 @@ export function toGrokMatcher(matcher: string): string {
   mapped = mapped.replace(/\bAgent\b/g, "(?:Agent|Task)");
   mapped = mapped.replace(/mcp__\.\+__([A-Za-z0-9_-]+)/g, "(?:mcp__.+__$1|$1|MCP:$1)");
   mapped = mapped.replace(/mcp__([A-Za-z0-9_-]+)__([A-Za-z0-9_-]+)/g, "(?:mcp__$1__$2|$2|MCP:$2)");
+  mapped = mapped.replace(/mcp__\.\*/g, "(?:mcp__.*|MCP:.*)");
   return mapped;
 }
 

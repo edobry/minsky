@@ -10,6 +10,7 @@
 
 import { join } from "path";
 import realFs from "fs/promises";
+import adapterSource from "../grok-hook-adapter.txt";
 import {
   buildCursorHookManifest,
   CURSOR_HOOK_LIST_DESCRIPTION,
@@ -25,26 +26,6 @@ import type {
 const LIST_REL = ".cursor/hooks.json";
 const ADAPTER_REL = ".cursor/hooks/grok-hook-adapter.ts";
 const WITHHELD_REL = ".cursor/hooks.withheld.md";
-
-function adapterSourceCandidates(): string[] {
-  const here = import.meta.dir;
-  return [
-    join(here, "grok-hook-adapter.ts"),
-    join(here, "..", "grok-hook-adapter.ts"),
-    join(here, "..", "packages", "domain", "src", "compile", "grok-hook-adapter.ts"),
-  ];
-}
-
-async function readAdapterSource(): Promise<string> {
-  for (const path of adapterSourceCandidates()) {
-    try {
-      return String(await realFs.readFile(path, "utf-8"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
-    }
-  }
-  throw new Error("Grok hook adapter source not found beside the compile target or the bundle");
-}
 
 async function existingListIsForeign(listPath: string, fs: MinskyCompileFsDeps): Promise<boolean> {
   try {
@@ -119,7 +100,7 @@ function makeCursorHooksTarget(): MinskyCompileTarget {
         };
       }
       const manifest = buildCursorHookManifest(settings.hooks ?? {});
-      const adapter = await readAdapterSource();
+      const adapter = adapterSource;
       const files = [
         { path: listPath, content: manifest.json },
         { path: join(workspacePath, ADAPTER_REL), content: adapter },

@@ -32,6 +32,11 @@ describe("toGrokMatcher", () => {
   test("maps Agent to Task", () => {
     expect(toGrokMatcher("Agent")).toBe("(?:Agent|Task)");
   });
+
+  test("maps the mcp__.* wildcard to MCP: names as well", () => {
+    expect(toGrokMatcher("mcp__.*")).toBe("(?:mcp__.*|MCP:.*)");
+    expect(toGrokMatcher("Bash|Edit|Write|Read|Grep|Glob|mcp__.*")).toContain("MCP:.*");
+  });
 });
 
 describe("buildCursorHookManifest", () => {

@@ -60,10 +60,6 @@ export function stageBundle(out: string, commit: string, macManifest?: string) {
   cpSync(join(ROOT, "packages/domain/src/rules/corpus"), join(out, "rules/corpus"), {
     recursive: true,
   });
-  cpSync(
-    join(ROOT, "packages/domain/src/compile/grok-hook-adapter.ts"),
-    join(out, "grok-hook-adapter.ts")
-  );
   const page = join(out, "cockpit-web");
   buildPage(ROOT, page, macManifest);
   if (commit) writeFileSync(join(out, ".build-stamp"), commit);

@@ -46,6 +46,7 @@ const CODEX_HOOK_LIST_SOURCES = [
 const CURSOR_HOOK_LIST_SOURCES = [
   ".claude/settings.json",
   "packages/domain/src/compile/grok-hook-adapter.ts",
+  "packages/domain/src/compile/grok-hook-adapter.txt",
   "packages/domain/src/compile/targets/cursor-hook-manifest.ts",
   "packages/domain/src/compile/targets/cursor-hooks.ts",
 ];
