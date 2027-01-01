@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed .claude/settings.json, mirroring enforcement-mapping.ts's own production read path; mocking it would defeat the parity check's purpose (mt#975)
 import * as fs from "fs";
 import * as path from "path";
+import { claudeHookScript } from "../compile/targets/codex-hook-manifest";
 import {
   ENFORCEMENT_MAPPINGS,
   NON_ENFORCEMENT_CLAUDE_HOOKS,
@@ -334,23 +335,28 @@ function findSettingsJsonPath(startDir: string): string {
 function readClaudeHookCommands(settingsPath: string): Set<string> {
   // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed settings.json to catch real drift between it and enforcement-mapping.ts; an in-memory fixture couldn't detect a hook that rots undetected in the actual file (mt#975)
   const raw = fs.readFileSync(settingsPath, "utf8");
-  const settings: unknown = JSON.parse(raw);
+  return registeredClaudePaths(JSON.parse(raw));
+}
+
+function registeredClaudePaths(settings: unknown): Set<string> {
   const configPaths = new Set<string>();
   const HOOK_COMMAND_PATTERN = /\.claude\/hooks\/[^/"]+\.ts$/;
 
-  function walk(node: unknown): void {
+  const hooks =
+    settings && typeof settings === "object" && "hooks" in settings ? settings.hooks : undefined;
+  function walk(node: unknown, event = ""): void {
     if (Array.isArray(node)) {
-      for (const item of node) walk(item);
+      for (const item of node) walk(item, event);
       return;
     }
     if (node !== null && typeof node === "object") {
       for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
         if (key === "command" && typeof value === "string") {
-          const match = value.match(HOOK_COMMAND_PATTERN);
+          const match = claudeHookScript(event, value).match(HOOK_COMMAND_PATTERN);
           if (match) configPaths.add(match[0]);
           continue;
         }
-        walk(value);
+        walk(value, node === hooks ? key : event);
       }
     }
   }
@@ -358,6 +364,20 @@ function readClaudeHookCommands(settingsPath: string): Set<string> {
   walk(settings);
   return configPaths;
 }
+
+it("counts only the exact marked prompt entry as its original hook path", () => {
+  const promptEvent = "UserPromptSubmit";
+  const script = ".claude/hooks/dispatch-userpromptsubmit.ts";
+  const marked = `$CLAUDE_PROJECT_DIR/${script} --minsky-claude-entry`;
+  const paths = (event: string, command: string) => [
+    ...registeredClaudePaths({ hooks: { [event]: [{ hooks: [{ command }] }] } }),
+  ];
+  // The Claude route marker changes the command, never the registered script.
+  expect(paths(promptEvent, marked)).toEqual([script]);
+  expect(paths("PreToolUse", marked)).toEqual([]);
+  expect(paths(promptEvent, `${marked} extra`)).toEqual([]);
+  expect(paths(promptEvent, `other/${script} --minsky-claude-entry`)).toEqual([]);
+});
 
 describe("settings.json hook parity", () => {
   // eslint-disable-next-line custom/no-real-fs-in-tests -- real cwd is required to locate the real, committed settings.json this test validates against (mt#975)

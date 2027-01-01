@@ -12,17 +12,23 @@ const usage = z.object({
   partialFailure: z.null(),
   payAsYouGo: z.unknown().optional(),
 });
-const included = z.object({ mode: z.literal("disabled") });
-// The CLI says "unlimited" when no monthly limit is set. Whether credit was bought or auto top-up
-// is on is not in its output, so credit added later shows only once some of it has been spent.
-const unspent = z.object({ mode: z.literal("unlimited"), usedCents: z.literal(0) });
+// The CLI meter and the account's additional usage can disagree. Keep the reported
+// amounts separate from eligibility and never infer a balance or a charge from them.
+const cents = z.int().nonnegative().nullable().catch(null);
+const grokMeter = z.object({
+  mode: z.enum(["disabled", "limited", "unlimited", "noPersonalLimit"]),
+  usedCents: cents,
+  limitCents: cents,
+});
+type GrokMeter = z.infer<typeof grokMeter>;
+
 // These plans pay for extra usage from prepaid credit and stop when it runs out. Teams share one
 // balance, and Pro and Pro+ are older plans that are billed afterwards.
 // https://docs.grok.com/build/agents-window/help/account-and-billing/overages
 const prepaid = plans.extract(["Free", "Plus", "Premium", "Super", "Ultra"]);
 const billing = {
   off: "Pay-as-you-go is off.",
-  none: "No monthly limit on paid usage is set. No paid usage is reported.",
+  none: "No monthly limit on paid usage is set. The Grok CLI reports no paid usage.",
   unverified: "Check billing before assigning work.",
 } as const;
 const identity = {
@@ -43,6 +49,7 @@ function unavailable(reason: "unavailable" | "expired" | "invalid") {
     weekly: null,
     includedOnly: false,
     paidUsage: "unverified",
+    payAsYouGo: null,
     how:
       reason === "expired"
         ? "The reported week has ended. Check again for the new allowance."
@@ -50,10 +57,27 @@ function unavailable(reason: "unavailable" | "expired" | "invalid") {
   } as const;
 }
 
-function readPaidUsage({ plan, payAsYouGo }: z.infer<typeof usage>): keyof typeof billing {
-  if (included.safeParse(payAsYouGo).success) return "off";
-  const unused = prepaid.safeParse(plan).success && unspent.safeParse(payAsYouGo).success;
-  return unused ? "none" : "unverified";
+function readPaidUsage(plan: string, meter: GrokMeter | null): keyof typeof billing {
+  if (meter?.mode === "disabled") return "off";
+  // An unset cap does not tell us about prepaid credit or auto top-up.
+  const unused = meter?.mode === "unlimited" && meter.usedCents === 0;
+  return unused && prepaid.safeParse(plan).success ? "none" : "unverified";
+}
+
+function dollars(cents: number) {
+  return `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+}
+
+/** Describe the CLI observation, never a reconciled account total. */
+export function grokBillingNotice(meter?: GrokMeter | null) {
+  if (!meter) return billing.unverified;
+  const { mode, usedCents, limitCents } = meter;
+  const cap = mode === "limited" && limitCents !== null ? dollars(limitCents) : null;
+  const detail =
+    usedCents === null
+      ? `${cap ? `${cap} limit, ` : ""}usage unknown`
+      : `${dollars(usedCents)}${cap ? ` of ${cap}` : ""} in pay-as-you-go usage`;
+  return `Grok CLI reports ${detail}. Usage & Billing may show a different total. ${billing.unverified}`;
 }
 
 /**
@@ -76,7 +100,9 @@ export function grokPlan(stdout: string | null, now: number) {
   if (end <= now) return unavailable("expired");
   if (!Number.isFinite(end) || end - now > WEEK_MS) return unavailable("invalid");
   const left = 100 - data.usedPercent;
-  const paidUsage = readPaidUsage(data);
+  const payAsYouGo = grokMeter.safeParse(data.payAsYouGo).data ?? null;
+  const paidUsage = readPaidUsage(data.plan, payAsYouGo);
+  const detail = paidUsage === "unverified" ? grokBillingNotice(payAsYouGo) : billing[paidUsage];
   const remaining = left > 0 && left < 0.01 ? "<0.01" : String(Number(left.toFixed(2)));
   return {
     ...identity,
@@ -89,7 +115,8 @@ export function grokPlan(stdout: string | null, now: number) {
     weekly: { remainingFraction: left / 100, resetsAt: data.resetsAt },
     includedOnly: paidUsage === "off",
     paidUsage,
-    how: `Grok reports ${remaining}% left this week. Renews ${data.resetsAt}. ${billing[paidUsage]}`,
+    payAsYouGo,
+    how: `Grok reports ${remaining}% left this week. Renews ${data.resetsAt}. ${detail}`,
   } as const;
 }
 
