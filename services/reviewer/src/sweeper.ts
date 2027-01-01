@@ -118,10 +118,11 @@ import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./infligh
 import { readPullRequestSnapshot, readPullRequestState, staleReviewReason } from "./boot-recovery";
 import { withTimeout } from "./with-timeout";
 import { UnavailableDiffError } from "./diff-reconstruction";
+import { alertReviewFailure } from "./failure-alert";
 import {
-  publishDiffTooLargeFailureCheckSafe,
-  updateSizeSkippedStatusCommentSafe,
-  writeStatusCommentWithConfig,
+  publishRecoveredSizeFailure,
+  reportDiffTooLargeCircuit,
+  type SizeNoticeOverrides,
 } from "./diff-too-large-notice";
 import {
   isDiffTooLargeCircuit,
@@ -386,14 +387,8 @@ export async function detectMissingReview(
 export type RunReviewFn = typeof runReview;
 
 /**
- * The `ReviewDomainDeps` keys a retrigger reports as missing (mt#4998).
- *
- * Every key of the type, deliberately: they all originate from the same
- * `DomainServices` boot, so in production they are present or absent together,
- * and enumerating the type rather than the two observed symptoms means a key
- * added to `ReviewDomainDeps` later is covered without a second edit here.
- * `satisfies` pins it to the type, so dropping a key from `ReviewDomainDeps`
- * fails the build rather than silently narrowing this check.
+ * Report all the dependencies from the same domain boot on a retrigger.
+ * Keep this list in sync with ReviewDomainDeps (mt#4998).
  */
 const MISSING_DOMAIN_DEP_KEYS = [
   "taskService",
@@ -402,6 +397,9 @@ const MISSING_DOMAIN_DEP_KEYS = [
   "askLookup",
   "sessionLookup",
 ] as const satisfies readonly (keyof ReviewDomainDeps)[];
+
+type RetriggerNoticeDeps = SizeNoticeOverrides &
+  Partial<Pick<SweeperDeps, "askEmitter" | "octokit" | "botLogin">>;
 
 /**
  * Retrigger a review for a missed PR by calling runReview directly.
@@ -428,25 +426,6 @@ const MISSING_DOMAIN_DEP_KEYS = [
  * selected — bounded by how many reviews are actually missing (typically 0-2),
  * against a review that itself runs for minutes. The two answer different questions and have different budgets.
  */
-export interface RetriggerNoticeDeps {
-  octokit?: Octokit;
-  botLogin?: string;
-  writeStatusComment?: (
-    owner: string,
-    repo: string,
-    prNumber: number,
-    body: string
-  ) => Promise<void>;
-  publishTerminalCheckRun?: (p: {
-    kind: "skip" | "failure";
-    owner: string;
-    repo: string;
-    prNumber: number;
-    headSha: string;
-    detail: string;
-  }) => Promise<void>;
-}
-
 export async function retriggerViaRunReview(
   config: ReviewerConfig,
   owner: string,
@@ -542,40 +521,23 @@ export async function retriggerViaRunReview(
       ...extractPgErrorContext(err),
     });
     if (err instanceof UnavailableDiffError) {
-      const examinedHeadSha = err.headSha || pr.headSha;
-      const octokit = noticeDeps?.octokit;
-      const botLogin = noticeDeps?.botLogin;
-      const lookupSnapshot =
-        octokit && botLogin
-          ? (targetPr: { owner: string; repo: string; prNumber: number }, signal?: AbortSignal) =>
-              readPullRequestSnapshot(octokit, botLogin, targetPr, signal)
-          : undefined;
-      const writeComment =
-        noticeDeps?.writeStatusComment ??
-        (octokit && botLogin
-          ? async (o: string, r: string, p: number, b: string) => {
-              await upsertStatusComment(octokit, o, r, p, b, botLogin, config.githubTimeoutMs);
-            }
-          : (o: string, r: string, p: number, b: string) =>
-              writeStatusCommentWithConfig(config, o, r, p, b));
-      await updateSizeSkippedStatusCommentSafe({
-        owner,
-        repo,
-        prNumber: pr.number,
-        examinedHeadSha,
-        timeoutMs: config.githubTimeoutMs,
-        lookupSnapshot,
-        writeComment,
-      });
-      await publishDiffTooLargeFailureCheckSafe({
-        owner,
-        repo,
-        prNumber: pr.number,
-        headSha: examinedHeadSha,
+      const target = { owner, repo, prNumber: pr.number, headSha: err.headSha || pr.headSha };
+      if (db) {
+        await alertReviewFailure(
+          db,
+          { ...target, deliveryId, stage: "sweeper", sizeRefusal: true, message: err.message },
+          { askEmitter: noticeDeps?.askEmitter }
+        );
+      }
+      const { octokit, botLogin } = noticeDeps ?? {};
+      await publishRecoveredSizeFailure(
         config,
-        octokit,
-        publishOverride: noticeDeps?.publishTerminalCheckRun,
-      });
+        target,
+        octokit && botLogin
+          ? (p, signal) => readPullRequestSnapshot(octokit, botLogin, p, signal)
+          : undefined,
+        noticeDeps
+      );
     }
   }
 }
@@ -585,7 +547,7 @@ export async function retriggerViaRunReview(
 // ---------------------------------------------------------------------------
 
 /** Dependencies injectable for tests. */
-export interface SweeperDeps {
+export interface SweeperDeps extends SizeNoticeOverrides {
   approvalLogger?: Pick<ReviewerLogger, "info" | "error">;
   octokit: Octokit;
   botLogin: string;
@@ -642,22 +604,6 @@ export interface SweeperDeps {
    * `selection: "all"`, and coverage-call-failure branches hermetically.
    */
   getInstallationCoverage?: GetInstallationCoverageFn;
-  /** Optional status-comment writer override for tests. */
-  writeStatusComment?: (
-    owner: string,
-    repo: string,
-    prNumber: number,
-    body: string
-  ) => Promise<void>;
-  /** Optional terminal check-run publisher override for tests. */
-  publishTerminalCheckRun?: (p: {
-    kind: "skip" | "failure";
-    owner: string;
-    repo: string;
-    prNumber: number;
-    headSha: string;
-    detail: string;
-  }) => Promise<void>;
 }
 
 /**
@@ -1101,12 +1047,16 @@ async function startMissingReviews(
       if (work && !work.startsReviews) return false;
 
       const dispatch = () =>
-        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps, {
-          octokit,
-          botLogin,
-          writeStatusComment: deps.writeStatusComment,
-          publishTerminalCheckRun: deps.publishTerminalCheckRun,
-        });
+        retriggerViaRunReview(
+          config,
+          pr.owner,
+          pr.repo,
+          pr,
+          runReviewFn,
+          db,
+          reviewDomainDeps,
+          deps
+        );
       // Not awaited. It reports its own errors and never throws.
       void (work ? work.review(dispatch) : dispatch());
       return true;
@@ -1118,62 +1068,6 @@ async function startMissingReviews(
     blocked,
     retriggeredCount: starts.filter(Boolean).length,
   };
-}
-
-/**
- * Report a head whose diff was confirmed too large for GitHub to serve (mt#4955).
- *
- * Uses the existing circuit-breaker Ask emitter and `alerted` guard, without
- * posting the separate generic review-stopped comment (the status comment already
- * surfaces the skipped-for-size notice).
- */
-async function reportDiffTooLargeCircuit(
-  deps: SweeperDeps,
-  db: ReviewerDb,
-  pr: MissingReviewPR,
-  open: OpenCircuit
-): Promise<void> {
-  if (open.alerted) return;
-
-  const alert = {
-    owner: pr.owner,
-    repo: pr.repo,
-    prNumber: pr.number,
-    headSha: pr.headSha,
-    errorClass: open.errorClass,
-    lastStatus: open.lastStatus,
-    lastMessage: open.lastMessage,
-    consecutiveCount: open.consecutiveCount,
-    circuitId: open.id,
-  };
-  const emitOutcome = deps.askEmitter
-    ? await deps.askEmitter.emitCircuitBreakerAlert(alert)
-    : "skipped";
-  if (emitOutcome === "failed") return;
-  await (deps.markCircuitAlertedFn ?? markCircuitAlerted)(db, open.id);
-
-  const { title, question } = circuitBreakerAskText(alert);
-  log.error("sweeper.circuit_breaker_tripped", {
-    event: "sweeper.circuit_breaker_tripped",
-    message: question,
-    owner: pr.owner,
-    repo: pr.repo,
-    pr: pr.number,
-    headSha: pr.headSha,
-    errorClass: open.errorClass,
-    lastStatus: open.lastStatus,
-    consecutiveCount: open.consecutiveCount,
-  });
-  void Promise.resolve(deps.alertSink?.notify("error", title, question)).catch(
-    (sinkErr: unknown) => {
-      log.warn("sweeper.alert_sink_unhandled", {
-        event: "sweeper.alert_sink_unhandled",
-        pr: pr.number,
-        headSha: pr.headSha,
-        error: getLoggableErrorSummary(sinkErr),
-      });
-    }
-  );
 }
 
 /**

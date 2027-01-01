@@ -35,7 +35,6 @@ import { withTimeout } from "./with-timeout";
 import { log } from "./logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
-  isReviewedRepository,
   requiresReviewerApproval,
   reviewedHeadFromBody,
 } from "@minsky/domain/repository/review-verdict";
@@ -304,27 +303,25 @@ export async function fetchPullRequestContext(
   owner: string,
   repo: string,
   prNumber: number,
-  // Per-call timeout. Protected PRs use a metadata read on each side of the
-  // parallel diff/file calls, so the total budget is up to 3 * timeoutMs.
+  // Protected reviews and size refusals bracket the parallel diff/file calls
+  // with metadata reads, so the total budget is up to 3 * timeoutMs.
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS
 ): Promise<PullRequestContext> {
   const readMetadata = () =>
     withTimeout("github.pulls.get", timeoutMs, (signal) =>
       octokit.rest.pulls.get({ owner, repo, pull_number: prNumber, request: { signal } })
     );
-  // GitHub's diff and file APIs address a mutable PR number. Avoid pairing
-  // one head's diff with another head's approval marker on a concurrent push.
-  const initial = readMetadata();
-  if (isReviewedRepository(owner, repo)) await initial;
-  const [prResponse, wholeDiff, fileListResult] = await Promise.all([
-    initial,
+  // A size refusal can stop retries on any repository. Snapshot before either
+  // PR-number read so a push during the fetch cannot stop the wrong head.
+  const { data: pr } = await readMetadata();
+  const [wholeDiff, fileListResult] = await Promise.all([
     fetchWholeDiff(octokit, owner, repo, prNumber, timeoutMs),
     fetchListFilesDetailed(octokit, owner, repo, prNumber, timeoutMs),
   ]);
   const fileEntries = fileListResult.status === "ok" ? fileListResult.entries : [];
 
-  const pr = prResponse.data;
-  if (requiresReviewerApproval(owner, repo, pr.base.ref)) {
+  const needsReconstruction = wholeDiff === null && fileListResult.status !== "error";
+  if (needsReconstruction || requiresReviewerApproval(owner, repo, pr.base.ref)) {
     const { data: latest } = await readMetadata();
     if (
       pr.head.sha !== latest.head.sha ||

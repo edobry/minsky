@@ -788,6 +788,7 @@ export function createApp(
                 repo,
                 prNumber,
                 headSha: examinedHeadSha,
+                sizeRefusal: isSizeRefusal,
                 deliveryId,
                 stage: "reviewer",
                 message,

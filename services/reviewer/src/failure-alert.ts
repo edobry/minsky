@@ -49,6 +49,7 @@
 
 import { and, eq, gt, ne, notInArray } from "drizzle-orm";
 import { FAILED_REVIEW_CLASSES } from "./failed-review";
+import { isDiffTooLargeCircuit } from "./submission-failure-tracker";
 import { log } from "./logger";
 import type { ReviewerDb } from "./db/client";
 import { webhookEventsTable } from "./db/schemas/webhook-events-schema";
@@ -445,23 +446,28 @@ async function fetchPriorFailures(
  */
 async function isOwnedByCircuitBreaker(
   db: ReviewerDb,
-  coords: { owner: string; repo: string; prNumber: number },
-  headSha: string
+  ctx: ReviewFailureContext
 ): Promise<boolean> {
   const rows = await db
-    .select({ id: submissionFailuresTable.id })
+    .select({
+      errorClass: submissionFailuresTable.errorClass,
+      circuitOpen: submissionFailuresTable.circuitOpen,
+    })
     .from(submissionFailuresTable)
     .where(
       and(
-        eq(submissionFailuresTable.owner, coords.owner),
-        eq(submissionFailuresTable.repo, coords.repo),
-        eq(submissionFailuresTable.prNumber, coords.prNumber),
-        eq(submissionFailuresTable.headSha, headSha),
+        eq(submissionFailuresTable.owner, ctx.owner),
+        eq(submissionFailuresTable.repo, ctx.repo),
+        eq(submissionFailuresTable.prNumber, ctx.prNumber),
+        eq(submissionFailuresTable.headSha, ctx.headSha),
         notInArray(submissionFailuresTable.errorClass, [...FAILED_REVIEW_CLASSES])
       )
     )
     .limit(1);
 
+  // A failed size write can leave an older submission row for this same
+  // head. Only a persisted size circuit takes responsibility for this alert.
+  if (ctx.sizeRefusal) return rows.some((row) => row.circuitOpen && isDiffTooLargeCircuit(row));
   return rows.length > 0;
 }
 
@@ -476,7 +482,8 @@ export interface ReviewFailureContext {
   readonly prNumber: number;
   readonly headSha: string;
   readonly deliveryId: string;
-  /** "reviewer" (server.ts) or "boot_recovery" (boot-recovery.ts). */
+  /** Set only by the typed diff refusal, never by matching an error message. */
+  readonly sizeRefusal?: boolean;
   readonly stage: string;
   readonly message: string;
   readonly stack?: string;
@@ -551,12 +558,20 @@ export async function recordReviewFailure(
   // The outcome write is unchanged behavior — it happens whether or not the
   // alert path below can run.
   await updateOutcome(db, ctx.deliveryId, "failed_at_reviewer", errorDetails);
+  return alertReviewFailure(db, ctx, deps);
+}
 
+/** Sweeps share the alert and deduplication rules but have no webhook row to update. */
+export async function alertReviewFailure(
+  db: ReviewerDb,
+  ctx: ReviewFailureContext,
+  deps: RecordReviewFailureDeps
+): Promise<ReviewFailureAlertOutcome> {
   try {
     const { errorClass, summary } = classifyReviewFailure(ctx.message);
     const coords = { owner: ctx.owner, repo: ctx.repo, prNumber: ctx.prNumber };
 
-    if (await isOwnedByCircuitBreaker(db, coords, ctx.headSha)) {
+    if (await isOwnedByCircuitBreaker(db, ctx)) {
       log.info("review_failure_alert.skipped_circuit_breaker", {
         event: "review_failure_alert.skipped_circuit_breaker",
         pr: ctx.prNumber,

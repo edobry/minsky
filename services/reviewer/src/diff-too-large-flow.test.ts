@@ -27,7 +27,10 @@ import {
 import { REVIEW_STOPPED_MARKER } from "./failed-review";
 import { buildCheckRunPayload } from "./check-run-publisher";
 import { ReviewDrain } from "./review-drain";
-import { shouldWriteSizeSkippedNotice } from "./diff-too-large-notice";
+import {
+  shouldWriteSizeSkippedNotice,
+  updateSizeSkippedStatusCommentSafe,
+} from "./diff-too-large-notice";
 import { recordReviewFailure } from "./failure-alert";
 import { submissionFailuresTable } from "./db/schemas/submission-failures-schema";
 import type { WebhookEventRecord } from "./db/schemas/webhook-events-schema";
@@ -36,6 +39,7 @@ const SECRET = "test-webhook-secret-mt4955";
 const HEAD_A = "a".repeat(40);
 const HEAD_B = "b".repeat(40);
 const HEAD_C = "c".repeat(40);
+const REVIEWER_LOGIN = "minsky-reviewer[bot]";
 const REVIEW_SKIPPED_PREFIX = "Review skipped —";
 const RETRY_FOOTER = "- `/review` — request a fresh review";
 
@@ -110,7 +114,7 @@ function tooLarge406(): Error {
 }
 
 /** In-memory fake DB recording submission-failure upserts and webhook outcomes. */
-function createRecordingDb(initialCircuits: OpenCircuit[] = []) {
+function createRecordingDb(initialCircuits: OpenCircuit[] = [], rejectCircuitWrite = false) {
   const circuits = new Map<string, OpenCircuit>();
   for (const c of initialCircuits) {
     circuits.set(submissionFailureKey("edobry", "minsky", c.prNumber, c.headSha), c);
@@ -132,6 +136,7 @@ function createRecordingDb(initialCircuits: OpenCircuit[] = []) {
       const sqlText = chunks.join("");
       executedSql.push({ sqlText, params });
       if (sqlText.includes("INSERT INTO reviewer_submission_failures")) {
+        if (rejectCircuitWrite) return Promise.reject(new Error("circuit write rejected"));
         const [owner, repo, prNumber, headSha, errorClass, lastStatus, lastMessage, initialOpen] =
           params as [string, string, number, string, string, number | null, string, boolean];
         const key = submissionFailureKey(owner, repo, prNumber, headSha);
@@ -234,6 +239,37 @@ function makeOverCapOctokit(headSha: string, listError?: Error): Octokit {
 }
 
 describe("shouldWriteSizeSkippedNotice (head-recheck guard)", () => {
+  test("a draft or unverifiable PR never gets a PR-wide size notice", async () => {
+    const comments: string[] = [];
+    const notice = {
+      owner: "edobry",
+      repo: "minsky",
+      prNumber: 42,
+      examinedHeadSha: HEAD_B,
+      timeoutMs: 1_000,
+      writeComment: async (_o: string, _r: string, _n: number, body: string) => {
+        comments.push(body);
+      },
+    };
+    await updateSizeSkippedStatusCommentSafe(notice);
+    await updateSizeSkippedStatusCommentSafe({
+      ...notice,
+      lookupSnapshot: async () => ({
+        state: "open",
+        draft: true,
+        headSha: HEAD_B,
+        lastOwnReviewAtHead: null,
+      }),
+    });
+    await updateSizeSkippedStatusCommentSafe({
+      ...notice,
+      lookupSnapshot: async () => {
+        throw new Error("snapshot unavailable");
+      },
+    });
+    expect(comments).toEqual([]);
+  });
+
   test("allows write only when PR is open, on examinedHeadSha, and not yet reviewed", () => {
     expect(
       shouldWriteSizeSkippedNotice(
@@ -485,7 +521,10 @@ describe("Boot recovery entry path — size refusal & alert suppression", () => 
               return { orderBy: () => ({ limit: () => Promise.resolve([row]) }) };
             }
             // isOwnedByCircuitBreaker query
-            return { limit: () => Promise.resolve([{ id: "c-boot" }]) };
+            return {
+              limit: () =>
+                Promise.resolve([{ errorClass: DIFF_TOO_LARGE_ERROR_CLASS, circuitOpen: true }]),
+            };
           },
         }),
       }),
@@ -574,7 +613,7 @@ describe("Boot recovery entry path — size refusal & alert suppression", () => 
 });
 
 describe("Sweeper entry path — suppression, new HEAD eligibility, and single alert ownership (AT3 & AT4)", () => {
-  function makeSweeperOctokit(prHeadSha: string): Octokit {
+  function makeSweeperOctokit(prHeadSha: string, issueCreateCalls?: unknown[]): Octokit {
     return {
       paginate: mock(async (fn: unknown) => {
         if (fn === listPullsSentinel) {
@@ -606,7 +645,10 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
         },
         issues: {
           listComments: mock(async () => ({ data: [] })),
-          createComment: mock(async () => ({ data: { id: 99 } })),
+          createComment: mock(async (args: unknown) => {
+            issueCreateCalls?.push(args);
+            return { data: { id: 99 } };
+          }),
           updateComment: mock(async () => ({ data: { id: 99 } })),
         },
       },
@@ -621,6 +663,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     const comments: string[] = [];
     const checks: TerminalCheckRunPublication[] = [];
     const asks: CircuitBreakerAlertContext[] = [];
+    const fallbackAlerts: unknown[] = [];
     const sinkAlerts: Array<{ title: string; body: string }> = [];
 
     const askEmitter: AskEmitter = {
@@ -629,7 +672,10 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
         return "created";
       },
       emitOperatorIncidentAlert: async () => "created",
-      emitReviewFailureAlert: async () => "created",
+      emitReviewFailureAlert: async (ctx) => {
+        fallbackAlerts.push(ctx);
+        return "created";
+      },
     };
     const alertSink: AlertSink = {
       notify: async (_level, title, body) => {
@@ -639,7 +685,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
 
     const makeDeps = (headSha: string): SweeperDeps => ({
       octokit: makeSweeperOctokit(headSha),
-      botLogin: "minsky-reviewer[bot]",
+      botLogin: REVIEWER_LOGIN,
       db,
       askEmitter,
       alertSink,
@@ -683,6 +729,7 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     expect(dispatchedHeads).toEqual([HEAD_B]);
     expect(asks).toHaveLength(1);
     expect(asks[0]?.errorClass).toBe(DIFF_TOO_LARGE_ERROR_CLASS);
+    expect(fallbackAlerts).toHaveLength(0);
     expect(sinkAlerts).toHaveLength(1);
     expect(sinkAlerts[0]?.title.toLowerCase()).toContain("too large");
     expect(sinkAlerts[0]?.body).not.toContain("/review");
@@ -703,6 +750,67 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     expect(dispatchedHeads).toEqual([HEAD_B, HEAD_C]);
   });
 
+  test("a rejected size write falls back to one alert for the examined head", async () => {
+    // The sweep found A. The worker read B, where a posting failure had already
+    // raised an alert. That receipt cannot stand in for a size refusal.
+    const prior: OpenCircuit = {
+      id: "posting",
+      prNumber: 42,
+      headSha: HEAD_B,
+      errorClass: "non_retryable_4xx",
+      lastStatus: 422,
+      lastMessage: "bad line",
+      consecutiveCount: 2,
+      alerted: true,
+    };
+    const { db, executedSql, outcomes, circuits } = createRecordingDb([prior], true);
+    const alerts: unknown[] = [];
+    const checks: TerminalCheckRunPublication[] = [];
+    const comments: string[] = [];
+    const deps: SweeperDeps = {
+      octokit: makeSweeperOctokit(HEAD_A),
+      botLogin: REVIEWER_LOGIN,
+      db,
+      askEmitter: {
+        emitCircuitBreakerAlert: async () => "created",
+        emitOperatorIncidentAlert: async () => "created",
+        emitReviewFailureAlert: async (ctx) => {
+          alerts.push(ctx);
+          return "created";
+        },
+      },
+      runReviewFn: async (cfg, owner, repo, pr, author, delivery, sha, options) =>
+        runReview(cfg, owner, repo, pr, author, delivery, sha, {
+          ...options,
+          octokitFactory: async () => makeOverCapOctokit(HEAD_B),
+        }),
+      writeStatusComment: async (_owner, _repo, _pr, body) => {
+        comments.push(body);
+      },
+      publishTerminalCheckRun: async (p) => {
+        checks.push(p);
+      },
+    };
+    const drain = new ReviewDrain();
+    const sweep = await runSweep(BASE_CONFIG, SWEEPER_CFG, deps, drain);
+    await drain.close(5_000);
+
+    expect(sweep.retriggeredCount).toBe(1);
+    expect(executedSql.some((q) => q.params.includes(DIFF_TOO_LARGE_ERROR_CLASS))).toBe(true);
+    expect([...circuits.values()]).toEqual([prior]);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      stage: "sweeper",
+      headSha: HEAD_B,
+      prNumber: 42,
+      errorClass: "github_diff_too_large",
+    });
+    expect(outcomes).toEqual([]); // A sweep has no webhook delivery to settle.
+    expect(comments).toEqual([]); // The final snapshot still names A.
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({ kind: "failure", headSha: HEAD_B });
+  });
+
   test("failed Ask emit leaves circuit unalerted and retries without re-running review; skipped Ask marks alerted", async () => {
     const outcomes: AskEmitOutcome[] = ["failed", "skipped"];
     let callIdx = 0;
@@ -721,16 +829,11 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     const { db } = createRecordingDb([circuit]);
     const dispatched: string[] = [];
     const issueCreateCalls: unknown[] = [];
-    const octokit = makeSweeperOctokit(HEAD_B);
-    (octokit.rest.issues as unknown as { createComment: ReturnType<typeof mock> }).createComment =
-      mock(async (args: unknown) => {
-        issueCreateCalls.push(args);
-        return { data: { id: 1 } };
-      });
+    const octokit = makeSweeperOctokit(HEAD_B, issueCreateCalls);
 
     const deps: SweeperDeps = {
       octokit,
-      botLogin: "minsky-reviewer[bot]",
+      botLogin: REVIEWER_LOGIN,
       db,
       listOpenCircuitsFn: async () =>
         new Map([[submissionFailureKey("edobry", "minsky", 42, HEAD_B), circuit]]),
@@ -777,7 +880,8 @@ describe("fetchPullRequestContext — proven size refusal vs failed listing (mt#
 
   function buildFetchOctokit(
     diffResult: () => Promise<{ data: unknown }>,
-    listResult: () => Promise<unknown[]>
+    listResult: () => Promise<unknown[]>,
+    readHead: () => Promise<string> = async () => HEAD_B
   ): Octokit {
     return {
       request: mock(diffResult),
@@ -793,7 +897,7 @@ describe("fetchPullRequestContext — proven size refusal vs failed listing (mt#
               changed_files: MAX_FILES_FETCHED + 1,
               head: {
                 ref: "task/mt-4955",
-                sha: HEAD_B,
+                sha: await readHead(),
                 repo: { owner: { login: "edobry" }, name: "minsky" },
               },
               base: { ref: "main", sha: "0".repeat(40) },
@@ -803,6 +907,36 @@ describe("fetchPullRequestContext — proven size refusal vs failed listing (mt#
       },
     } as unknown as Octokit;
   }
+
+  test("an unprotected PR must stay on the same head throughout the size check", async () => {
+    let head = HEAD_A;
+    const calls: string[] = [];
+    const octokit = buildFetchOctokit(
+      async () => {
+        calls.push("diff");
+        head = HEAD_B;
+        throw tooLarge406();
+      },
+      async () => {
+        calls.push("files");
+        return [];
+      },
+      async () => {
+        const snapshot = head;
+        await Promise.resolve();
+        calls.push("metadata");
+        return snapshot;
+      }
+    );
+
+    await expect(fetchPullRequestContext(octokit, "other", "repo", 3412)).rejects.toThrow(
+      "changed while fetching the review diff"
+    );
+    expect(calls).toHaveLength(4);
+    expect(calls[0]).toBe("metadata");
+    expect(calls.slice(1, 3).sort()).toEqual(["diff", "files"]);
+    expect(calls[3]).toBe("metadata");
+  });
 
   test("distinguishes cap-exceeded, exact-cap, patchless, list-503, usable-whole-diff, and plain-406", async () => {
     // 1. Over cap (1001) + 406 too_large -> UnavailableDiffError carrying examined head B

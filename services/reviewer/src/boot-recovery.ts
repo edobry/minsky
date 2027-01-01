@@ -95,11 +95,7 @@ import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
 import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { UnavailableDiffError } from "./diff-reconstruction";
-import {
-  publishDiffTooLargeFailureCheckSafe,
-  updateSizeSkippedStatusCommentSafe,
-  writeStatusCommentWithConfig,
-} from "./diff-too-large-notice";
+import { publishRecoveredSizeFailure, type SizeNoticeOverrides } from "./diff-too-large-notice";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -343,7 +339,7 @@ export interface RecoverySkip {
   headSha: string | null;
 }
 
-export interface RecoveryChecks {
+export interface RecoveryChecks extends SizeNoticeOverrides {
   work?: ReviewDrain;
   /**
    * Checks each interrupted review against the current pull request. Without a
@@ -354,22 +350,6 @@ export interface RecoveryChecks {
   readRetryBaseMs?: number;
   /** Called once per skipped event. For tests and diagnostics. */
   onSkip?: (skip: RecoverySkip) => void;
-  /** Optional status-comment writer override for tests. */
-  writeStatusComment?: (
-    owner: string,
-    repo: string,
-    prNumber: number,
-    body: string
-  ) => Promise<void>;
-  /** Optional terminal check-run publisher override for tests. */
-  publishTerminalCheckRun?: (p: {
-    kind: "skip" | "failure";
-    owner: string;
-    repo: string;
-    prNumber: number;
-    headSha: string;
-    detail: string;
-  }) => Promise<void>;
 }
 
 export function staleReviewReason(snapshot: PullRequestState, headSha: string) {
@@ -831,6 +811,7 @@ export async function recoverPendingReviews(
             repo: target.repo,
             prNumber: target.prNumber,
             headSha: examinedHeadSha,
+            sizeRefusal: isSizeRefusal,
             deliveryId: row.deliveryId,
             stage: "boot_recovery",
             message,
@@ -838,25 +819,17 @@ export async function recoverPendingReviews(
           { askEmitter }
         );
         if (isSizeRefusal) {
-          await updateSizeSkippedStatusCommentSafe({
-            owner: target.owner,
-            repo: target.repo,
-            prNumber: target.prNumber,
-            examinedHeadSha,
-            timeoutMs: config.githubTimeoutMs,
-            lookupSnapshot: checks.lookupPullRequest,
-            writeComment:
-              checks.writeStatusComment ??
-              ((o, r, p, b) => writeStatusCommentWithConfig(config, o, r, p, b)),
-          });
-          await publishDiffTooLargeFailureCheckSafe({
-            owner: target.owner,
-            repo: target.repo,
-            prNumber: target.prNumber,
-            headSha: examinedHeadSha,
+          await publishRecoveredSizeFailure(
             config,
-            publishOverride: checks.publishTerminalCheckRun,
-          });
+            {
+              owner: target.owner,
+              repo: target.repo,
+              prNumber: target.prNumber,
+              headSha: examinedHeadSha,
+            },
+            checks.lookupPullRequest,
+            checks
+          );
         }
       });
 

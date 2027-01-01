@@ -157,8 +157,8 @@ export function submissionFailureKey(
  *
  * Best-effort: a DB error is logged and swallowed — a tracking-write failure
  * must never mask the original submission error (which the caller re-throws).
- * The `alerted` flag is intentionally NOT reset on conflict so the sweeper
- * alerts at most once per open circuit.
+ * Repeated submission failures retain the alert receipt. A later refusal
+ * for size has different guidance and needs its own receipt.
  */
 export async function recordSubmissionFailure(
   db: ReviewerDb,
@@ -242,6 +242,12 @@ async function recordFailure(
               OR (reviewer_submission_failures.error_class = EXCLUDED.error_class
                   AND reviewer_submission_failures.consecutive_count + 1 >= ${sameClassLimit})
               OR reviewer_submission_failures.consecutive_count + 1 >= ${FAILED_REVIEW_LIMIT},
+            alerted = CASE
+              WHEN EXCLUDED.error_class = ${DIFF_TOO_LARGE_ERROR_CLASS}
+                AND reviewer_submission_failures.error_class <> EXCLUDED.error_class
+              THEN false
+              ELSE reviewer_submission_failures.alerted
+            END,
             last_failure_at = now()`
     );
     log.warn(event, {
