@@ -1096,6 +1096,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
   ["doc-task-id-check", structuralGate],
+  [
+    "temporary-mechanism-check",
+    {
+      interventions: [recordOperator, recordReview],
+      mechanism: "lexical",
+      role: "judge",
+      note: "Warn-only pre-commit step: prints advisory warnings naming file, line, and missing retiring task or escalation limit to commit output and records decision=warn to fire-log.jsonl without blocking.",
+    },
+  ],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],

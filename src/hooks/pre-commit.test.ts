@@ -73,6 +73,24 @@ describe("runInstrumentedStep (mt#2597 R1 — override attribution)", () => {
     expect(spy.records[0]?.overrideClassification).toBeUndefined();
   });
 
+  test("a warn-only step returning success=true and warned=true -> fire-logged as warn", async () => {
+    const spy = makeFireLogSpy();
+    const result = await runInstrumentedStep(
+      "temporary-mechanism-check",
+      async () => ({
+        success: true,
+        message: "Temporary-mechanism check: 1 warning(s) (advisory)",
+        exitCode: 0,
+        warned: true,
+      }),
+      undefined,
+      { recordFireLog: spy.fn, now: () => 0 }
+    );
+    expect(result.success).toBe(true);
+    expect(spy.records.length).toBe(1);
+    expect(spy.records[0]?.decision).toBe("warn");
+  });
+
   test("a step whose own fn reports overridden=true -> override fields recorded with classification=authorized_exception", async () => {
     const spy = makeFireLogSpy();
     const result = await runInstrumentedStep(

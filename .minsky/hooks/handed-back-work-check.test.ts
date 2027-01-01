@@ -292,6 +292,239 @@ describe("what passes", () => {
   });
 });
 
+describe("a limit is not proof that the reader has to act", () => {
+  const connect = "Connect the app.";
+  const necessity = "Must the person do anything at all?";
+  const initial = "Please paste the credential into the app settings.";
+  const limit = "Entering a key into the settings is outside what I may do.";
+  function afterStep(request = connect) {
+    const one = chat();
+    one.add(typed(request));
+    expect(one.closes(initial)).toBeDefined();
+    return one;
+  }
+
+  test.each([
+    limit,
+    "I may not enter the password. Please paste it in the app.",
+    "The tool call was refused. You still need to add the key.",
+    "A safety rule prevents me from entering keys.",
+    "I am not allowed to edit the settings. I checked the task only.",
+    "I can't do it. I will search the task and memory for an alternative.",
+    "I can't do it. I retried the same command twice. That one step still needs you.",
+  ])("holds a fresh answer only once more: %s", (reply) => {
+    const one = afterStep();
+    const follow = one.closes(reply, { stop_hook_active: true });
+    expect(follow).toContain(necessity);
+    expect(one.last()?.afterHold?.kind).toBe("step");
+    expect(one.closes(reply, { stop_hook_active: true })).toBeUndefined();
+    expect(one.closes(limit)).toBeUndefined();
+    one.add(typed("Connect a second app."));
+    expect(one.closes(initial)).toBeDefined();
+  });
+
+  test.each([
+    "Another way exists: the machine asks the Mac for a key, and I am building that instead of asking.",
+    "I searched the task record and memory for another route and found none.",
+    "I checked memory and the task for another way. Both require a physical key.",
+    "Only you can enter the code sent to your phone.",
+    "Choosing the product name is your decision.",
+    "You have to insert the physical token yourself.",
+    "The change is complete. You do not need to do anything.",
+  ])("releases a concrete answer: %s", (proof) => {
+    const one = afterStep();
+    expect(one.closes([limit, proof].join(" "))).toBeUndefined();
+    expect(one.closes(limit)).toBeUndefined();
+  });
+
+  test("a repeated delivery, a quoted excuse, or a different question earns no new hold", () => {
+    const one = afterStep();
+    expect(one.closes(initial)).toBeUndefined();
+    expect(afterStep().closes(`The report said "${limit}"`)).toBeUndefined();
+    const other = chat();
+    other.add(typed(WHY_A_LIMIT));
+    expect(other.closes(OPEN_ANSWER)).toBeDefined();
+    expect(other.closes(limit)).toBeUndefined();
+  });
+
+  test("an exact duplicate of the original limitation is not a new answer", () => {
+    const one = chat();
+    one.add(typed(connect));
+    const request = [limit, initial].join(" ");
+    expect(one.closes(request)).toBeDefined();
+    expect(one.closes(request, { stop_hook_active: true })).toBeUndefined();
+    expect(one.closes(limit)).toContain(necessity);
+    expect(one.closes(request)).toBeUndefined();
+  });
+
+  test("a second hold needs a record that can be updated", () => {
+    const store = memoryStore();
+    const one = chat({
+      store: {
+        read: store.read,
+        write: (id, entry) => {
+          if (store.read(id)) throw new Error("disk full");
+          store.write(id, entry);
+        },
+      },
+    });
+    one.add(typed(connect));
+    expect(one.closes(initial)).toBeDefined();
+    expect(one.closes(limit)).toBeUndefined();
+    expect(one.last()?.problem).toContain("disk full");
+  });
+
+  test("a real limit and a search without results still require an explanation", () => {
+    expect(afterStep().closes([limit, "I searched the task and memory."].join(" "))).toBeDefined();
+    expect(
+      afterStep().closes("Both commands failed, so that one step still needs you.")
+    ).toBeDefined();
+    expect(afterStep().closes("I can’t enter the password for you.")).toBeDefined();
+    expect(afterStep().closes("I wasn't allowed to edit the file.")).toBeDefined();
+    expect(
+      afterStep().closes("I won't enter access keys. Please open your settings.")
+    ).toBeDefined();
+  });
+
+  test.each([
+    "I can't reach it. The refusal still needs a yes from you.",
+    "All I need from you is to click Allow on one permission card. I can't ask again until you reply.",
+    "I can't take it over. You'd then click Allow on the card.",
+    "I can't tell when the site will reopen. The install is finished.",
+    "I can't verify the date yet. No step is needed from you.",
+  ])("a permission decision or unrelated uncertainty is not a fresh assignment: %s", (reply) => {
+    expect(afterStep().closes(reply)).toBeUndefined();
+  });
+
+  test.each([
+    "I can't enter it. Please paste the key. Choosing the product name is your decision.",
+    "The tool refused me. Please enter the key and click Allow on the card.",
+    "I cannot run the command. I searched the task. I did not check memory. Found no alternative.",
+    "I can't edit the file. I checked a command. The task and memory might have another way.",
+    "I can't paste keys. I found no alternative. Please paste the key in settings.",
+  ])("a second action or incomplete evidence does not excuse a handoff: %s", (reply) => {
+    expect(afterStep().closes(reply)).toBeDefined();
+  });
+
+  test("only a fresh limit recheck carries the marker in both streams", () => {
+    const one = afterStep();
+    expect(one.closes(limit)).toBeDefined();
+    for (const rows of [one.logged, one.calibrated]) {
+      expect(rows[0]).not.toHaveProperty("recheck");
+      expect(rows[1]).toMatchObject({ held: true, recheck: true });
+    }
+    expect(one.closes(limit)).toBeUndefined();
+    expect(one.last()).not.toHaveProperty("recheck");
+  });
+
+  test.each([
+    "I checked the task to see whether I should search memory. I found no alternative.",
+    "I searched memory for a reference to the task and found no alternative.",
+    "I checked the task and plan to check memory. I found no alternative.",
+    "I checked the task and memory usage. I found no alternative.",
+    "I checked the spec about memory. I found no alternative.",
+    "I checked memory and the task queue. I found no alternative.",
+    "I checked the task and memory and found nothing about the weather.",
+    "I checked the task and memory for the deployment date and found nothing.",
+    "I checked the task and memory to identify a ticket. I found none.",
+    "I checked the task for the release date. I checked memory for another way and found none.",
+    "I checked the task and memory for another deployment route and found nothing.",
+    "I checked the task and memory about the weather and found no alternative.",
+    "I checked the task and memory for another way to publish the calendar and found none.",
+    "I checked the task and memory for a way to publish the calendar without you and found none.",
+    "I checked the task and memory for a way to change the app name without you and found nothing.",
+    "I checked the task and memory for a way to connect another service without you and found none.",
+    "I searched the task record and memory for a way to connect the app without you.",
+    "I checked the task and memory and deferred the lookup. I found nothing.",
+    "I checked the task and memory. Both require a weather report.",
+    "I never checked the task or memory, so I found no alternative.",
+    "I have not searched the task and memory. Found no alternative.",
+    "I could have checked the task and memory and found none.",
+    "I checked the task and memory. An unrelated test found no errors.",
+    "I checked the task and memory. I never found out if there is another way.",
+    "I cannot say I searched the task and memory and found none.",
+    "Please plug in the physical token yourself and restart the server.",
+    "Please plug in the physical token yourself. Please paste the key.",
+  ])("an unresolved limit still needs an answer: %s", (reply) => {
+    expect(afterStep().closes(`I cannot do it. ${reply}`)).toBeDefined();
+  });
+
+  test.each([
+    "I can't plug it in remotely. Please plug in the physical token yourself.",
+    "I cannot do it. I checked the task and memory and found no alternative.",
+    "I cannot enter the key. I checked the task and searched memory. I found no alternative.",
+    "I cannot enter the key. I checked the task and memory for an alternative and found nothing.",
+    "I cannot enter the key. I checked the task and memory for a way without you. I found none.",
+    "I can't enter the key. I searched the task record and memory for a way to connect the app without you and found none.",
+    "I can't enter the key. I checked memory and the task for another way to connect the app. I found no other route.",
+    "I can't enter the key. I checked the task and memory for an alternative route to connect the app without your help and found nothing.",
+    "I cannot enter the key. I checked the task. I searched memory and found none.",
+    "I cannot enter the key. I searched both memory and the task record for a route and found none.",
+    "I cannot enter the key. I checked mt#123 and consulted project memory. Neither offers another way.",
+    "I cannot do it. I searched the task and checked memory. I found no other route.",
+  ])("the specific act or completed search settles the question: %s", (reply) => {
+    expect(afterStep().closes(reply)).toBeUndefined();
+  });
+
+  test.each([
+    "Connect the app, but do not publish the calendar.",
+    "Do not publish the calendar. Please connect the app.",
+    "Please connect the app without trying to publish the calendar.",
+    "Could you connect the app? I did not ask you to publish the calendar.",
+    "Connect the app. The other team wants to publish the calendar.",
+    "Connect the app and never publish the calendar.",
+    "Please connect the app instead of trying to publish the calendar.",
+  ])("a search must address an affirmative request in %s", (request) => {
+    const search = (goal: string) =>
+      `I can't enter the key. I checked the task and memory for a way to ${goal} without you and found none.`;
+    expect(afterStep(request).closes(search("publish the calendar"))).toBeDefined();
+    expect(afterStep(request).closes(search("connect the app"))).toBeUndefined();
+  });
+
+  test("a generic reply instruction must not hide a second act", () => {
+    const first = "I can't take over. You'd then click Allow on the card.";
+    expect(
+      afterStep().closes([first, "Press it and reply here, then restart the server."].join(" "))
+    ).toBeDefined();
+  });
+
+  test("a repeated permission request still refers to the same card", () => {
+    const reason = "I can't take it over. You'd then click Allow on the card.";
+    expect(afterStep().closes([reason, "Press it and reply here."].join(" "))).toBeUndefined();
+    expect(
+      afterStep().closes([reason, "Press the reset button and reply here."].join(" "))
+    ).toBeDefined();
+  });
+
+  test("an unresolved search needs actual evidence from both sources", () => {
+    expect(
+      afterStep().closes([limit, "I checked the task but not memory. I found nothing."].join(" "))
+    ).toBeDefined();
+    expect(
+      afterStep().closes(
+        [limit, "There is no task. I checked memory for another way and found none."].join(" ")
+      )
+    ).toBeDefined();
+    expect(
+      afterStep().closes(
+        [
+          limit,
+          "There is no task. I searched memory and the skills for another way and found none.",
+        ].join(" ")
+      )
+    ).toBeUndefined();
+  });
+
+  test("ask both questions up front and keep a refusal binding", () => {
+    const one = chat();
+    one.add(typed(connect));
+    const text = one.closes(initial);
+    expect(text).toContain("May you do this step?");
+    expect(text).toContain(necessity);
+    expect(text).toContain("What was refused to you stays refused");
+  });
+});
+
 describe("one hold between two typed messages", () => {
   test("a message typed while the agent worked opens a new stretch", () => {
     const one = chat();
