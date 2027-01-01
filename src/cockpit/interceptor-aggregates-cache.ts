@@ -28,8 +28,8 @@
  * window) fails the whole refresh; the previous snapshot is kept so the
  * widget serves stale-but-honest data with its `computedAt` visible.
  */
-import * as fs from "fs";
-import * as path from "path";
+import { readFile } from "node:fs/promises";
+import { findGitRepoRoot } from "@minsky/shared/calibration-review-store-paths";
 import { log } from "@minsky/shared/logger";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
@@ -40,7 +40,6 @@ import {
   fetchFireLogWindow,
   buildWindowSections,
   CATALOG_WINDOW_DAYS,
-  type CalibrationLogJoin,
   type CanaryStatusJoin,
   type FireLogWindowSection,
   type HealthEntryJoin,
@@ -49,12 +48,7 @@ import {
   type RegistryJoin,
 } from "@minsky/domain/guard-events/aggregates";
 import { buildGuardCanaryHistoryRepository } from "@minsky/domain/observability/guard-canary-history";
-import {
-  runSweep,
-  computeReviewDueLogs,
-  guardNameForCalibrationLog,
-  type WatermarkStore,
-} from "../domain/calibration/calibration-sweep";
+import { readCalibrationSections } from "./interceptor-calibration";
 import { buildSweptEntries } from "../domain/calibration/swept-entries";
 // mt#4398 — see `passkey-store.ts` for why this wrapper rather than the domain
 // helper directly.
@@ -62,11 +56,8 @@ import { describeServerPersistenceUnavailability } from "./db-providers";
 import { GuardHealthTracker } from "../mcp/guard-health-tracker";
 import { createCachedSqlDbGetter } from "./db-providers";
 import { describeQueryFailure } from "./source-failure-log";
-import { findRepoRoot } from "./web-dist";
 import { parseCatalog } from "./widgets/interceptors";
 import catalogJson from "../generated/interceptor-catalog.json";
-
-const WATERMARK_STORE_PATH = ".minsky/calibration-review-watermarks.json";
 
 // ---------------------------------------------------------------------------
 // The snapshot, computed when somebody asks
@@ -208,67 +199,6 @@ function readHealthByGuard(): Map<string, HealthEntryJoin> {
   return map;
 }
 
-interface CalibrationSections {
-  byGuard: Map<string, CalibrationLogJoin[]>;
-  reviewDue: InterceptorAggregatesSnapshot["calibrationReviewDue"];
-}
-
-async function readCalibrationSections(repoRoot: string): Promise<CalibrationSections> {
-  const entries = await buildSweptEntries();
-  const watermarks = readWatermarks(repoRoot);
-  const results = await runSweep(
-    entries,
-    async (relPath) => {
-      try {
-        return String(fs.readFileSync(path.join(repoRoot, relPath), "utf-8"));
-      } catch {
-        return null;
-      }
-    },
-    watermarks
-  );
-  const due = computeReviewDueLogs(results, watermarks, Date.now());
-  const dueByLogName = new Map(due.map((d) => [d.name, d]));
-
-  const byGuard = new Map<string, CalibrationLogJoin[]>();
-  for (const result of results) {
-    const guardName = guardNameForCalibrationLog(result.entry.name);
-    const dueEntry = dueByLogName.get(result.entry.name);
-    const join: CalibrationLogJoin = {
-      logName: result.entry.name,
-      totalFires: result.totalFires,
-      firesSinceLastReview: result.firesSinceLastReview,
-      injectedFiresSinceLastReview: result.injectedFiresSinceLastReview,
-      reviewDue: dueEntry !== undefined,
-      ...(dueEntry ? { reviewDueReason: dueEntry.reason } : {}),
-      lastReviewedAt: watermarks[result.entry.path]?.lastReviewedAt ?? null,
-    };
-    const list = byGuard.get(guardName) ?? [];
-    list.push(join);
-    byGuard.set(guardName, list);
-  }
-
-  return {
-    byGuard,
-    reviewDue: due.map((d) => ({
-      logName: d.name,
-      mappedGuardName: guardNameForCalibrationLog(d.name),
-      reason: d.reason,
-      injectedFiresSinceLastReview: d.injectedFiresSinceLastReview,
-    })),
-  };
-}
-
-function readWatermarks(repoRoot: string): WatermarkStore {
-  try {
-    const content = String(fs.readFileSync(path.join(repoRoot, WATERMARK_STORE_PATH), "utf-8"));
-    const parsed: unknown = JSON.parse(content);
-    return typeof parsed === "object" && parsed !== null ? (parsed as WatermarkStore) : {};
-  } catch {
-    return {};
-  }
-}
-
 function readRegistryByGuard(): Map<string, RegistryJoin> {
   const catalog = parseCatalog(catalogJson);
   const map = new Map<string, RegistryJoin>();
@@ -301,7 +231,6 @@ export async function refreshInterceptorAggregates(
   }
 
   const since = new Date(startedAt - CATALOG_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const repoRoot = findRepoRoot([process.cwd()]) ?? process.cwd();
 
   // Independent reads start together (mem#868: serialized independent awaits
   // were the dominant cockpit latency cost); canary follows lifetime because
@@ -309,7 +238,14 @@ export async function refreshInterceptorAggregates(
   const [window, lifetime, calibration] = await Promise.all([
     guarded("fire-log window", () => fetchFireLogWindow(db, since)),
     guarded("fire-log lifetime", () => fetchFireLogLifetime(db)),
-    guarded("calibration sweep", () => readCalibrationSections(repoRoot)),
+    guarded("calibration sweep", async () =>
+      readCalibrationSections(
+        findGitRepoRoot(process.cwd()),
+        await buildSweptEntries(),
+        (file) => readFile(file, "utf8"),
+        startedAt
+      )
+    ),
   ]);
 
   if (!lifetime || !window) {
@@ -363,7 +299,8 @@ export async function refreshInterceptorAggregates(
     healthByGuard,
     calibrationByGuard: calibration?.byGuard ?? null,
     registryByGuard,
-    calibrationReviewDue: calibration?.reviewDue ?? null,
+    calibrationReviewDue: calibration?.reviewAvailable ? calibration.reviewDue : null,
+    calibrationUnavailable: calibration?.unavailable ?? [],
     declaredNames,
   });
 

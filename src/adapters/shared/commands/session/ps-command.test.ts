@@ -7,7 +7,10 @@ import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
 } from "@minsky/domain/persistence/types";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionCommandDependencies } from "./types";
+
+const SESSIONS_DIR = "/mock/minsky/sessions";
 
 function buildGetDeps(
   overrides: Partial<SessionCommandDependencies> = {}
@@ -35,6 +38,22 @@ function makeGetPersistenceProvider(db: unknown): () => PersistenceProvider | un
   } as unknown as SqlCapablePersistenceProvider;
   return () => sqlProvider as unknown as PersistenceProvider;
 }
+
+function liveRecord(sessionId: string) {
+  return {
+    sessionId,
+    repoName: "minsky",
+    repoUrl: "https://example.com/minsky",
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+type PsEntry = {
+  sessionId: string;
+  orphaned: boolean;
+  liveProcesses: Array<{ pid: number }>;
+  orphanLiveProcesses: Array<{ pid: number }>;
+};
 
 describe("createSessionPsCommand", () => {
   test("returns a warning and empty entries when no DB connection is available", async () => {
@@ -99,6 +118,90 @@ describe("createSessionPsCommand", () => {
     const result = (await command.execute({}, {})) as { reaped?: unknown };
 
     expect(result.reaped).toBeUndefined();
+  });
+
+  test("labels a cwd match as orphan when the session provider omits that id", async () => {
+    const db = makeFakeDb([]);
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [] });
+    const command = createSessionPsCommand(
+      buildGetDeps({ sessionProvider }),
+      makeGetPersistenceProvider(db),
+      {
+        sessionsDir: SESSIONS_DIR,
+        directoryExists: () => true,
+        lsofRunner: async () => `p24238\nfcwd\nn${SESSIONS_DIR}/gone-session/infra`,
+      }
+    );
+
+    const result = (await command.execute({}, {})) as { success: boolean; entries: PsEntry[] };
+    const entry = result.entries.find((row) => row.sessionId === "gone-session");
+
+    expect(result.success).toBe(true);
+    expect(entry?.orphaned).toBe(true);
+    expect(entry?.liveProcesses).toEqual([]);
+    expect(entry?.orphanLiveProcesses[0]?.pid).toBe(24238);
+  });
+
+  test("keeps a cwd match live when the session provider lists that id", async () => {
+    const db = makeFakeDb([]);
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [liveRecord("live-session")],
+    });
+    const command = createSessionPsCommand(
+      buildGetDeps({ sessionProvider }),
+      makeGetPersistenceProvider(db),
+      {
+        sessionsDir: SESSIONS_DIR,
+        directoryExists: () => true,
+        lsofRunner: async () => `p55\nfcwd\nn${SESSIONS_DIR}/live-session`,
+      }
+    );
+
+    const result = (await command.execute({}, {})) as { success: boolean; entries: PsEntry[] };
+    const entry = result.entries.find((row) => row.sessionId === "live-session");
+
+    expect(entry?.orphaned).toBe(false);
+    expect(entry?.liveProcesses[0]?.pid).toBe(55);
+    expect(entry?.orphanLiveProcesses).toEqual([]);
+  });
+
+  test("does not treat a cwd match as live when listing session records fails", async () => {
+    const db = makeFakeDb([]);
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [liveRecord("live-session")],
+    });
+    sessionProvider.listSessions = async () => {
+      throw new Error("session store unavailable");
+    };
+    const command = createSessionPsCommand(
+      buildGetDeps({ sessionProvider }),
+      makeGetPersistenceProvider(db),
+      {
+        sessionsDir: SESSIONS_DIR,
+        directoryExists: () => true,
+        lsofRunner: async () => `p55\nfcwd\nn${SESSIONS_DIR}/live-session`,
+      }
+    );
+
+    const result = (await command.execute({}, {})) as {
+      success: boolean;
+      entries: PsEntry[];
+      warning?: string;
+    };
+    const entry = result.entries.find((row) => row.sessionId === "live-session");
+
+    expect(result.warning).toMatch(/session records/i);
+    expect(entry?.orphaned).toBe(true);
+    expect(entry?.liveProcesses).toEqual([]);
+    expect(entry?.orphanLiveProcesses[0]?.pid).toBe(55);
+  });
+
+  test("command help names the orphan PID bucket", () => {
+    const command = createSessionPsCommand(buildGetDeps(), undefined);
+    const alias = createSessionAttachedCommand(buildGetDeps(), undefined);
+
+    expect(command.description).toContain("orphanLiveProcesses");
+    expect(alias.description).toContain("orphanLiveProcesses");
   });
 });
 

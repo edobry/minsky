@@ -559,11 +559,14 @@ limits. The percentages cannot be added across providers or periods.
 
 Claude’s weekly reading remains useful without an hourly target. For
 example, with 99.7% left and 5 points reserved, 94.7 points remain before
-the worker limit. That alone gives no duration. For a dated reading, History
-and planning can also show an estimate if recent rates still apply to that
-same period and plan.
-The range shows what those rates imply. It carries no probability and
-cannot authorize more work.
+the worker limit. That alone gives no duration.
+
+When the reading ages, the number beside the bar stays at the last
+measurement. Below it, **5 min** gives the age and **≈89.5–89.6% now**
+shows how much would remain if recent rates held. The estimate uses
+rates from the same week and plan. One supported rate gives one number.
+Without a supported rate, you see just the measurement and its age.
+The range carries no probability and cannot authorize more work.
 
 ### History and planning
 
@@ -671,7 +674,10 @@ For a missing reading, check that the unified 2.x CLI is installed and
 signed in with `grok login` on the host.
 
 **Not counted** beside a positive Grok balance can mean the CLI did not
-confirm that pay-as-you-go is disabled. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+confirm that pay-as-you-go is disabled. When billing is unverified,
+Conductor shows the CLI’s pay-as-you-go reading if available. Even when
+the CLI reports zero, [Usage & Billing](https://grok.com/dashboard/usage)
+can show additional usage. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
 before assigning work. Zero spending so far does not establish a spending
 cap. The balance alone cannot authorize a worker or predict how long it
 can run.
@@ -931,8 +937,15 @@ When the plan is unknown, the answer gives one of these reasons:
 | `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-Minsky returns and logs no login, account id, token or cost. Minsky reads the other sign-ins
-locally without writing, renewing a token or making a request.
+Minsky omits logins, account IDs and tokens. The Grok row can include
+the CLI’s `payAsYouGo` mode, `usedCents` and `limitCents`. Unknown amounts
+are `null`. The command shows dollar amounts when it explains a billing
+warning. These figures describe the CLI meter. Check the dashboard for
+account usage and [invoices](https://grok.com/dashboard/billing#invoices)
+for charges.
+
+Minsky reads the other sign-ins locally without writing, renewing a token
+or making a request.
 
 Limits:
 

@@ -9,7 +9,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
-import { parseToolArgs } from "./direct-client";
+import {
+  applyLocalCliSelection,
+  HONOR_LOCAL_CLI_SELECTION_ENV,
+  resetLocalCliSelectionStateForTests,
+} from "@minsky/domain/configuration/local-cli-selection";
+import { loadEnvironmentConfiguration } from "@minsky/domain/configuration/sources/environment";
+import { resolvePostgresTlsConnection } from "@minsky/domain/persistence/postgres-tls";
+import { callMcpToolDirectly, parseToolArgs } from "./direct-client";
 
 const minsky = isolatedMinsky();
 
@@ -83,4 +90,76 @@ describe("mcp call --arg round trip", () => {
     const inner = JSON.parse(envelope.content[0].text);
     expect(inner.echo.message).toBe(PAYLOAD);
   }, 120_000);
+});
+
+describe("mcp call child database selection", () => {
+  test("the spawned stdio child uses the CLI selection over a conflicting user URL", async () => {
+    const repo = "/work/checkout";
+    // Exercise the real request up to process creation, then run the child's actual
+    // selection and TLS checks against a private in-memory home. No server or socket.
+    const reached = new Error("stdio bootstrap observed");
+    const capture: { argv?: string[]; marker?: string } = {};
+    await expect(
+      callMcpToolDirectly("debug_echo", [], { repo, timeout: 5000 }, (_command, argv, options) => {
+        capture.argv = argv.slice(-4);
+        capture.marker = options.env[HONOR_LOCAL_CLI_SELECTION_ENV];
+        throw reached;
+      })
+    ).rejects.toBe(reached);
+    expect(capture.argv).toEqual(["mcp", "start", "--repo", repo]);
+
+    const home = "/home/worker";
+    const tlsDir = `${home}/tls`;
+    const passwordFile = `${home}/password`;
+    const selection = {
+      version: 1,
+      mode: "cli",
+      port: 5433,
+      database: "minsky",
+      tlsDir,
+      passwordFile,
+    };
+    const pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    const files = new Map([
+      [`${home}/.local/state/minsky/local-cli.json`, JSON.stringify(selection)],
+      [passwordFile, "synthetic-only"],
+      ...["ca.crt", "tls.crt", "tls.key"].map((name): [string, string] => [
+        `${tlsDir}/${name}`,
+        pem,
+      ]),
+    ]);
+    const env = { HOME: home, [HONOR_LOCAL_CLI_SELECTION_ENV]: capture.marker };
+    const readFile = (p: string) => files.get(p) ?? "";
+    try {
+      const selected = applyLocalCliSelection({
+        env,
+        argv: capture.argv ?? [],
+        configurationInitialized: false,
+        uid: 1000,
+        stat: (p) => ({
+          uid: 1000,
+          mode: files.has(p) ? 0o600 : 0o700,
+          isFile: files.has(p),
+          isDirectory: !files.has(p),
+          isSymlink: false,
+        }),
+        readFile,
+      });
+      expect(selected.status).toBe("applied");
+      expect(env[HONOR_LOCAL_CLI_SELECTION_ENV]).toBeUndefined();
+      const user = "postgresql://minsky_mcp@127.0.0.1:5433/minsky";
+      const dsn = loadEnvironmentConfiguration(env).persistence?.postgres?.connectionString ?? user;
+      const tls = { env, readFile, isDirectory: (p: string) => p === tlsDir };
+      const connection = resolvePostgresTlsConnection(dsn, tls);
+      expect(connection?.username).toBe("minsky_cli");
+      expect(connection?.ssl.servername).toBe("localhost");
+      expect(connection?.ssl.rejectUnauthorized).toBe(true);
+      expect(() => resolvePostgresTlsConnection(user, tls)).toThrow(/exactly one query parameter/);
+      expect(() => resolvePostgresTlsConnection(`${dsn}&application_name=extra`, tls)).toThrow(
+        /exactly one query parameter/
+      );
+    } finally {
+      resetLocalCliSelectionStateForTests();
+    }
+  });
 });

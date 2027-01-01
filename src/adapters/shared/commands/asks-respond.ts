@@ -33,7 +33,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { withStoredCodexReply, type SynchronizeCodex } from "@minsky/domain/ask/stored-codex-reply";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
-import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
+import { BLOCKING_WAIT_KEY, EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
 import { OPEN_ASK_STATES } from "@minsky/domain/ask/state-machine";
 import {
@@ -196,7 +196,7 @@ export type RespondToAskResult = {
   ask: Ask;
   /** Set when an agent answered: whose answer was recorded, and what it does not do. */
   notice?: string;
-  /** `false` when nothing was recorded and the ask is still open. Absent otherwise. */
+  /** `false` when this attempt recorded nothing. Another reply may already have closed the Ask. */
   recorded?: false;
   /** Why nothing was recorded. */
   refusal?: TypedAnswerRefusal | "asker-answers-itself";
@@ -405,6 +405,14 @@ export function refuseStrayTypedParams(params: {
 /** What his answer was judged against. An ask that differs in any of it is another question. */
 const asItStood = (ask: Ask): string =>
   JSON.stringify([
+    ask.id,
+    ask.projectId,
+    ask.parentTaskId,
+    ask.parentSessionId,
+    ask.contextRefs ?? null,
+    ask.filedByAgentId,
+    ask.routingTarget,
+    ask.metadata?.[BLOCKING_WAIT_KEY] ?? null,
     ask.state,
     ask.kind,
     ask.title,
@@ -490,14 +498,81 @@ export function respondFromStoredCodex(
   );
 }
 
+export type ChatLookup = Pick<TypedAnswerDeps, "readChat" | "sleep">;
+
 export async function respondFromTranscript(
   repo: AskRepository,
   params: RecordedWords,
   db: PostgresJsDatabase | null,
-  synchronize?: SynchronizeCodex
+  synchronize?: SynchronizeCodex,
+  lookup?: ChatLookup
 ) {
   const stored = db ? await respondFromStoredCodex(db, params, synchronize) : null;
-  return stored ?? respondWithTypedWords(repo, params, machineTypedAnswerDeps());
+  if (stored) return stored;
+  // File readers supply only the transcript and clock. The store owns Codex evidence.
+  const deps = lookup
+    ? { readChat: lookup.readChat, sleep: lookup.sleep }
+    : machineTypedAnswerDeps();
+  return respondWithTypedWords(repo, params, deps);
+}
+
+/**
+ * Re-read the Ask after an awaited lookup so a closed, edited, or unreadable
+ * Ask is never reported as still open or prompted again (mt#6916).
+ */
+async function reconcileAfterLookup(
+  repo: AskRepository,
+  ask: Ask,
+  original: string
+): Promise<RespondToAskResult | null> {
+  let current: Ask | null;
+  try {
+    current = await repo.getById(ask.id);
+  } catch (err) {
+    log.warn("asks.respond: could not re-read Ask after typed lookup", {
+      askId: ask.id,
+      error: getLoggableErrorSummary(err),
+    });
+    return {
+      ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. Current Ask state could not be verified after lookup. " +
+        "Do not treat it as open, prompt again, or act on this reply.",
+    };
+  }
+  if (!current || current.id !== ask.id) {
+    return {
+      ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The original Ask could not be verified after lookup. " +
+        "Do not treat it as open, prompt again, or act on this reply.",
+    };
+  }
+  if (current.state !== "suspended") {
+    return {
+      ask: current,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        `Nothing was recorded. The Ask is already in "${current.state}" state. ` +
+        "Do not prompt again, overwrite the recorded outcome, or act on this late reply.",
+    };
+  }
+  if (asItStood(current) !== original) {
+    return {
+      ask: current,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The Ask changed while Minsky looked up the reply. " +
+        "Do not prompt again or act on these words. Check the original Ask by ID.",
+    };
+  }
+  return null;
 }
 
 /**
@@ -520,6 +595,9 @@ export async function respondWithTypedWords(
       `asks.respond: Ask is in "${ask.state}" state — only "suspended" Asks can be responded to.`
     );
   }
+  // Capture the original values before any lookup, even if a repository reuses the object.
+  const original = asItStood(ask);
+  const recheck = () => reconcileAfterLookup(repo, ask, original);
   const request = { ...params, chat: params.chat.trim() };
   const open = (verdict: Refused, others: AskTheWordsMayAnswer[] = []): RespondToAskResult => {
     if (verdict.refusal === "no-chat-file" || deps.codex !== undefined) {
@@ -570,39 +648,38 @@ export async function respondWithTypedWords(
 
   const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
   let waited = 0;
-  let verdict =
-    deps.codex !== undefined
-      ? judgeCodexReply(ask, request, deps.codex, params.recordedBy)
-      : await lookUp(repo, ask, request, params.recordedBy, deps);
-  while (
-    !verdict.accepted &&
-    deps.codex === undefined &&
-    MAY_STILL_ARRIVE.includes(verdict.refusal) &&
-    waited < (deps.waitMs ?? LOOK_FOR_MS)
-  ) {
-    await deps.sleep(everyMs);
-    waited += everyMs;
+  let verdict: TypedAnswerVerdict;
+  if (deps.codex !== undefined) {
+    verdict = judgeCodexReply(ask, request, deps.codex, params.recordedBy);
+  } else {
     verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+    const changed = await recheck();
+    if (changed) return changed;
+    while (
+      !verdict.accepted &&
+      MAY_STILL_ARRIVE.includes(verdict.refusal) &&
+      waited < (deps.waitMs ?? LOOK_FOR_MS)
+    ) {
+      await deps.sleep(everyMs);
+      waited += everyMs;
+      verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+      const changedDuringWait = await recheck();
+      if (changedDuringWait) return changedDuringWait;
+    }
   }
   if (!verdict.accepted) {
     const { blocked } = verdict;
-    return open(verdict, blocked ? await otherAsksMeant(repo, ask, request.chat, blocked) : []);
+    const others = blocked ? await otherAsksMeant(repo, ask, request.chat, blocked) : [];
+    if (blocked || deps.codex !== undefined) {
+      const changed = await recheck();
+      if (changed) return changed;
+    }
+    return open(verdict, others);
   }
 
-  // The look can take most of a minute. Read the ask again right before the
-  // write: if it was changed or closed meanwhile, his words were judged against
-  // a question that is no longer the one on the ask.
-  const now = await repo.getById(params.id);
-  if (!now || now.state !== "suspended" || asItStood(now) !== asItStood(ask)) {
-    return {
-      ask: now ?? ask,
-      recorded: false,
-      refusal: "ask-changed",
-      notice:
-        "Nothing was recorded. The ask was changed or closed while Minsky looked for his " +
-        "words, so they were not judged against the ask as it stands now. Read the ask again. " +
-        "If it is still open, he has to answer it as it stands: ask him once more, in one line.",
-    };
+  if (deps.codex !== undefined) {
+    const changed = await recheck();
+    if (changed) return changed;
   }
 
   const { ask: closed } = await respondAndCloseAsk(repo, {

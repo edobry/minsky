@@ -31,8 +31,9 @@ const advertised: Record<string, string> = {
   "session.focus": "attachment sessionId task",
   // Parent publication added two optional inputs after the client snapshot.
   // Keep the exact field and required-flag comparison for both client identities.
+  // Both clients now advertise workerCheckout. It remains optional for local preparation.
   "session.generate_prompt":
-    "billingRoute instructions! intent model omitOperatingEnvelope reasoningEffort scope scopeNotes targetClient task! type! workerCatalog workerContext workerNewFiles workerTestFiles",
+    "billingRoute instructions! intent model omitOperatingEnvelope principalHoldQuote reasoningEffort scope scopeNotes targetClient task! type! workerCatalog workerCheckout workerContext workerNewFiles workerTestFiles",
   "session.get": "repo sessionId since task until",
   "session.goto": "attachment sessionId task",
   "session.grep_search":

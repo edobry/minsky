@@ -280,6 +280,9 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // mt#5584 — the dispatch ledger's opt-in (`capacity/dispatch-ledger-recorder.ts`); same
   // reason as above, registered here because it was missing.
   MINSKY_DISPATCH_LEDGER: "tunable",
+  // mt#6879 — set by one-shot `mcp call` / `inspect` / `tools` on the spawned
+  // `mcp start` child so that child honors local CLI selection. Not a guard override.
+  MINSKY_HONOR_LOCAL_CLI_SELECTION: "tunable",
   // scripts/classify-empty-half-postgres-urls.ts (mt#4965) — comma-separated
   // sha256 hex digests of known-live credential VALUES, supplied by an operator
   // so the classifier can run mem#634's decisive hash-match discriminator
