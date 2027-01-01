@@ -55,6 +55,57 @@ import { KNOWN_OVERRIDE_ENV_VARS } from "./known-override-env-vars";
 /** The guarded operation's outcome as seen by the calling code — the tri-state RFC schema. */
 export type FireLogDecision = FireDecision;
 
+// This shared log never accepts free text as a commit refusal reason.
+const FRESHNESS_REASONS = [
+  "workspace-unnamed",
+  "refresh-failed",
+  "comparison-skipped",
+  "branch-diff-failed",
+  "main-diff-failed",
+  "working-tree-failed",
+  "snapshot-warning",
+  "status-warning",
+  "index-warning",
+  "advertisement-warning",
+  "main-ancestry-warning",
+  "topic-ancestry-warning",
+  "recheck-warning",
+  "overlap-unknown",
+  "push-check-skipped",
+  "push-check-failed",
+  "comparison-incomplete",
+  "history-skipped",
+  "history-unknown",
+  "main-not-integrated",
+  "unsupported-commit",
+  "checkout-unverified",
+  "origin-unverified",
+  "pending-unverified",
+  "refs-unverified",
+  "advertisement-unavailable",
+  "advertisement-mismatch",
+  "ancestry-unknown",
+  "tip-not-integrated",
+  "recheck-unavailable",
+  "checkout-changed",
+  "deadline-reached",
+  "marker-failed",
+  "unknown",
+] as const;
+export type FreshnessReason = (typeof FRESHNESS_REASONS)[number];
+const allowedReasons: ReadonlySet<string> = new Set(FRESHNESS_REASONS);
+
+function validFreshnessReason(entry: RecordFireLogInput): boolean {
+  return (
+    entry.freshnessReason !== undefined &&
+    entry.guardName === "check-branch-fresh" &&
+    entry.event === "PreToolUse" &&
+    entry.toolName === "mcp__minsky__session_commit" &&
+    entry.decision === "deny" &&
+    allowedReasons.has(entry.freshnessReason)
+  );
+}
+
 /**
  * RFC Part 1 override classification, computed against
  * {@link KNOWN_OVERRIDE_ENV_VARS} — the hooks-tree copy of
@@ -132,6 +183,8 @@ export interface FireLogEntry {
    * all-clear.
    */
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  /** First observed obstacle for a refused all-files commit check. */
+  freshnessReason?: FreshnessReason;
   /** Milliseconds spent evaluating this guard (per-fire cost, not cumulative). */
   durationMs: number;
   /**
@@ -278,6 +331,8 @@ export interface RecordFireLogInput {
   decision: FireLogDecision;
   /** mt#3892 — see {@link FireLogEntry.guardOutcome}. */
   guardOutcome?: "decided" | "crashed" | "deadline-skipped";
+  /** First observed obstacle for a refused all-files commit check. */
+  freshnessReason?: FreshnessReason;
   durationMs: number;
   /** mt#3757 — see {@link FireLogEntry.budgetExceededMs}. */
   budgetExceededMs?: number;
@@ -320,6 +375,7 @@ export function recordFireLogEntry(
       event: input.event,
       decision: input.decision,
       ...(input.guardOutcome !== undefined ? { guardOutcome: input.guardOutcome } : {}),
+      ...(validFreshnessReason(input) ? { freshnessReason: input.freshnessReason } : {}),
       durationMs: input.durationMs,
       ...(input.budgetExceededMs !== undefined ? { budgetExceededMs: input.budgetExceededMs } : {}),
       ...(input.overrideEnvVar !== undefined ? { overrideEnvVar: input.overrideEnvVar } : {}),
@@ -398,7 +454,13 @@ export function parseFireLogEntries(raw: string): FireLogEntry[] {
     if (!trimmed) continue;
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (isValidEntry(parsed)) entries.push(parsed);
+      if (isValidEntry(parsed)) {
+        // Keep the original decision in totals even for a newer or malformed reason.
+        if ("freshnessReason" in parsed && !validFreshnessReason(parsed)) {
+          delete parsed.freshnessReason;
+        }
+        entries.push(parsed);
+      }
     } catch {
       // Skip malformed line.
     }
