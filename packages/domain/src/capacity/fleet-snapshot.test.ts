@@ -605,7 +605,13 @@ function matched() {
     ...input.authority,
     roster: { mix, included: ["claude"] as const, excluded: [] },
   };
-  return { ...input, authority, work: { ...work, routes, forecast } } satisfies FleetSnapshotInput;
+  const requirements = [{ ...work.queue.requirements[0], slots: ["local"] }] as const;
+  const queue = { ...work.queue, requirements };
+  return {
+    ...input,
+    authority,
+    work: { ...work, queue, routes, forecast },
+  } satisfies FleetSnapshotInput;
 }
 
 test("the chart prices the same signed window and three unpaid points as admission", () => {
@@ -674,7 +680,8 @@ test("a provider stop reserves the cost through a late start report until declin
   // Measure the cost left for a different waiting job. A finished job cannot be assigned again.
   const proposal = { ...prior.proposal, jobId: "previous" };
   const useId = "pending-stop";
-  const requirement = { ...work.queue.requirements[0], jobId: proposal.jobId };
+  // The held cost blocks budget on this route, not the new job's machine.
+  const requirement = { ...work.queue.requirements[0], jobId: proposal.jobId, slots: ["prior"] };
   const issued = { useId, issuer: identity, evidenceId, requirement, proposal };
   const stop = {
     kind: "withdrawn",
@@ -1063,6 +1070,45 @@ function statusFor(replacement: Partial<AdmissionWindow> = {}, limitPercent?: nu
     },
   });
 }
+
+test("a single affordable proposal does not release the whole ordinary period", () => {
+  const pace = { targetPointsPerHour: 1, observedPointsPerHour: 0.4 };
+  const result = statusFor({ pace }, undefined, 0.4);
+  if (!result.queue || !result.fleet) throw new Error("Missing paced offer");
+  expect(selectWorkAdmission(result.queue.input)).toMatchObject({
+    kind: "propose",
+    proposal: { windows: [{ costPoints: 4, allocation: { ordinaryPoints: 24 } }] },
+  });
+  const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+  expect(point?.availableRate?.value).toBe(1);
+  expect(point?.sources[0]?.residualRate?.value).toBeCloseTo(45 / 48);
+  expect(point?.effectivePace?.value).toBe(0.8);
+  expect(point?.feasibleCeiling).toMatchObject({ lower: 0.5, value: 0.5, upper: 0.5 });
+});
+
+test("two affordable offers share the same period budget", () => {
+  const base = matched();
+  const { queue, forecast, routes } = base.work;
+  const { demand } = forecast;
+  const jobIds = ["first-job", "second-job"];
+  const jobs = jobIds.map((jobId) => ({ ...queue.input.jobs[0], jobId }));
+  const requirements = jobIds.map((jobId) => ({ ...queue.requirements[0], jobId }));
+  const offers = jobIds.map((id) => ({ ...demand.offers[0], id }));
+  const resource = queue.input.resources[0];
+  const pace = { targetPointsPerHour: 1, observedPointsPerHour: 0.4 };
+  const resources = [{ ...resource, windows: [{ ...resource.windows[0], pace }] }];
+  const windows = [{ ...routes[0].windows[0], observedOrdinaryPointsPerHour: 0.4 }];
+  const work = {
+    ...base.work,
+    queue: { ...queue, requirements, input: { ...queue.input, jobs, resources } },
+    routes: [{ ...routes[0], windows }],
+    forecast: { ...forecast, demand: { ...demand, offers } },
+  };
+  const result = fleetSnapshot({ ...base, work });
+  if (!result.fleet) throw new Error("Expected offers on one account");
+  const point = projectFleet(priceFleet(result.fleet).input)?.fleetPace.outlook[0];
+  expect(point?.feasibleCeiling?.value).toBe(0.5);
+});
 
 test("a stricter native stop reaches admission once and protects the chart balance too", () => {
   const limited = statusFor({}, 80);

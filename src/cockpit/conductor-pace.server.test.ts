@@ -202,6 +202,53 @@ describe("Conductor area preferences through the assembled server", () => {
   });
 });
 
+test("the private response keeps a signed period even when the job names another subscription", async () => {
+  await using host = await matchedHost();
+  const project = {
+    projectId,
+    readWork: async (id: string, now: number) => {
+      const { work, authority } = await host.project.readWork(id, now);
+      if (!work) throw new Error("Expected the protected queue");
+      const { queue } = work;
+      const resources = queue.input.resources.map((r) =>
+        r.provider === "openai" ? { ...r, subscriptionId: "other-private-account" } : r
+      );
+      const input = { ...queue.input, resources };
+      return { authority, work: { ...work, queue: { ...queue, input } } };
+    },
+  };
+  const native = buildPaceRead({
+    now: at,
+    plans: [],
+    weekly: [],
+    recent: [],
+    fableShare: null,
+    promotionEvents: [],
+  });
+  const s = await start({
+    conductorFleet: { ...host, project },
+    overrideConductorPace: async () => native,
+  });
+  const reply = await post(s.port, CONDUCTOR_PACE_PATH, localHeaders(s.port, auth));
+  expect(reply.status).toBe(200);
+  expect(reply.cacheControl).toBe("no-store");
+  expect(reply.body).not.toContain("other-private-account");
+  expect(reply.body).not.toContain(codex);
+  expect(JSON.parse(reply.body).fleetPace.outlook[0]).toMatchObject({
+    coverage: { included: ["claude"], knownSubtotal: { value: 1 } },
+    availableRate: null,
+    feasibleCeiling: null,
+    sources: [
+      { route: "claude", availableRate: { value: 1 } },
+      {
+        route: "codex",
+        availableRate: null,
+        periods: [{ limit: "week", remainingPoints: 24, observedAt: at }],
+      },
+    ],
+  });
+});
+
 test("the mounted host serves a common rate and recomputes the independent subtotal on Claude loss", async () => {
   await using conductorFleet = await matchedHost();
   const native = buildPaceRead({

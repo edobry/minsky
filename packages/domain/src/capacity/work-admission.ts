@@ -972,7 +972,11 @@ export function placementEligibility(input: AdmissionInput) {
     }
     const result = assessResource(job, resource, modelId, input, repeatedResources, choice);
     return result.ok
-      ? { eligible: true, validUntil: Math.min(validUntil, result.proposal.validUntil) }
+      ? {
+          eligible: true,
+          windows: result.proposal.windows,
+          validUntil: Math.min(validUntil, result.proposal.validUntil),
+        }
       : { eligible: false, validUntil };
   };
 }

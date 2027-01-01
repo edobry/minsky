@@ -182,6 +182,49 @@ async function compareChangedWork(
   return { ...result, point };
 }
 
+test("protect exempt use once while applying an ordinary limit to the other provider", async () => {
+  const result = await compareChangedWork((work, authority) => {
+    const { queue } = work;
+    const resources = queue.input.resources.map((r) => ({
+      ...r,
+      windows: r.windows.map((w) => ({
+        ...w,
+        pace: { ...w.pace, targetPointsPerHour: r.provider === "openai" ? 0.2 : 1 },
+      })),
+    }));
+    const input = { ...queue.input, resources };
+    return { authority, work: { ...work, queue: { ...queue, input } } };
+  });
+  expect(result.admission).toMatchObject({
+    kind: "propose",
+    proposal: {
+      provider: "openai",
+      windows: [{ pacing: "exempt", allocation: { ordinaryPoints: 0 } }],
+    },
+  });
+  expect(result.point?.availableRate?.value).toBe(1.5);
+  expect(result.point?.sources.find((s) => s.route === "codex")).toMatchObject({
+    exemptRate: { value: 0.125 },
+    residualRate: { value: 0.375 },
+  });
+  // The Codex assignment may still use its residual. Claude gets one point per hour.
+  expect(result.point?.feasibleCeiling?.value).toBe(0.875);
+});
+
+test("the waiting job needs a slot on the forecast machine", async () => {
+  const comparisons: (number | null)[] = [];
+  for (const slots of [["required-machine"], [], ["shared", "private-machine"]]) {
+    const result = await compareChangedWork((work, authority) => {
+      const requirements = work.queue.requirements.map((r) => ({ ...r, slots }));
+      return { authority, work: { ...work, queue: { ...work.queue, requirements } } };
+    });
+    expect(result.admission?.kind).toBe("propose");
+    expect(result.point?.availableRate?.value).toBe(1.5);
+    comparisons.push(result.point?.feasibleCeiling?.value ?? null);
+  }
+  expect(comparisons).toEqual([null, null, 1.375]);
+});
+
 test("a measured offer needs the priced kind and size even when the job ID still matches", async () => {
   for (const workload of [
     { kind: "implementation", size: "s" },
@@ -203,6 +246,52 @@ test("a measured offer needs the priced kind and size even when the job ID still
     expect(result.point?.availableRate?.value).toBe(1.5);
     expect(result.point?.feasibleCeiling).toBeNull();
   }
+});
+
+test("a short-window provider floor constrains placement even when the weekly price comes first", async () => {
+  const result = await compareChangedWork((work, authority) => {
+    const { queue } = work;
+    const resource = queue.input.resources.find((r) => r.provider === "anthropic");
+    const short = resource?.windows.find((w) => w.allowance?.durationMinutes === 300);
+    const modelId = resource?.models[0];
+    if (!resource || !short || !modelId) throw new Error("Missing short allowance");
+    const { resourceId, accountRef, subscriptionId, planId } = resource;
+    const route = {
+      resourceId,
+      accountRef,
+      subscriptionId,
+      planId,
+      modelId,
+      provider: "claude",
+      payer: resource.provider,
+      evidenceId: "signed-route",
+      verifiedAt: at,
+      validUntil: expiresAt,
+    };
+    const floors = [{ resourceId, windowId: short.windowId, points: 8 }];
+    const delegationPolicy = {
+      authority: "operator",
+      sourceRef: "floor",
+      revision: "r1",
+      effectiveAt: at,
+      validUntil: expiresAt,
+      preferred: [],
+      providers: [{ provider: route.provider, effect: "allow", floors }],
+    } as const;
+    const jobs = queue.input.jobs.map((job) => ({
+      ...job,
+      delegation: { jobId: job.jobId, attemptId: "run", client: "local", routes: [route] },
+    }));
+    const input = { ...queue.input, delegationPolicy, jobs };
+    return { authority, work: { ...work, queue: { ...queue, input } } };
+  });
+  expect(result.admission).toMatchObject({
+    kind: "propose",
+    proposal: { provider: "anthropic", windows: [{ headroomPoints: 48 }, { headroomPoints: 4 }] },
+  });
+  expect(result.point?.availableRate?.value).toBe(1.5);
+  // Four points above the floor, four hours left, two points per accepted review.
+  expect(result.point?.feasibleCeiling?.value).toBe(0.5);
 });
 
 test("one class of ready jobs cannot fill a measured two-class mix", async () => {
@@ -376,7 +465,7 @@ test("a fully metered ordinary reservation must belong to the charged route", as
         issuer: identity,
         evidenceId,
         // Keep the earlier charge distinct from the waiting job used to test price coverage.
-        requirement: { ...requirement, jobId: "earlier" },
+        requirement: { ...requirement, jobId: "earlier", slots: ["previous-machine"] },
         proposal: { ...proposal, jobId: "earlier", ...change },
         status: "started" as const,
         history: [],
@@ -449,7 +538,7 @@ test("one comparison respects assignments and occupied slots even after funding 
         expiresAt,
       };
       const journal = { revision: 3, state: { uses: [use], last: null } };
-      const requirements = [{ ...waiting, slots: [sameSlot ? "busy" : "free"] }];
+      const requirements = [{ ...waiting, slots: [...waiting.slots, sameSlot ? "busy" : "free"] }];
       const queue = { ...work.queue, requirements };
       const routes = work.routes.map((route) => {
         if (route.route !== "claude") return route;

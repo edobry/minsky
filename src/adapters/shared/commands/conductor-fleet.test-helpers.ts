@@ -369,7 +369,7 @@ export async function matchedHost() {
               owner: conversation,
               tenure: assignment.binding.reference,
               scope: assignment.scope,
-              slots: [],
+              slots: ["private-machine"],
             },
           ],
           input: {

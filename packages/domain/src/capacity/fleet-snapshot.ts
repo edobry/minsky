@@ -1,7 +1,14 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { policySchema, type WorkOffer } from "./chat-priorities";
 import { SCOPED_MODEL_KEYS } from "./claude-source";
-import { fundWindow, priceRoute, type FundingInput, type PricedRouteInput } from "./fleet-evidence";
+import {
+  fundWindow,
+  priceRoute,
+  type Bounds,
+  type FundingInput,
+  type PricedRouteInput,
+} from "./fleet-evidence";
+import { HOUR_MS } from "./pace-measure";
 import {
   matchesReservationRoute,
   observedIntervals,
@@ -20,6 +27,7 @@ import {
   type AdmissionJob,
   type AdmissionResource,
   type AdmissionWindow,
+  type ProposedWindowUse,
 } from "./work-admission";
 import {
   validIdentity,
@@ -456,15 +464,84 @@ function missingContributors(
     if (!excluded.has(route)) expected.add(route);
   }
   for (const { route } of work.routes) expected.delete(route);
-  return Array.from(expected, (route) => ({
+  return Array.from(expected, (route) => nativeOnly(input, route));
+}
+
+function nativeOnly(input: FleetSnapshotInput, route: FleetRoute["route"]) {
+  const guides = input.guides.filter((guide) => nativeRoute(guide) === route);
+  // The host checked the owner independently. Never group different
+  // subjects under the first account or attach a failed queue's prices.
+  const singleOwner = guides.every((g) => g.window.subject === guides[0]?.window.subject);
+  return {
     route,
-    windows: input.guides
-      .filter((guide) => nativeRoute(guide) === route)
-      .map((guide) => ({ asOf: input.asOf, guide, commitments: null, exempt: null })),
+    windows: (singleOwner ? guides : []).map((guide) => ({
+      asOf: input.asOf,
+      guide,
+      commitments: null,
+      exempt: null,
+    })),
     query: null,
     receipts: [],
     method: "isolated" as const,
-  }));
+  };
+}
+
+type CheckedRoute = ReturnType<typeof checkRoute>;
+
+// An affordable indivisible job is not a forecast rate. Convert the
+// remaining allocation through each window's own horizon and mix price.
+// Admission sorts by window ID. Match the signed allowance, never its index.
+function placementRate(
+  checked: CheckedRoute | undefined,
+  uses: readonly ProposedWindowUse[]
+): Bounds | null {
+  const report = checked?.estimate?.comparison;
+  if (!checked || !report || !uses.length || uses.length !== report.native.length) return null;
+  const { method, windows } = checked.source;
+  const rate = { lower: Infinity, value: Infinity, upper: Infinity };
+  for (const use of uses) {
+    const allowance = use.allowance;
+    const funding = unique(windows, (f) => equal(f.guide.window.allowance, allowance));
+    if (
+      !allowance ||
+      !use.allocation ||
+      !funding?.guide.until ||
+      !funding.commitments ||
+      !funding.exempt
+    )
+      return null;
+    const index = report.native.findIndex(
+      (l) =>
+        l.limitId === allowance.limitId &&
+        l.durationMinutes === allowance.durationMinutes &&
+        l.scope === allowance.scope
+    );
+    const price = report[method].limits[index]?.price;
+    const stock = report.stocks[index];
+    const balance = report.native[index]?.remainingPoints;
+    const hours = (funding.guide.until - funding.asOf) / HOUR_MS;
+    if (
+      !price ||
+      !stock ||
+      balance === null ||
+      balance === undefined ||
+      !(hours > 0) ||
+      !(price.lower > 0)
+    )
+      return null;
+    // Headroom already deducts the floor, reserves and committed work.
+    // Exemption removes only the ordinary target. Protect other pending
+    // exempt use without charging the committed part again.
+    const committed = funding.commitments.reduce((sum, c) => sum + c.includedInExempt, 0);
+    const budget = use.pacing === "paced" ? use.allocation.ordinaryPoints : use.headroomPoints;
+    for (const key of ["lower", "value", "upper"] as const) {
+      const opposite = key === "lower" ? "upper" : key === "upper" ? "lower" : "value";
+      const pending = Math.max(0, funding.exempt[opposite] - committed);
+      const physical = Math.max(0, use.headroomPoints + (stock[key] - balance) - pending);
+      rate[key] = Math.min(rate[key], Math.min(physical, budget) / hours / price[opposite]);
+    }
+  }
+  return Number.isFinite(rate.upper) ? rate : null;
 }
 
 // The placement solver can move each offer independently. It cannot enforce
@@ -480,7 +557,10 @@ function matchesPlacementMix(
   const matches = (workload: AdmissionJob["workload"]) =>
     workload !== undefined && workload.kind === part.kind && workload.size === part.size;
   const jobs = new Map(work.queue.input.jobs.map((job) => [job.jobId, job]));
-  if (!demand.offers.every(({ id }) => matches(jobs.get(id)?.workload))) return false;
+  for (const { id, machine } of demand.offers) {
+    const requirement = unique(work.queue.requirements, (r) => r.jobId === id);
+    if (!matches(jobs.get(id)?.workload) || !requirement?.slots.includes(machine)) return false;
+  }
   // A running item's ID names its charge, not a new offer. A charge alone
   // cannot establish either a physical start or the class of work it funds.
   const uses = new Map(work.journal.state.uses.map((use) => [use.useId, use]));
@@ -504,7 +584,7 @@ function matchesPlacementMix(
 function projection(
   input: FleetSnapshotInput,
   work: FleetWork,
-  prices: ReadonlyMap<string, ReturnType<typeof checkRoute>>,
+  prices: ReadonlyMap<string, CheckedRoute>,
   expires: number
 ): FleetEvidence | null {
   const { projectId, asOf, authority } = input;
@@ -530,7 +610,8 @@ function projection(
   )
     return null;
   const checked = work.routes.map(
-    (route) => prices.get(route.resourceId) ?? checkRoute(input, route, [])
+    (route) =>
+      prices.get(route.resourceId) ?? { source: nativeOnly(input, route.route), estimate: null }
   );
   const missing = missingContributors(input, work, mix);
   if (!missing) return null;
@@ -560,22 +641,30 @@ function projection(
     demand = null;
   if (demand) {
     const assess = placementEligibility(work.queue.input);
+    const offerLimits: { id: string; route: FleetRoute["route"]; rate: Bounds }[] = [];
     let matched = true;
     const offers = demand.offers.map((offer) => ({
       ...offer,
-      eligible: offer.eligible.filter((name) => {
+      eligible: [...new Set(offer.eligible)].filter((name) => {
         const route = work.routes.find((r) => r.route === name);
         const match = route && assess(offer.id, route.resourceId, route.model);
-        if (!match) {
+        if (!route || !match) {
           matched = false;
           return false;
         }
         expires = Math.min(expires, match.validUntil);
-        return match.eligible && !paused.has(name);
+        if (!match.eligible || paused.has(name)) return false;
+        const rate = match.windows && placementRate(prices.get(route.resourceId), match.windows);
+        if (!rate) {
+          matched = false;
+          return false;
+        }
+        offerLimits.push({ id: offer.id, route: name, rate });
+        return true;
       }),
     }));
     // Preserve priced supply even when a forecast edge has no unique queue match.
-    demand = matched ? { ...demand, offers } : null;
+    demand = matched ? { ...demand, offers, offerLimits } : null;
   }
   // A pause prevents starts but does not itself attest an applied rate.
   // A claimed zero still has to pass the normal mix, time and evidence checks.
@@ -604,7 +693,7 @@ export function fleetSnapshot(input: FleetSnapshotInput) {
     funding: fundWindow({ asOf: input.asOf, guide, commitments: null, exempt: null }),
   }));
   if (!work) return { native, queue: null, advisoryJobs: [], fleet: null };
-  const prices = new Map<string, ReturnType<typeof checkRoute>>();
+  const prices = new Map<string, CheckedRoute>();
   let expires = Infinity;
   const resources = work.queue.input.resources.map((resource): AdmissionResource => {
     const route = unique(work.routes, (r) => r.resourceId === resource.resourceId);
