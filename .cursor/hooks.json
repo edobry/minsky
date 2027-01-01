@@ -303,6 +303,10 @@
       {
         "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
         "timeout": 5
+      },
+      {
+        "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
+        "timeout": 30
       }
     ],
     "subagentStop": [
@@ -452,6 +456,10 @@
       {
         "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
         "matcher": "(?:mcp__.*|MCP:.*)",
+        "timeout": 30
+      },
+      {
+        "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
         "timeout": 30
       }
     ],

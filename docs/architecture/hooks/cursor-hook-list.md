@@ -12,6 +12,11 @@ Claude's `.claude/settings.json`.
 Claude matchers that name `Bash` also match `Shell`. Minsky MCP matchers also
 match the unprefixed tool name and `MCP:<tool>`.
 
+`postToolUse` and `stop` also run
+`scripts/supervisor-handover/grok-mail/deliver.sh` directly (native Grok stdin
+and stdout, not the Claude adapter). That injects unread supervisor-handover
+mail as `additional_context` or `followup_message`.
+
 `minsky config doctor` reports whether `.cursor/hooks.json` is present and names
 `block-git-gh-cli`. `grok inspect` lists the loaded hooks.
 
