@@ -94,6 +94,8 @@ import type { AskEmitter } from "./ask-emitter";
 import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
 import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
+import { UnavailableDiffError } from "./diff-reconstruction";
+import { publishRecoveredSizeFailure, type SizeNoticeOverrides } from "./diff-too-large-notice";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -337,7 +339,7 @@ export interface RecoverySkip {
   headSha: string | null;
 }
 
-export interface RecoveryChecks {
+export interface RecoveryChecks extends SizeNoticeOverrides {
   work?: ReviewDrain;
   /**
    * Checks each interrupted review against the current pull request. Without a
@@ -793,11 +795,13 @@ export async function recoverPendingReviews(
       })
       .catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
+        const isSizeRefusal = err instanceof UnavailableDiffError;
+        const examinedHeadSha = isSizeRefusal && err.headSha ? err.headSha : target.headSha;
         log.error("boot_recovery.error", {
           event: "boot_recovery.error",
           delivery_id: recoveredDeliveryId,
           original_delivery_id: row.deliveryId,
-          error: message,
+          error: getLoggableErrorSummary(err),
         });
         // mt#4881: the thrown half of the boot-recovery path.
         await recordReviewFailure(
@@ -806,13 +810,27 @@ export async function recoverPendingReviews(
             owner: target.owner,
             repo: target.repo,
             prNumber: target.prNumber,
-            headSha: target.headSha,
+            headSha: examinedHeadSha,
+            sizeRefusal: isSizeRefusal,
             deliveryId: row.deliveryId,
             stage: "boot_recovery",
             message,
           },
           { askEmitter }
         );
+        if (isSizeRefusal) {
+          await publishRecoveredSizeFailure(
+            config,
+            {
+              owner: target.owner,
+              repo: target.repo,
+              prNumber: target.prNumber,
+              headSha: examinedHeadSha,
+            },
+            checks.lookupPullRequest,
+            checks
+          );
+        }
       });
 
     work?.follow(completion);

@@ -2,7 +2,12 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CODEX_LEFT_OUT, CODEX_TURNED_ON, type ClaudeEntryKey } from "./codex-hook-policy";
+import {
+  CODEX_LEFT_OUT,
+  CODEX_REGISTRATIONS,
+  CODEX_TURNED_ON,
+  type ClaudeEntryKey,
+} from "./codex-hook-policy";
 import { claudeHookEntries, type ClaudeHooksBlock } from "./codex-hook-manifest";
 import { classifyClaudeMatcher, toCodexMatcher } from "./codex-hook-contract";
 
@@ -137,8 +142,22 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
     }
   });
 
+  test("Codex-specific tools stay out of the Claude list inherited by Antigravity", () => {
+    const writes = CODEX_REGISTRATIONS.filter((e) => e.script === "block-github-mcp-pr-writes");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.claudeMatcher).toContain("mcp__github__create_pull_request");
+    expect(writes[1]).toHaveProperty("codexTools");
+    const inherited = CODEX_TURNED_ON.filter((e) => e.script === writes[0]?.script);
+    expect(inherited).toHaveLength(1);
+    const [server] = inherited;
+    if (!server) throw new Error("The GitHub server guard must stay in the inherited list");
+    expect(writes[0]).toBe(server);
+  });
+
   test("each has a script", () => {
-    const missing = CODEX_TURNED_ON.filter((e) => !existsSync(join(HOOKS_DIR, `${e.script}.ts`)));
+    const missing = CODEX_REGISTRATIONS.filter(
+      (e) => !existsSync(join(HOOKS_DIR, `${e.script}.ts`))
+    );
     expect(missing).toEqual([]);
   });
 
