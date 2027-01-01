@@ -15,22 +15,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { deliveryIdForLog } from "../src/logger";
-import {
-  collectStdoutLines,
-  findEvents,
-  deriveVerdict,
-  smokeDeliveryIds,
-} from "./inflight-skip-harness";
-
-test("both smoke deliveries remain distinguishable after the review log filter", () => {
-  const { deliveryA, deliveryB } = smokeDeliveryIds();
-  expect(deliveryA).not.toBe(deliveryB);
-  expect([deliveryIdForLog(deliveryA), deliveryIdForLog(deliveryB)]).toEqual([
-    deliveryA,
-    deliveryB,
-  ]);
-});
+import { collectStdoutLines, findEvents, deriveVerdict } from "./inflight-skip-harness";
 
 const encoder = new TextEncoder();
 

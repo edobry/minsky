@@ -481,6 +481,20 @@ describe("review logging context", () => {
     ]);
   });
 
+  // The concurrency smoke script matches the skip event to delivery B by this exact ID.
+  test("both smoke deliveries remain distinguishable after the review log filter", () => {
+    const { root, rows } = recorder();
+    const stamp = 1798107957395;
+    const smoke = [`inflight-skip-a-${stamp}`, `inflight-skip-b-${stamp}`];
+    const synthetic = [`synthetic-${delivery}`, "synthetic-20a78e0e-a559-4d66-94bd-d42031e33f74"];
+    for (const id of [...smoke, ...synthetic]) {
+      withReviewLogger(id, 3, () => log.info("entry"), root);
+    }
+    const filtered = rows.map((row) => row.delivery_id);
+    expect(filtered).toEqual([...smoke, ...synthetic]);
+    expect(new Set(filtered).size).toBe(4);
+  });
+
   test("only known delivery formats may be repeated across events", () => {
     const { root, rows } = recorder();
     const known = [
@@ -489,12 +503,30 @@ describe("review logging context", () => {
       `recovered-${delivery}`,
       `synthetic-${delivery}`,
       `retrigger-${delivery}`,
+      // The existing smoke scripts send timestamped IDs. Boot recovery keeps their original ID.
+      "recovered-inflight-skip-a-1798107957395",
+      "kill-test-1798107957395",
+      "recovered-kill-test-1798107957395",
+      "smoke-webhook-events-1798107957395",
+      "recovered-smoke-webhook-events-1798107957395",
     ];
     const untrusted = [
       "sweeper-abc",
       "recovered-private",
+      "kill-test-private",
+      "recovered-kill-test-1798107957395\r",
+      "smoke-webhook-events-1798107957395-extra",
       "raw text",
       `${delivery}\n`,
+      `${delivery}\r`,
+      `${delivery}\r\n`,
+      `${delivery}\u2028`,
+      `${delivery}\u2029`,
+      "inflight-skip-c-1798107957395",
+      "inflight-skip-A-1798107957395",
+      "inflight-skip-b-17981079573951",
+      "inflight-skip-a-179810795739",
+      "inflight-skip-b-1798107957395\n",
       "a".repeat(10_000),
       "",
     ];

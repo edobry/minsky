@@ -94,7 +94,6 @@ import {
   collectStdoutLines,
   deriveVerdict,
   findEvents,
-  smokeDeliveryIds,
   type HarnessMode,
 } from "./inflight-skip-harness";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -353,7 +352,9 @@ async function readSkipCheckRunConclusion(headSha: string): Promise<string | nul
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const { deliveryA, deliveryB } = smokeDeliveryIds();
+  const stamp = Date.now();
+  const deliveryA = `inflight-skip-a-${stamp}`;
+  const deliveryB = `inflight-skip-b-${stamp}`;
   const mode: HarnessMode = NEGATIVE_CONTROL ? "negative-control" : "contention";
 
   console.log(

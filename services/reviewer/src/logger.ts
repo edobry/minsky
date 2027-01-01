@@ -265,11 +265,17 @@ export function withLogger<T>(logger: ReviewerLogger | undefined, run: () => T):
 
 // Only propagate IDs produced by GitHub or this service. The webhook header is
 // untrusted and must not be copied verbatim onto every provider and tool event.
-const deliveryPattern =
-  /^(?:recovered-)?(?:(?:synthetic-|retrigger-)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|sweeper-\d{13}-\d{1,10})$/i;
+const deliveryPatterns = [
+  /^(?:recovered-)?(?:synthetic-|retrigger-)?[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i,
+  /^(?:recovered-)?sweeper-\d{13}-\d{1,10}/i,
+  /^(?:recovered-)?(?:inflight-skip-[ab]|kill-test|smoke-webhook-events)-\d{13}/,
+];
 
 export function deliveryIdForLog(deliveryId: string): string {
-  return deliveryPattern.test(deliveryId) ? deliveryId : "unknown";
+  // A valid prefix is insufficient, even if only a line terminator follows.
+  return deliveryPatterns.some((pattern) => pattern.exec(deliveryId)?.[0] === deliveryId)
+    ? deliveryId
+    : "unknown";
 }
 
 export function withReviewLogger<T>(
