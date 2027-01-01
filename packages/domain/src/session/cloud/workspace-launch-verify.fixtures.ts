@@ -10,7 +10,7 @@ const REPOSITORY = "example/synth-repo";
 const BRANCH = "task/mt-9001";
 const CONTROLLER_ROOT = "/control/synth-repo";
 const CONTROLLER_HOST = "controller-host";
-const WORKER_ROOT = "/cloud/worker-checkout";
+export const WORKER_ROOT = "/cloud/worker-checkout";
 const WORKER_HOST_A = "cloud-host-a";
 const BINDING = "minsky-cloud-worker";
 const OWNER = "lead-supervisor";
@@ -25,7 +25,7 @@ const CLEAN_WORKTREE = "2".repeat(64);
 export const STAGED_INDEX = "3".repeat(64);
 export const MODIFIED_WORKTREE = "4".repeat(64);
 const SHELL_MARKER = "shell-marker-1";
-const FILE_MARKER = "file-marker-1";
+export const FILE_MARKER = "file-marker-1";
 const WRITE_MARKER = "write-marker-1";
 const REPLACE_MARKER = "replace-marker-1";
 const SCOPE = ["packages/domain/src/session/cloud/checkout-continuity.ts"] as const;
@@ -37,13 +37,14 @@ export interface LaunchVerifyObservationOptions {
   index?: string;
   worktree?: string;
   clean?: boolean;
+  root?: string;
 }
 
 export function makeLaunchVerifyObservation(
   options: LaunchVerifyObservationOptions = {}
 ): CloudCheckoutObservation {
   const host = WORKER_HOST_A;
-  const root = WORKER_ROOT;
+  const root = options.root ?? WORKER_ROOT;
   const revision = options.revision ?? BASE_REVISION;
   const runId = options.runId ?? RUN_1;
   const version = options.version ?? VERSION_1;

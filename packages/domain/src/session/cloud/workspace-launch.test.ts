@@ -11,7 +11,12 @@ import type {
   CodexWorkspaceTurnResult,
 } from "./workspace-provider";
 import { verifiedAssignmentFromCheckoutContinuity } from "./workspace-launch-verify";
-import { firstAssignmentContinuityFixture } from "./workspace-launch-verify.fixtures";
+import {
+  COMMIT_2,
+  firstAssignmentContinuityFixture,
+  makeLaunchVerifyFirstExpectation,
+  makeLaunchVerifyObservation,
+} from "./workspace-launch-verify.fixtures";
 
 const conversationId = "11111111-2222-4333-8444-555555555555";
 const otherId = "11111111-2222-4333-8444-555555555556";
@@ -354,9 +359,20 @@ test.each([
   expect(JSON.stringify(result)).not.toContain(marker);
 });
 
-test("checkout continuity verification releases the brief only after a verified observation", async () => {
+test.each([
+  {
+    label: "verified observation",
+    observation: () => firstAssignmentContinuityFixture().observation,
+    expectSend: true,
+  },
+  {
+    label: "conflicting revision",
+    observation: () => makeLaunchVerifyObservation({ revision: COMMIT_2 }),
+    expectSend: false,
+  },
+] as const)("checkout continuity gates dispatch (%s)", async ({ observation, expectSend }) => {
   const { deps, calls } = fixture(confirmed);
-  const { expectation, observation } = firstAssignmentContinuityFixture();
+  const expectation = makeLaunchVerifyFirstExpectation();
   deps.verify = async (workspace, launchId, connection) => {
     calls.push("verify");
     expect(connection.address).toBe(marker);
@@ -364,12 +380,18 @@ test("checkout continuity verification releases the brief only after a verified 
       workspace,
       launchId,
       expectation,
-      observation,
+      observation(),
       marker
     );
   };
-  expect((await sendCloudWorkspaceAssignment(send, deps)).status).toBe("turn_completed");
-  expect(calls).toEqual(["load", "admit", "connect", "verify", "load", "send"]);
+  const result = await sendCloudWorkspaceAssignment(send, deps);
+  if (expectSend) {
+    expect(result.status).toBe("turn_completed");
+    expect(calls).toEqual(["load", "admit", "connect", "verify", "load", "send"]);
+  } else {
+    expect(result).toEqual({ status: "withheld" });
+    expect(calls).toEqual(["load", "admit", "connect", "verify"]);
+  }
 });
 
 test("Claude connects on each assignment and acceptance never establishes completion", async () => {

@@ -17,6 +17,10 @@ function assignmentBrief(value: unknown): value is string {
 /**
  * Map a trusted continuity expectation and an independent worker observation to a
  * launcher assignment, or withhold when continuity is not verified.
+ *
+ * The caller must build `expectation` for this exact `workspace` and `launchId`
+ * (including matching `checkout.runId` and controller session identity). The helper
+ * does not re-bind identifiers beyond continuity verification.
  */
 export function verifiedAssignmentFromCheckoutContinuity(
   workspace: ConfirmedCloudWorkspace,
