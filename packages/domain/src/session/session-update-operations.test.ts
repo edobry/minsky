@@ -16,6 +16,7 @@ import {
   updateSessionImpl,
   type UpdateSessionDependencies,
 } from "./session-update-operations";
+import { beginFallback, readFallbackSetup, type FallbackFiles } from "./clove/fallback";
 import { confirmRevision } from "./clove/completion";
 import type { GitServiceInterface } from "../git";
 import { ConflictSeverity, ConflictType } from "../git/conflict-detection-types";
@@ -145,7 +146,15 @@ describe("managed workspace dependency refresh", () => {
     const verify = mock(async () => {});
     const complete = mock(async (_commit: string) => {});
     const finishUnready = mock(async (_commit: string) => {});
-    const claim = { installedCommit: before, wasReady: true, complete, finishUnready };
+    const claim = {
+      installedCommit: before,
+      wasReady: true,
+      complete,
+      finishUnready,
+      confirmOwner: (): Promise<string | undefined> => clove.resume(sessionId, WORKDIR),
+      verify: (identity: Parameters<typeof clove.verify>[0]) => clove.verify(identity),
+      release: mock(() => {}),
+    };
     const begin = mock(async () => ({ ...claim }));
     const refresh = mock(
       async (..._args: Parameters<typeof refreshDependenciesIfLockfileChanged>) => ({
@@ -305,6 +314,150 @@ describe("managed workspace dependency refresh", () => {
   );
 
   // mt#6583: a completed error used to strand the copy. Reject re-entry until the claim finishes.
+  test.each(["ready", "compile", "lost owner", "merge"])(
+    "keeps the profile through restore and releases it on %s",
+    async (outcome) => {
+      const { deps, clove, claim, gitService, verify } = workspace();
+      const pop = localEdit(gitService, true);
+      let held = false;
+      const release = mock(() => {
+        expect(held).toBe(true);
+        held = false;
+      });
+      const check = mock(async () => {
+        expect(held).toBe(true);
+        return outcome === "lost owner" ? undefined : WORKDIR;
+      });
+      const publish = mock(async () => {
+        expect(held).toBe(true);
+        expect(pop).toHaveBeenCalledTimes(1);
+      });
+      clove.begin = async () => {
+        held = true;
+        return {
+          ...claim,
+          confirmOwner: check,
+          verify,
+          release,
+          complete: publish,
+          finishUnready: publish,
+        };
+      };
+      clove.verify = async () => {
+        if (held) throw new Error("Clove profile busy");
+      };
+      clove.resume = async () => {
+        if (held) throw new Error("Clove profile busy");
+        return WORKDIR;
+      };
+      if (outcome === "compile") deps.compileCheckout = async () => ({ status: "failed" });
+      if (outcome === "merge") {
+        gitService.smartSessionUpdate = async () => {
+          throw new Error("merge unavailable");
+        };
+      }
+      if (outcome === "merge" || outcome === "lost owner") {
+        await expect(updateSessionImpl(params, deps)).rejects.toThrow(
+          outcome === "merge" ? /merge unavailable/ : /managed workspace/
+        );
+      } else {
+        const result = await updateSessionImpl(params, deps);
+        expect(result.setup?.ready).toBe(outcome === "ready");
+        expect(result.stashRestore?.restored).toBe(true);
+      }
+      expect(check).toHaveBeenCalled();
+      expect(pop).toHaveBeenCalledTimes(outcome === "lost owner" ? 0 : 1);
+      expect(publish).toHaveBeenCalledTimes(outcome === "lost owner" ? 0 : 1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(held).toBe(false);
+    }
+  );
+
+  function failedFallback(reason: string, end = true) {
+    const { gitService, deps } = workspace();
+    let stored: string | undefined;
+    const files: FallbackFiles = {
+      read: () => stored,
+      create: (_, raw) => {
+        stored = raw;
+      },
+      replace: (_, expected, next) => {
+        if (stored !== JSON.stringify(expected)) throw new Error("Unexpected receipt");
+        stored = JSON.stringify(next);
+      },
+    };
+    const finish = beginFallback(sessionId, WORKDIR, files);
+    if (end) finish({ source: "ordinary", ready: false, reason });
+    const target = mock(async () => {});
+    const verify = mock(async () => {});
+    deps.isManaged = () => false;
+    deps.fallback = { files, verifyTarget: target, verify };
+    gitService.smartSessionUpdate = async () => ({
+      workdir: WORKDIR,
+      updated: false,
+      skipped: true,
+      reason: "already in base",
+    });
+    const installer = makeInstallDeps({});
+    deps.refreshDependencies = (dir, git, initial, _, env, _compare, repair) =>
+      refreshDependenciesIfLockfileChanged(
+        dir,
+        git,
+        initial,
+        installer.deps,
+        env,
+        async () => "matching-inputs",
+        repair
+      );
+    return {
+      deps,
+      gitService,
+      target,
+      verify,
+      installer,
+      status: () => readFallbackSetup(sessionId, WORKDIR, files),
+    };
+  }
+
+  test.each(["install", "nested", "compile"])(
+    "repairs an ordinary fallback after %s failure even on unchanged HEAD",
+    async (reason) => {
+      const { deps, target, verify, installer, status } = failedFallback(reason);
+      deps.compileCheckout = async () => {
+        expect(status()?.ready).toBe(false);
+        return { status: "compiled" };
+      };
+      const result = await updateSessionImpl(params, deps);
+      expect(result.setup).toMatchObject({ source: "ordinary", ready: true });
+      expect(status()).toMatchObject({ source: "ordinary", ready: true });
+      expect(installer.installDependencies).toHaveBeenCalledTimes(1);
+      expect(installer.deps.installNestedDependencies).toHaveBeenCalledTimes(1);
+      expect(target).toHaveBeenCalled();
+      expect(verify).toHaveBeenCalled();
+    }
+  );
+
+  test.each(["pending", "target", "verification"])(
+    "an update never certifies a fallback with %s state",
+    async (reason) => {
+      const { deps, installer, status } = failedFallback(reason, reason !== "pending");
+      await expect(updateSessionImpl(params, deps)).rejects.toThrow(/fallback/i);
+      expect(installer.installDependencies).not.toHaveBeenCalled();
+      expect(status()).toMatchObject({ ready: false, reason });
+    }
+  );
+
+  test("a failed repair stays unavailable and can be repaired later", async () => {
+    const { deps, status } = failedFallback("compile");
+    deps.compileCheckout = async () => ({ status: "failed" });
+    const failed = await updateSessionImpl(params, deps);
+    expect(failed.setup).toMatchObject({ ready: false, reason: "compile" });
+    expect(status()?.ready).toBe(false);
+    deps.compileCheckout = async () => ({ status: "compiled" });
+    expect((await updateSessionImpl(params, deps)).setup?.ready).toBe(true);
+    expect(status()?.ready).toBe(true);
+  });
+
   function retryableWorkspace() {
     const fixture = workspace();
     const { clove, deps } = fixture;
@@ -327,6 +480,7 @@ describe("managed workspace dependency refresh", () => {
       const needsInstall = state === NEEDS_INSTALL;
       state = "updating";
       return {
+        ...fixture.claim,
         installedCommit,
         wasReady,
         ...(needsInstall && { needsInstall }),

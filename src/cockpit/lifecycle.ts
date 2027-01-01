@@ -258,9 +258,26 @@ export function writeCurrentCockpitState(
   return state;
 }
 
-/** Remove the cockpit state file for the current workspace. */
-export function removeCurrentCockpitState(cwd: string = process.cwd()): void {
-  removeCockpitState(resolveWorkspaceKey(cwd));
+/** Shutdown can outlive the mount. Prefer the identity captured by the successful write. */
+export function removeCurrentCockpitState(current?: string | CockpitState): void {
+  try {
+    if (current === undefined || typeof current === "string") {
+      removeCockpitState(resolveWorkspaceKey(current ?? process.cwd()));
+      return;
+    }
+    const { workspaceId, workspacePath, pid, startedAt } = current;
+    const published = readCockpitState(workspaceId);
+    if (
+      published?.workspaceId === workspaceId &&
+      published.workspacePath === workspacePath &&
+      published.pid === pid &&
+      published.startedAt === startedAt
+    ) {
+      removeCockpitState(workspaceId);
+    }
+  } catch {
+    // intentional-swallow: an unavailable directory cannot justify removing main or blocking exit.
+  }
 }
 
 /** Read the cockpit state file for the current workspace. */

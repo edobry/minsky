@@ -1,30 +1,36 @@
 #!/usr/bin/env bun
 // PreToolUse dispatcher entrypoint — ADR-028 D1.
 //
-// The SOLE `.claude/settings.json` PreToolUse entry for every guard
-// migrated onto the dispatcher framework (currently: `check-guessed-session-
-// path`, registered in `./registry.ts`). Reads stdin once, resolves shared
-// context once (D6), and runs every matched guard's pure function in
-// process via `runDispatcher` — see `./dispatcher.ts` for the core loop.
-//
-// Guards NOT yet migrated (the remaining 12 PreToolUse matcher blocks) keep
-// their own independent settings.json registrations and process spawns;
-// this entrypoint only owns the guards present in `GUARD_REGISTRY` with
-// `event: "PreToolUse"`. Family migrations (ADR-028 Phase 5) add
-// registrations here without touching this file.
-//
-// @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1
-// @see mt#2650 — this framework's tracking task (ADR-028 Phase 1)
-// @see .minsky/hooks/dispatcher.ts — the core dispatcher loop
-// @see .minsky/hooks/registry.ts — the declarative guard registry
-
+// Claude runs the full registry. The Codex manifest opts into the refusals below
+// independently of every advisory that shares a Claude matcher.
+import { basename, dirname } from "node:path";
 import { runDispatcher } from "./dispatcher";
+import { GUARD_REGISTRY, type GuardRegistration } from "./registry";
 import { recordGuardDenial } from "./two-strikes-record";
+
+const CODEX_DENIALS: ReadonlySet<string> = new Set([
+  "check-guessed-session-path",
+  "block-secret-file-read",
+  "block-concurrent-bulk-mutation",
+  "block-bulk-process-kill",
+  "block-live-cluster-deletion",
+  "block-codex-app-open",
+  "require-duplicate-check-record",
+]);
+
+/** Use the compiled entrypoint's directory, independent of the tool caller's working directory. */
+export function preToolRegistrations(hookDir: string): GuardRegistration[] {
+  if (basename(dirname(hookDir)) !== ".codex") return GUARD_REGISTRY;
+  return GUARD_REGISTRY.filter(
+    (guard) => guard.event === "PreToolUse" && guard.denyCapable && CODEX_DENIALS.has(guard.name)
+  );
+}
 
 if (import.meta.main) {
   try {
     await runDispatcher("PreToolUse", {
       hookFilename: "dispatch-pretooluse.ts",
+      registrations: preToolRegistrations(import.meta.dir),
       // mt#3802: the entrypoint wires the 2-strikes denial recorder, because
       // `dispatcher.ts` keeps a no-`packages/domain` invariant and the tracker
       // lives there. Without this line the dispatcher's deny branch calls a

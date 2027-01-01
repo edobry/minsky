@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { confirmFallbackTarget } from "./completion";
 import { beginFallback, readFallbackSetup, type FallbackFiles } from "./fallback";
 
 const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
@@ -52,5 +53,37 @@ describe("ordinary fallback setup", () => {
     ]) {
       expect(readFallbackSetup(id, dir, { read })).toEqual(invalid);
     }
+  });
+});
+
+describe("ordinary repair target", () => {
+  const target = {
+    id,
+    logicalPath: dir,
+    branchName: "task/mt-123",
+    repository: "https://example.com/owner/repo.git",
+    commit: "a".repeat(40),
+  };
+  const clean = {
+    "rev-parse --verify HEAD": target.commit,
+    "symbolic-ref HEAD": `refs/heads/${target.branchName}`,
+    "remote get-url --all origin": target.repository,
+    "remote get-url --push --all origin": target.repository,
+    "rev-parse --revs-only MERGE_HEAD": "",
+    "ls-files --unmerged -z": "",
+  };
+  function verify(changed?: string) {
+    return confirmFallbackTarget(dir, target, async (...args: string[]) => {
+      const key = args.join(" ") as keyof typeof clean;
+      if (!(key in clean)) throw new Error("Unexpected git read");
+      const value = key === changed ? "b".repeat(40) : clean[key];
+      return value ? `${value}\n` : "";
+    });
+  }
+  test("accepts the expected branch and exact checkout", async () => {
+    await expect(verify()).resolves.toBeUndefined();
+  });
+  test.each(Object.keys(clean))("rejects a change to %s", async (key) => {
+    await expect(verify(key)).rejects.toThrow(/workspace|fallback|pending merge/);
   });
 });

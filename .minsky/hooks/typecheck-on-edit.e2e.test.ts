@@ -17,6 +17,7 @@ import { tmpdir } from "os";
 
 const HOOK = resolve(import.meta.dir, "typecheck-on-edit.ts");
 const REPO_NODE_MODULES = resolve(import.meta.dir, "../../node_modules");
+const EXAMPLE_UPDATE = "*** Update File: example.ts";
 const BAD = 'export const count: number = "bad";\n';
 const GOOD = "export const count: number = 1;\n";
 
@@ -113,9 +114,44 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(projectDir, { recursive: true, force: true });
   rmSync(stateFile, { force: true });
+  rmSync(`${stateFile}.repeat.json`, { force: true });
+  rmSync(`${stateFile}.fallback`, { force: true });
 });
 
 describe("typecheck-on-edit — Codex apply_patch (mt#5423)", () => {
+  test("a clean project cannot hide an unverified edit from the blocking Stop check", async () => {
+    // A provisional physical path is never a compiler root. Record it for a fresh
+    // ownership check even when this same patch also has an ordinary clean root.
+    const file = join(projectDir, "minsky/clove/mounts/unknown/repo", "pending.ts");
+    writeFileSync(join(projectDir, "example.ts"), GOOD);
+    const patch = [
+      "*** Begin Patch",
+      EXAMPLE_UPDATE,
+      `*** Update File: ${file}`,
+      "*** End Patch",
+    ].join("\n");
+    const edit = await runHook(JSON.stringify(codexPayload(patch)));
+    expect(edit.context).toContain("Cannot verify workspace ownership");
+    const stop = Bun.spawn(["bun", resolve(import.meta.dir, "typecheck-on-stop.ts")], {
+      cwd: projectDir,
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: sessionId, cwd: projectDir })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, reason, output] = await Promise.all([
+      stop.exited,
+      new Response(stop.stderr).text(),
+      new Response(stop.stdout).text(),
+    ]);
+    expect(code).toBe(2);
+    expect(reason).toContain("Cannot verify workspace ownership");
+    expect(reason).toContain("Type checking could not complete");
+    expect(reason).toContain(file);
+    expect(JSON.parse(output).decision).toBe("block");
+    expect(trackedRoots()).toContain(projectDir);
+    expect(trackedRoots().some((line) => line.includes(file) && line !== file)).toBe(true);
+  });
+
   test("a bad patch to example.ts tracks the root and reports TS2322 on that file", async () => {
     writeFileSync(join(projectDir, "example.ts"), BAD);
     const result = await runHook(
@@ -157,7 +193,7 @@ describe("typecheck-on-edit — Codex apply_patch (mt#5423)", () => {
     writeFileSync(join(projectDir, "README.md"), "# notes\n");
     const patch = [
       "*** Begin Patch",
-      "*** Update File: example.ts",
+      EXAMPLE_UPDATE,
       "@@",
       "-export const count: number = 0;",
       `+${BAD.trim()}`,
@@ -213,7 +249,7 @@ describe("typecheck-on-edit — a patch across two independent projects (PR #397
     writeFileSync(join(otherDir, "other.ts"), 'export const n: number = "x";\n');
     const patch = [
       "*** Begin Patch",
-      "*** Update File: example.ts",
+      EXAMPLE_UPDATE,
       "@@",
       "-export const count: number = 0;",
       `+${BAD.trim()}`,

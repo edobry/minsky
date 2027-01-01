@@ -35,6 +35,15 @@ import {
   type WorkspacePathMapper,
 } from "@minsky/domain/session/clove/workspace-path";
 
+/** Codex disambiguates the edit-file and edit_file MCP names with a suffix.
+ * They have the same path and write effect. Keep other tools, including other servers, distinct.
+ */
+export function workspaceEditToolName(name: string): string {
+  return /^mcp__minsky__session_edit_file_[0-9a-f]{12}$/.test(name)
+    ? "mcp__minsky__session_edit_file"
+    : name;
+}
+
 export const BEGIN_PATCH_MARKER = "*** Begin Patch";
 
 /** Column-0 hunk headers that name a file, per the Codex apply_patch grammar. */
@@ -186,6 +195,46 @@ export function groupByProjectRoot(
     groups.set(root, members);
   }
   return groups;
+}
+
+// A pending edit must never be interpreted as a compiler working directory.
+// JSON keeps the path on one line, including filenames with embedded newlines.
+const PENDING = "pending-edit:";
+export function pendingEdit(file: string): string {
+  return PENDING + JSON.stringify(file);
+}
+
+/** Recheck each pending alias at Stop. Only a proven workspace can supply a root. */
+export function trackedProjects(
+  lines: string[],
+  sessionsDir: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+) {
+  const tracked = new Set<string>();
+  const recovered = new Set<string>();
+  const unverified: string[] = [];
+  for (const line of new Set(lines)) {
+    if (!line.startsWith(PENDING)) {
+      tracked.add(line);
+      continue;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(line.slice(PENDING.length));
+    } catch {
+      // intentional-swallow: malformed tracking data must keep Stop blocked.
+      value = null;
+    }
+    const file = typeof value === "string" && value.length > 0 ? value : undefined;
+    const workspace = file && workspaceAt(file, sessionsDir, map);
+    if (!workspace) {
+      unverified.push(file ?? "invalid pending edit");
+      continue;
+    }
+    tracked.add(workspace.root);
+    recovered.add(workspace.root);
+  }
+  return { tracked: [...tracked], unverified, recovered };
 }
 
 /** Keep the recorded root and the diagnostic paths in the same namespace. */

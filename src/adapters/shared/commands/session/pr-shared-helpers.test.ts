@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { cwd } from "process";
 import type { CommandExecutionContext } from "../../command-registry";
+import type { SessionUpdateResult } from "@minsky/domain/session/session-stash-restore";
 import type { SessionCommandDependencies } from "./types";
 import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { executeSessionPrCreate } from "./pr-create-command";
@@ -51,6 +52,37 @@ const cliContext = { interface: "cli" } as CommandExecutionContext;
 
 const session1: FakeSession = { sessionId: "s1", taskId: "mt#101", repoPath: "/sessions/s1" };
 const session2: FakeSession = { sessionId: "s2", taskId: "mt#202", repoPath: "/sessions/s2" };
+
+describe("workspace setup reported by the update command", () => {
+  const compiled = { status: "compiled" as const, changedFiles: [] };
+  for (const setup of [
+    { source: "clove", ready: false, reason: "verification" },
+    { source: "clove", ready: true, reason: "ready" },
+    { source: "ordinary", ready: false, reason: "nested" },
+    undefined,
+  ] as const) {
+    test(`reports ${setup?.reason ?? "ordinary"} without losing the compile result`, async () => {
+      const command = createSessionUpdateCommand(
+        async () => makeDeps({ getSessionError: new Error("Unexpected live update") }),
+        {
+          update: async () => ({
+            session: session1 as SessionUpdateResult["session"],
+            ...(setup ? { setup } : {}),
+            compile: compiled,
+          }),
+        }
+      );
+      const result = await command.execute({ sessionId: "s1", noPush: true }, mcpContext);
+      expect(result).toMatchObject({
+        session: "s1",
+        success: setup?.ready ?? true,
+        compile: compiled,
+      });
+      if (setup) expect(result).toHaveProperty("setup", setup);
+      else expect(result).not.toHaveProperty("setup");
+    });
+  }
+});
 
 describe("a task with several sessions", () => {
   const TASK = "mt#303";

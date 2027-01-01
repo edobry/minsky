@@ -118,9 +118,10 @@ import {
   type DispatchIntentGateDecision,
 } from "@minsky/domain/detectors/dispatch-intent-gate";
 import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
+import { workspaceEditToolName } from "./edited-file-paths";
 import { SESSION_DIR_RE } from "./check-guessed-session-path";
-import { resolve } from "node:path";
-import { workspaceId } from "@minsky/domain/utils/managed-workspace-path";
+import { dirname, join, resolve } from "node:path";
+import { CLOVE, workspaceId } from "@minsky/domain/utils/managed-workspace-path";
 import { getSessionsDir } from "@minsky/shared/paths";
 import {
   mapWorkspacePath,
@@ -164,6 +165,15 @@ export const GATED_TOOL_NAMES: ReadonlySet<string> = new Set(
     )
     .map(([id]) => `mcp__minsky__${id.replace(/\./g, "_")}`)
 );
+
+/** Compare canonical spellings while keeping the name the caller used in the fire log. */
+function isGatedTool(name: string): boolean {
+  const canonical =
+    name === "mcp__minsky__session_migrate_backend"
+      ? "mcp__minsky__session_migrate-backend"
+      : workspaceEditToolName(name);
+  return GATED_TOOL_NAMES.has(canonical);
+}
 
 // `isSubagentContext` lives in `types.ts`; re-exported because the test and
 // `block-nested-fork-dispatch.ts` import it from here.
@@ -272,7 +282,7 @@ export function decideFromPayload(
   nowMs: number,
   map?: WorkspacePathMapper
 ): DispatchIntentGateDecision {
-  if (!GATED_TOOL_NAMES.has(input.tool_name)) {
+  if (!isGatedTool(input.tool_name)) {
     return { decision: "allow", reason: "tool is not gated by dispatch-intent-write-gate" };
   }
   if (!isSubagentContext(input)) {
@@ -280,13 +290,21 @@ export function decideFromPayload(
     return { decision: "allow", reason: "not a subagent context" };
   }
   const { sessionId, task } = resolveCallTarget(input, map);
-  // A managed copy can lose mount proof while a write restriction is still active.
-  // Use its logical UUID only to deny a write, never for identity or in place of a named task.
-  const prefix = `${getSessionsDir()}/`;
+  // Without proof neither spelling establishes identity. Both still carry a
+  // matching restriction, in addition to any restriction on the named task.
   const cwd = input.cwd?.replace(/\/+$/, "");
-  if (!sessionId && cwd?.startsWith(prefix) && resolve(cwd) === cwd) {
-    const id = workspaceId.safeParse(cwd.slice(prefix.length).split("/")[0]);
-    if (id.success) return decideDispatchIntentGate(id.data, declarations, nowMs, task);
+  if (!sessionId && cwd && resolve(cwd) === cwd) {
+    const sessions = getSessionsDir();
+    const logical = `${sessions}/`;
+    const mounts = `${join(dirname(sessions), CLOVE, "mounts")}/`;
+    const physical = cwd.startsWith(mounts);
+    if (physical || cwd.startsWith(logical)) {
+      const [candidate, folder] = cwd.slice(physical ? mounts.length : logical.length).split("/");
+      const id = workspaceId.safeParse(candidate);
+      if (id.success && (!physical || folder === "repo")) {
+        return decideDispatchIntentGate(id.data, declarations, nowMs, task);
+      }
+    }
   }
   return decideDispatchIntentGate(sessionId, declarations, nowMs, task);
 }
@@ -304,7 +322,7 @@ if (import.meta.main) {
   // store-read errors only") — no override fields are ever populated here.
   const recordAndExit: RecordAndExit = makeRecordAndExit(GUARD_NAME, startMs, input);
 
-  if (!GATED_TOOL_NAMES.has(input.tool_name)) {
+  if (!isGatedTool(input.tool_name)) {
     recordAndExit("allow");
   }
 

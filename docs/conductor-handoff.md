@@ -67,7 +67,10 @@ If preparation returned a result, inspect `setup.source`, `setup.ready` and
 `setup.reason` together with the available `dependencies` and `compile` outcomes.
 A failed setup blocks the prompt. A retry checks the managed installation or
 the ordinary fallback's local receipt even if the flag is omitted. Finding
-`.git` and `node_modules` alone cannot prove readiness. Follow the
+`.git` and `node_modules` alone cannot prove readiness. For a failed ordinary
+install, nested install or compile, correct the cause and run `session_update`
+with `noPush: true` in the same workspace. Check `setup.ready` and confirm
+that any stashed changes were restored. Follow the
 [Clove recovery checks](clove-pilot.md#ownership-and-recovery) before retrying.
 
 ## Reproducible example

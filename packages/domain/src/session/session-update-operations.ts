@@ -53,6 +53,7 @@ import {
 } from "../utils/package-manager";
 import { safeShellQuote } from "@minsky/shared/exec";
 import { isManagedPath, type ManagedPathCheck } from "../utils/managed-workspace-path";
+import { fallbackRepair, type FallbackChecks } from "./clove/fallback";
 import { resumeCloveWorkspace } from "./clove/storage";
 import { commitId } from "./clove/volume";
 import { compareLiveCloveInputs } from "./clove/completion";
@@ -77,6 +78,7 @@ export interface UpdateSessionDependencies {
   isManaged?: ManagedPathCheck;
   /** Existing allocations remain managed independently of the startup opt-in. */
   clove?: typeof liveClove;
+  fallback?: FallbackChecks;
   gitService: GitServiceInterface;
   sessionDB: SessionProviderInterface;
   getCurrentSession: (repoPath?: string) => Promise<string | undefined>;
@@ -420,14 +422,20 @@ export async function updateSessionImpl(
     const workdir = await deps.sessionDB.getSessionWorkdir(sessionId);
     log.debug("Session workdir resolved", { workdir });
 
-    const managed = (deps.isManaged ?? isManagedPath)(workdir, sessionId)
+    const mounted = (deps.isManaged ?? isManagedPath)(workdir, sessionId);
+    const managed = mounted
       ? (deps.clove ?? liveClove)
-      : undefined;
+      : fallbackRepair(sessionId, workdir, deps.fallback);
+    const source = mounted ? "clove" : "ordinary";
+    let update: Awaited<ReturnType<typeof beginCloveUpdate>> | undefined;
     let ownerLost = false;
     const confirmOwner = async () => {
       if (!managed) return;
       try {
-        if ((await managed.resume(sessionId, workdir)) === workdir) return;
+        const current = update
+          ? await update.confirmOwner()
+          : await managed.resume(sessionId, workdir);
+        if (current === workdir) return;
       } catch {
         // intentional-swallow: avoid returning mount details. A failed check forbids all mutation.
       }
@@ -479,7 +487,6 @@ export async function updateSessionImpl(
         commit: commitId.parse(sha),
       };
     };
-    let update: Awaited<ReturnType<typeof beginCloveUpdate>> | undefined;
     const canStash = !force && !noStash;
     if (managed) {
       try {
@@ -601,7 +608,7 @@ export async function updateSessionImpl(
                 ? "nested"
                 : undefined;
           setup = {
-            source: "clove",
+            source,
             ready: failure === undefined,
             reason: failure ?? (result.installed ? "refreshed" : "unchanged"),
           };
@@ -609,7 +616,7 @@ export async function updateSessionImpl(
           await refresh(workdir, deps.gitService, preUpdateSha, undefined, heldEnv);
         }
       } catch (refreshError) {
-        if (managed) setup = { source: "clove", ready: false, reason: "refresh" };
+        if (managed) setup = { source, ready: false, reason: "refresh" };
         log.debug("Dependency-refresh check failed unexpectedly", {
           error: getLoggableErrorSummary(refreshError),
           workdir,
@@ -634,7 +641,7 @@ export async function updateSessionImpl(
         // proof must give the worker its stash back.
         if (managed && update && setup?.ready) {
           try {
-            await managed.verify(workspaceIdentity(mergedHead));
+            await update.verify(workspaceIdentity(mergedHead));
             verifiedBeforeRestore = true;
           } catch {
             // intentional-swallow: report verification below. Never restore into a lost mount.
@@ -701,7 +708,7 @@ export async function updateSessionImpl(
         try {
           const identity = workspaceIdentity(mergedHead);
           try {
-            await managed.verify(identity);
+            await update.verify(identity);
           } catch (error) {
             // A restored manifest can invalidate an otherwise proven installation. Without
             // that proof, keep the previous baseline and force the next update to reinstall.
@@ -713,7 +720,8 @@ export async function updateSessionImpl(
             }
             throw error;
           }
-          if (compile?.status !== "compiled" || compile.skippedSources?.length) {
+          const noCompile = !mounted && compile?.status === "skipped" && !compile.warning;
+          if (!noCompile && (compile?.status !== "compiled" || compile.skippedSources?.length)) {
             setup = { ...setup, ready: false, reason: "compile" };
           }
           if (stashRestore && !stashRestore.restored) {
@@ -902,7 +910,7 @@ export async function updateSessionImpl(
         // Verification and the merge's own fetch can fail before HEAD moves. Only
         // after a successful stash decision can a handled failure permit another update.
         failedPhase = "unmerged";
-        if (canStash) await managed.verify(workspaceIdentity(preUpdateSha));
+        if (canStash) await update.verify(workspaceIdentity(preUpdateSha));
       }
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
@@ -1145,7 +1153,7 @@ export async function updateSessionImpl(
             (await managed.compare(workdir, update.installedCommit, identity.commit)) ===
               "matching-inputs"
           ) {
-            await managed.verify(identity);
+            await update.verify(identity);
             if (update.wasReady) await update.complete(identity.commit);
             else await update.finishUnready(identity.commit);
           }
@@ -1191,6 +1199,8 @@ export async function updateSessionImpl(
         }
       }
       throw error;
+    } finally {
+      update?.release();
     }
   } catch (error) {
     log.error("Session update failed", {

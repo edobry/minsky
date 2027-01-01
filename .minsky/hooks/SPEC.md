@@ -147,8 +147,8 @@ catches fixture names reaching the real log.
 1. Reads stdin JSON via `readInput`; unparseable input, or valid JSON that is not an object (`null`, a number, an array), exits 0 silently
 2. Collects every edited path (`edited-file-paths.ts`): the direct path from `tool_input.file_path` → `tool_input.path` → `tool_result.filePath`, plus every file header of a Codex patch (`*** Add File:` / `Delete File:` / `Update File:` / `Move to:`, at column 0, only after a `*** Begin Patch` line). Relative paths resolve against `cwd`. De-duplicated
 3. Keeps only `.ts` / `.tsx` paths; with none left, exits silently before any spawn
-4. **Per-file root detection** (`projectRootFor`): a file under `$HOME/.local/state/minsky/sessions/<uuid>/` roots at that session; a file inside the project dir (`$CLAUDE_PROJECT_DIR`, else the payload `cwd`) roots at the project dir, nested tsconfigs notwithstanding; any other file roots at its nearest ancestor holding a `tsconfig.json`, falling back to the project dir when there is none
-5. Groups the files by root. **State tracking**: appends each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
+4. **Per-file root detection** (`typecheckProjects` and `projectRootFor`). Resolve a managed path through `mapWorkspacePath` first. Only a verified logical or mounted checkout identifies a compiler root. Under the configured workspace directory, group files by workspace. Inside the project directory (`CLAUDE_PROJECT_DIR`, else the payload `cwd`), group them at that root even under a nested TypeScript configuration. Elsewhere use the nearest ancestor with `tsconfig.json`, falling back to the project directory.
+5. **State tracking**. Append each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent ID). When ownership cannot be verified, report the skipped edit and record the file as a tagged, JSON-encoded pending edit. Never use that file as a compiler root.
 6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output. The run goes through `typecheck-proof.ts` without waiting for other processes: a pass is stored as a proof, so the Stop after the last edit of a turn does not check the same tree again (mt#6165)
 7. On tsgo failure, filters that root's errors into two categories:
    - **File errors**: lines starting with `${relative_path}(` for each edited file in the root
@@ -199,7 +199,7 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 ### Behavior
 
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
-2. Reads unique project roots from state file (deduplication via `Set`)
+2. Reads distinct project roots and checks pending edits again. If a pending file still cannot be mapped to a verified workspace, the check blocks and keeps the record. After verification, check the recovered root alongside the other roots. A missing configuration or compiler there also blocks. The usual repeat bound applies to these failures.
 3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
 4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise type-checks it through `typecheck-proof.ts` (mt#6165) and collects the result:
    - A **fingerprint** of everything that decides the result is taken (commit, content of changed and new sources/JSON/lockfiles, package list of each `node_modules`, source files in ignored directories that the root tsconfig's `include` can reach, the checker's path, stat and version). If `<state dir>/typecheck-proofs/<root key>.json` holds the same fingerprint, the root passes **without starting the checker**

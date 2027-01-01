@@ -21,6 +21,7 @@ import {
   extractEditedFilePaths,
   isTypeScriptPath,
   typecheckProjects,
+  pendingEdit,
   summarizeTypecheckOutput,
 } from "./edited-file-paths";
 
@@ -62,6 +63,10 @@ const { roots, unverified } = typecheckProjects(tsFiles, sessionsDir, fallbackRo
 const stateFile = typecheckRootsStateFile(sessionId, agentId);
 for (const projectRoot of roots.keys()) {
   appendFileSync(stateFile, `${projectRoot}\n`);
+}
+
+for (const file of unverified) {
+  appendFileSync(stateFile, `${pendingEdit(file)}\n`);
 }
 
 // Run tsgo (native TypeScript compiler) with --noEmit for fast feedback, once per root.

@@ -5,6 +5,8 @@ import {
   groupByProjectRoot,
   projectRootFor,
   typecheckProjects,
+  pendingEdit,
+  trackedProjects,
   summarizeTypecheckOutput,
   isTypeScriptPath,
 } from "./edited-file-paths";
@@ -148,6 +150,22 @@ describe("projectRootFor / groupByProjectRoot", () => {
     );
     expect([...output.roots]).toEqual([[logical, [`${logical}/web/index.ts`]]]);
     expect(output.unverified).toEqual([stale]);
+  });
+
+  test("a pending path becomes a compiler root only after the workspace is verified", () => {
+    const logical = `${sessions}worker`;
+    const edit = "/work/mounted/example\nsecond-line.ts";
+    const entry = pendingEdit(edit);
+    expect(entry.split("\n")).toHaveLength(1);
+    const roots = [CWD, entry, entry];
+    const unresolved = trackedProjects(roots, sessions, () => undefined);
+    expect(unresolved.tracked).toEqual([CWD]);
+    expect(unresolved.unverified).toEqual([edit]);
+    const verified = trackedProjects(roots, sessions, () => `${logical}/example.ts`);
+    expect(verified.tracked).toEqual([CWD, logical]);
+    expect([...verified.recovered]).toEqual([logical]);
+    expect(verified.unverified).toEqual([]);
+    expect(trackedProjects([entry], sessions, () => "/elsewhere").tracked).toEqual([]);
   });
 
   test("a session file roots at its session workspace", () => {

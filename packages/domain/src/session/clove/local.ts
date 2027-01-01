@@ -337,12 +337,7 @@ interface PreparedCopy {
 }
 
 /** All proof reads and writes use the verified physical .git directory under the profile lock. */
-async function withPreparedCopy<T>(
-  fixture: Fixture | undefined,
-  id: string,
-  logicalPath: string,
-  work: (copy: PreparedCopy) => Promise<T>
-): Promise<T> {
+async function acquirePreparedCopy(fixture: Fixture | undefined, id: string, logicalPath: string) {
   const state = fixture?.state ?? getMinskyStateDir();
   const root = join(state, CLOVE);
   const owner = checkOwner(decode(read(ownerPath(root, id))), root, id);
@@ -363,38 +358,63 @@ async function withPreparedCopy<T>(
   }
   const volume = { ...owner, state: owner.state };
   const release = await lockProfile(root, owner.profile);
+  let held = true;
+  const verify = async () => {
+    if (!held) throw new Error("Clove profile already released");
+    const proof = await verifyMountedCopy(root, volume, owner);
+    const dir = join(proof.repo, GIT_DIR);
+    checkAlternate(read(join(dir, OBJECTS, ALTERNATE)), owner.trustedRepository);
+    checkPreparation(read(join(dir, RECEIPT)), owner);
+    return proof;
+  };
+  const receipt = async () => {
+    const { repo, device } = await verify();
+    const dir = join(repo, GIT_DIR);
+    const path = join(dir, COMPLETION);
+    if (owned(dir, "dir").dev !== device || !absent(`${path}.next`)) {
+      throw new Error("Uncertain workspace completion state");
+    }
+    if (!absent(path) && owned(path).dev !== device) throw new Error("Unexpected receipt device");
+    return path;
+  };
+  return {
+    volume,
+    executable,
+    verify,
+    receipt,
+    release() {
+      if (!held) return;
+      held = false;
+      release();
+    },
+  };
+}
+
+async function withPreparedCopy<T>(
+  fixture: Fixture | undefined,
+  id: string,
+  logicalPath: string,
+  work: (copy: PreparedCopy) => Promise<T>
+): Promise<T> {
+  const copy = await acquirePreparedCopy(fixture, id, logicalPath);
   try {
-    const verify = async () => {
-      const proof = await verifyMountedCopy(root, volume, owner);
-      const dir = join(proof.repo, GIT_DIR);
-      checkAlternate(read(join(dir, OBJECTS, ALTERNATE)), owner.trustedRepository);
-      checkPreparation(read(join(dir, RECEIPT)), owner);
-      return proof;
-    };
-    const receipt = async () => {
-      const { repo, device } = await verify();
-      const dir = join(repo, GIT_DIR);
-      const path = join(dir, COMPLETION);
-      if (owned(dir, "dir").dev !== device || !absent(`${path}.next`)) {
-        throw new Error("Uncertain workspace completion state");
-      }
-      if (!absent(path) && owned(path).dev !== device) throw new Error("Unexpected receipt device");
-      return path;
-    };
-    return await work({ volume, executable, verify, receipt });
+    return await work(copy);
   } finally {
-    release();
+    copy.release();
   }
 }
 
 function completionOperations(fixture?: Fixture) {
-  /** Verify the private installation before completion is published or restored. */
+  async function verifyInstall({ verify, executable }: PreparedCopy, input: WorkspaceIdentity) {
+    if (fixture) fixture.verify((await verify()).repo);
+    else await checkWorkerDependencies(verify, executable, "verify");
+    await confirmRevision((await verify()).repo, input);
+  }
+
   async function verifyPreparedCloveWorkspace(input: WorkspaceIdentity) {
-    await withPreparedCopy(fixture, input.id, input.logicalPath, async ({ verify, executable }) => {
-      if (fixture) fixture.verify((await verify()).repo);
-      else await checkWorkerDependencies(verify, executable, "verify");
-      await confirmRevision((await verify()).repo, input);
-    });
+    await withPreparedCopy(fixture, input.id, input.logicalPath, (copy) =>
+      verifyInstall(copy, input)
+    );
   }
 
   /** The installer receipt alone never permits issuing a worker after a restart. */
@@ -444,34 +464,41 @@ function completionOperations(fixture?: Fixture) {
   }
 
   /**
-   * Claim a finished revision before the first mutation. A crash leaves an explicit refusal.
-   * The exact in-progress record gates publication, even if another process has the same HEAD.
+   * Acquire once before the first mutation. Another checkout cannot take this
+   * profile between stashing, rechecking the mount and finishing the receipt.
+   * A crash still leaves an explicit refusal in the updating record.
    */
   async function beginCloveUpdate(input: WorkspaceIdentity) {
     const { id, logicalPath } = input;
-    const { pending, priorState } = await withPreparedCopy(
-      fixture,
-      id,
-      logicalPath,
-      async (copy) => {
-        const { path, previous } = await updateTarget(input, copy);
-        const updating = { ...previous, state: "updating", revision: previous.revision + 1 };
-        replaceOwner(path, previous, updating);
-        return { pending: updating, priorState: previous.state };
-      }
-    );
-    const needsInstall = priorState === NEEDS_INSTALL;
-    return {
-      wasReady: priorState === READY,
-      ...(needsInstall && { needsInstall }),
-      installedCommit: pending.commit,
-      async finishUnready(
-        commit: string,
-        outcome: "verified" | "preserve" | "incomplete" = "verified"
-      ) {
-        await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
-          // The current HEAD proves where the operation ended. Only a proven installation
-          // can advance the baseline. A second failure cannot erase an outstanding repair.
+    const copy = await acquirePreparedCopy(fixture, id, logicalPath);
+    try {
+      const { path, previous } = await updateTarget(input, copy);
+      const pending = { ...previous, state: "updating", revision: previous.revision + 1 };
+      replaceOwner(path, previous, pending);
+      const needsInstall = previous.state === NEEDS_INSTALL;
+      const { receipt, verify, volume } = copy;
+      const confirmOwner = async (): Promise<string | undefined> => {
+        // A retained descriptor does not replace proof of the live mount and claim.
+        if (!Bun.deepEquals(decode(read(await receipt())), pending)) {
+          throw new Error("Unexpected Clove update claim");
+        }
+        return logicalPath;
+      };
+      return {
+        wasReady: previous.state === READY,
+        ...(needsInstall && { needsInstall }),
+        installedCommit: pending.commit,
+        release: copy.release,
+        confirmOwner,
+        async verify(identity: WorkspaceIdentity) {
+          await confirmOwner();
+          await verifyInstall(copy, identity);
+        },
+        async finishUnready(
+          commit: string,
+          outcome: "verified" | "preserve" | "incomplete" = "verified"
+        ) {
+          // Only a proven installation can advance the baseline.
           const incomplete = outcome === "incomplete" || (outcome === "preserve" && needsInstall);
           const state = incomplete ? NEEDS_INSTALL : NEEDS_VERIFICATION;
           const installed = outcome === "verified" ? commit : pending.commit;
@@ -482,19 +509,20 @@ function completionOperations(fixture?: Fixture) {
             volume
           );
           replaceOwner(await receipt(), pending, checkpoint);
-        });
-      },
-      async complete(commit: string) {
-        await withPreparedCopy(fixture, id, logicalPath, async ({ volume, verify, receipt }) => {
+        },
+        async complete(commit: string) {
           const ready = readCompletion(
             JSON.stringify({ ...pending, state: READY, commit }),
             volume
           );
           await confirmRevision((await verify()).repo, ready);
           replaceOwner(await receipt(), pending, ready);
-        });
-      },
-    };
+        },
+      };
+    } catch (error) {
+      copy.release();
+      throw error;
+    }
   }
 
   return {

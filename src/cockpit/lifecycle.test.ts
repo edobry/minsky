@@ -343,6 +343,31 @@ describe("writeCurrentCockpitState / readCurrentCockpitState / removeCurrentCock
     expect(state.startedAt <= after).toBe(true);
   });
 
+  test("shutdown uses the recorded workspace even after the mount disappears", () => {
+    const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const root = path.dirname(getSessionsDir());
+    const mount = path.join(root, "clove", "mounts", id, "repo");
+    const state = sampleState({ workspaceId: id, workspacePath: path.join(getSessionsDir(), id) });
+    const main = sampleState();
+    writeCockpitState(main);
+    writeCockpitState(state);
+
+    expect(() => resolveWorkspaceKey(mount)).toThrow("workspace path");
+    expect(() => removeCurrentCockpitState(mount)).not.toThrow();
+    expect(readCockpitState(id)).toEqual(state);
+    expect(() => removeCurrentCockpitState(state)).not.toThrow();
+    expect(readCockpitState(id)).toBeNull();
+    expect(readCockpitState(MAIN_WORKSPACE_KEY)).toEqual(main);
+  });
+
+  test("an older daemon never removes the state of its replacement", () => {
+    const previous = sampleState();
+    const replacement = sampleState({ startedAt: "2026-05-18T18:05:00.000Z" });
+    writeCockpitState(replacement);
+    removeCurrentCockpitState(previous);
+    expect(readCockpitState(previous.workspaceId)).toEqual(replacement);
+  });
+
   test("remove clears the current workspace's file", () => {
     const cwd = FAKE_MAIN_CWD;
     writeCurrentCockpitState({ pid: 44, port: 3737, url: "http://localhost:3737" }, cwd);

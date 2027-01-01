@@ -14,7 +14,12 @@ import {
   NEEDS_VERIFICATION,
   readCompletion,
 } from "./completion";
-import { checkCompilerLink, checkInstallOutputs, privateBunEnvironment } from "./local-install";
+import {
+  ensureInstallScratch,
+  checkCompilerLink,
+  checkInstallOutputs,
+  privateBunEnvironment,
+} from "./local-install";
 
 const ROOT = "/state";
 const SOURCE = "/trusted/minsky";
@@ -308,6 +313,70 @@ describe("local Clove setup", () => {
       const { entries, check } = checkout();
       entries.set(path, kind);
       await expect(check(true)).rejects.toThrow(/install input/i);
+    });
+  });
+
+  describe("private installer scratch after a clean reinstall", () => {
+    const modules = "/worker/node_modules";
+    const root = `${modules}/.minsky-install`;
+    const home = `${root}/home`;
+    const saved = `${root}/packages`;
+    function disk() {
+      const entries = new Map([[modules, { dev: 7, mode: 0o755 }]]);
+      const created: string[] = [];
+      const files = {
+        absent: (path: string) => !entries.has(path),
+        create(path: string, mode: number) {
+          if (entries.has(path)) throw new Error("Already exists");
+          created.push(path);
+          entries.set(path, { dev: 7, mode });
+        },
+        directory(path: string) {
+          const observed = entries.get(path);
+          if (!observed) throw new Error("Missing or unowned");
+          return observed;
+        },
+      };
+      return { entries, created, files };
+    }
+
+    test("recreates only missing private verification directories", () => {
+      const { files, created, entries } = disk();
+      ensureInstallScratch(modules, 7, "verify", files);
+      expect(created).toEqual([root, home]);
+      expect(entries.get(home)?.mode).toBe(0o700);
+      expect(entries.get(root)?.mode).toBe(0o700);
+      ensureInstallScratch(modules, 7, "verify", files);
+      expect(created).toEqual([root, home]);
+      entries.delete(home);
+      ensureInstallScratch(modules, 7, "verify", files);
+      expect(created).toEqual([root, home, home]);
+    });
+
+    test("preparation still requires an exclusive tree", () => {
+      const { files, created } = disk();
+      ensureInstallScratch(modules, 7, "prepare", files);
+      expect(created).toEqual([root, home, saved]);
+      expect(() => ensureInstallScratch(modules, 7, "prepare", files)).toThrow();
+    });
+
+    test("checks ownership, privacy and device before creating any child", () => {
+      for (const invalid of [
+        { dev: 8, mode: 0o700 },
+        { dev: 7, mode: 0o755 },
+      ]) {
+        const { files, created, entries } = disk();
+        entries.set(root, invalid);
+        expect(() => ensureInstallScratch(modules, 7, "verify", files)).toThrow();
+        expect(created).toEqual([]);
+      }
+      const { files, created, entries } = disk();
+      entries.set(modules, { dev: 8, mode: 0o755 });
+      expect(() => ensureInstallScratch(modules, 7, "verify", files)).toThrow();
+      expect(created).toEqual([]);
+      entries.delete(modules);
+      expect(() => ensureInstallScratch(modules, 7, "verify", files)).toThrow();
+      expect(created).toEqual([]);
     });
   });
 

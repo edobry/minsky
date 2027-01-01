@@ -180,13 +180,28 @@ export async function confirmUpdateTarget(
   git = readGit(repo)
 ) {
   const record = await confirmUpdateRecord(repo, input, raw, owner, git);
+  await confirmNoMerge(git);
+  return record;
+}
+
+export async function confirmFallbackTarget(
+  repo: string,
+  input: WorkspaceIdentity,
+  git = readGit(repo)
+) {
+  if ((await workspaceHead(input, git)) !== input.commit) {
+    throw new Error("Unexpected fallback checkout revision");
+  }
+  await confirmNoMerge(git);
+}
+
+async function confirmNoMerge(git: ReturnType<typeof readGit>) {
   if (
     (await git("rev-parse", "--revs-only", "MERGE_HEAD")) ||
     (await git("ls-files", "--unmerged", "-z"))
   ) {
     throw new Error("Resolve and commit the pending merge before retrying the update");
   }
-  return record;
 }
 
 /** Writes require the exact head. Reuse permits the worker's own edits and source-only commits. */

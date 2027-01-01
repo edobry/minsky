@@ -33,6 +33,7 @@ import { SESSION_DIR_RE } from "./check-guessed-session-path";
 import type { DispatchIntentDeclaration } from "./dispatch-intent-store";
 import type { ToolHookInput } from "./types";
 
+const WRITE_GATE_SCRIPT = "dispatch-intent-write-gate.ts";
 const NOW = Date.parse("2026-07-17T20:00:00.000Z");
 const SESSION_ID = "6b71e8fb-0c8e-4543-8347-3c3ade427e71";
 /** Shared tool-name fixture — satisfies custom/no-magic-string-duplication. */
@@ -176,6 +177,25 @@ describe("resolveSessionIdFromInput", () => {
     expect(decision({ ...input, cwd: `/a/state/minsky/clove/mounts/${SESSION_ID}/repo` })).toBe(
       "allow"
     );
+  });
+
+  it("retains read-only intent for the configured physical checkout without trusting its name", () => {
+    const mount = join(getSessionsDir(), "..", "clove", "mounts", SESSION_ID);
+    const cwd = join(mount, "repo", "src");
+    const input = makeInput({ cwd, agent_id: "worker" });
+    const unknown = () => undefined;
+    const decision = (call: ToolHookInput, entry = makeDeclaration()) =>
+      decideFromPayload(call, [entry], NOW, unknown).decision;
+    // An unverified alias can enforce an existing restriction, never supply authority.
+    expect(resolveSessionIdFromInput(input, unknown)).toBeNull();
+    expect(decision(input)).toBe("deny");
+    expect(decision({ ...input, cwd: join(mount, "repo") })).toBe("deny");
+    expect(decision({ ...input, tool_input: { task: "mt#999" } })).toBe("deny");
+    expect(decision({ ...input, tool_input: { sessionId: "other" } })).toBe("allow");
+    expect(decision(input, makeDeclaration({ sessionId: "other" }))).toBe("allow");
+    expect(decision({ ...input, cwd: join(mount, "repository") })).toBe("allow");
+    expect(decision({ ...input, cwd: join(mount, "repo", "..", "outside") })).toBe("allow");
+    expect(decision({ ...input, agent_id: undefined })).toBe("allow");
   });
 
   it("applies read-only intent to a verified mount and keeps explicit IDs", () => {
@@ -353,7 +373,7 @@ describe("a read-only worker, however its call names the workspace", () => {
     options: { agentId?: string; cwd?: string } = { agentId: "made-up-worker" }
   ): Promise<string | null> => {
     const call = { toolName: COMMIT_TOOL, input, ...options };
-    return (await answerOf("dispatch-intent-write-gate.ts", call, scratch)).refusal;
+    return (await answerOf(WRITE_GATE_SCRIPT, call, scratch)).refusal;
   };
 
   beforeAll(() => {
@@ -375,6 +395,18 @@ describe("a read-only worker, however its call names the workspace", () => {
   afterAll(() => {
     rmSync(scratch, { recursive: true, force: true });
   });
+
+  for (const suffix of ["edit_file_2b4508df1450", "edit_file_c311f1617ebc", "migrate_backend"]) {
+    it(`checks a Codex workspace mutation called ${suffix}`, async () => {
+      const call = {
+        toolName: `mcp__minsky__session_${suffix}`,
+        input: { sessionId: READ_ONLY },
+        agentId: "made-up-worker",
+      };
+      const { refusal } = await answerOf(WRITE_GATE_SCRIPT, call, scratch);
+      expect(refusal).toEqual(expect.stringContaining("read-only"));
+    });
+  }
 
   const REFUSED: [string, Record<string, unknown>][] = [
     ["the full id", { sessionId: READ_ONLY }],
@@ -526,7 +558,7 @@ for (const { command, taskId, shortId, run } of ISSUED_BY) {
     for (const input of [{ task: taskId }, { sessionId: shortId }]) {
       it(`covers a call with ${JSON.stringify(input)}`, async () => {
         const call = { toolName: COMMIT_TOOL, input, agentId: "made-up-worker" };
-        const { refusal } = await answerOf("dispatch-intent-write-gate.ts", call, scratch);
+        const { refusal } = await answerOf(WRITE_GATE_SCRIPT, call, scratch);
         expect(refusal).toEqual(expect.stringContaining("read-only"));
       });
     }

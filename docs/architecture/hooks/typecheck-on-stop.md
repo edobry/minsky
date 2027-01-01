@@ -7,6 +7,13 @@ At the end of every turn the hook type-checks each project root that was edited 
 and, when none was, the current folder. A root with type errors blocks the stop (exit 2). The
 same error set three times in a row ends the turn as UNRESOLVED instead of blocking again.
 
+When an edit names a managed checkout whose mount cannot be verified, the edit hook
+records the path as pending and explains why no compiler ran. Stop checks ownership
+again before using a workspace root. Another clean project in the same edit cannot
+clear an unknown path. If the mapping is still unavailable or the recovered project
+lacks its configuration or compiler, Stop blocks with the same three-check bound.
+The pending edit stays recorded for a later check.
+
 Local edit and stop hooks, pre-commit and `validate.typecheck` run the native TypeScript
 compiler with `--noEmit --checkers 2` per selected project. The limit applies inside each
 process. The edit and stop hooks execute the platform binary under `node_modules/@typescript`

@@ -145,6 +145,41 @@ if (!ok) process.exit(1);
 process.stdout.write("${CHECKED}");
 `;
 
+interface ScratchFiles {
+  directory(path: string): { dev: number; mode: number };
+  create(path: string, mode: number): void;
+  absent(path: string): boolean;
+}
+
+const localScratch: ScratchFiles = {
+  directory: (path) => owned(path, "dir"),
+  create: (path, mode) => mkdirSync(path, { mode }),
+  absent,
+};
+
+export function ensureInstallScratch(
+  modules: string,
+  device: number,
+  mode: "prepare" | "verify",
+  files: ScratchFiles = localScratch
+) {
+  const root = join(modules, ".minsky-install");
+  const home = join(root, "home");
+  const backup = join(root, "packages");
+  const verifyDirectory = (path: string) => {
+    const stat = files.directory(path);
+    if (stat.dev !== device || stat.mode & 0o077) throw new Error("Unexpected installer state");
+  };
+  // A clean reinstall replaces node_modules, including our private Bun home.
+  // Prove each parent before creating a child. Never adopt an untrusted entry.
+  if (files.directory(modules).dev !== device) throw new Error("Unexpected dependency device");
+  for (const dir of mode === "prepare" ? [root, home, backup] : [root, home]) {
+    if (mode === "prepare" || files.absent(dir)) files.create(dir, 0o700);
+    verifyDirectory(dir);
+  }
+  return { root, home, backup, verifyDirectory };
+}
+
 export async function checkWorkerDependencies(
   verifyOwner: InstallHost["verifyOwner"],
   bun: string,
@@ -152,20 +187,8 @@ export async function checkWorkerDependencies(
 ) {
   const { repo, device } = await verifyOwner();
   const modules = join(repo, MODULES);
-  const root = join(modules, ".minsky-install");
-  const home = join(root, "home");
-  const backup = join(root, "packages");
-  const verifyDirectory = (path: string) => {
-    const stat = owned(path, "dir");
-    if (stat.dev !== device || stat.mode & 0o077) throw new Error("Unexpected installer state");
-  };
   checkBin(repo);
-  if (mode === "prepare") {
-    for (const dir of [root, home, backup]) {
-      mkdirSync(dir, { mode: 0o700 });
-      verifyDirectory(dir);
-    }
-  }
+  const { root, home, backup, verifyDirectory } = ensureInstallScratch(modules, device, mode);
   const run = (args: string[]) => {
     verifyDirectory(root);
     verifyDirectory(home);

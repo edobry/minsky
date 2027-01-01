@@ -39,6 +39,14 @@ skip those steps. Interrupted or failed preparation blocks dispatch and handoff
 even when the next call omits the flag. Keep the checkout and the record for
 inspection. Never remove the record to make the workspace appear ready.
 
+For an ordinary fallback with an `install`, `nested` or `compile` failure,
+correct the cause, then run `session_update` with `noPush: true` in that
+workspace. The update checks the branch, origin and revision, repeats the
+root and nested installs even on an unchanged revision, restores the edits
+and checks compilation. Verify `setup.ready` and any `stashRestore` result
+before dispatch. An interrupted start or uncertain target requires inspection
+and cannot use this repair.
+
 When preparing a project worker, both direct prompt generation and task
 dispatch check the copy again. If the check fails, neither returns a prompt.
 A synthetic assignment carries no project access and does not need this check.
@@ -209,6 +217,10 @@ a reboot is allowed when the image and volume identities still match. Existing
 owners retain their original profile and executable when provisioning is off.
 
 A per-profile macOS file lock protects allocation, setup, remount and release.
+A managed update holds that lock from its claim through stash restoration and
+the final readiness check. Each check still verifies the mount and owner.
+After a clean reinstall, verification recreates a missing private Bun home
+only under the verified dependency directory.
 A competing start does not queue. If the first lock attempt fails, the start
 stops at `profile-lock` before allocating a volume. After reservation, a lock
 failure can leave a copy for inspection. Check the returned workspace ID and

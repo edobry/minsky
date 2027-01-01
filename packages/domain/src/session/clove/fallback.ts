@@ -5,7 +5,8 @@ import { safeShellQuote } from "@minsky/shared/exec";
 import type { GitServiceInterface } from "../../git";
 import type { FallbackPin } from "./checkout";
 import { absent, create, owned, read, replaceOwner } from "./host";
-import { CloveStartError, type WorkspaceSetup } from "./workspace";
+import { compareLiveCloveInputs, confirmFallbackTarget, confirmRevision } from "./completion";
+import { CloveStartError, type WorkspaceIdentity, type WorkspaceSetup } from "./workspace";
 
 const ORDINARY = "ordinary";
 const PENDING = "pending";
@@ -80,6 +81,85 @@ export function readFallbackSetup(
     // intentional-swallow: refuse unknown state without forwarding filesystem diagnostics.
     return { source: ORDINARY, ready: false, reason: VERIFY };
   }
+}
+
+export interface FallbackChecks {
+  files: FallbackFiles;
+  verifyTarget(dir: string, target: WorkspaceIdentity): Promise<void>;
+  verify(dir: string, target: WorkspaceIdentity): Promise<void>;
+}
+
+const checks: FallbackChecks = {
+  files: local,
+  verifyTarget: confirmFallbackTarget,
+  verify: confirmRevision,
+};
+
+/**
+ * Only a known setup failure on an opted-in ordinary clone can be repaired here.
+ * The existing update owns the stash, install, nested packages and compile. Reuse
+ * its checks even when Git has no changes. A pending start is never taken over.
+ */
+export function fallbackRepair(id: string, dir: string, io: FallbackChecks = checks) {
+  const { files } = io;
+  const state = readFallbackSetup(id, dir, files);
+  if (!state || state.ready) return;
+  if (!["install", "nested", "compile"].includes(state.reason)) {
+    throw new Error("Cannot repair an interrupted or unverified fallback workspace");
+  }
+  const path = marker(dir);
+  const previous = { id, ...state };
+  const pending = { ...previous, reason: PENDING };
+  function confirm(expected: typeof previous) {
+    const raw = files.read(path);
+    if (!raw || !Bun.deepEquals(receipt.parse(JSON.parse(raw)), expected)) {
+      throw new Error("Fallback workspace changed during repair");
+    }
+    return dir;
+  }
+  async function verifyTarget(input: WorkspaceIdentity) {
+    if (input.id !== id || input.logicalPath !== dir) throw new Error("Unexpected fallback path");
+    await io.verifyTarget(dir, input);
+    confirm(previous);
+  }
+  return {
+    resume: async () => confirm(previous),
+    verifyTarget,
+    verify: async (input: WorkspaceIdentity) => io.verify(dir, input),
+    compare: compareLiveCloveInputs,
+    async begin(input: WorkspaceIdentity) {
+      await verifyTarget(input);
+      files.replace(path, previous, pending);
+      let active = true;
+      const confirmOwner = async () => {
+        if (!active) throw new Error("Fallback repair has ended");
+        return confirm(pending);
+      };
+      return {
+        wasReady: false,
+        needsInstall: true as const,
+        installedCommit: input.commit,
+        confirmOwner,
+        release() {
+          active = false;
+        },
+        async verify(identity: WorkspaceIdentity) {
+          await confirmOwner();
+          await io.verify(dir, identity);
+        },
+        async finishUnready(commit: string) {
+          await confirmOwner();
+          await io.verifyTarget(dir, { ...input, commit });
+          files.replace(path, pending, previous);
+        },
+        async complete(commit: string) {
+          await confirmOwner();
+          await io.verify(dir, { ...input, commit });
+          files.replace(path, pending, { ...previous, ready: true, reason: "verified" });
+        },
+      };
+    },
+  };
 }
 
 /** Recheck the actual clone AND the reference's current advertisement across the handoff. */

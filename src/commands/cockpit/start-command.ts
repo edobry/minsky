@@ -733,8 +733,9 @@ export function createStartCommand(): Command {
         console.warn(`Warning: driven-session boot reconciliation threw unexpectedly: ${message}`);
       });
 
+      let writtenState: ReturnType<typeof writeCurrentCockpitState> | undefined;
       try {
-        writeCurrentCockpitState({
+        writtenState = writeCurrentCockpitState({
           pid: process.pid,
           port,
           url: `http://localhost:${port}`,
@@ -749,8 +750,8 @@ export function createStartCommand(): Command {
       // BLOCKING #2 — signal-only cleanup left stale state files on non-signal
       // shutdown paths (process.exit() called elsewhere, uncaughtException,
       // unhandledRejection, normal event-loop drain). All paths now route
-      // through `cleanupSync` which removes the state file unconditionally
-      // before exit. State file moved from a single-global path to the
+      // through `cleanupSync`, which removes only the state this daemon published.
+      // The state file moved from a single-global path to the
       // per-workspace lifecycle module in mt#1904.
       // SSE broker warmup (mt#2699): started AFTER the bind, as a background
       // retry loop with logging (PR #1860 R1). It awaits the full
@@ -976,7 +977,7 @@ export function createStartCommand(): Command {
         // Aborts the in-flight long poll rather than letting shutdown wait it
         // out; null when the channel is disabled or still starting.
         stopPrincipalChannel?.();
-        removeCurrentCockpitState();
+        if (writtenState) removeCurrentCockpitState(writtenState);
       };
       const cleanupAndExit = () => {
         cleanupSync();
