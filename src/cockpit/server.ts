@@ -68,10 +68,13 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
-import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import { createGrokReader } from "./conductor-grok-reading";
 import { readGrokUsage } from "../adapters/shared/commands/grok-usage";
-import { createAntigravityReader } from "./conductor-antigravity-reading";
+import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import {
+  currentAntigravityGeneration,
+  createAntigravityReader,
+} from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
@@ -530,6 +533,11 @@ export interface CockpitServerOptions {
   overrideGrokUsage?: typeof readGrokUsage;
   overrideGrokNow?: () => number;
   overrideConductorUsage?: typeof readAntigravityUsage;
+  /** Synthetic time and sign-in only alongside an injected usage reader. */
+  overrideConductorMeter?: {
+    now: () => number;
+    generation: () => string | null | Promise<string | null>;
+  };
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
    * the real route and its access rule without reading any local state. Never set in production.
@@ -717,8 +725,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // Read-only provider limits for the Conductor page (mt#5628). Mounted only
     // behind the mutation auth above, never on a public deployment.
     if (!opts.isPublicDeployment) {
+      const meter = opts.overrideConductorUsage
+        ? opts.overrideConductorMeter
+        : { now: Date.now, generation: currentAntigravityGeneration };
       const readAntigravity = createAntigravityReader(
-        opts.overrideConductorUsage ?? readAntigravityUsage
+        opts.overrideConductorUsage ?? readAntigravityUsage,
+        meter?.now,
+        meter?.generation
       );
       app.post(ANTIGRAVITY_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");

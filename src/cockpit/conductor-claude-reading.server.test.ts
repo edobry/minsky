@@ -479,6 +479,79 @@ describe("Antigravity quota on the private Conductor page", () => {
     expect(calls).toBe(0);
   });
 
+  test("measures the owner windows and starts again after a sign-in change, never on public requests", async () => {
+    const minute = 60_000;
+    const end = Date.UTC(2031, 5, 12, 17);
+    let at = end - 30 * minute;
+    let marker = "first-fictional-sign-in";
+    let reads = 0;
+    let samples = 0;
+    const options = {
+      overrideConductorMeter: {
+        now: () => at,
+        generation: async () => {
+          samples++;
+          return marker;
+        },
+      },
+      overrideConductorUsage: async () => {
+        reads++;
+        const group = (model: string, left: number) => ({
+          buckets: [
+            {
+              id: `${model}-weekly`,
+              window: "weekly",
+              remaining_fraction: left,
+              reset_time: new Date(end + 5000 * minute).toISOString(),
+            },
+            {
+              id: `${model}-5h`,
+              window: "5h",
+              remaining_fraction: 0.5,
+              reset_time: new Date(end + 100 * minute).toISOString(),
+            },
+          ],
+        });
+        const groups = [group("gemini", at < end ? 0.5 : 0.25), group("3p", 0.75)];
+        return JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } });
+      },
+    };
+    const s = await start(options);
+    const pub = await start({ ...options, isPublicDeployment: true });
+    await checkDenials(s, pub);
+    expect([reads, samples]).toEqual([0, 0]);
+    async function owner() {
+      const result = await send(s.identityPort, "POST", path, serveHeaders());
+      expect(result.status).toBe(200);
+      expect(result.caching).toBe("no-store");
+      expect(result.body).not.toContain(marker);
+      return JSON.parse(result.body);
+    }
+    for (; at < end; at += minute) await owner();
+    const metered = await owner();
+    expect(metered.observedAt).toBe(end);
+    expect(metered.groups[0].timing.windows[0]).toMatchObject({
+      durationMinutes: 10080,
+      kind: "runs-out",
+      pointsPerHour: 50,
+      runsOutAt: end + 30 * minute,
+    });
+    expect(metered.groups[1].timing.windows[0].reason).toBe("no-use");
+    at += minute;
+    marker = "second-fictional-sign-in";
+    const changed = await owner();
+    expect(changed.groups[0].weekly.remainingFraction).toBe(0.25);
+    expect(changed.groups[0].timing.windows[0]).toMatchObject({
+      kind: "unknown",
+      reason: "changed",
+      pointsPerHour: null,
+      runsOutAt: null,
+    });
+    expect([reads, samples]).toEqual([32, 64]);
+    await checkDenials(s, pub);
+    expect([reads, samples]).toEqual([32, 64]);
+  });
+
   function quota(left: number) {
     const buckets = [{ id: "gemini-weekly", window: "weekly", remaining_fraction: left }];
     return JSON.stringify({

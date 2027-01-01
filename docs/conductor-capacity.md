@@ -660,14 +660,6 @@ ceiling accounts for both weekly limits and a Claude pause includes Fable. The s
 balance in either window pauses use. The raw Fable cap appears in the
 expanded readings.
 
-Antigravity loads automatically while Conductor is visible. The host can
-contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
-Other models includes Claude on Antigravity. If a request fails, the page says
-**Limits unavailable** and stops scheduled checks until you return.
-Antigravity needs both renewal times for an allowance to count. A full balance
-can still appear when its renewal time is unknown. A passed renewal needs a
-newer reading.
-
 Grok Build shows one weekly allowance. On the X subscription, Grok Bot,
 the editor, the terminal client and the Grok apps [share this pool](https://docs.grok.com/build/agents-window/models-and-pricing).
 Expand **Limits, renewals and last readings** to see the plan, the signed-in
@@ -689,6 +681,35 @@ can show additional usage. Check [additional usage credits](https://docs.grok.co
 before assigning work. Zero spending so far does not establish a spending
 cap. The balance alone cannot authorize a worker or predict how long it
 can run.
+
+Antigravity loads automatically while Conductor is visible. The host can
+contact Google through its signed-in `agy` command. Gemini and Other models have separate limits.
+Other models includes Claude on Antigravity. If a request fails, the page says
+**Limits unavailable** and stops scheduled checks until you return.
+Antigravity needs both renewal times for an allowance to count. A full balance
+can still appear when its renewal time is unknown. A passed renewal needs a
+newer reading.
+
+A balance can be current before there is enough history to estimate a time.
+For each Antigravity window, Cockpit compares at least 30 minutes of visible
+readings from the past hour. It keeps those readings in memory on the private
+listener. A restart, a failed read, a gap longer than 90 seconds or a change of
+sign-in starts the comparison over. If Cockpit cannot verify sign-in continuity,
+it shows the balance without an estimate.
+
+On an Apple silicon Mac with the Homebrew Antigravity CLI and its default
+unified sign-in, each private reading can compare the creation and modification
+dates of the sign-in record in Keychain. A local helper checks the dates before
+and after the reading with prompts disabled. It requests no password or token.
+Only a comparison value stays in memory. The dates and comparison value stay
+out of the browser. A credential refresh can restart the 30-minute comparison
+even when the account stays the same.
+
+A higher balance or a new five-hour period starts a new comparison for that
+window. A change to either weekly period restarts both groups. A flat balance
+doesn't establish a rate. When a renewal comes first, Conductor shows when it
+can reassess the window. Both the week and five-hour limit need a measured rate
+before a group contributes to the combined time.
 
 When a global **Codex reset** is announced, the notice distinguishes the public
 deadline from a refill observed on this account.
