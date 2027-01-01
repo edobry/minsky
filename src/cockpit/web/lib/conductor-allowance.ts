@@ -28,6 +28,19 @@ export const localDateTime = new Intl.DateTimeFormat(undefined, {
   ...clockOptions,
 });
 
+const rateNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const oneJob = rateNumber.format(1);
+
+// The chart and the provider rows must distinguish a small contribution from zero.
+export function formatJobRate(value: number) {
+  return value > 0 && value < 0.01 ? `<${rateNumber.format(0.01)}` : rateNumber.format(value);
+}
+
+export function perHour(value: number) {
+  const count = formatJobRate(value);
+  return `${count} ${count === oneJob ? "job/h" : "jobs/h"}`;
+}
+
 export function percent(left: number) {
   if (left > 0 && left < 0.01) return "<0.01%";
   if (left < 100 && left > 99.99) return ">99.99%";

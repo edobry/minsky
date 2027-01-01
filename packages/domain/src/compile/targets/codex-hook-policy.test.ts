@@ -21,6 +21,8 @@ function find(key: ClaudeEntryKey) {
 }
 const label = (e: ClaudeEntryKey) => `${e.event} ${e.claudeMatcher ?? "-"} ${e.script}`;
 
+const WRITE_GATE = "dispatch-intent-write-gate";
+const GENERATED_EDIT = "check-generated-file-edit";
 const SPEC_READ = "check-task-spec-read";
 
 describe("the entries turned on for Codex, against Claude's real list", () => {
@@ -65,7 +67,7 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
     // Trust covers an entry's position, so this list only grows at its end. An entry added
     // there leaves these places as they are.
     const places = CODEX_TURNED_ON.filter((e) => e.event === "PreToolUse").map((e) => e.script);
-    expect(places.slice(0, 20)).toEqual([
+    expect(places.slice(0, 21)).toEqual([
       "block-subagent-merge-without-grant",
       "require-review-before-merge",
       "require-execution-evidence-before-merge",
@@ -84,10 +86,55 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
       "tasks-status-set-guard",
       SPEC_READ,
       "check-branch-fresh",
-      "check-generated-file-edit",
+      GENERATED_EDIT,
       // The ask tools, added after all of the above (mt#6254).
       SPEC_READ,
+      "standing-goal",
     ]);
+  });
+
+  test("the dispatcher covers shell, workspace and repository reads, and task creation", () => {
+    const groups = CODEX_TURNED_ON.filter((e) => e.script === "dispatch-pretooluse");
+    expect(groups.map((e) => toCodexMatcher(e.claudeMatcher, e.leaveOut).matcher)).toEqual([
+      "Bash|mcp__minsky__session_exec",
+      "mcp__minsky__tasks_create",
+      "mcp__minsky__session_read_file|mcp__minsky__session_grep_search|mcp__minsky__repo_read_file|mcp__minsky__repo_search",
+    ]);
+    expect(groups.every((entry) => entry.event === "PreToolUse")).toBe(true);
+  });
+
+  test("each newly covered mutation matches once, including disambiguated Codex tool names", () => {
+    for (const script of [WRITE_GATE, GENERATED_EDIT]) {
+      const entries = CODEX_TURNED_ON.filter((entry) => entry.script === script);
+      const matchers = entries.map((entry) => toCodexMatcher(entry.claudeMatcher, entry.leaveOut));
+      const matches = (name: string) =>
+        matchers.filter(({ matcher }) => {
+          if (!matcher) return false;
+          if (/^[A-Za-z0-9_|]+$/.test(matcher)) return matcher.split("|").includes(name);
+          return new RegExp(matcher).test(name);
+        }).length;
+      const shared = [
+        "edit_file",
+        "edit-file",
+        "edit_file_2b4508df1450",
+        "edit_file_c311f1617ebc",
+        "write_file",
+        "search_replace",
+        "move_file",
+        "rename_file",
+        "delete_file",
+      ];
+      for (const tool of shared) {
+        const name = `mcp__minsky__session_${tool}`;
+        expect([script, name, matches(name)]).toEqual([script, name, 1]);
+        expect(matches(`unrelated_${name}`)).toBe(0);
+        expect(matches(`${name}_unrelated`)).toBe(0);
+        expect(matches(`mcp__elsewhere__session_${tool}`)).toBe(0);
+      }
+      for (const suffix of ["commit", "migrate_backend", "migrate-backend", "pr_create"]) {
+        expect(matches(`mcp__minsky__session_${suffix}`)).toBe(script === WRITE_GATE ? 1 : 0);
+      }
+    }
   });
 
   test("each has a script", () => {
@@ -129,7 +176,18 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
       return matcher !== undefined && !/^[A-Za-z0-9_|]+$/.test(matcher);
     });
     // The post-tool goal notice has to arrive on the next Minsky call as well.
-    expect(regexes.map((e) => e.script)).toEqual(["two-strikes-record", "standing-goal"]);
+    expect(regexes.map((e) => e.script)).toEqual([
+      GENERATED_EDIT,
+      WRITE_GATE,
+      // The key refusal must match any configured server but only that exact tool.
+      "cloud-key-tool",
+      "two-strikes-record",
+      "standing-goal",
+    ]);
+    for (const entry of regexes.filter((e) => e.event === "PreToolUse")) {
+      const { matcher } = toCodexMatcher(entry.claudeMatcher, entry.leaveOut);
+      expect(matcher?.startsWith("^(?:") && matcher.endsWith(")$")).toBe(true);
+    }
   });
 
   test("each names a tool Codex has", () => {
