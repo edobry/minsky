@@ -192,6 +192,29 @@ describe("TriageBand component", () => {
     expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(3);
   });
 
+  test("shows instructions even without a parent workspace or evidence link", async () => {
+    const common = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+    };
+    const required = "Open the workspace and inspect the logs before replying.";
+    const inline = "Reply here to choose a color.";
+    stubAsks([
+      ask({ ...common, id: "logs", question: required }),
+      ask({ ...common, id: "color", question: inline }),
+      ask({ ...common, id: "long", question: "A long conditional request. ".repeat(10) }),
+    ]);
+    renderBand();
+    expect((await screen.findByText(required)).closest("a")?.getAttribute("href")).toBe(
+      "/ask/logs"
+    );
+    expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/color");
+    expect(
+      screen.getByText("Workspace requirement unknown").closest("a")?.getAttribute("href")
+    ).toBe("/ask/long");
+    expect(screen.queryByRole("link", { name: /Inspect workspace/ })).toBeNull();
+  });
+
   test("offers workspace inspection for explicit evidence without changing the answer mode", async () => {
     const base = {
       kind: "direction.decide" as const,

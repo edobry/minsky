@@ -47,7 +47,9 @@ function sampleAsk(i: number, scene: Scenario) {
     requestor: "sample",
     question:
       i !== 0
-        ? "Invented example"
+        ? i % 2 === 1
+          ? "Check the packing list in the workspace before approving."
+          : "Choose the order for the next batch here."
         : scene === "long"
           ? "Compare the labels in this workspace before replying."
           : "Reply here with your choice. No workspace visit is needed.",

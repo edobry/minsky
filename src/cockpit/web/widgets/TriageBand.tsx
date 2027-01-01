@@ -179,13 +179,7 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
         refs.add(item.ref.trim());
     }
   }
-  const answer = (
-    <TriageRow
-      ask={ask}
-      linkedWork={linkedWork}
-      hasWorkspace={refs.size > 0 || Boolean(ask.parentSessionId)}
-    />
-  );
+  const answer = <TriageRow ask={ask} linkedWork={linkedWork} />;
   if (!refs.size) return answer;
   return (
     <div>
@@ -220,15 +214,7 @@ function workspaceInstruction(ask: AskItem) {
   return "Workspace requirement unknown";
 }
 
-function TriageRow({
-  ask,
-  linkedWork,
-  hasWorkspace,
-}: {
-  ask: AskItem;
-  linkedWork?: LinkedWork;
-  hasWorkspace: boolean;
-}) {
+function TriageRow({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
   const deadline = formatDeadlineRemaining(ask.deadline);
   const { projects, selectedSlug } = useProject();
   const project = shouldShowProjectIndicator(projects, selectedSlug)
@@ -254,11 +240,9 @@ function TriageRow({
               className="mt-0.5 size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
             />
           </div>
-          {hasWorkspace && (
-            <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-              {workspaceInstruction(ask)}
-            </p>
-          )}
+          <p className="mt-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+            {workspaceInstruction(ask)}
+          </p>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
             <span className="font-medium text-foreground" title={ask.kind}>
               {label}
