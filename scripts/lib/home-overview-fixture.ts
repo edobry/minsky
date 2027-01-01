@@ -1,3 +1,5 @@
+import { ASK_HOME_RESOLUTION_PATH_KEY } from "@minsky/shared/ask-home-resolution";
+
 /** Read-only invented responses for verify-home-overview. Nothing here relies on a running daemon. */
 export const now = Date.parse("2026-09-10T12:00:00Z");
 export const cases = [
@@ -28,10 +30,17 @@ const action = [
   ["Sort by season or size?", "direction.decide"],
 ] as const;
 
+function homeResolutionFor(i: number, scene: Scenario): "inline" | "workspace" | undefined {
+  if (i === 0) return scene === "long" ? "workspace" : "inline";
+  if (i % 2 === 1) return "workspace";
+  return "inline";
+}
+
 function sampleAsk(i: number, scene: Scenario) {
   const [title, kind] = action[i % action.length] ?? action[0];
   const long =
     "Compare the extra-long list of greenhouse abbreviations with the winter inventory before replacing labels?";
+  const homeResolutionPath = homeResolutionFor(i, scene);
   return {
     id: id(1, i),
     title: scene === "long" && i === 1 ? long : title,
@@ -55,7 +64,10 @@ function sampleAsk(i: number, scene: Scenario) {
         : scene === "long"
           ? "Compare the labels in this workspace before replying."
           : "Reply here with your choice. No workspace visit is needed.",
-    metadata: {},
+    metadata:
+      homeResolutionPath === undefined
+        ? {}
+        : { [ASK_HOME_RESOLUTION_PATH_KEY]: homeResolutionPath },
     windowMissedCount: 0,
     options:
       i === 2

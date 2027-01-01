@@ -182,16 +182,20 @@ happy-dom (no layout engine — every measurement reads 0).
 
 ## Home (`/`)
 
-**Needs you** lists pending Asks. Open a request to answer it. Its action,
-priority, age and deadline help you decide where to start. If a request names
-a workspace shown on Home, its activity appears inside the request. Tapping
-that card still opens the Ask. If the Ask cites a workspace as evidence,
-use **Inspect workspace** to check it separately. The link alone does not
-tell you whether a visit is required. Home shows the requester's instructions
-beside the reply action. Use **Read full instructions** to expand a long
-question in place. A repeated title appears once. Missing instructions
-show **Workspace requirement unknown**. If the request came from another
-workspace, **Open parent workspace** opens it without answering the Ask.
+**Needs you** lists pending Asks. Open a request to answer it. Its primary
+action, priority, age and deadline help you decide where to start. When the
+Ask carries `homeResolutionPath: workspace` in metadata, the primary action is
+**Check workspace first**. When it carries `homeResolutionPath: inline`, the
+ordinary reply control applies (for example **Write a reply**). Without that
+metadata, Home does not infer a requirement from the wording. If a request
+names a workspace shown on Home, its activity appears inside the request.
+Tapping that card still opens the Ask. When the Ask cites a workspace as
+evidence and the path is not inline, **Inspect workspace** opens that cite
+separately from answering. Home shows the requester's instructions beside
+the reply action. Use **Read full instructions** to expand a long question in
+place. A repeated title appears once. Missing instructions show **Workspace
+requirement unknown**. If the request came from another workspace, **Open
+parent workspace** opens it without answering the Ask.
 Above ten requests, open a group to see its
 filtered list. With a project selected, the link to pending Asks elsewhere
 clears the filter.

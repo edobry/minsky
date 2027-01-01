@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { readAskHomeResolutionPath } from "@minsky/shared/ask-home-resolution";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
 import { projectLabelById, shouldShowProjectIndicator, useProject } from "../lib/project-context";
 import { entityToPath } from "../lib/entity-codec";
@@ -160,23 +161,6 @@ function TierBadge({ tier }: { tier: DisplayTier }) {
 
 type LinkedWork = (workspaceId: string) => ReactNode;
 
-/** Where the ask record says to act — from its question text, not parentage or evidence alone. */
-export type HomeResolutionPath = "inline" | "workspace" | "unknown";
-
-export function homeResolutionPath(ask: Pick<AskItem, "question">): HomeResolutionPath {
-  const text = ask.question?.trim().toLowerCase();
-  if (!text) return "unknown";
-  if (text.includes("no workspace visit is needed")) return "inline";
-  if (text.includes("answer here without opening")) return "inline";
-  if (text.includes("reply here to choose")) return "inline";
-  if (text.includes("before replying") && text.includes("workspace")) return "workspace";
-  if (text.includes("inspect the workspace before")) return "workspace";
-  if (text.includes("in this workspace before replying")) return "workspace";
-  if (text.includes("inspect the logs before replying")) return "workspace";
-  if (text.includes("open the workspace and inspect")) return "workspace";
-  return "unknown";
-}
-
 function workspaceEvidenceRefs(ask: AskItem): string[] {
   const refs = new Set<string>();
   if (Array.isArray(ask.contextRefs)) {
@@ -189,7 +173,7 @@ function workspaceEvidenceRefs(ask: AskItem): string[] {
 }
 
 function decisionAction(ask: AskItem) {
-  if (homeResolutionPath(ask) === "workspace") {
+  if (readAskHomeResolutionPath(ask.metadata) === "workspace") {
     return { icon: FolderSearch, label: "Check workspace first" };
   }
   switch (answerModeFor(ask)) {
@@ -211,7 +195,7 @@ function decisionAction(ask: AskItem) {
 // says where a question came from, not that it needs work there.
 function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }) {
   const refs = workspaceEvidenceRefs(ask);
-  const path = homeResolutionPath(ask);
+  const path = readAskHomeResolutionPath(ask.metadata);
   const parent = ask.parentSessionId?.trim();
   const showParent = parent && !refs.includes(parent) && path !== "inline";
   const question = ask.question?.trim();
@@ -223,7 +207,7 @@ function Decision({ ask, linkedWork }: { ask: AskItem; linkedWork?: LinkedWork }
   const answer = (
     <TriageRow ask={ask} linkedWork={linkedWork} instruction={expandedText ? null : instruction} />
   );
-  const showEvidenceLinks = path === "workspace" && refs.length > 0;
+  const showEvidenceLinks = refs.length > 0 && path !== "inline";
   if (!showEvidenceLinks && !showParent && !expandedText) return answer;
   return (
     <div>

@@ -10,9 +10,12 @@ import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-libra
 import { BrowserRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  ASK_HOME_RESOLUTION_PATH_KEY,
+  readAskHomeResolutionPath,
+} from "@minsky/shared/ask-home-resolution";
+import {
   TriageBand,
   displayTier,
-  homeResolutionPath,
   rankAsks,
   groupByKind,
   FLOOD_THRESHOLD,
@@ -60,17 +63,13 @@ const HIGH_NEW = ask({
 // Pure functions
 // ---------------------------------------------------------------------------
 
-describe("homeResolutionPath", () => {
-  test("reads inline versus workspace disposition from the ask question only", () => {
-    expect(
-      homeResolutionPath({
-        question: "Reply here with your choice. No workspace visit is needed.",
-      })
-    ).toBe("inline");
-    expect(
-      homeResolutionPath({ question: "Compare the labels in this workspace before replying." })
-    ).toBe("workspace");
-    expect(homeResolutionPath({ question: "" })).toBe("unknown");
+describe("readAskHomeResolutionPath", () => {
+  test("reads inline versus workspace disposition from ask metadata only", () => {
+    expect(readAskHomeResolutionPath({ [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" })).toBe("inline");
+    expect(readAskHomeResolutionPath({ [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" })).toBe(
+      "workspace"
+    );
+    expect(readAskHomeResolutionPath({})).toBe("unknown");
   });
 });
 
@@ -192,8 +191,18 @@ describe("TriageBand component", () => {
     const required = "Compare the labels in this workspace before replying.";
     const inline = "Reply here with your choice. No workspace visit is needed.";
     stubAsks([
-      ask({ ...common, id: "compare", question: required }),
-      ask({ ...common, id: "choose", question: inline }),
+      ask({
+        ...common,
+        id: "compare",
+        question: required,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "choose",
+        question: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
       ask({ ...common, id: "unspecified", question: "" }),
     ]);
     renderBand();
@@ -209,7 +218,7 @@ describe("TriageBand component", () => {
     expect(screen.getByText(inline).closest("a")?.textContent).not.toContain(
       "Check workspace first"
     );
-    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(2);
   });
 
   test("shows instructions even without a parent workspace or evidence link", async () => {
@@ -220,8 +229,18 @@ describe("TriageBand component", () => {
     const required = "Open the workspace and inspect the logs before replying.";
     const inline = "Reply here to choose a color.";
     stubAsks([
-      ask({ ...common, id: "logs", question: required }),
-      ask({ ...common, id: "color", question: inline }),
+      ask({
+        ...common,
+        id: "logs",
+        question: required,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "color",
+        question: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
       ask({ ...common, id: "long", question: "A long conditional request. ".repeat(10) }),
     ]);
     renderBand();
@@ -243,8 +262,20 @@ describe("TriageBand component", () => {
       "Use the current packing list. ".repeat(8) + "Inspect the workspace before replying.";
     const inline = "Answer here without opening anything else.";
     stubAsks([
-      ask({ ...common, id: "packing", question: required, parentSessionId: "packing-12" }),
-      ask({ ...common, id: "inline", question: inline, title: inline }),
+      ask({
+        ...common,
+        id: "packing",
+        question: required,
+        parentSessionId: "packing-12",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "inline",
+        question: inline,
+        title: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
     ]);
     renderBand();
     const target = await screen.findByRole("link", { name: "Open parent workspace" });
@@ -272,11 +303,13 @@ describe("TriageBand component", () => {
         ...base,
         id: "here",
         question: "Reply here with your choice. No workspace visit is needed.",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
       }),
       ask({
         ...base,
         id: "inspect",
         question: "Compare the labels in this workspace before replying.",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
         contextRefs: [
           { kind: "session", ref: "check-12", description: "Compare the two logs" },
           { kind: "session", ref: "check-12" },
