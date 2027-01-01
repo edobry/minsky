@@ -307,6 +307,41 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("unproved index expressions and filters need approval before scanning stored rows", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`INSERT INTO t (a) VALUES (1), (2)`;
+      const tag = "0001_build";
+      const expression = "CREATE INDEX guarded_i ON t ((abs(a)));";
+      for (const sql of [
+        expression,
+        "CREATE INDEX guarded_i ON t (b) WHERE abs(a) > 0;",
+        "ALTER TABLE t ADD CONSTRAINT guarded_i EXCLUDE USING btree ((abs(a)) WITH =);",
+        "ALTER TABLE t ADD CONSTRAINT guarded_i EXCLUDE USING btree (a WITH =) WHERE (abs(a) > 0);",
+      ]) {
+        const folder = folderOf(BASE, { tag, sql });
+        const preview = await runPostgresSchemaMigrations(db.url, {
+          dryRun: true,
+          migrationsFolder: folder,
+        });
+        expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+        await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+        expect(await db.ledger()).toBe(1);
+        expect((await db.sql`SELECT to_regclass('public.guarded_i') AS idx`)[0]?.idx).toBeNull();
+      }
+      const approved = folderOf(BASE, { tag, sql: expression });
+      await db.ask(approved, tag);
+      expect((await db.run(approved)).applied).toEqual([tag]);
+      const plain = { tag: "0002_plain", sql: "CREATE INDEX plain_i ON t (a) WHERE b IS NULL;" };
+      const tree = folderOf(BASE, { tag, sql: expression }, plain);
+      expect((await db.run(tree)).applied).toEqual([plain.tag]);
+      expect(await db.ledger()).toBe(3);
+      expect((await db.sql`SELECT a FROM t ORDER BY a`).map((row) => row.a)).toEqual([1, 2]);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("constraint validation cannot run a writing predicate without approval", async () => {
     const db = await newDatabase(1);
     try {

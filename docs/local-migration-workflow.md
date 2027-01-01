@@ -72,6 +72,14 @@ must name their schema. An unqualified name can resolve to a different object on
 another connection. For the same reason, the new-table exception for a slow index
 requires the same explicit schema and table name at creation and indexing.
 
+The same identity proof is needed to count an expression or partial index as
+an addition on a new table. On an existing table, building the index evaluates
+its keys and filter against stored rows. A plain column index can proceed, as
+can a filter made solely of the null checks described below. Other expressions
+and filters require approval even with functions declared `IMMUTABLE`. An
+exclusion constraint also builds an index and invokes comparison operators,
+so it needs approval.
+
 Postgres can run functions while checking existing rows, including through an
 operator or a cast. When adding a table or column constraint with `ALTER TABLE`,
 the command recognizes `IS NULL` and `IS NOT NULL` on bare column names and their

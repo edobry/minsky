@@ -155,6 +155,27 @@ test("concurrent tree and file reads keep unknown statements subject to approval
 });
 
 describe("facts per statement", () => {
+  test("index expressions, predicates and exclusion constraints can run code on stored rows", async () => {
+    for (const sql of [
+      "CREATE INDEX i ON t ((abs(a)));",
+      "CREATE UNIQUE INDEX i ON t (a) WHERE abs(b) > 0;",
+      "CREATE INDEX i ON t (a) WHERE abs(b) IS NOT NULL;",
+      "CREATE INDEX i ON t (a) WHERE b > 0;",
+      "ALTER TABLE t ADD CONSTRAINT e EXCLUDE USING btree ((abs(a)) WITH =);",
+      "ALTER TABLE t ADD CONSTRAINT e EXCLUDE USING btree (a WITH =) WHERE (abs(a) > 0);",
+    ]) {
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true);
+      expect(facts.map((fact) => fact.kind)).toEqual(["unknown"]);
+      expect(judgeMigration(facts).needsApproval).toBe(true);
+    }
+  });
+
+  test("simple column indexes and null filters stay automatic", async () => {
+    expect(await kindsOf("CREATE UNIQUE INDEX i ON t (a, b DESC);")).toEqual(["adds"]);
+    expect(await kindsOf("CREATE INDEX i ON t (a) WHERE b IS NOT NULL;")).toEqual(["adds"]);
+    expect(await kindsOf("ALTER TABLE t ADD CONSTRAINT u UNIQUE(a);")).toEqual(["changes-limit"]);
+  });
+
   test("CHECK validation cannot call an unproved function without approval", async () => {
     for (const sql of [
       "ALTER TABLE t ADD CONSTRAINT audit CHECK (record_check(a));",
@@ -435,7 +456,13 @@ describe("facts per statement", () => {
 
   test("a partial unique index cannot replace uniqueness for all rows", async () => {
     const change = "DROP INDEX u; CREATE UNIQUE INDEX u ON t (a) WHERE a > 0;";
+    // The comparison can invoke code. A pure null filter still cannot restore full uniqueness.
     expect(await kindsOf(change, await readTreeFacts([UNIQUE_U, change]))).toEqual([
+      WEAKENS,
+      "unknown",
+    ]);
+    const nullFilter = change.replace("a > 0", "a IS NOT NULL");
+    expect(await kindsOf(nullFilter, await readTreeFacts([UNIQUE_U, nullFilter]))).toEqual([
       WEAKENS,
       "adds",
     ]);

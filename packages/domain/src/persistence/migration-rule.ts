@@ -319,12 +319,18 @@ function alterTable(node: Node, context: FileContext): Finding[] {
         return ["touches-data", `drops the column ${name}`];
       case "AT_AlterColumnType":
         return ["touches-data", `changes the type of the column ${name}`];
-      case "AT_AddConstraint":
+      case "AT_AddConstraint": {
+        const constraint = obj(obj(command.def).Constraint);
         if (changesRelatedRows(command)) return ["weakens-protection", CHANGES_RELATED_ROWS];
-        if (needsCheckReview(obj(obj(command.def).Constraint))) return ["unknown", UNPROVED_CHECK];
+        if (needsCheckReview(constraint)) return ["unknown", UNPROVED_CHECK];
+        // An exclusion constraint builds an index and invokes its comparison operators.
+        if (constraint.contype === "CONSTR_EXCLUSION") {
+          return ["unknown", "builds an exclusion index with unproved operators or expressions"];
+        }
         return context.newTables.has(tableKey(node.relation))
           ? ["adds", "adds a constraint on a new table"]
           : ["changes-limit", "adds a constraint"];
+      }
       case "AT_DropConstraint":
         // A subsequent ADD under the same name may enforce a different condition.
         return ["weakens-protection", `drops the constraint ${name}`];
@@ -359,6 +365,18 @@ function createIndex(node: Node, context: FileContext): Finding {
   }
   if (method === "gin" || /"->>?"|jsonb_/.test(JSON.stringify(node.indexParams ?? []))) {
     return ["slow-index", `builds an index on JSON contents; ${SLOW_INDEX_ADVICE}`];
+  }
+  // Building an index evaluates keys and filters against existing rows.
+  // An IMMUTABLE declaration alone cannot establish what a function does.
+  const keys = arr(node.indexParams);
+  const plainKeys =
+    keys.length > 0 &&
+    keys.every((entry) => {
+      const key = obj(obj(entry).IndexElem);
+      return str(key.name) !== "" && key.expr === undefined;
+    });
+  if (!plainKeys || (node.whereClause !== undefined && !isPlainNullCheck(node.whereClause))) {
+    return ["unknown", "builds an index with an unproved expression or predicate"];
   }
   return ["adds", "adds an ordinary index"];
 }
