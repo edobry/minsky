@@ -192,6 +192,11 @@ export interface ApplyRecoveryAndComposeOptions {
    * downgrades (no author response is in context to weigh).
    */
   commitMessagesForRefutation?: ReadonlyArray<string>;
+  /**
+   * True when this review ran in chunked mode (mt#7234). Binding refuses to
+   * retract across chunks even if only one chunk emitted conclude_review.
+   */
+  chunkedReview?: boolean;
 }
 
 export function applyRecoveryAndCompose(
@@ -427,7 +432,9 @@ export function applyRecoveryAndCompose(
   // severities, and BEFORE the final blocking count and composition so
   // provenance, the check run and the posted body share one corrected list.
   // The aggregator itself still never downgrades a BLOCKING finding.
-  const findingCorrection = bindSameReviewFindingCorrections([...toolCallsForComposition]);
+  const findingCorrection = bindSameReviewFindingCorrections([...toolCallsForComposition], {
+    chunkedReview: opts.chunkedReview === true,
+  });
   toolCallsForComposition = findingCorrection.toolCalls;
   postRecoveryBlockingCount = toolCallsForComposition.filter(
     (tc) => tc.name === "submit_finding" && tc.args.severity === "BLOCKING"

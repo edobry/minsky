@@ -47,6 +47,10 @@ export const CORRECTION_OF_PRIOR_BLOCKER_PATTERN = new RegExp(
 const NEGATED_CORRECTION_PATTERN =
   /\bnot (?:a )?(?:false positive|incorrect|wrong|mistaken|invalid)\b|\bdo not (?:disregard|retract|withdraw)\b/i;
 
+/** Fail closed on refusal, modality or doubt in the same note as a retraction match. */
+const UNCERTAIN_OR_REFUSED_CORRECTION_PATTERN =
+  /\b(?:cannot|can't|can not|never|whether|unclear|might|if)\b|\b(?:will not|won't|do not|don't|does not|doesn't|did not|didn't)\b|\bn't\b/i;
+
 function stripQuotedAndCode(text: string): string {
   return text
     .replace(/`[^`]*`/g, " ")
@@ -56,10 +60,14 @@ function stripQuotedAndCode(text: string): string {
 
 export function isCorrectionOfPriorBlockerText(summary: string, details: string): boolean {
   const raw = `${summary}\n${details}`;
-  if (NEGATED_CORRECTION_PATTERN.test(raw)) {
+  const visible = stripQuotedAndCode(raw);
+  if (
+    NEGATED_CORRECTION_PATTERN.test(visible) ||
+    UNCERTAIN_OR_REFUSED_CORRECTION_PATTERN.test(visible)
+  ) {
     return false;
   }
-  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(stripQuotedAndCode(raw));
+  return CORRECTION_OF_PRIOR_BLOCKER_PATTERN.test(visible);
 }
 
 export interface FindingCorrectionBinding {
@@ -79,14 +87,16 @@ export interface UnboundFindingCorrection {
 export interface FindingCorrectionContext {
   /** Last conclude_review event, if any. REQUEST_CHANGES blocks retraction. */
   concludeEvent?: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
-  /** Number of conclude_review calls. More than one means a chunked review. */
+  /** Number of conclude_review calls. Binding requires exactly one. */
   concludeCount?: number;
+  /** True when the review ran in chunked mode. Binding refuses across chunks. */
+  chunkedReview?: boolean;
 }
 
 const RETRACTION_MARKER = "[mt#7234: retracted by a later correction at the same site]";
 
 function lastConclude(toolCalls: readonly ReviewToolCall[]): {
-  event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+  event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" | undefined;
   count: number;
 } {
   let count = 0;
@@ -97,7 +107,7 @@ function lastConclude(toolCalls: readonly ReviewToolCall[]): {
       event = tc.args.event;
     }
   }
-  return { event: event ?? "COMMENT", count };
+  return { event, count };
 }
 
 /**
@@ -152,8 +162,12 @@ export function bindSameReviewFindingCorrections(
     }
   };
 
-  if (concludeCount > 1) {
+  if (context?.chunkedReview === true || concludeCount > 1) {
     refuseAll("chunked review: a correction cannot retract a finding from another pass");
+    return { toolCalls, bindings, unbound };
+  }
+  if (concludeCount !== 1 || concludeEvent === undefined) {
+    refuseAll("missing conclude_review: a retraction needs one supporting conclusion");
     return { toolCalls, bindings, unbound };
   }
   if (concludeEvent === "REQUEST_CHANGES") {
@@ -184,15 +198,18 @@ export function bindSameReviewFindingCorrections(
     });
 
     if (priorBlockers.length !== 1) {
-      unbound.push({
-        correctionToolCallIndex: correction.toolCallIndex,
-        file: correction.args.file,
-        line: correction.args.line,
-        reason:
-          priorBlockers.length === 0
-            ? "no sole earlier BLOCKING finding at the same file, line, range and side"
-            : "multiple earlier BLOCKING findings share this site",
-      });
+      const remainingBlocker = indexedFindings.some((entry) => entry.args.severity === "BLOCKING");
+      if (remainingBlocker) {
+        unbound.push({
+          correctionToolCallIndex: correction.toolCallIndex,
+          file: correction.args.file,
+          line: correction.args.line,
+          reason:
+            priorBlockers.length === 0
+              ? "no sole earlier BLOCKING finding at the same file, line, range and side"
+              : "multiple earlier BLOCKING findings share this site",
+        });
+      }
       continue;
     }
 

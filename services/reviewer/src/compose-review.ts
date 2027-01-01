@@ -341,7 +341,7 @@ export function composeReviewBody(
     );
   }
   const unboundFindingCorrections = options?.unboundFindingCorrections ?? [];
-  if (unboundFindingCorrections.length > 0) {
+  if (unboundFindingCorrections.length > 0 && blockingFindingsCount > 0) {
     const sites = unboundFindingCorrections
       .map((u) => `${u.file}:${u.line} (${u.reason})`)
       .join("; ");
