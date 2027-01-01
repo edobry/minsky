@@ -30,6 +30,7 @@ import {
   MigrationRefusedError,
   planMigrations,
   readMigrationTree,
+  type JudgedMigration,
   type LedgerRow,
   type MigrationFile,
 } from "./guarded-migrate";
@@ -370,7 +371,8 @@ export async function getPostgresMigrationsStatus(
   connectionString: string,
   migrationsFolder: string = resolvePgMigrationsFolder(),
   tlsDir?: string,
-  previewTree?: MigrationFile[]
+  previewTree?: MigrationFile[],
+  approvalFreeKinds?: readonly StatementKind[]
 ): Promise<{
   schemaExists: boolean;
   metaExists: boolean;
@@ -384,8 +386,8 @@ export async function getPostgresMigrationsStatus(
   ledger: LedgerRow[];
   /** Only the preview checks for existing tree tables beside an empty ledger. */
   requiresReplayApproval?: boolean;
-  /** Only a target preview can resolve unqualified built-in names. */
-  catalogFirst?: boolean;
+  /** Computed only for a target preview, before the catalog connection closes. */
+  judgments?: JudgedMigration[];
   migrationsFolder: string;
   maskedConn: string;
 }> {
@@ -416,7 +418,7 @@ export async function getPostgresMigrationsStatus(
   let appliedHashes = new Set<string>();
   let ledger: LedgerRow[] = [];
   let requiresReplayApproval: boolean | undefined;
-  let catalogFirst = false;
+  let judgments: JudgedMigration[] | undefined;
   try {
     const sch = await sql<{ exists: boolean }[]>`
       SELECT EXISTS (
@@ -455,7 +457,15 @@ export async function getPostgresMigrationsStatus(
     if (previewTree) {
       requiresReplayApproval = (await inspectMigrationHistory(sql, previewTree, ledger))
         .requiresReplayApproval;
-      catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(sql));
+      const { pending } = planMigrations(previewTree, ledger);
+      const catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(sql));
+      judgments = await judgeMigrationFiles(
+        previewTree,
+        pending,
+        requiresReplayApproval ? [] : approvalFreeKinds,
+        catalogFirst,
+        sql
+      );
     }
   } finally {
     // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
@@ -491,7 +501,7 @@ export async function getPostgresMigrationsStatus(
     pendingCount,
     pendingTags,
     ledger,
-    ...(previewTree && { requiresReplayApproval, catalogFirst }),
+    ...(previewTree && { requiresReplayApproval, judgments }),
     migrationsFolder,
     maskedConn,
   };
@@ -522,7 +532,8 @@ export async function runPostgresSchemaMigrations(
       connectionString,
       migrationsFolder,
       tlsDir,
-      tree
+      tree,
+      options.approvalFreeKinds
     );
     const maskedConn = status.maskedConn;
     let fileNames: string[] = [];
@@ -559,13 +570,8 @@ export async function runPostgresSchemaMigrations(
     // The same judgment that --execute makes (mt#6081).
     // Chosen as --execute chooses: by date against the newest ledger row.
     const ledgerPlan = planMigrations(tree, status.ledger);
-    const allowed = status.requiresReplayApproval ? [] : options.approvalFreeKinds;
-    const judged = await judgeMigrationFiles(
-      tree,
-      ledgerPlan.pending,
-      allowed,
-      status.catalogFirst
-    );
+    const judged = status.judgments;
+    if (!judged) throw new Error("Missing target migration judgments");
     const refused = [
       ...ledgerPlan.skipped.map((file) => ({
         file: `${file.tag}.sql`,

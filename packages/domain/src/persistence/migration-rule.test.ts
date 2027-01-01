@@ -170,10 +170,69 @@ describe("facts per statement", () => {
     }
   });
 
-  test("simple column indexes and null filters stay automatic", async () => {
-    expect(await kindsOf("CREATE UNIQUE INDEX i ON t (a, b DESC);")).toEqual(["adds"]);
-    expect(await kindsOf("CREATE INDEX i ON t (a) WHERE b IS NOT NULL;")).toEqual(["adds"]);
-    expect(await kindsOf("ALTER TABLE t ADD CONSTRAINT u UNIQUE(a);")).toEqual(["changes-limit"]);
+  test("a bare column cannot prove which comparison or build routine will run", async () => {
+    for (const sql of [
+      "CREATE INDEX i ON t USING custom_build (a);",
+      "CREATE INDEX i ON t USING btree (a custom_ops);",
+      "CREATE INDEX i ON t (a, b public.custom_ops DESC);",
+      "CREATE TABLE public.t (a int); CREATE INDEX i ON public.t USING custom_build (a);",
+      "CREATE TABLE public.t (a int); CREATE INDEX i ON public.t (a public.custom_ops);",
+      "CREATE INDEX i ON t (a);",
+      "ALTER TABLE t ADD CONSTRAINT u UNIQUE (a);",
+      "ALTER TABLE t ADD PRIMARY KEY (a);",
+    ]) {
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true);
+      expect(facts.at(-1)?.kind).toBe("unknown");
+      expect(judgeMigration(facts).needsApproval).toBe(true);
+    }
+  });
+
+  test("inline constraint indexes need the same comparison proof as CREATE INDEX", async () => {
+    for (const sql of [
+      "ALTER TABLE t ADD COLUMN label varchar UNIQUE;",
+      "CREATE TABLE t (id custom_type PRIMARY KEY);",
+      "CREATE TABLE t (id custom_type, UNIQUE (id));",
+      "CREATE TABLE t (id int, EXCLUDE (id WITH =));",
+      "CREATE TABLE t (LIKE other INCLUDING INDEXES);",
+    ]) {
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true);
+      expect(judgeMigration(facts).needsApproval).toBe(true);
+    }
+    expect(await kindsOf("CREATE TABLE t (a int PRIMARY KEY, b int, UNIQUE (b));")).toEqual([
+      "adds",
+    ]);
+    expect(await kindsOf("ALTER TABLE t ADD COLUMN a int UNIQUE;")).toEqual(["adds"]);
+  });
+
+  test("an unproved key does not change the table identity of the following constraint", async () => {
+    const sql =
+      "CREATE TABLE public.t (id custom_type PRIMARY KEY, a int);" +
+      "ALTER TABLE public.t ADD CONSTRAINT present CHECK (a IS NOT NULL);";
+    expect(await kindsOf(sql)).toEqual(["unknown", "adds"]);
+  });
+
+  test("simple keys with proved defaults stay automatic, including null filters", async () => {
+    for (const [sql, kind] of [
+      ["CREATE UNIQUE INDEX i ON t (a, b DESC);", "adds"],
+      ["CREATE INDEX i ON t (a) WHERE b IS NOT NULL;", "adds"],
+      ["ALTER TABLE t ADD CONSTRAINT u UNIQUE(a);", "changes-limit"],
+    ] as const) {
+      // The source alone cannot establish a column's default comparison.
+      expect(await kindsOf(sql)).toEqual(["unknown"]);
+      const facts = await describeMigrationFile(sql, NO_INDEXES, true, async () => true);
+      expect(facts.map((fact) => fact.kind)).toEqual([kind]);
+      expect(judgeMigration(facts).needsApproval).toBe(false);
+    }
+  });
+
+  test("a fresh table proves only exact built-in keys in its own schema", async () => {
+    const create = "CREATE TABLE public.t (a int, b custom_type, c int[]);";
+    for (const key of ["b", "c", "a custom_ops", "(abs(a))"]) {
+      const sql = `${create} CREATE INDEX i ON public.t (${key});`;
+      expect(await kindsOf(sql)).toEqual(["adds", "unknown"]);
+    }
+    expect(await kindsOf(`${create} CREATE INDEX i ON public.t (a);`)).toEqual(["adds", "adds"]);
+    expect(await kindsOf(`${create} CREATE INDEX i ON t (a);`)).toEqual(["adds", "unknown"]);
   });
 
   test("CHECK validation cannot call an unproved function without approval", async () => {
@@ -217,7 +276,7 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ADD COLUMN a other.text DEFAULT 'x';", ["unknown"]],
     ["ALTER TABLE t ADD COLUMN a \"TEXT\" DEFAULT 'x';", ["unknown"]],
     ["ALTER TABLE t ADD COLUMN a int DEFAULT 1::bounded;", ["touches-data"]],
-    ["CREATE INDEX i ON t USING btree (a);", ["adds"]],
+    ["CREATE INDEX i ON t USING btree (a);", ["unknown"]],
     ["ALTER TYPE e ADD VALUE 'x';", ["adds"]],
     // Operators can invoke overloaded functions, and VALIDATE hides its predicate.
     ["ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0);", ["unknown"]],
@@ -307,15 +366,15 @@ describe("facts per statement", () => {
     ]);
   });
 
-  test("a new table permits an index but does not prove CHECK predicates safe", async () => {
+  test("a fresh table does not prove extension methods or CHECK predicates safe", async () => {
     const sql =
       "CREATE TABLE public.t (id int, v vector(3));--> statement-breakpoint\n" +
       "CREATE INDEX i ON public.t USING hnsw (v vector_cosine_ops);--> statement-breakpoint\n" +
       "ALTER TABLE public.t ADD CONSTRAINT c CHECK (id > 0);";
-    expect(await kindsOf(sql)).toEqual(["adds", "adds", "unknown"]);
+    expect(await kindsOf(sql)).toEqual(["adds", "slow-index", "unknown"]);
     expect(await kindsOf(sql.replace("id > 0", "id IS NOT NULL"))).toEqual([
       "adds",
-      "adds",
+      "slow-index",
       "adds",
     ]);
   });
@@ -365,7 +424,8 @@ describe("facts per statement", () => {
 
   test("an index that is created first and removed afterwards is not replaced", async () => {
     const file = "CREATE UNIQUE INDEX u ON t (a);--> statement-breakpoint\nDROP INDEX u;";
-    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual(["adds", WEAKENS]);
+    // No target was supplied. The build itself is unproved, independent of the later DROP.
+    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual(["unknown", WEAKENS]);
   });
 
   test("a removed index asks when it is unique in the tree or not found there", async () => {
@@ -437,12 +497,12 @@ describe("facts per statement", () => {
   test("a unique index that comes back under its name as an ordinary one weakens a protection", async () => {
     const file = "DROP INDEX u;--> statement-breakpoint\nCREATE INDEX u ON t (a);";
     const tree = await readTreeFacts([UNIQUE_U, file]);
-    expect(await kindsOf(file, tree)).toEqual([WEAKENS, "adds"]);
+    expect(await kindsOf(file, tree)).toEqual([WEAKENS, "unknown"]);
   });
 
   test("an index that comes back under its name, but that the tree did not know before, asks", async () => {
     const file = "DROP INDEX x;--> statement-breakpoint\nCREATE INDEX x ON t (a);";
-    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual([WEAKENS, "adds"]);
+    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual([WEAKENS, "unknown"]);
   });
 
   test("adding a second key to a unique index permits duplicates of the first key", async () => {
@@ -450,8 +510,8 @@ describe("facts per statement", () => {
       "DROP INDEX public.p;--> statement-breakpoint\nCREATE INDEX p ON public.t (a, b);";
     const unique = "DROP INDEX u;--> statement-breakpoint\nCREATE UNIQUE INDEX u ON t (a, b);";
     const tree = await readTreeFacts([ORDINARY_INDEX, UNIQUE_U, ordinary, unique]);
-    expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "adds"]);
-    expect(await kindsOf(unique, tree)).toEqual([WEAKENS, "adds"]);
+    expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "unknown"]);
+    expect(await kindsOf(unique, tree)).toEqual([WEAKENS, "unknown"]);
   });
 
   test("a partial unique index cannot replace uniqueness for all rows", async () => {
@@ -464,7 +524,7 @@ describe("facts per statement", () => {
     const nullFilter = change.replace("a > 0", "a IS NOT NULL");
     expect(await kindsOf(nullFilter, await readTreeFacts([UNIQUE_U, nullFilter]))).toEqual([
       WEAKENS,
-      "adds",
+      "unknown",
     ]);
   });
 
@@ -535,7 +595,7 @@ describe("facts per statement", () => {
   test("reusing a name in the same file cannot carry the previous index's proof forward", async () => {
     const file = "DROP INDEX public.p; CREATE UNIQUE INDEX p ON public.t(a); DROP INDEX public.p;";
     const tree = await readTreeFacts([ORDINARY_INDEX, file]);
-    expect(await kindsOf(file, tree)).toEqual(["changes-limit", "adds", WEAKENS]);
+    expect(await kindsOf(file, tree)).toEqual(["changes-limit", "unknown", WEAKENS]);
   });
 
   test("replacing a foreign key does not prove the original relationship survives", async () => {

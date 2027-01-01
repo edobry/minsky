@@ -140,8 +140,8 @@ interface FileContext {
   ordinaryIndexes: Set<string>;
   /** True only at a statement boundary where the caller can verify the effective path. */
   catalogFirst: boolean;
-  /** Only an unconditional CREATE proves an index will be built on an empty table. */
-  newTables: Set<string>;
+  /** Columns declared with a known scalar type on a newly created relation. */
+  newTables: Map<string, Set<string>>;
 }
 
 function indexNames(node: Node) {
@@ -194,7 +194,14 @@ function advanceIndexes(ordinary: Set<string>, statement: ParsedStatement | Unre
   }
 }
 
-type Finding = [StatementKind, string];
+/** A default B-tree class depends on the actual key types on this connection. */
+export interface IndexTarget {
+  schema: string | null;
+  name: string;
+  columns: string[];
+}
+
+type Finding = [StatementKind, string, IndexTarget?];
 
 const CONSTANT_DEFAULTS = new Set(["A_Const", "SQLValueFunction"]);
 
@@ -288,6 +295,9 @@ function addColumn(def: Node, catalogFirst: boolean): Finding {
     const constraint = obj(obj(entry).Constraint);
     if (needsCheckReview(constraint)) return ["unknown", UNPROVED_CHECK];
     const contype = str(constraint.contype);
+    if (createsBtree(constraint) && !declaredKey(column, catalogFirst)) {
+      return ["unknown", UNPROVED_INDEX];
+    }
     if (contype === "CONSTR_GENERATED" || contype === "CONSTR_IDENTITY") {
       return ["touches-data", "adds a generated or identity column, which rewrites the table"];
     }
@@ -304,6 +314,75 @@ function addColumn(def: Node, catalogFirst: boolean): Finding {
   return ["adds", "adds a column that is empty or has a constant default"];
 }
 
+// Postgres ships exact default B-tree classes for these scalar types. Arrays,
+// domains and types such as varchar that choose a class by coercion need proof.
+function declaredKey(column: Node, catalogFirst: boolean): boolean {
+  const type = obj(column.typeName);
+  const name = str(typed(arr(type.names).at(-1))[1].sval);
+  return (
+    isBuiltinColumnType(type, catalogFirst) &&
+    !type.arrayBounds &&
+    name !== "varchar" &&
+    name !== "json"
+  );
+}
+
+const UNPROVED_INDEX = "builds an index without a proven built-in B-tree comparison";
+
+function createsBtree(constraint: Node): boolean {
+  return constraint.contype === "CONSTR_UNIQUE" || constraint.contype === "CONSTR_PRIMARY";
+}
+
+const constraintKeys = (constraint: Node): string[] =>
+  arr(constraint.keys).map((key) => str(typed(key)[1].sval));
+
+function newTable(node: Node, context: FileContext): Finding {
+  const keys = new Set<string>();
+  const constraints: Node[] = [];
+  let unproved = false;
+  for (const element of arr(node.tableElts)) {
+    const [type, def] = typed(element);
+    // LIKE can copy an index with a custom implementation from another table.
+    if (type === "TableLikeClause") unproved = true;
+    if (type === "Constraint") constraints.push(def);
+    if (type !== "ColumnDef") continue;
+    if (declaredKey(def, context.catalogFirst)) keys.add(str(def.colname));
+    else if (arr(def.constraints).some((item) => createsBtree(obj(obj(item).Constraint)))) {
+      unproved = true;
+    }
+  }
+  // Preserve the table's identity independently of the verdict on its own keys.
+  if (!node.if_not_exists && !node.partspec && !node.partbound && !node.inhRelations) {
+    context.newTables.set(tableKey(node.relation), keys);
+  }
+  if (changesRelatedRows(node)) return ["weakens-protection", CHANGES_RELATED_ROWS];
+  for (const constraint of constraints) {
+    if (constraint.contype === "CONSTR_EXCLUSION") unproved = true;
+    if (!createsBtree(constraint)) continue;
+    const columns = constraintKeys(constraint);
+    if (!columns.length || !columns.every((key) => keys.has(key))) unproved = true;
+  }
+  return unproved ? ["unknown", UNPROVED_INDEX] : ["adds", "adds a table"];
+}
+
+function btreeBuild(
+  relation: unknown,
+  columns: string[],
+  context: FileContext,
+  kind: "adds" | "changes-limit"
+): Finding {
+  const table = tableIdentity(relation);
+  if (!table.name || !columns.length || columns.some((name) => !name)) {
+    return ["unknown", UNPROVED_INDEX];
+  }
+  // A bare table name can bind to another schema even within a file.
+  const declared = table.schema && context.newTables.get(tableKey(relation));
+  if (declared && columns.every((name) => declared.has(name))) {
+    return [kind, "builds a default B-tree on newly declared built-in columns"];
+  }
+  return [kind, "builds a default B-tree on verified columns", { ...table, columns }];
+}
+
 function alterTable(node: Node, context: FileContext): Finding[] {
   if (str(node.objtype) !== "OBJECT_TABLE") {
     return [["unknown", `alters a ${str(node.objtype) || "thing"} the check does not know`]];
@@ -313,8 +392,13 @@ function alterTable(node: Node, context: FileContext): Finding[] {
     const command = obj(obj(entry).AlterTableCmd);
     const name = str(command.name);
     switch (str(command.subtype)) {
-      case "AT_AddColumn":
+      case "AT_AddColumn": {
+        const column = obj(obj(command.def).ColumnDef);
+        if (!command.missing_ok && declaredKey(column, context.catalogFirst)) {
+          context.newTables.get(tableKey(node.relation))?.add(str(column.colname));
+        }
         return addColumn(obj(command.def), context.catalogFirst);
+      }
       case "AT_DropColumn":
         return ["touches-data", `drops the column ${name}`];
       case "AT_AlterColumnType":
@@ -326,6 +410,9 @@ function alterTable(node: Node, context: FileContext): Finding[] {
         // An exclusion constraint builds an index and invokes its comparison operators.
         if (constraint.contype === "CONSTR_EXCLUSION") {
           return ["unknown", "builds an exclusion index with unproved operators or expressions"];
+        }
+        if (createsBtree(constraint)) {
+          return btreeBuild(node.relation, constraintKeys(constraint), context, "changes-limit");
         }
         return context.newTables.has(tableKey(node.relation))
           ? ["adds", "adds a constraint on a new table"]
@@ -355,10 +442,6 @@ function createIndex(node: Node, context: FileContext): Finding {
   if (node.concurrent === true) {
     return ["unknown", "builds an index CONCURRENTLY, which cannot run inside the migration run"];
   }
-  // A temporary or earlier schema can shadow the new table even within a file.
-  if (obj(node.relation).schemaname && context.newTables.has(tableKey(node.relation))) {
-    return ["adds", "adds an index on a table that this file creates"];
-  }
   const method = str(node.accessMethod);
   if (method === "hnsw" || method === "ivfflat") {
     return ["slow-index", `builds a vector index (${method}); ${SLOW_INDEX_ADVICE}`];
@@ -378,7 +461,17 @@ function createIndex(node: Node, context: FileContext): Finding {
   if (!plainKeys || (node.whereClause !== undefined && !isPlainNullCheck(node.whereClause))) {
     return ["unknown", "builds an index with an unproved expression or predicate"];
   }
-  return ["adds", "adds an ordinary index"];
+  // An explicit operator class can select user code even on integer columns.
+  const elements = keys.map((entry) => obj(obj(entry).IndexElem));
+  if (method !== "btree" || elements.some((key) => key.opclass || key.opclassopts)) {
+    return ["unknown", UNPROVED_INDEX];
+  }
+  return btreeBuild(
+    node.relation,
+    elements.map((key) => str(key.name)),
+    context,
+    "adds"
+  );
 }
 
 const DROPS_DATA = new Set([
@@ -452,10 +545,7 @@ function findingsOf(type: string, node: Node, context: FileContext): Finding[] {
         ? [["unknown", "creates a schema with nested commands or an explicit owner"]]
         : [["adds", "adds a schema"]];
     case "CreateStmt":
-      if (node.if_not_exists !== true) context.newTables.add(tableKey(node.relation));
-      return changesRelatedRows(node)
-        ? [["weakens-protection", CHANGES_RELATED_ROWS]]
-        : [["adds", "adds a table"]];
+      return [newTable(node, context)];
     case "AlterEnumStmt":
       return node.oldVal === undefined
         ? [["adds", "adds an enum value"]]
@@ -481,6 +571,7 @@ function findingsOf(type: string, node: Node, context: FileContext): Finding[] {
 }
 
 interface ParsedStatement {
+  piece: number;
   firstInPiece: boolean;
   type: string;
   node: Node;
@@ -500,7 +591,7 @@ const oneLine = (text: string): string => {
 async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStatement)[]> {
   const reader = await loadParser();
   const statements: (ParsedStatement | UnreadStatement)[] = [];
-  for (const piece of sqlText.split(BREAKPOINT)) {
+  for (const [pieceIndex, piece] of sqlText.split(BREAKPOINT).entries()) {
     if (piece.trim() === "") continue;
     if ("unavailable" in reader) {
       statements.push({
@@ -520,6 +611,7 @@ async function parseFile(sqlText: string): Promise<(ParsedStatement | UnreadStat
         statements.push({
           type,
           node,
+          piece: pieceIndex,
           firstInPiece: index === 0,
           text: oneLine(bytes.subarray(start, end).toString("utf8")),
         });
@@ -570,27 +662,31 @@ export async function readTreeFacts(
 export async function describeMigrationFile(
   sqlText: string,
   tree: TreeFacts,
-  catalogFirst = false
+  catalogFirst = false,
+  proveIndex?: (target: IndexTarget, piece: number) => Promise<boolean>
 ): Promise<StatementFact[]> {
   const statements = await parseFile(sqlText);
   const context: FileContext = {
     ordinaryIndexes: new Set(tree.beforeDrop.get(sqlText) ?? tree.ordinaryIndexes),
-    newTables: new Set(),
+    newTables: new Map(),
     catalogFirst: false,
   };
-  return statements.flatMap((statement): StatementFact[] => {
-    // The runner can check search_path between driver calls, never between
-    // statements batched into one call. A preceding statement may change it.
-    context.catalogFirst = catalogFirst && "firstInPiece" in statement && statement.firstInPiece;
-    const facts: StatementFact[] =
-      "failed" in statement
-        ? [{ kind: "unknown", reason: statement.failed, statement: statement.text }]
-        : findingsOf(statement.type, statement.node, context).map(([kind, reason]) => ({
-            kind,
-            reason,
-            statement: statement.text,
-          }));
+  const facts: StatementFact[] = [];
+  for (const statement of statements) {
+    // Search path and column checks are possible only between driver calls.
+    if ("failed" in statement) {
+      facts.push({ kind: "unknown", reason: statement.failed, statement: statement.text });
+    } else {
+      context.catalogFirst = catalogFirst && statement.firstInPiece;
+      for (const [kind, reason, target] of findingsOf(statement.type, statement.node, context)) {
+        if (target && !(context.catalogFirst && (await proveIndex?.(target, statement.piece)))) {
+          facts.push({ kind: "unknown", reason: UNPROVED_INDEX, statement: statement.text });
+        } else {
+          facts.push({ kind, reason, statement: statement.text });
+        }
+      }
+    }
     advanceIndexes(context.ordinaryIndexes, statement);
-    return facts;
-  });
+  }
+  return facts;
 }

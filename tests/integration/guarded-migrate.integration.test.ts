@@ -342,6 +342,79 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("a custom comparison cannot run before approval, even as the default", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`CREATE TYPE sample_key AS ENUM ('first', 'second')`;
+      await db.sql`ALTER TABLE t ADD COLUMN k sample_key`;
+      await db.sql`INSERT INTO t (a, k) VALUES (2, 'second'), (1, 'first')`;
+      // A distinctive exception makes the first comparator call observable.
+      // No external effects or application data are involved.
+      await db.sql`CREATE FUNCTION compare_key(sample_key, sample_key) RETURNS int
+        LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+        BEGIN
+          RAISE EXCEPTION 'fixture comparison was called';
+        END;
+        $$`;
+      await db.sql`CREATE OPERATOR CLASS sample_ops DEFAULT FOR TYPE sample_key USING btree AS
+        OPERATOR 1 < (anyenum, anyenum),
+        OPERATOR 2 <= (anyenum, anyenum),
+        OPERATOR 3 = (anyenum, anyenum),
+        OPERATOR 4 >= (anyenum, anyenum),
+        OPERATOR 5 > (anyenum, anyenum),
+        FUNCTION 1 compare_key(sample_key, sample_key)`;
+      const tag = "0001_comparison";
+      for (const sql of [
+        "CREATE INDEX probe ON t USING btree (k public.sample_ops);",
+        "CREATE INDEX probe ON t (k);",
+        "ALTER TABLE t ADD CONSTRAINT probe UNIQUE (k);",
+      ]) {
+        const folder = folderOf(BASE, { tag, sql });
+        const preview = await runPostgresSchemaMigrations(db.url, {
+          dryRun: true,
+          migrationsFolder: folder,
+        });
+        expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(true);
+        await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
+        expect(await db.ledger()).toBe(1);
+        // Identical SQL with a matching approval must actually reach the comparator.
+        await db.ask(folder, tag);
+        await expect(db.run(folder)).rejects.toThrow("fixture comparison was called");
+        expect(await db.ledger()).toBe(1);
+        expect((await db.sql`SELECT to_regclass('public.probe') AS idx`)[0]?.idx).toBeNull();
+      }
+      const plain = folderOf(BASE, { tag, sql: "CREATE INDEX plain_i ON t (a);" });
+      const preview = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: plain,
+      });
+      expect("plan" in preview && preview.plan.pendingJudgments?.[0]?.needsApproval).toBe(false);
+      expect((await db.run(plain)).applied).toEqual([tag]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a changed key type between judgment and index build rolls back both files", async () => {
+    const db = await newDatabase(1);
+    try {
+      await db.sql`INSERT INTO t (a) VALUES (7)`;
+      await db.sql`CREATE DOMAIN score AS integer`;
+      const change = { tag: "0001_change", sql: "ALTER TABLE t ALTER COLUMN a TYPE score;" };
+      const index = { tag: "0002_lookup", sql: "CREATE INDEX lookup ON t (a);" };
+      const folder = folderOf(BASE, change, index);
+      await db.ask(folder, change.tag);
+      await expect(db.run(folder)).rejects.toThrow("index comparisons are no longer proven");
+      expect(await db.ledger()).toBe(1);
+      expect((await db.sql`SELECT to_regclass('public.lookup') AS idx`)[0]?.idx).toBeNull();
+      const rows = await db.sql`SELECT a, pg_typeof(a)::text AS type FROM t`;
+      expect(rows.map((row) => [row.a, row.type])).toEqual([[7, "integer"]]);
+    } finally {
+      await db.close();
+    }
+  });
+
   test("constraint validation cannot run a writing predicate without approval", async () => {
     const db = await newDatabase(1);
     try {

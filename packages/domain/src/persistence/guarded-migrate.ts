@@ -33,6 +33,7 @@ import {
   judgeMigration,
   readTreeFacts,
   KINDS_APPLIED_WITHOUT_APPROVAL,
+  type IndexTarget,
   type MigrationJudgment,
   type StatementKind,
 } from "./migration-rule";
@@ -147,11 +148,48 @@ export function formatLedgerComparison(
   return `Ledger and files agree: ${ledgerTable} has all ${files.length} migration(s).${newer}`;
 }
 
+type IndexCheck = IndexTarget & { piece: number };
+
+const quote = (part: string) => `"${part.replaceAll('"', '""')}"`;
+const tableName = ({ schema, name }: IndexTarget) =>
+  schema ? `${quote(schema)}.${quote(name)}` : quote(name);
+
+/**
+ * Only an exact default for the actual scalar type qualifies. Postgres reserves
+ * OIDs below FirstNormalObjectId (16384) for system setup. A lookalike
+ * name, a domain, a polymorphic class or a binary-compatible cast is no proof.
+ * Bind identifiers as data, including dots and double quotes within a name.
+ */
+async function hasBuiltinComparisons(tx: Tx, target: IndexTarget): Promise<boolean> {
+  const [row] = (await tx.unsafe(
+    `SELECT pg_catalog.bool_and(EXISTS (
+       SELECT 1
+         FROM pg_catalog.pg_attribute a
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+         JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+         JOIN pg_catalog.pg_opclass op ON op.opcintype = t.oid AND op.opcdefault
+         JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod
+        WHERE a.attrelid = pg_catalog.to_regclass($1::pg_catalog.text)
+          AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+          AND a.attname::pg_catalog.text = k.column_name
+          AND t.oid < 16384 AND t.typtype = 'b' AND t.typelem = 0
+          AND op.oid < 16384 AND op.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
+          AND am.oid < 16384 AND am.amname = 'btree'
+     )) AS proven
+       FROM pg_catalog.json_array_elements_text($2::pg_catalog.text::pg_catalog.json)
+            AS k(column_name)`,
+    [tableName(target), JSON.stringify(target.columns)]
+  )) as { proven: boolean | null }[];
+  return row?.proven === true;
+}
+
 export interface JudgedMigration {
   file: MigrationFile;
   judgment: MigrationJudgment;
   /** The automatic verdict depends on built-ins resolving before user objects. */
   requiresCatalogFirst?: true;
+  /** Revalidate these keys under the table lock immediately before the build. */
+  indexChecks?: IndexCheck[];
 }
 
 /** Include implicit schemas, especially a temporary schema that can shadow a type. */
@@ -167,7 +205,8 @@ export async function judgeMigrationFiles(
   tree: MigrationFile[],
   pending: MigrationFile[],
   allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL,
-  catalogFirst = false
+  catalogFirst = false,
+  tx?: Tx
 ): Promise<JudgedMigration[]> {
   const indexFacts = await readTreeFacts(tree.map((file) => file.text));
   const judged: JudgedMigration[] = [];
@@ -177,9 +216,24 @@ export async function judgeMigrationFiles(
       judged.push({ file, judgment: strict });
       continue;
     }
-    const facts = await describeMigrationFile(file.text, indexFacts, true);
+    const checks: IndexCheck[] = [];
+    const facts = await describeMigrationFile(
+      file.text,
+      indexFacts,
+      true,
+      async (target, piece) => {
+        if (!tx || !(await hasBuiltinComparisons(tx, target))) return false;
+        checks.push({ ...target, piece });
+        return true;
+      }
+    );
     const judgment = judgeMigration(facts, allowed);
-    judged.push({ file, judgment, ...(!judgment.needsApproval && { requiresCatalogFirst: true }) });
+    judged.push({
+      file,
+      judgment,
+      ...(!judgment.needsApproval && { requiresCatalogFirst: true }),
+      ...(!judgment.needsApproval && checks.length > 0 && { indexChecks: checks }),
+    });
   }
   return judged;
 }
@@ -321,7 +375,6 @@ async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<strin
         AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`,
     [JSON.stringify(facts.createdTables)]
   )) as { namespace: string; relation: string }[];
-  const quote = (part: string) => `"${part.replaceAll('"', '""')}"`;
   return rows.map((row) => `${quote(row.namespace)}.${quote(row.relation)}`);
 }
 
@@ -552,15 +605,15 @@ export async function applyMigrationsGuarded(
                   `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
                   `it first: applying everything again is not the way.`
             }\n\n`;
-        const checkCatalog = new Set<MigrationFile>();
+        const checkCatalog = new Map<MigrationFile, IndexCheck[]>();
         if (whyLive !== null) {
           // A missing history beside existing tables makes even a replay of additions
           // uncertain. Keep the previous requirement for approval of every file here.
           const allowed = requiresReplayApproval ? [] : options.approvalFreeKinds;
           const catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(tx));
-          const judged = await judgeMigrationFiles(files, plan.pending, allowed, catalogFirst);
+          const judged = await judgeMigrationFiles(files, plan.pending, allowed, catalogFirst, tx);
           for (const entry of judged) {
-            if (entry.requiresCatalogFirst) checkCatalog.add(entry.file);
+            if (entry.requiresCatalogFirst) checkCatalog.set(entry.file, entry.indexChecks ?? []);
           }
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
           // The early read is only a hint. Recheck any possible extension under
@@ -601,11 +654,12 @@ export async function applyMigrationsGuarded(
         const deadline = (startedAt ?? now()) + totalMs;
         const outOfTime = () => Object.assign(new Error("out of time"), { code: QUERY_CANCELED });
         for (const file of plan.pending) {
-          for (const statement of file.statements) {
+          const checks = checkCatalog.get(file);
+          for (const [piece, statement] of file.statements.entries()) {
             if (statement.trim() === "") continue;
             // An earlier file (even an approved one) or statement can change search_path.
             // Use the very connection that will execute this piece. Refuse and roll back on drift.
-            if (checkCatalog.has(file) && !(await hasCatalogPrecedence(tx))) {
+            if (checks && !(await hasCatalogPrecedence(tx))) {
               throw new MigrationRefusedError(
                 `Refused ${file.tag}: pg_catalog is no longer first in search_path. Nothing was applied.`
               );
@@ -613,6 +667,17 @@ export async function applyMigrationsGuarded(
             const remaining = Math.floor(deadline - now());
             if (remaining <= 0) throw outOfTime();
             await tx.unsafe(`SET LOCAL statement_timeout = ${remaining}`);
+            for (const check of checks ?? []) {
+              if (check.piece !== piece) continue;
+              // Use the same lock as a non-concurrent index build. Earlier approved
+              // DDL can replace a column or relation after the initial judgment.
+              await tx.unsafe(`LOCK TABLE ONLY ${tableName(check)} IN SHARE MODE`);
+              if (!(await hasBuiltinComparisons(tx, check))) {
+                throw new MigrationRefusedError(
+                  `Refused ${file.tag}: index comparisons are no longer proven. Nothing was applied.`
+                );
+              }
+            }
             await tx.unsafe(statement);
             // The server counts that limit for each statement of a piece by itself, so a
             // piece with several statements can end after the deadline. It is then undone.

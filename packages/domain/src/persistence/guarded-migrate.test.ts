@@ -136,10 +136,63 @@ describe("preview and execution use the same default", () => {
     expect(strict.map((entry) => entry.judgment.needsApproval)).toEqual([true, true]);
   });
 
+  test("only the actual default class of every key can establish a plain index", async () => {
+    const query = 'CREATE INDEX i ON "a.b"."t""1" (a, b DESC) WHERE a IS NOT NULL;';
+    const files = [
+      query,
+      "CREATE INDEX i ON t (a custom_ops);",
+      "CREATE INDEX i ON t USING custom_build (a);",
+      "ALTER TABLE t ADD UNIQUE (a);",
+      "CREATE INDEX i ON t (a); CREATE INDEX j ON t (b);",
+    ].map((text, i) => ({ ...file(String(i), i), text }));
+    const calls: string[][] = [];
+    const tx = {
+      unsafe: async (sql: string, args?: string[]) => {
+        expect(sql).toContain("pg_catalog.pg_opclass");
+        expect(sql).not.toContain("a.b");
+        calls.push(args ?? []);
+        return [{ proven: true }];
+      },
+    };
+    const yes = await judgeMigrationFiles(files, files, undefined, true, tx);
+    expect(yes.map((item) => item.judgment.needsApproval)).toEqual([
+      false,
+      true,
+      true,
+      false,
+      true,
+    ]);
+    expect(calls).toEqual([
+      ['"a.b"."t""1"', '["a","b"]'],
+      ['"t"', '["a"]'],
+      ['"t"', '["a"]'],
+    ]);
+    expect(yes[0]?.indexChecks).toEqual([
+      { schema: "a.b", name: 't"1', columns: ["a", "b"], piece: 0 },
+    ]);
+    const no = await judgeMigrationFiles(files, files, undefined, true, {
+      unsafe: async () => [{ proven: false }],
+    });
+    expect(no.every((item) => item.judgment.needsApproval)).toBe(true);
+    const offline = await judgeMigrationFiles(files, files, undefined, true);
+    expect(offline.every((item) => item.judgment.needsApproval)).toBe(true);
+  });
+
+  test("the ordinary-index exemption cannot assume a bare name is the new table", async () => {
+    const text = "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN a int; CREATE INDEX i ON t(a);";
+    const files = [{ ...file("0001", 1), text }];
+    const [entry] = await judgeMigrationFiles(files, files, undefined, true);
+    expect(entry?.judgment.needsApproval).toBe(true);
+    expect(entry?.judgment.reasons.map((reason) => reason.statement)).toEqual([
+      "CREATE INDEX i ON t(a)",
+    ]);
+  });
+
   test("only the UPDATE in a mixed file needs a yes, and only its file needs metadata", async () => {
     const addition = {
       ...file("0001", 1),
-      text: "CREATE TABLE t (id int); ALTER TABLE t ADD COLUMN a int; CREATE INDEX i ON t(a);",
+      // A qualified declaration binds the later default index to its built-in column.
+      text: "CREATE TABLE public.t (id int); ALTER TABLE public.t ADD COLUMN a int; CREATE INDEX i ON public.t(a);",
     };
     const mixed = {
       ...file("0002", 2),

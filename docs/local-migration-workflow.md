@@ -69,16 +69,22 @@ moves its indexes, so the command stops relying on earlier index names after a m
 or any operation whose effect on those names is uncertain. To remove an ordinary
 index without approval, both the table in `CREATE INDEX` and the index in `DROP INDEX`
 must name their schema. An unqualified name can resolve to a different object on
-another connection. For the same reason, the new-table exception for a slow index
-requires the same explicit schema and table name at creation and indexing.
+another connection.
 
-The same identity proof is needed to count an expression or partial index as
-an addition on a new table. On an existing table, building the index evaluates
-its keys and filter against stored rows. A plain column index can proceed, as
-can a filter made solely of the null checks described below. Other expressions
-and filters require approval even with functions declared `IMMUTABLE`. An
-exclusion constraint also builds an index and invokes comparison operators,
-so it needs approval.
+An ordinary index must use B-tree with a built-in default comparison for every
+key. A table and its columns declared in the file can establish this when the
+table name includes its schema and the column types are known built-ins. For
+existing columns, the target preview checks the actual types and their default
+operator classes in the Postgres catalogs. The command checks again under the
+table lock just before building. A changed key type can stop the whole run.
+A source-only check cannot resolve existing columns, so it reports them as
+unknown. The same checks apply when adding a primary key or unique constraint
+to an existing table.
+
+Other access methods, explicit operator classes, expressions and filters beyond
+the simple null checks below need approval. Postgres can call custom code even
+when an index names only plain columns or a function is declared `IMMUTABLE`.
+An exclusion constraint also invokes comparison operators, so it needs approval.
 
 Postgres can run functions while checking existing rows, including through an
 operator or a cast. When adding a table or column constraint with `ALTER TABLE`,
