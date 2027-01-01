@@ -177,10 +177,14 @@ const TAKING_IT =
 
 const SEARCH_ACTION = /^(?:searched|checked|reviewed|looked (?:in|through)|consulted)\s+/i;
 const SEARCH_ACTOR = /^(?:(?:I|we) (?:also |have |already )?|(?:I've|we've) )/i;
+// Strip only a complete purpose that asks whether the step is necessary.
+// An unrecognized purpose remains attached and cannot match a source below.
+const ROUTE_PURPOSE =
+  / (?:for (?:an? |another |any |a different |an alternative |other )?(?:alternatives?|routes?|ways?|workarounds?)(?: without (?:you|your (?:help|input)|asking))?|to (?:find|check for) (?:another (?:way|route)|an alternative)|to see (?:if|whether) (?:you (?:have|need) to (?:act|do anything)|the step is (?:necessary|needed)))$/i;
 const SEARCH_RESULT =
-  /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?))|no (?:other |viable )?(?:alternative|route|way|match))[.!?]?$|^(?:(?:both|all|they) require|neither (?:has|offers|provides|turned up))\b/i;
+  /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?))|no (?:other |viable )?(?:alternative|route|way|match)|neither (?:has|offers|provides|turned up) (?:another (?:way|route)|an alternative)|(?:both|all|they) require (?:a |the |your )?(?:physical (?:key|token|switch)|approval|input|decision|presence|phone code))[.!?]?$/i;
 
-/** Count only direct objects of a completed search. Its purpose can mention an unchecked source. */
+/** Count only direct objects of completed, relevant searches and their immediate result. */
 function searchedForAnotherWay(text: string): boolean {
   const noTask = /\b(?:there is|there's|I have) no task\b/i.test(text);
   const source = noTask
@@ -201,7 +205,7 @@ function searchedForAnotherWay(text: string): boolean {
     const [search = "", result = ""] = action.split(
       /(?:,?\s+(?:and|so|but)\s+|,\s+)(?=(?:(?:I|we) )?(?:found|no |neither |both |all |they ))/i
     );
-    const objects = search.split(/\s+(?:for|to|about|whether)\s+/i, 1)[0] ?? "";
+    const objects = search.replace(/[.!?]$/, "").replace(ROUTE_PURPOSE, "");
     for (const part of objects.split(/,\s*(?:and\s+)?|\s+and\s+/i)) {
       const object = part
         .replace(SEARCH_ACTOR, "")
@@ -210,7 +214,11 @@ function searchedForAnotherWay(text: string): boolean {
         .replace(/[.!?]$/, "");
       if (source.test(object)) record = true;
       else if (/^(?:project )?memor(?:y|ies)$/i.test(object)) memory = true;
-      else break;
+      else {
+        record = false;
+        memory = false;
+        break;
+      }
     }
     if (record && memory && SEARCH_RESULT.test(result)) return true;
   }
