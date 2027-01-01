@@ -879,40 +879,68 @@ describe("startPostgresForwarder", () => {
 });
 
 describe("real loopback forwarder and subprocess transport", () => {
-  test("real listenOnLoopback and openForwardTransport forward explicit socket argv without shell expansion and shut down cleanly", async () => {
-    const socket = "/home/workspace owner/.cache/minsky-cloud-tailnet/tailscaled.sock";
+  async function exerciseSubprocess(
+    options: { client: string; socket?: string },
+    exchange: (port: number) => Promise<void>
+  ) {
     const events: ForwarderEvent[] = [];
+    const clientFinished = Promise.withResolvers<void>();
+    const reported = Promise.withResolvers<void>();
     let boundPort = 0;
 
     const forwarder = await startPostgresForwarder(
+      { target: { ...TARGET, ...options }, localPort: 0 },
       {
-        target: {
-          transport: "tailscale",
-          host: TARGET_HOST,
-          port: ASSIGNED_TARGET_PORT,
-          client: "/bin/echo",
-          socket,
-        },
-        localPort: 0,
-      },
-      {
-        listen: async (options) => {
-          const listener = await listenOnLoopback(options);
+        listen: async (settings) => {
+          const listener = await listenOnLoopback(settings);
           boundPort = listener.port ?? 0;
           return listener;
         },
-        openTransport: openForwardTransport,
-        report: (event) => events.push(event),
+        openTransport: (target) => {
+          const child = openForwardTransport(target);
+          // Exercise the ordering where the client sees EOF before Bun reports
+          // the exit. A failed start has no child and must close the socket itself.
+          const exited = child.exited.then(async (status) => {
+            if (status.kind === "exited") await clientFinished.promise;
+            return status;
+          });
+          return { ...child, exited };
+        },
+        report: (event) => {
+          events.push(event);
+          if (event.kind === EVENT_CONNECTION_ENDED) reported.resolve();
+        },
       }
     );
 
     try {
-      expect(boundPort).toBeGreaterThan(0);
-      const output = await readTcpResponse(boundPort);
-      expect(output).toBe(`--socket=${socket} nc ${TARGET_HOST} ${ASSIGNED_TARGET_PORT}\n`);
+      await exchange(boundPort).finally(clientFinished.resolve);
+      // Stopping at socket close would cancel the pending connection report.
+      await reported.promise;
     } finally {
       await forwarder.stop();
     }
+    return { events, boundPort };
+  }
+
+  function waitForClose(port: number): Promise<void> {
+    return new Promise((resolve) => {
+      const socket = netConnect({ host: LOOPBACK_HOST, port });
+      socket.on("error", () => {});
+      socket.once("close", () => resolve());
+    });
+  }
+
+  test("real listenOnLoopback and openForwardTransport forward explicit socket argv without shell expansion and shut down cleanly", async () => {
+    const socket = "/home/workspace owner/.cache/minsky-cloud-tailnet/tailscaled.sock";
+    const { events, boundPort } = await exerciseSubprocess(
+      { client: "/bin/echo", socket },
+      async (port) => {
+        expect(port).toBeGreaterThan(0);
+        const output = await readTcpResponse(port);
+        expect(output).toBe(`--socket=${socket} nc ${TARGET_HOST} ${ASSIGNED_TARGET_PORT}\n`);
+      }
+    );
 
     expect(events).toEqual([
       { kind: EVENT_CONNECTION_ENDED, connection: 1, outcome: OUTCOME_CLOSED },
@@ -922,40 +950,10 @@ describe("real loopback forwarder and subprocess transport", () => {
   });
 
   test("openForwardTransport reports transport-failed without fallback when executable is missing", async () => {
-    const events: ForwarderEvent[] = [];
-    let boundPort = 0;
-
-    const forwarder = await startPostgresForwarder(
-      {
-        target: {
-          transport: "tailscale",
-          host: TARGET_HOST,
-          port: ASSIGNED_TARGET_PORT,
-          client: "/nonexistent/minsky-missing-tailscale-client",
-        },
-        localPort: 0,
-      },
-      {
-        listen: async (options) => {
-          const listener = await listenOnLoopback(options);
-          boundPort = listener.port ?? 0;
-          return listener;
-        },
-        openTransport: openForwardTransport,
-        report: (event) => events.push(event),
-      }
+    const { events } = await exerciseSubprocess(
+      { client: "/nonexistent/minsky-missing-tailscale-client" },
+      waitForClose
     );
-
-    try {
-      const closed = new Promise<void>((resolve) => {
-        const socket = netConnect({ host: LOOPBACK_HOST, port: boundPort });
-        socket.on("error", () => {});
-        socket.once("close", () => resolve());
-      });
-      await closed;
-    } finally {
-      await forwarder.stop();
-    }
 
     expect(events).toEqual([
       { kind: EVENT_CONNECTION_ENDED, connection: 1, outcome: OUTCOME_TRANSPORT_FAILED },
@@ -963,41 +961,10 @@ describe("real loopback forwarder and subprocess transport", () => {
   });
 
   test("openForwardTransport reports transport-failed when the child exits non-zero", async () => {
-    const events: ForwarderEvent[] = [];
-    let boundPort = 0;
-
-    const forwarder = await startPostgresForwarder(
-      {
-        target: {
-          transport: "tailscale",
-          host: TARGET_HOST,
-          port: ASSIGNED_TARGET_PORT,
-          client: "/bin/cat",
-          socket: "/nonexistent/tailscaled.sock",
-        },
-        localPort: 0,
-      },
-      {
-        listen: async (options) => {
-          const listener = await listenOnLoopback(options);
-          boundPort = listener.port ?? 0;
-          return listener;
-        },
-        openTransport: openForwardTransport,
-        report: (event) => events.push(event),
-      }
+    const { events } = await exerciseSubprocess(
+      { client: "/bin/cat", socket: "/nonexistent/tailscaled.sock" },
+      waitForClose
     );
-
-    try {
-      const closed = new Promise<void>((resolve) => {
-        const socket = netConnect({ host: LOOPBACK_HOST, port: boundPort });
-        socket.on("error", () => {});
-        socket.once("close", () => resolve());
-      });
-      await closed;
-    } finally {
-      await forwarder.stop();
-    }
 
     expect(events).toEqual([
       { kind: EVENT_CONNECTION_ENDED, connection: 1, outcome: OUTCOME_TRANSPORT_FAILED },
