@@ -115,6 +115,7 @@ import {
   type DispatchIntentGateDecision,
 } from "@minsky/domain/detectors/dispatch-intent-gate";
 import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
+import { workspaceEditToolName } from "./edited-file-paths";
 import { SESSION_DIR_RE } from "./check-guessed-session-path";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 
@@ -137,6 +138,9 @@ export const READ_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {
   "session.pr.drive":
     "It waits for the review, the checks and the deploys and reports them. It changes nothing " +
     "and never merges.",
+  "session.tailnet_key":
+    "It makes a one-time network key for the cloud machine that runs the worker and changes " +
+    "nothing in a workspace.",
 };
 
 /**
@@ -151,6 +155,15 @@ export const GATED_TOOL_NAMES: ReadonlySet<string> = new Set(
     )
     .map(([id]) => `mcp__minsky__${id.replace(/\./g, "_")}`)
 );
+
+/** Compare canonical spellings while keeping the name the caller used in the fire log. */
+function isGatedTool(name: string): boolean {
+  const canonical =
+    name === "mcp__minsky__session_migrate_backend"
+      ? "mcp__minsky__session_migrate-backend"
+      : workspaceEditToolName(name);
+  return GATED_TOOL_NAMES.has(canonical);
+}
 
 // `isSubagentContext` lives in `types.ts`; re-exported because the test and
 // `block-nested-fork-dispatch.ts` import it from here.
@@ -247,7 +260,7 @@ export function decideFromPayload(
   declarations: DispatchIntentDeclaration[],
   nowMs: number
 ): DispatchIntentGateDecision {
-  if (!GATED_TOOL_NAMES.has(input.tool_name)) {
+  if (!isGatedTool(input.tool_name)) {
     return { decision: "allow", reason: "tool is not gated by dispatch-intent-write-gate" };
   }
   if (!isSubagentContext(input)) {
@@ -271,7 +284,7 @@ if (import.meta.main) {
   // store-read errors only") — no override fields are ever populated here.
   const recordAndExit: RecordAndExit = makeRecordAndExit(GUARD_NAME, startMs, input);
 
-  if (!GATED_TOOL_NAMES.has(input.tool_name)) {
+  if (!isGatedTool(input.tool_name)) {
     recordAndExit("allow");
   }
 

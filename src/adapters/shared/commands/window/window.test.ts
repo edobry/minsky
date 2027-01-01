@@ -312,6 +312,7 @@ const TWO_OPTIONS: AskOption[] = [
 const KIND_DECIDE: AskKind = "direction.decide";
 const KIND_APPROVE: AskKind = "authorization.approve";
 const KIND_REVIEW: AskKind = "quality.review";
+const KIND_NOTIFY = "coordination.notify";
 
 describe("parseServiceCommand", () => {
   test("parses `done` (case-insensitive)", () => {
@@ -503,6 +504,32 @@ describe("renderCohortDigest", () => {
 });
 
 describe("serviceWindow", () => {
+  test("the default service includes only operator actions for this window", async () => {
+    const repo = new FakeAskRepository();
+    for (const [kind, routingTarget, title] of [
+      [KIND_DECIDE, "operator", "Choose a name"],
+      [KIND_REVIEW, "reviewer", "Run a review"],
+      [KIND_NOTIFY, "operator", "Review finished"],
+    ] as const) {
+      const row = await seedSuspendedAsk(repo, {
+        kind,
+        title,
+        question: title,
+        options: TWO_OPTIONS,
+      });
+      repo.seed({ ...row, routingTarget });
+    }
+    const lines: string[] = [];
+    const result = await serviceWindow(repo, "ask-hours", makeFakeStdinReader([]), (line) =>
+      lines.push(line)
+    );
+    expect(result.remaining).toBe(1);
+    expect(lines.join("\n")).toContain("Choose a name");
+    expect(lines.join("\n")).not.toContain("Run a review");
+    expect(lines.join("\n")).not.toContain("Review finished");
+    expect(await repo.listByState("suspended")).toHaveLength(3);
+  });
+
   // Acceptance test 5: empty cohort
   test("empty cohort → renders empty-state, returns zero counts", async () => {
     const repo = new FakeAskRepository();
@@ -923,7 +950,7 @@ describe("serviceWindow", () => {
   test("renders skip-only affordance for non-v1 kinds (e.g. coordination.notify)", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedSuspendedAsk(repo, {
-      kind: "coordination.notify",
+      kind: KIND_NOTIFY,
       parentTaskId: "mt#1500",
       title: "notify",
       question: "Heads up?",
@@ -937,7 +964,7 @@ describe("serviceWindow", () => {
   test("serviceWindow rejects respond on non-v1 kinds without closing the ask", async () => {
     const repo = new FakeAskRepository();
     const ask = await seedSuspendedAsk(repo, {
-      kind: "coordination.notify",
+      kind: KIND_NOTIFY,
       parentTaskId: "mt#1500",
       title: "notify",
       question: "Heads up?",

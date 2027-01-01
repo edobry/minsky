@@ -72,6 +72,46 @@ Going back increases the size of each guide that was short. If the pull request 
 goes back also changes a file under `.minsky/rules/` (a revert of the whole switch may), the merge
 gate asks for a `Size-budget justification:` line in the pull request body.
 
+## Dynamic hook delivery (`minsky prime`)
+
+In addition to compiling static files (`CLAUDE.md`, `AGENTS.md`, `.agents/rules/minsky-*.md`),
+`minsky prime` reads `.minsky/rules/always-loaded/short.md` directly and prints harness-formatted
+hook JSON for `SessionStart` and compaction-recovery hooks. It skips DI container initialization
+and runs offline without Postgres.
+
+```sh
+minsky prime --harness claude --part 1/4   # through 4/4 for the current guide
+minsky prime --harness codex
+minsky prime --harness antigravity --event session-start
+minsky prime --harness antigravity --event pre-invocation
+```
+
+Harness behavior and operational limits:
+
+- **Claude Code (`--harness claude`):** emits
+  `{ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": "..." } }`.
+  Claude Code spills a single `SessionStart` payload over 10,000 characters to a file, so default
+  JSON mode fails closed when the assembled text exceeds `--max-chars` (default `10000`) and names
+  the required `--part <k>/<n>` range (`1/4` through `4/4` for the current source). Section-boundary
+  splitting prefixes each chunk with `<!-- Minsky instructions (Part k/n) -->` and fails closed if
+  any single `## ` section exceeds the budget or if `<n>` does not match the actual part count.
+  Pass `--format text` for raw inspection. Does not read stdin.
+- **Codex (`--harness codex`):** emits the same `hookSpecificOutput` JSON shape (pair with
+  `additionalContextLimit: 10000` in the Codex hook configuration so the full guide stays inline).
+  Reads optional hook stdin JSON (`{ "source": "..." }`) with a 250 ms idle guard against open
+  inherited pipes; when `source === "resume"`, emits `{}` so resumed conversations do not double
+  instruction tokens.
+- **Antigravity (`--harness antigravity`):**
+  - `--event session-start` (default) emits `{ "injectSteps": [{ "systemMessage": "..." }] }`, fails
+    closed above 48,000 bytes, and does not read stdin.
+  - `--event pre-invocation` reads optional hook stdin JSON
+    (`{ "transcriptPath", "artifactDirectoryPath", "invocationNum" }`, with the same 250 ms idle
+    guard) and returns `{}` unless `invocationNum === 0` and a new `type: "CHECKPOINT"` entry has
+    appeared in `transcriptPath`. Checkpoint comparison and persistence are serialized per scratch
+    directory via `<artifactDirectoryPath>/scratch/minsky-prime-checkpoint.lock` and stored
+    atomically in `<artifactDirectoryPath>/scratch/minsky-prime-checkpoint.json` so concurrent calls
+    emit at most once per compaction.
+
 ## Limits
 
 - A scoped file left committed after switching off is not reported by CI's `minsky compile --check`

@@ -37,19 +37,16 @@ import {
 } from "../db-providers";
 import type { ConversationId } from "@minsky/domain/ids";
 import type { ResolveJsonlFsMod, StatFn, TailerLike } from "../live-tail-poller";
-import { looksLikeConversationId, withBoundedTimeout } from "../conversation-id-space";
+import {
+  looksLikeConversationId,
+  withBoundedTimeout,
+  OVERVIEW_QUERY_TIMEOUT_MS,
+} from "../conversation-id-space";
 import { ServerTimingRecorder } from "../server-timing";
 import { OverviewCache } from "../snapshot-cache";
+import { buildWorkspaceOverview, verifyOwnerDestination } from "../workspace-overview";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
-
-/**
- * Bound for the `/overview` transcript lookup (mt#3131 D3) — see the sibling
- * bound on the context-inspector snapshot route
- * (`SNAPSHOT_ASSEMBLY_TIMEOUT_MS`) for the same rationale: a DB pool under
- * contention must not leave this response pending indefinitely.
- */
-const OVERVIEW_QUERY_TIMEOUT_MS = 15_000;
 
 /**
  * The `/overview` response body, cached whole (mt#4429).
@@ -83,6 +80,8 @@ type ConversationOverviewResponse = {
      */
     titleAttemptedAt: string | null;
   };
+  /** A failed reverse lookup cannot establish the absence of a workspace. */
+  workspaceUnavailable?: true;
   workspace: Awaited<
     ReturnType<typeof import("../workspace-overview").buildWorkspaceOverview>
   > | null;
@@ -193,6 +192,10 @@ export interface ConversationRoutesOptions {
    * table, since the test's fake conversation id has no matching row).
    */
   getDb?: () => Promise<PostgresJsDatabase | null>;
+  /** Isolate cold workspace enrichment while exercising the actual overview cache. */
+  readLinkedWorkspace?: (
+    agentSessionId: string
+  ) => Promise<ConversationOverviewResponse["workspace"]>;
 }
 
 /** Mount /api/conversation/:agentSessionId/live-tail on `app`. */
@@ -452,14 +455,24 @@ export function mountConversationRoutes(
       // need its own round trip to fetch them, which on a remote database costs
       // about as much as one of the legs it is trying to skip.
       //
-      // What a hit skips is the whole rest of the handler: `enrichment`
-      // (measured 370-667ms), `turns+workspace` (436-455ms), and the label
-      // computation. What it still pays is the one `transcript` round trip
-      // (~145ms) — so a hit is bounded by DB latency, not by the payload.
+      // A hit skips label enrichment, turn counting and the workspace join.
+      // The owner can change provider or drive alias without a new turn
+      // in the reader, so this token covers only the reader.
       const cacheToken = overviewVersionToken(transcript);
       const cachedOverview = overviewCache.get(agentSessionId, cacheToken, Date.now());
       if (cachedOverview !== undefined) {
         timing.record("cache", 0, "hit");
+        const workspace = cachedOverview.workspace;
+        const owner = workspace?.session.taskOwner;
+        if (workspace && owner?.state === "claimed" && owner.address) {
+          const taskOwner = await verifyOwnerDestination(owner, async () => db);
+          // Redact this response only. A later read can verify the address again.
+          res.json({
+            ...cachedOverview,
+            workspace: { ...workspace, session: { ...workspace.session, taskOwner } },
+          });
+          return;
+        }
         res.json(cachedOverview);
         return;
       }
@@ -525,10 +538,13 @@ export function mountConversationRoutes(
         }
       })();
 
-      const workspacePromise: Promise<Awaited<
-        ReturnType<typeof import("../workspace-overview").buildWorkspaceOverview>
-      > | null> = (async () => {
+      const workspacePromise: Promise<
+        | Awaited<ReturnType<typeof import("../workspace-overview").buildWorkspaceOverview>>
+        | null
+        | undefined
+      > = (async () => {
         try {
+          if (opts.readLinkedWorkspace) return await opts.readLinkedWorkspace(agentSessionId);
           const { selectLinkedSessionRow } = await import("../session-detail");
           // mt#4663 — ONE round trip, not three.
           //
@@ -551,11 +567,8 @@ export function mountConversationRoutes(
           // pool under contention must not leave this response pending. It
           // matters more here than it did before — this one query now carries
           // work that used to be spread across three, so hanging it hangs the
-          // whole workspace leg. The catch below degrades to `workspace: null`,
-          // which is the same shape a genuinely link-less conversation returns,
-          // so a timeout costs the section rather than the response. (PR #3411
-          // R1 BLOCKING — the pre-change link SELECT was unbounded too, so this
-          // closes a pre-existing gap rather than one this task opened.)
+          // whole workspace leg. A failure leaves the transcript available,
+          // but only a completed lookup may report a missing link.
           const linkRows = await withBoundedTimeout(
             db
               .select({
@@ -612,18 +625,22 @@ export function mountConversationRoutes(
             }
           }
 
-          const { buildWorkspaceOverview } = await import("../workspace-overview");
-          return await buildWorkspaceOverview(record, workdir, (marks) => {
-            // The two enrichments race, so `ws-build` is roughly the larger of
-            // the two — which is the point: it names WHICH one is the floor.
-            timing.record("ws-commits", marks.commitsMs);
-            timing.record("ws-title", marks.taskTitleMs);
-            timing.record("ws-build", marks.totalMs);
-          });
+          return await buildWorkspaceOverview(
+            record,
+            workdir,
+            (marks) => {
+              // The two enrichments race, so `ws-build` is roughly the larger of
+              // the two — which is the point: it names WHICH one is the floor.
+              timing.record("ws-commits", marks.commitsMs);
+              timing.record("ws-title", marks.taskTitleMs);
+              timing.record("ws-build", marks.totalMs);
+            },
+            async () => db
+          );
         } catch (wsErr) {
           const msg = wsErr instanceof Error ? wsErr.message : String(wsErr);
           log.debug(`[conversation] reverse-join workspace resolution degraded: ${msg}`);
-          return null;
+          return undefined;
         }
       })();
 
@@ -715,7 +732,8 @@ export function mountConversationRoutes(
               ? transcript.titleAttemptedAt.toISOString()
               : null,
         },
-        workspace,
+        workspace: workspace ?? null,
+        ...(workspace === undefined && { workspaceUnavailable: true as const }),
       };
 
       // Stored under the token computed BEFORE the expensive legs ran, not a
@@ -724,7 +742,13 @@ export function mountConversationRoutes(
       // represent, which would then be served as current until the ceiling
       // expired. Mirrors the snapshot route's "cache under the version the
       // response was built from" discipline.
-      overviewCache.set(agentSessionId, cacheToken, payload, Date.now());
+      // A failed workspace lookup or a claim without a verified link can
+      // recover before the reader has another turn. Rebuild on the next read.
+      const owner = payload.workspace?.session.taskOwner;
+      const missingAddress = owner?.state === "claimed" && !owner.address;
+      if (!payload.workspaceUnavailable && !missingAddress) {
+        overviewCache.set(agentSessionId, cacheToken, payload, Date.now());
+      }
 
       res.json(payload);
     } catch (err) {

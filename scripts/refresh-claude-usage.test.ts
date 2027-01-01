@@ -30,18 +30,26 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
+  REFRESH_TICK_WATCHDOG_MS,
   REFRESH_USAGE_ENV,
   demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
-import { PRIVATE, refreshClientProgram } from "../src/utils/test-utils/refresh-client";
+import {
+  EXPIRED,
+  SIGNALLED,
+  VERSION_WAIT,
+  checkerSnippet,
+  finished,
+  type Run,
+  type RunOptions,
+} from "../src/utils/test-utils/refresh-checker-timers";
+import { PRIVATE, refreshClientProgram, usageCache } from "../src/utils/test-utils/refresh-client";
 import { clockShiftSource } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
-const VERSION_WAIT = "version-wait";
-const SIGNALLED = "signalled";
-const EXPIRED = "expired";
+const INCOMPLETE = "incomplete";
 const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
 const BUILT_FILE = "checker.js";
 const FAKE_FILE = "fake-claude";
@@ -73,29 +81,20 @@ function writePrivate(path: string, data: string) {
   writeFileSync(path, data, { mode: 0o600 });
 }
 function seedCache(ageMs: number) {
-  writePrivate(
-    join(root, ".claude.json"),
-    JSON.stringify({
-      oauthAccount: { accountUuid: ACCOUNT },
-      cachedUsageUtilization: {
-        accountUuid: ACCOUNT,
-        fetchedAtMs: Date.now() - ageMs,
-        utilization: {
-          limits: [
-            {
-              kind: "weekly_all",
-              percent: 24,
-              scope_key: null,
-              resets_at: new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "Z"),
-            },
-          ],
-        },
-      },
-    })
-  );
+  writePrivate(join(root, ".claude.json"), usageCache(ACCOUNT, ageMs));
 }
 function setMode(mode: string) {
   writeFileSync(join(root, "mode"), `${mode}\n`);
+}
+/** Whether a process still answers. One that was killed does until the system clears it away. */
+function answers(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: "no such process" is what the caller waits for.
+    return false;
+  }
 }
 function launches(): number {
   const path = join(root, "launches");
@@ -108,112 +107,6 @@ function editLedger(over: Record<string, unknown>) {
   writePrivate(ledgerPath, JSON.stringify({ ...ledger(), ...over }));
 }
 
-interface Run {
-  code: number;
-  out: string;
-  json: Record<string, unknown>;
-}
-interface RunOptions {
-  ops?: boolean;
-  usageMs?: number;
-  exitGraceMs?: number;
-  /**
-   * The usage deadline can pass after output, when a silent version client begins to wait,
-   * or never. Left out, the real clock decides.
-   */
-  usageEnds?: "after-output" | typeof VERSION_WAIT | "never";
-  /** Record version deadlines. Only the signal control holds the real clock still. */
-  versionClock?: "real" | "held";
-  /**
-   * When the `exitGraceMs` deadline passes: as soon as the grace begins, or never, and then the
-   * client is let go as the grace begins. Left out, the real clock decides.
-   */
-  graceEnds?: "at-once" | "never";
-  /**
-   * Run as Ops does: from the source file, with the entry point's own default deadlines.
-   * Every other run loads the built checker and injects its deadlines.
-   */
-  productionLimits?: boolean;
-  env?: Record<string, string>;
-}
-/**
- * For a child whose deadlines pass on an event: `armHeld` keeps a timer that is one of them from
- * running by the clock, and says whether it did. A timer with any other delay stays real.
- */
-function heldDeadlines(opts: RunOptions): string {
-  return `
-const usageEnds = ${JSON.stringify(opts.usageEnds ?? null)};
-const graceEnds = ${JSON.stringify(opts.graceEnds ?? null)};
-const realClearTimeout = globalThis.clearTimeout;
-const afterOutput = new Map();
-globalThis.clearTimeout = (handle) => {
-  afterOutput.delete(handle);
-  realClearTimeout(handle);
-};
-const placeholder = () => realSetTimeout(() => {}, 60_000);
-function armHeld(fn, ms) {
-  if (usageEnds !== null && ms === ${opts.usageMs}) {
-    // The signal control holds the short clock. If the byte never comes, use the
-    // normal version ceiling so the checker can reap the client before its own
-    // 30s limit. Only a ready byte can satisfy the control's signal assertion.
-    const delay = ${opts.versionClock === "held" ? REFRESH_DEADLINES.authMs : "ms"};
-    const handle = usageEnds === "${VERSION_WAIT}"
-      ? realSetTimeout(() => { if (afterOutput.delete(handle)) fn(); }, delay)
-      : placeholder();
-    if (usageEnds !== "never") afterOutput.set(handle, fn);
-    return handle;
-  }
-  if (graceEnds !== null && ms === ${opts.exitGraceMs}) {
-    if (graceEnds === "at-once") return realSetTimeout(fn, 0);
-    writeFileSync(process.env.HOME + "/let-go", "");
-    return placeholder();
-  }
-  return null;
-}
-function expireHeld(source) {
-  for (const [handle, fn] of [...afterOutput]) {
-    clearTimeout(handle);
-    if (usageEnds === "${VERSION_WAIT}") fn(source);
-    else fn();
-  }
-}
-const realSpawn = Bun.spawn;
-Bun.spawn = (...args) => {
-  if (usageEnds === "${VERSION_WAIT}") {
-    // Keep the original child, gate and stdout. Only this fake's ready signal can beat
-    // the real deadline. The gate does not allow exec until that deadline is armed.
-    const [command, options] = args;
-    const child = realSpawn(command, { ...options, stderr: "pipe" });
-    const reader = child.stderr.getReader();
-    reader.read().then(({ value }) => {
-      if (value && new TextDecoder().decode(value) === "V") expireHeld(ready);
-    }, () => {
-      // intentional-swallow: a closed signal pipe leaves the real deadline in place.
-    }).finally(() => {
-      reader.releaseLock();
-      // Advance the control's clock after delivery. Even a broken handler can now finish,
-      // but a deadline that fired by this route is not a readiness result.
-      if (${opts.versionClock === "held"}) expireHeld();
-    });
-    return child;
-  }
-  const child = realSpawn(...args);
-  const stdout = (async function* () {
-    for await (const chunk of child.stdout) {
-      // When the checker asks for more, it has already taken this chunk.
-      yield chunk;
-      expireHeld();
-    }
-  })();
-  return new Proxy(child, {
-    get(target, key) {
-      if (key === "stdout") return stdout;
-      const value = Reflect.get(target, key, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-};`;
-}
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function checker(args: string[], opts: RunOptions) {
@@ -230,28 +123,9 @@ const { runRefresh } = await import(
     : `, {
   usageMs: ${opts.usageMs ?? 10_000},
   exitGraceMs: ${opts.exitGraceMs ?? 0},
+  requestMs: ${opts.requestMs},
 }`;
-  // Every timer the helper arms is appended to HOME/timers before it runs as usual:
-  // the client deadlines are the only timers it sets, so this observes the deadline
-  // the command boundary actually used.
-  const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
-  const snippet = `
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-${SHIFT_CLOCK}${load}
-const ready = Symbol();
-const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
-globalThis.setTimeout = ((fn, ms, ...rest) => {
-  appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
-  // Only the short version probes need to distinguish a timeout from an early crash.
-  const callback = ${opts.versionClock !== undefined} ? (source) => {
-    const file = source === ready ? "/${SIGNALLED}" : "/${EXPIRED}";
-    appendFileSync(process.env.HOME + file, String(ms) + "\\n");
-    return fn(...rest);
-  } : fn;
-  return ${held ? "armHeld(callback, ms) ?? " : ""}realSetTimeout(callback, ms, ...rest);
-});
-const args = JSON.parse(process.argv[1]);
-await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
+  const snippet = checkerSnippet(SHIFT_CLOCK + load, limits, opts);
   return {
     command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     spawn: {
@@ -266,16 +140,6 @@ await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n")
       timeout: 30_000,
     } as const,
   };
-}
-function finished(exitCode: number | null, out: string, err: string): Run {
-  const last = out.trim().split("\n").at(-1) ?? "";
-  let json: Record<string, unknown> = {};
-  try {
-    json = JSON.parse(last);
-  } catch {
-    // intentional-swallow: some modes print nothing; callers assert on `code`.
-  }
-  return { code: exitCode ?? -1, out: out + err, json };
 }
 /** Run the checker in the current HOME and wait for it. */
 function run(args: string[], opts: RunOptions = {}): Run {
@@ -292,6 +156,30 @@ async function start(args: string[], opts: RunOptions = {}): Promise<Run> {
     new Response(child.stderr).text(),
   ]);
   return finished(await child.exited, out, err);
+}
+/** Start the checker, kill it once its `client`th client runs, then end that client. */
+async function killMidway(args: string[], client: number) {
+  const from = launches();
+  const { command, spawn } = checker(args, { ops: true, usageMs: 60_000 });
+  const child = Bun.spawn(command, spawn);
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !(launches() >= from + client && "clientPid" in ledger())) {
+    await Bun.sleep(50);
+  }
+  const pid = ledger().clientPid as number;
+  expect(typeof pid).toBe("number");
+  child.kill("SIGKILL");
+  await child.exited;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // intentional-swallow: the client may already have exited with its parent.
+  }
+  // Its parent is gone, so the system's first process has to clear the client away. Until then
+  // it still answers, and the checker rightly calls it busy.
+  const gone = Date.now() + 10_000;
+  while (Date.now() < gone && answers(pid)) await Bun.sleep(50);
+  expect(answers(pid)).toBe(false);
 }
 function pinArgs(): string[] {
   const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
@@ -731,6 +619,62 @@ describe("a client that is slow to produce its first output", () => {
     });
   });
 
+  // The sign-in check has the production deadline: no run can inject another one.
+  const slowSignIn = (failures: number, args: string[], mode = "auth-hang") => {
+    editLedger({ attempts: [], observedAt: 0, failures });
+    setMode(mode);
+    return start(args, { ops: args[0] === "--tick" });
+  };
+  const signInPastDeadline = ahead(() => slowSignIn(0, ["--tick", ...pinArgs()]));
+  test("a sign-in check past its deadline is a failed check, and usage is not asked for", async () => {
+    const tick = await signInPastDeadline();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "unchanged", failures: 1 });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    // That row counts usage commands, and its third entry stops the checker.
+    expect(ledger()).not.toHaveProperty("timeouts");
+    expect(launches()).toBe(1);
+    // The cause can be read later.
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).toMatchObject({
+      records: [{ source: "check", termination: "timeout", output: "empty" }],
+    });
+    // The backoff holds the next tick back. After it, a normal answer refreshes.
+    setMode("normal");
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(1);
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
+  });
+
+  const signInPastDeadlineAgain = ahead(() => slowSignIn(10, ["--request"]));
+  test("however many sign-in checks time out, they only space out to an hour", async () => {
+    const request = await signInPastDeadlineAgain();
+    expect(request.code).toBe(0);
+    const [attempt] = ledger().attempts as number[];
+    expect(request.json).toMatchObject({
+      result: "unchanged",
+      reason: "timeout",
+      outcome: "unchanged",
+      earliestAt: (attempt as number) + 3_600_000,
+    });
+    expect(ledger()).toMatchObject({ halted: null, failures: 10 });
+  });
+
+  const signedOutThenHung = ahead(() => slowSignIn(0, ["--tick", ...pinArgs()], "signout-hang"));
+  test("a client that says it is signed out and then hangs has answered", async () => {
+    expect((await signedOutThenHung()).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: "auth" });
+  });
+
+  test.each(["signout", "auth-text"])("an answer that is no sign-in still stops: %s", (mode) => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(mode);
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: "auth" });
+    expect(launches()).toBe(1);
+  });
+
   test("an attested answer ends the row of silent timeouts", () => {
     editLedger({ attempts: [], observedAt: 0, failures: 1, timeouts: 1 });
     const tick = run(["--tick", ...pinArgs()], { ops: true });
@@ -799,6 +743,179 @@ describe("the usage deadline at the command boundary", () => {
     expect(tick.code).toBe(0);
     expect(timers()).toContain(WIDE_USAGE_MS);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+});
+
+// Cockpit starts a request apart from itself. Once Cockpit is gone, only the checker can end it.
+describe("a request ends by itself", () => {
+  const REQUEST_MS = 3_000;
+  const stuck = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode("hang");
+    return start(["--request"], { usageMs: 60_000, requestMs: REQUEST_MS });
+  });
+  test("at its overall limit, though the wait it is in lasts longer", async () => {
+    const request = await stuck();
+    const pid = ledger().clientPid;
+    if (typeof pid === "number" && answers(pid)) process.kill(pid, "SIGKILL");
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  const answered = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    return start(["--request"], { requestMs: REQUEST_MS, leftover: true });
+  });
+  test("at the same limit, when it has answered but something keeps its process alive", async () => {
+    const request = await answered();
+    expect(request.json).toMatchObject({ result: "refreshed" });
+    expect(request.code).toBe(1);
+  }, 40_000);
+
+  test("with nothing injected, the limit is the one Cockpit's own watchdog uses", () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(run(["--request"], { productionLimits: true }).code).toBe(0);
+    expect(timers()).toContain(REFRESH_TICK_WATCHDOG_MS);
+  });
+});
+
+describe("an interrupted check", () => {
+  const MINUTE = 60_000;
+  /** The ledger a check leaves behind when it is cut off `ago` milliseconds after it began. */
+  function cutOff(ago: number, over: Record<string, unknown> = {}) {
+    const at = Date.now() - ago;
+    editLedger({ halted: INCOMPLETE, attempts: [at], checkedAt: at, observedAt: 0, ...over });
+  }
+  const tick = (opts: RunOptions = {}) => run(["--tick", ...pinArgs()], { ops: true, ...opts });
+  /** A process of this user that stands in for whatever holds the recorded PID. */
+  const holder = () => Bun.spawn(["sleep", "60"], { stdout: "ignore", stderr: "ignore" });
+
+  test("killed with its client running: the checker goes on by itself after the backoff", async () => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode("hang");
+    await killMidway(["--tick", ...pinArgs()], 2);
+    expect(ledger()).toMatchObject({ halted: INCOMPLETE });
+
+    const before = launches();
+    expect(tick().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "unchanged", failures: 1 });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    expect(launches()).toBe(before);
+
+    setMode("normal");
+    editLedger({ attempts: [Date.now() - 61 * MINUTE] });
+    expect(tick().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
+  }, 40_000);
+
+  test("a request goes on as well, in the same run once the backoff has passed", () => {
+    cutOff(11 * MINUTE);
+    expect(run(["--request"]).json).toMatchObject({ result: "refreshed" });
+    expect(ledger()).toMatchObject({ halted: null, failures: 0 });
+  });
+
+  test("however many in a row, it backs off and never stops for good", () => {
+    cutOff(59 * MINUTE, { failures: 10 });
+    const before = launches();
+    expect(tick().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, failures: 10 });
+    expect(launches()).toBe(before);
+  });
+
+  test("a client that is still inside its time is waited for", async () => {
+    const client = holder();
+    cutOff(0, { clientPid: client.pid });
+    const before = readFileSync(ledgerPath, "utf8");
+    expect(tick().code).toBe(1);
+    expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+    expect(answers(client.pid)).toBe(true);
+    client.kill();
+    await client.exited;
+  });
+
+  test("a client past the time of a whole check is ended", async () => {
+    const client = holder();
+    cutOff(1_000, { clientPid: client.pid });
+    // Not `tick`: it blocks this process, which has to clear the ended client away.
+    const passed = await start(["--tick", ...pinArgs()], { ops: true, requestMs: 500 });
+    expect(passed.code).toBe(0);
+    await client.exited;
+    expect(client.signalCode).toBe("SIGKILL");
+    expect(ledger()).toMatchObject({ halted: null, failures: 1 });
+  });
+
+  test("a later process with the same PID neither blocks the checker nor is touched", async () => {
+    const stranger = holder();
+    cutOff(5 * MINUTE, { clientPid: stranger.pid });
+    expect(tick().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, failures: 1 });
+    expect(answers(stranger.pid)).toBe(true);
+    stranger.kill();
+    await stranger.exited;
+  });
+
+  test("output that cannot be read is no interruption: it stops the checker", () => {
+    setMode("invalid");
+    editLedger({ attempts: [], observedAt: 0 });
+    expect(tick().code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(tick().code).toBe(1);
+    expect(run(["--status"]).json).toMatchObject({
+      halted: UNEXPECTED,
+      lastFailure: { termination: "exit-0", output: "not-json" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  });
+
+  test("killed while it reads a changed program's version: backoff and cap apply as well", async () => {
+    const started = useLinkedClient();
+    const again = () => run(["--tick", ...started], { ops: true });
+    // A silent timeout before the program changed: its record is no result of the version read.
+    const earlier = Date.now() - 30 * MINUTE;
+    editLedger({ attempts: [earlier], observedAt: 0, failures: 1, timeouts: 1 });
+    const record = { at: earlier, source: "check", termination: "timeout", output: "empty" };
+    writePrivate(
+      diagPath,
+      JSON.stringify({ records: [{ ...record, fields: [], cache: "unchanged" }] })
+    );
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    await killMidway(["--tick", ...started], 1);
+
+    const before = launches();
+    expect(again().code).toBe(0);
+    expect(again().code).toBe(0);
+    expect(launches()).toBe(before);
+    expect(ledger()).toMatchObject({ halted: null, failures: 2, pin: started });
+    expect(ledger().attempts).toHaveLength(2);
+
+    setMode("normal");
+    editLedger({ attempts: [Date.now() - 61 * MINUTE] });
+    expect(again().code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: [started[0], expect.any(String), NEWER] });
+  }, 40_000);
+
+  test("a pending diagnosis, or a recorded result of the same attempt, keeps the halt", () => {
+    cutOff(61 * MINUTE);
+    const at = (ledger().attempts as number[])[0] as number;
+    writePrivate(diagPath, JSON.stringify({ records: [], pending: at }));
+    expect(tick().code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: INCOMPLETE });
+    // An older build left `incomplete` for such output, and its record a moment later.
+    const record = { at: at + 5, source: "check", termination: "exit-0", output: "not-json" };
+    writePrivate(
+      diagPath,
+      JSON.stringify({ records: [{ ...record, fields: [], cache: "unchanged" }] })
+    );
+    expect(tick().code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: INCOMPLETE });
+  });
+
+  test("every other halt still waits for a rearm", () => {
+    for (const halted of ["auth", "client-changed", "account-changed", "clock", "invalid-cache"]) {
+      cutOff(61 * MINUTE, { halted });
+      expect(tick().code).toBe(1);
+      expect(ledger()).toMatchObject({ halted });
+    }
   });
 });
 
@@ -918,10 +1035,10 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
   test("a legacy interrupted diagnosis left incomplete with pending: rearm still needs one", () => {
     haltedAfterSuccess();
     const at = Date.now() - 30 * 60_000;
-    editLedger({ halted: "incomplete", attempts: [at] });
+    editLedger({ halted: INCOMPLETE, attempts: [at] });
     seedDiagnosis(at, { termination: "not-run", output: "none", cache: "unverified" }, at - 60_000);
     expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
-    expect(ledger()).toMatchObject({ halted: "incomplete" });
+    expect(ledger()).toMatchObject({ halted: INCOMPLETE });
     recoverAndRearm();
   });
 
@@ -1048,32 +1165,8 @@ describe("the ledger alone carries the requirement", () => {
   test("a diagnosis killed while its client runs leaves the gated halt", async () => {
     haltedAfterSuccess();
     setMode("hang");
-    const snippet = `
-${SHIFT_CLOCK}${LOAD_SOURCE}
-await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
-  usageMs: 60_000,
-  exitGraceMs: 0,
-});`;
-    const child = Bun.spawn([process.execPath, "--no-env-file", "-e", snippet], {
-      env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    // Wait until the usage client (the second launch, after sign-in) is recorded.
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline && !(launches() >= 2 && "clientPid" in ledger())) {
-      await Bun.sleep(50);
-    }
-    const pid = ledger().clientPid as number;
-    expect(typeof pid).toBe("number");
-    child.kill("SIGKILL");
-    await child.exited;
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // intentional-swallow: the client may already have exited with its parent.
-    }
-    await Bun.sleep(200);
+    // The usage client is the second one, after sign-in.
+    await killMidway(["--diagnose"], 2);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
     refusedWithoutLog();
     recoverAndRearm();
@@ -1380,9 +1473,10 @@ function shortPass(
  * that is slow to start is ended first.
  *
  * This counts every timer the checker's process arms. It is the number of starts while the
- * deadline in `launch` is the checker's only timer (see `checker`), and only for runs without an
- * exit grace, which can arm a second deadline for one client. A client started without that
- * deadline is not counted here: the `launches` file shows it.
+ * deadline in `launch` is the checker's only timer (see `checker`). So it holds only for runs
+ * without an exit grace, which can arm a second deadline for one client, and not for `--request`,
+ * which also arms its overall limit. A client started without that deadline is not counted here:
+ * the `launches` file shows it.
  */
 function clientStarts(): number {
   return timers().length;

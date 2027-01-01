@@ -30,7 +30,8 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentToolCallProjectionTable } from "../storage/schemas/agent-tool-call-projection-schema";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
-import type { MinedCluster, FingerprintProfile } from "./types";
+import type { MinedCluster, FingerprintProfile, CommandRecurrence } from "./types";
+import { DEFAULT_COMMAND_SUPPORT, measureProjectedCommands } from "./command-recurrence";
 
 export interface MineClustersOptions {
   /** Trailing window, in days. Default 14 (spec default). */
@@ -49,14 +50,15 @@ export interface MineClustersOptions {
 
 const DEFAULTS: Required<MineClustersOptions> = {
   windowDays: 14,
-  minFrequency: 3,
-  minSessions: 2,
+  ...DEFAULT_COMMAND_SUPPORT,
   minChainLength: 2,
   maxChainLength: 6,
   maxSampleRefs: 3,
 };
 
 export interface MineClustersResult {
+  /** Omitted by older injected miners. A failed projection is explicitly unmeasured. */
+  commandRecurrence?: CommandRecurrence | null;
   /** Clusters surviving the frequency/session thresholds, sorted by score descending. */
   clusters: MinedCluster[];
   /** Distinct (session, turn) pairs scanned in the window. */
@@ -177,6 +179,7 @@ export async function mineClusters(
     agentSessionId: string;
     turnIndex: number;
     ordinal: number;
+    server: string | null;
     toolName: string;
     argFingerprint: string;
   }>;
@@ -186,6 +189,7 @@ export async function mineClusters(
         agentSessionId: agentToolCallProjectionTable.agentSessionId,
         turnIndex: agentToolCallProjectionTable.turnIndex,
         ordinal: agentToolCallProjectionTable.ordinal,
+        server: agentToolCallProjectionTable.server,
         toolName: agentToolCallProjectionTable.toolName,
         argFingerprint: agentToolCallProjectionTable.argFingerprint,
       })
@@ -200,13 +204,15 @@ export async function mineClusters(
     log.error("engprod sequence-mining: failed to load projection rows", {
       error: getLoggableErrorSummary(err),
     });
-    return { clusters: [], turnsScanned: 0 };
+    return { clusters: [], turnsScanned: 0, commandRecurrence: null };
   }
 
   if (!Array.isArray(rows)) {
     log.error("engprod sequence-mining: projection query did not return an array");
-    return { clusters: [], turnsScanned: 0 };
+    return { clusters: [], turnsScanned: 0, commandRecurrence: null };
   }
+
+  const commandRecurrence = measureProjectedCommands(rows, opts);
 
   // Per-session ordered tool-name streams. Rows arrive pre-sorted by
   // (session, turnIndex, ordinal) from the query above.
@@ -293,7 +299,7 @@ export async function mineClusters(
 
   clusters.sort((a, b) => b.score - a.score);
 
-  return { clusters, turnsScanned: turnsSeen.size };
+  return { clusters, turnsScanned: turnsSeen.size, commandRecurrence };
 }
 
 /** True when `needle` occurs as a contiguous run inside `haystack`. */

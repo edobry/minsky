@@ -18,12 +18,23 @@ const devProtocol = (meta: any) => meta?.dev_protocol ?? (Bun.env.HARBOR_DEV ? "
 const comparisonKey = (task: string, meta: any) => {
   const parts = meta.harness_fingerprint?.parts;
   const limits = parts?.limits ? Object.fromEntries(Object.entries(parts.limits)
-    .filter(([k]) => !["tools", "delegation"].includes(k))) : "unrecorded";
+    // What an arm may differ in. The stock Codex arm turns project instructions off, which it records as a limit of 0.
+    .filter(([k]) => !["tools", "delegation", "instructions_max_bytes"].includes(k))) : "unrecorded";
   return JSON.stringify([task, meta.provider ?? (meta.auth === "claude.ai" ? "claude" : "codex"),
     observedModels(meta) || meta.model, meta.effort_requested ?? "high", meta.effort_observed ?? UNVERIFIED,
     meta.client_version ?? "unrecorded", parts?.minsky?.head ?? "unrecorded", parts?.runner ?? "unrecorded", limits,
     devProtocol(meta)]);
 };
+// Google's plan reports its own meter, read before and after each Gemini trial (agent/gemini.py). It moves in steps of
+// about one point and counts any other use of the plan at the time. Readings of two different weeks say nothing about
+// the trial, nor does a meter that went up, which Google's does now and then.
+const planPoints = (meta: any): string => {
+  const [before, after] = [meta.plan_before, meta.plan_after].map(m => m?.["gemini-weekly"]);
+  const comparable = typeof before?.left === "number" && typeof after?.left === "number" && before.renews === after.renews;
+  return comparable && after.left <= before.left ? (100 * (before.left - after.left)).toFixed(6) : "";
+};
+// Gemini trials count their tokens in two ways; "false" means the two disagree and tokens and cost are doubtful.
+const usageAgrees = (meta: any) => meta?.usage_agrees == null ? "" : String(meta.usage_agrees);
 class IncomparableArms extends Error {}
 function compareArms(rows: Record<string, string | number>[]) {
   const keys = new Set(rows.map(r => r.comparison_key));
@@ -46,7 +57,7 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   const meta = t.agent_result?.metadata;
   const usageRow = {trial: dir, agent: name, outcome: meta?.outcome ?? (t.exception_info ? "infra_error" : "completed"),
     scored: 0, tokens: meta?.tokens ?? "", input: meta?.input ?? "", cached: meta?.cache_read ?? "", output: meta?.output ?? "",
-    usage_source: meta?.usage_source ?? (meta?.tokens == null ? "unavailable" : "legacy"),
+    usage_source: meta?.usage_source ?? (meta?.tokens == null ? "unavailable" : "legacy"), usage_agrees: usageAgrees(meta),
     api_equivalent_usd: usdOf(meta), usd_source: usdSource(meta),
     actual_spend_usd: meta?.actual_spend_usd ?? "", error: meta?.error ?? t.exception_info?.exception_type ?? ""};
   accounting.push(usageRow);
@@ -69,10 +80,11 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   const digest = new Bun.CryptoHasher("sha256").update(patch).digest("hex");
   const full = meta.arm === "minsky";
   const a = meta.auth === "claude.ai";
+  const g = meta.auth === "google";
   if (seen.has(meta.session) || !tests.length || digest !== meta.patch_sha256 ||
      !name.endsWith("-" + meta.arm) || meta.tokens !== meta.input + meta.output ||
      (full ? !(meta.hooks && meta.mcp_tools) : meta.hooks || meta.mcp_tools) ||
-     (!a && meta.auth !== "chatgpt") || ![0, 1].includes(t.verifier_result.rewards.reward)) {
+     !(a || g || meta.auth === "chatgpt") || ![0, 1].includes(t.verifier_result.rewards.reward)) {
     throw new Error("Invalid trial " + dir);
   }
   seen.add(meta.session);
@@ -86,6 +98,8 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
   const calls = trace.filter(e => e.type==="item.completed" && e.item?.type==="mcp_tool_call" && e.item.server==="minsky");
   const claudeCalls = trace.filter(e => e.type==="assistant").flatMap(e=>e.message.content)
     .filter(block=>block?.type==="tool_use" && block.name.startsWith("mcp__minsky__"));
+  const geminiCalls = trace.filter(e => e.event === "step_update").map(e => e.step_update)
+    .filter(s => s.tool_name === "call_mcp_tool" && s.state !== "ACTIVE" && s.tool_info?.parameters?.ServerName === "minsky");
   const task = t.task_name.split("/").at(-1);
   results.push({phase,
     task, model: meta.model, arm: meta.arm,
@@ -98,11 +112,12 @@ for (const file of new Bun.Glob("jobs/*/*/result.json").scanSync(".")) {
     solved: t.verifier_result.rewards.reward,
     passed, tests: required, executed: tests.length, client_seconds: meta.seconds, verifier_seconds: interval(t.verifier),
     trial_seconds: interval(t), tokens: meta.tokens, input: meta.input, cached: meta.cache_read, output: meta.output,
+    usage_agrees: usageAgrees(meta), unjudged_calls: meta.unjudged_calls ?? "",
     api_equivalent_usd: usdOf(meta), usd_source: usdSource(meta),
     // Weekly denominators are local estimates, not published limits.
-    weekly_estimate_pct: (100 * (a ? meta.usd / 785 : weightedCredits / 28157.895)).toFixed(6),
-    weekly_estimate_basis: "assumed-denominator", actual_spend_usd: meta.actual_spend_usd ?? "unrecorded",
-    mcp_calls: calls.length + claudeCalls.length, codex_mcp_failed: calls.filter(e=>e.item.status==="failed").length, hooks: meta.hooks, mcp_tools: meta.mcp_tools, login: meta.auth,
+    weekly_estimate_pct: g ? planPoints(meta) : (100 * (a ? meta.usd / 785 : weightedCredits / 28157.895)).toFixed(6),
+    weekly_estimate_basis: g ? "plan-meter" : "assumed-denominator", actual_spend_usd: meta.actual_spend_usd ?? "unrecorded",
+    mcp_calls: calls.length + claudeCalls.length + geminiCalls.length, codex_mcp_failed: calls.filter(e=>e.item.status==="failed").length, hooks: meta.hooks, mcp_tools: meta.mcp_tools, login: meta.auth,
     patch_bytes: patch.byteLength, base: meta.source_revision, session: meta.session, trial: dir,
   });
 }

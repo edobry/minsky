@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { historyRows, summarize } from "../../reviewer-history/rows";
 import type { HistoryData } from "./reviewer-history-query";
-import { ReviewerTrends } from "./ReviewerTrends";
+import { estimate, ReviewerTrends } from "./ReviewerTrends";
 
 afterEach(cleanup);
 
@@ -71,7 +71,9 @@ test("whole-window samples include timing-only evidence without counting an extr
   expect(text).toContain("2 execution samples");
   expect(text).toContain("Findings0");
   expect(text).toContain("Estimated USD$0.00");
-  expect(text).toContain("1 priced timing record");
+  // Was "1 priced timing record": the count now says what share of the records it covers.
+  expect(text).toContain("1 of 2 records with token counts");
+  expect(text).toContain("API list prices, not a bill");
   expect(text).toContain("sample / first2");
   expect(text).toContain("Input10,600");
   expect(text).toContain("Output84");
@@ -157,7 +159,37 @@ test("an empty partial window reports missing sources and prices separately from
   expect(text).toContain("FindingsUnavailable");
   expect(text).toContain("Retained latest failuresUnavailable");
   expect(text).toContain("Estimated USDUnknown");
-  expect(text).toContain("0 priced timing records");
+  expect(text).toContain("0 of 0 records with token counts");
   expect(text).toContain("24-hour intervals");
   expect(text).not.toContain("$0.00");
+});
+
+test("an estimate of a dollar or more is shown in cents and a smaller one in full", () => {
+  expect(estimate(459.427961)).toBe("$459.43");
+  expect(estimate(1)).toBe("$1.00");
+  expect(estimate(0.123456)).toBe("$0.123456");
+  expect(estimate(0)).toBe("$0.00");
+  expect(estimate(null)).toBe("Unknown");
+});
+
+test("plan-funded reviews show a list-price total and how many records it covers", () => {
+  const tokens = { ...timing, cost: null, input: 1_000_000, cached: 600_000, output: 100_000 };
+  const rows = (model: string) =>
+    historyRows(
+      [
+        { ...tokens, model },
+        { ...tokens, id: "t2", iteration: 2 },
+      ],
+      [],
+      [],
+      from,
+      until
+    );
+  const view = render(<ReviewerTrends data={history(rows("gpt-6.2-sol"))} period="24h" />);
+  expect(document.body.textContent).toContain("Estimated USD$1.86");
+  expect(document.body.textContent).toContain("1 of 2 records with token counts");
+
+  view.rerender(<ReviewerTrends data={history(rows("unlisted"))} period="24h" />);
+  expect(document.body.textContent).toContain("Estimated USDUnknown");
+  expect(document.body.textContent).toContain("0 of 2 records with token counts");
 });

@@ -34,6 +34,10 @@ An entry added to Claude's list does not reach Codex. The compile output and the
    until it is reviewed again.
 3. Compile and commit. Then the person reviews it in Codex.
 
+Google's Antigravity runs the scripts of this list too, without a review by the person
+([Minsky in Antigravity](../antigravity.md)). One that cannot work there goes into
+`ANTIGRAVITY_LEFT_OUT` in `antigravity-hook-policy.ts`.
+
 When an entry that is turned on is no longer in Claude's list, or its matcher there has changed, the
 compile fails, names it, and writes nothing. Otherwise a check would disappear from Codex without a word.
 A changed timeout fails a test; a changed status text is only reported. In a project that has none of
@@ -68,9 +72,39 @@ git worktree, Codex reads the main checkout's `hooks.json`; this form runs the m
 it, and not those of the worktree, which may be missing or older. It needs `git` on the path and a working
 directory inside the repository.
 
+## What the pre-tool entries can refuse
+
+The generated list selects seven checks from `dispatch-pretooluse`. The entrypoint reads its own
+installation directory so that changing the caller's working directory cannot select a different
+registry. The Claude entrypoint still uses the full registry.
+
+| Codex tool                                            | What is checked before the call                                                                                                                                        |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Bash`, `mcp__minsky__session_exec`                   | Guessed workspace paths, secret reads, a second concurrent bulk writer, bulk process termination, live cluster deletion and bringing the ChatGPT app to the foreground |
+| Minsky workspace and repository read and search tools | Named secret files                                                                                                                                                     |
+| `mcp__minsky__tasks_create`                           | A duplicate check record                                                                                                                                               |
+
+Codex lists the [cloud key check](cloud-key-tool.md) only before the call. The Codex copy
+refuses a request for a Claude cloud key even if the process inherited Claude cloud settings.
+There is no Codex hook to intercept a key in a reply. Never request one from Codex.
+
+The generated-file check also covers moves, renames and deletes, preserving its existing policy
+for deleted sources. Both it and the worker write check recognize the suffixed Codex edit names.
+An edit carried out by a general shell command does not provide a structured file path to these
+checks.
+
+The worker check needs a caller marked as a worker, a target it can resolve and a current read-only
+declaration. It covers the listed Minsky mutations. It cannot authenticate a worker or restrict
+arbitrary shell writes. Keep read-only instructions in force even if a call is allowed.
+
 ## Limits
 
-- The checks behind the guard dispatcher do not run on Codex.
+- Only the selected pre-tool checks are listed. Sharing the Claude dispatcher with one of them
+  does not enable an adviser. The installed client still has to trust the registrations.
+- The observed agent start lacks the readable prompt and fork type needed for the watermark
+  and nested fork checks. Use the generated prompt and verify dispatch intent before launching.
+- No known Codex skill event triggers the loop preflight. Check the PR and task before continuing
+  a loop. An approved Ask also gives no native permission. Keep checking both independently.
 - Codex does not set `CLAUDE_PROJECT_DIR`. A script that sizes its own time budget from Claude's list
   uses its default of 15 seconds there, whatever timeout the Codex list gives it.
 - No test here can notice that a newer Codex behaves differently. The trust check names the facts in the

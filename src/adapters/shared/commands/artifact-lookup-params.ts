@@ -11,7 +11,8 @@ export const artifactTypeSchema = z.enum(ARTIFACT_TYPES);
 export const artifactLookupParameters = {
   artifactId: {
     schema: z.string(),
-    description: "The artifact identifier (e.g. PR number as string, commit SHA)",
+    description:
+      "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA.",
     required: true,
   },
   artifactType: {

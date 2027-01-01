@@ -396,6 +396,17 @@ export const INTENTIONAL_MATCHER_PAIRS: ReadonlyArray<readonly [string, string]>
   ["truncated-outcome-read", "block-live-cluster-deletion"],
   ["cli-mcp-substitution", "block-live-cluster-deletion"],
   ["nonexistent-search-path", "block-live-cluster-deletion"],
+  // mt#7068 — the same shell command string, one question of its own: would it
+  // raise the ChatGPT app? No sibling reads for that.
+  ["check-guessed-session-path", "block-codex-app-open"],
+  ["block-secret-file-read", "block-codex-app-open"],
+  ["chained-verification-commands", "block-codex-app-open"],
+  ["block-concurrent-bulk-mutation", "block-codex-app-open"],
+  ["block-bulk-process-kill", "block-codex-app-open"],
+  ["truncated-outcome-read", "block-codex-app-open"],
+  ["cli-mcp-substitution", "block-codex-app-open"],
+  ["nonexistent-search-path", "block-codex-app-open"],
+  ["block-live-cluster-deletion", "block-codex-app-open"],
 ];
 
 /** Is this pair declared as an intentional co-registration? */

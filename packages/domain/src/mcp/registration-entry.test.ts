@@ -73,7 +73,13 @@ describe("an old minsky-server entry", () => {
 
     expect(result.outcome).toBe("renamed");
     expect(Object.keys(servers)).toEqual(["a", "minsky", "z"]);
-    expect(servers.minsky).toEqual(old);
+    // Updating test expectation: Cursor registration now writes the shim, so a
+    // rename keeps the command path and env and rewrites args to the shim form.
+    expect(servers.minsky).toEqual({
+      command: "/opt/bin/minsky",
+      args: ["mcp", "shim", "--url", DEFAULT_LOCAL_DAEMON_MCP_URL],
+      env: { TOKEN: "t" },
+    });
   });
 
   test("is removed beside an already correct minsky entry, and its env carried over", async () => {
@@ -93,10 +99,11 @@ describe("an old minsky-server entry", () => {
     expect(result.outcome).toBe("added");
     expect(result.message).toContain("is not Minsky's own");
     expect(servers[LEGACY]).toEqual(REMOTE);
-    expect(servers.minsky).toEqual(START);
+    // Updating test expectation: Cursor registration now writes SHIM, not START.
+    expect(servers.minsky).toEqual(SHIM);
   });
 
-  test("a shim entry stays a shim for a client that registers with mcp start", async () => {
+  test("a shim entry stays a shim when Cursor re-registers", async () => {
     const { servers } = await register("cursor", { [LEGACY]: SHIM });
 
     expect(servers).toEqual({ minsky: SHIM });
@@ -124,7 +131,8 @@ describe("an entry named minsky that is not Minsky's own", () => {
       );
 
       expect(result.outcome).toBe("replaced");
-      expect(servers).toEqual({ minsky: START, other: OTHER, [LEGACY]: REMOTE });
+      // Updating test expectation: Cursor overwrite now writes SHIM, not START.
+      expect(servers).toEqual({ minsky: SHIM, other: OTHER, [LEGACY]: REMOTE });
     });
   }
 });
@@ -221,7 +229,8 @@ describe("a JSON file that cannot be edited safely", () => {
 
     await registerWithClient(ROOT, STDIO, "cursor", mockFs);
 
-    expect(JSON.parse(mockFs.files.get(CURSOR_FILE) ?? "").mcpServers.minsky).toEqual(START);
+    // Updating test expectation: Cursor registration now writes SHIM, not START.
+    expect(JSON.parse(mockFs.files.get(CURSOR_FILE) ?? "").mcpServers.minsky).toEqual(SHIM);
   });
 
   test("a CRLF file with a byte order mark keeps both", async () => {

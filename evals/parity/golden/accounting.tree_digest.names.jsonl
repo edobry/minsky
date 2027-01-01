@@ -1,0 +1,106 @@
+{"schema":2,"target":{"module":"parity.accounting_adapter","fn":"tree_digest","sysPath":["agent"]},"source":{"path":"agent/accounting.py","sha256":"358ee737aa203af76bd97d9f3ef2abb4a1cb373ef355904befeb612a801677b0"},"adapter":{"path":"parity/accounting_adapter.py","sha256":"f2f1f09367d09cb2657e7e2b0161026a4490bf5b7f39ab2e8dc6390bade1da40","enters":"tree_digest"},"python":"3.13.18","inputs":"5 hand-picked, then 100 generated (fast-check, seed 2087945070)","coverage":{"coveredFunctions":["tree_digest"],"uncoveredLines":[290,293,294],"unenteredFunctions":{"_claude_norm":[184,194],"_message_ids":[150,151],"_messages_usage":[154,167],"_model_usage_total":[173,181],"_parse_lines":[25,32],"_sum":[142,147],"classify_claude":[233,246],"classify_codex":[249,254],"claude_observed":[197,209],"claude_overage_ok":[223,230],"claude_usage":[101,139],"codex_api_equivalent":[266,274],"codex_observed":[61,75],"codex_paid_credits":[78,96],"codex_usage":[37,58],"digest":[279,282],"harness_fingerprint":[298,300],"model_fallback":[212,220]}}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["b","a","B"]],"outcome":{"ok":true,"value":"15419b3d8a6a2b90c2e41ed5292eeeb35fddd6f01a75b277163d126ad43cb470"}}
+{"args":[{"d":[]},"/missing",["\uff5a","\ud83d\ude00","\u00e9"]],"outcome":{"ok":true,"value":"7bb913399ce87c359a33895465534d62425efe45bb42d8378fbdb3bb998f3c95"}}
+{"args":[{"d":[]},"/missing",["10","9"]],"outcome":{"ok":true,"value":"12ed5a2d32e987d79706cae6b80f984896ecc4f1d3bca8ad9344aac29c9f211b"}}
+{"args":[{"d":[]},"/missing",null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'NoneType' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing/deeper",{"d":[["b",{"i":"1"}],["a",{"i":"2"}]]}],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",{"t":["10","a/b",".","a\u0000b","a\u0000b"]}],"outcome":{"ok":true,"value":"61e9e8f9c589a393eb270204cea57a2f1a39ac3b47f1adbb44c6bcbcf7dd92bc"}}
+{"args":[{"d":[]},"/missing",["a\u0000b","\ud83d\ude00"]],"outcome":{"ok":true,"value":"672dcf4e2ce02b628916e7c30464f5146b491926df2f23739391df6618c1ec3b"}}
+{"args":[{"d":[]},"/missing",["a\u0000b","B","\u00e9","a/b","B"]],"outcome":{"ok":true,"value":"67a74e867a13a0c269eb9923a06fe34e2694dd14a7fc414b20794a53b24eb279"}}
+{"args":[{"d":[]},"/missing",[".","b","\uff5a","b","10"]],"outcome":{"ok":true,"value":"31a1d6c334e9cd17bcba6554fc28a359df7b422fb127b74f0eeb9feed423b744"}}
+{"args":[{"d":[]},"/missing/deeper",{"t":["9","B","a","9"]}],"outcome":{"ok":true,"value":"bd30ab6b7b9b514541359cb555e220c0ae8591d1228ad3a17d1b211fcae03706"}}
+{"args":[{"d":[]},"/missing/deeper",["B"]],"outcome":{"ok":true,"value":"6efa9beedfcbb31075ebea1bc32d3a4b5907037d40720244d58e6ab5b0383831"}}
+{"args":[{"d":[]},"/missing",["\uff5a","\ud83d\ude00"]],"outcome":{"ok":true,"value":"e92dcb12823ae8872a5f131ec83b26299e296ae5780b9ec4cc837d251576fd96"}}
+{"args":[{"d":[]},"/missing",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["10","\ud83d\ude00","B","."]],"outcome":{"ok":true,"value":"5f93bbd87747873f0fb4b3593fad722ce6b456eeb0ca8e88b2be05ec4f786a11"}}
+{"args":[{"d":[]},"/missing",["a","","b"]],"outcome":{"ok":true,"value":"b4127ce804640c7b82ced2bf0e0f250f4a4cbb22b3cf9bddb53ba96569ea17c4"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing","ab"],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":[{"d":[]},"/missing",["a"]],"outcome":{"ok":true,"value":"23623d738454cc73f18c462643caee44d860cfae8a5a5c3e0392cd39e4cb1492"}}
+{"args":[{"d":[]},"/missing",[{"i":"1"},"a"]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'str' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing/deeper",["a/b","a/b","10","10","\ud83d\ude00"]],"outcome":{"ok":true,"value":"8a5df7b947161d37533fb938b171cb3de800c401913c1c1a9ec2fcb3752abd1d"}}
+{"args":[{"d":[]},"/missing",["a",".","B"]],"outcome":{"ok":true,"value":"9d16b5bed866c0ed913a9ad944e11b429bf536dfdc72ce0a8ce6cbf370a9e6f7"}}
+{"args":[{"d":[]},"/missing",["10","","a/b","","\u00e9"]],"outcome":{"ok":true,"value":"6e1ff4ec7c45cfb7abdbc48ca534fbddd1033d46d397cf5e53914448c9c34afb"}}
+{"args":[{"d":[]},"/missing/deeper",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing/deeper",[{"b":"61"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["B",""]],"outcome":{"ok":true,"value":"a96f2a7b2f5fdb37e2a3f097ba35d4de3eea61b393b2693be1fe550c8291118c"}}
+{"args":[{"d":[]},"/missing",{"t":["B","b"]}],"outcome":{"ok":true,"value":"246d374ddf2111ce784d086c0150d982e007f297ca2ad7f8e402c6a194fe7f02"}}
+{"args":[{"d":[]},"/missing",["a\u0000b","a/b","",".","b"]],"outcome":{"ok":true,"value":"a49f78671db83f2c1ee2241e4a712f565e780c8d5b1d915433a3ca0b2b2d42fa"}}
+{"args":[{"d":[]},"/missing",{"t":["a\u0000b","10","b"]}],"outcome":{"ok":true,"value":"5478f9fb9b11eb84ffd6bd082736c0d90bf0a39674d1dad67b6b09ebeb183327"}}
+{"args":[{"d":[]},"/missing",["a\u0000b"]],"outcome":{"ok":true,"value":"40c6edcb9e7a98cd185817ea5380a272d7f0981695e95a52984b5f57d3ae40dd"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00","."]],"outcome":{"ok":true,"value":"54a2e06f51f02f29d25319122a35d8d75aa38acb31a66d1b84f01df734796141"}}
+{"args":[{"d":[]},"/missing",["B","b","\uff5a"]],"outcome":{"ok":true,"value":"aff49363f313ccc6847d776749803b5fad39ed15437a5e9ed8a6e49652aab1df"}}
+{"args":[{"d":[]},"/missing/deeper",[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["\uff5a","\ud83d\ude00","\ud83d\ude00",""]],"outcome":{"ok":true,"value":"12d2715772b0e37a9bbc1c3dcfd2275d733e6b7471ed88923ea5ea41a05bbcc2"}}
+{"args":[{"d":[]},"/missing","ab"],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":[{"d":[]},"/missing",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["b","\u00e9"]],"outcome":{"ok":true,"value":"b5dbcd854562ac33b506c5b2ab3c129c6c49343bfa2214ca6785ea15940b62ea"}}
+{"args":[{"d":[]},"/missing",["a/b","9","B","B","a/b","a\u0000b"]],"outcome":{"ok":true,"value":"d0346d0e2685808f9f88345096ad159f345ec5eac4b69aca3dcffa92611757ad"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["9","a","B","b"]],"outcome":{"ok":true,"value":"43c57cbe89cb500cd49f2dddb2acf83b7d4f2293c5d558351a5b556c4e131793"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["\ud83d"]],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 6: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["10","a","\ud83d\ude00","\uff5a","9"]],"outcome":{"ok":true,"value":"4887b975fbd2989c55454936adbf18a1517f8513672087698f40dc34ac0dbb27"}}
+{"args":[{"d":[]},"/missing",[{"i":"5"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing/deeper",["a\u0000b"]],"outcome":{"ok":true,"value":"40c6edcb9e7a98cd185817ea5380a272d7f0981695e95a52984b5f57d3ae40dd"}}
+{"args":[{"d":[]},"/missing",[".","a",".","\ud83d\ude00"]],"outcome":{"ok":true,"value":"20f84c81c07c95f1e299f0676eacb379cb097bf2741dd3c8570ec59781f1929b"}}
+{"args":[{"d":[]},"/missing",{"t":["a\u0000b","a/b","\u00e9","9",""]}],"outcome":{"ok":true,"value":"957df6b584bac15288edb88af586759258826f18a4e57bab896c90a62d27bcf3"}}
+{"args":[{"d":[]},"/missing",["\u00e9","\uff5a","a\u0000b",""]],"outcome":{"ok":true,"value":"1e64e31fb0defb54f0202868cb94cc0870c7cda5b849f1a356b62f70afffcf5a"}}
+{"args":[{"d":[]},"/missing",["10","a/b","\u00e9","\u00e9","9","."]],"outcome":{"ok":true,"value":"976f4e578fd5679f351ebd23b95782d6ae017d831a0ba8bbbab99e829c12a4a7"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00",".","\ud83d\ude00","9","a"]],"outcome":{"ok":true,"value":"6b86c07e12bd7121fa23657c2f2a33efd90802767402a777e04f9a97a654ce0d"}}
+{"args":[{"d":[]},"/missing/deeper",["."]],"outcome":{"ok":true,"value":"eccdb7937acf5b84ea22a990c7cca260dffc0c734cc76783e308e80bff602192"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00","a/b"]],"outcome":{"ok":true,"value":"def03138c270b64b90bc47f7321eddbf1f836620bcfd87683e921e26bf575c65"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["b","\uff5a"]],"outcome":{"ok":true,"value":"373173a83ebab2b03f42f467b5ae7eb3b7949f9f96b2b15d0765f597fdedaf14"}}
+{"args":[{"d":[]},"/missing",[".",".","B",".","\uff5a"]],"outcome":{"ok":true,"value":"2c8a20b5f1fff7b54ff7fc2a770671dd2c7e58da458458a042a0fc54f5a47243"}}
+{"args":[{"d":[]},"/missing",["9"]],"outcome":{"ok":true,"value":"bd0c5a1c0ac4883863fd0e4cba91d07670e815f42a94951a656258c23cf890bc"}}
+{"args":[{"d":[]},"/missing",["a"]],"outcome":{"ok":true,"value":"23623d738454cc73f18c462643caee44d860cfae8a5a5c3e0392cd39e4cb1492"}}
+{"args":[{"d":[]},"/missing/deeper",[{"b":"61"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["B","B","\uff5a","a","10"]],"outcome":{"ok":true,"value":"a4fd8c936a636ceaa6d8db983a3e506f19319dbe16e7baa5e96004c5ee382c96"}}
+{"args":[{"d":[]},"/missing",["\uff5a"]],"outcome":{"ok":true,"value":"79b101c1beaa8845bef23a47bf344b3ca5589c4453bb065f57ba15cc5379f994"}}
+{"args":[{"d":[]},"/missing",["a\u0000b"]],"outcome":{"ok":true,"value":"40c6edcb9e7a98cd185817ea5380a272d7f0981695e95a52984b5f57d3ae40dd"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00","\uff5a","a","a\u0000b","a\u0000b"]],"outcome":{"ok":true,"value":"7c8575cbdf428d94abb5765bda24011cba60b25a64b63d960677020cd5ade9bd"}}
+{"args":[{"d":[]},"/missing",["\uff5a"]],"outcome":{"ok":true,"value":"79b101c1beaa8845bef23a47bf344b3ca5589c4453bb065f57ba15cc5379f994"}}
+{"args":[{"d":[]},"/missing",{"t":["a\u0000b",".","a/b","9"]}],"outcome":{"ok":true,"value":"2e940ca834b63b0dda962be419c3233a1a927c575c117edb8af2a2cfc7aca982"}}
+{"args":[{"d":[]},"/missing",["\u00e9","a","a\u0000b","B","a"]],"outcome":{"ok":true,"value":"bb4fc356385027ae4cbdbb506d117065e79aea24c485baddf6ac7612a1fbc0eb"}}
+{"args":[{"d":[]},"/missing",{"t":[]}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["\u00e9","\u00e9","\u00e9","b","10","\ud83d\ude00"]],"outcome":{"ok":true,"value":"f12b6847101006ba0fc1742a6d2f4a78756c2617377b1dc8d2672e27817b84ca"}}
+{"args":[{"d":[]},"/missing",["B","9"]],"outcome":{"ok":true,"value":"0db968c7e1fabb79feef6a817f8bcc7132a392d0d51d2c3daec271858f952020"}}
+{"args":[{"d":[]},"/missing",["b","","b","a"]],"outcome":{"ok":true,"value":"1f033297076fc72922b03b0b57df076cdf8c702effe99db613b242469321f075"}}
+{"args":[{"d":[]},"/missing",["\ud83d"]],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 6: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",["\uff5a"]],"outcome":{"ok":true,"value":"79b101c1beaa8845bef23a47bf344b3ca5589c4453bb065f57ba15cc5379f994"}}
+{"args":[{"d":[]},"/missing",["10","\uff5a","a","a"]],"outcome":{"ok":true,"value":"ca5f9ae9759008379e9e4f65bde5dfa79e1156f1710c7c029da63304e2e2daa9"}}
+{"args":[{"d":[]},"/missing/deeper",{"s":["a","b"]}],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":[{"d":[]},"/missing",["B","b","a","b"]],"outcome":{"ok":true,"value":"8230c12c5e6e21b492b5bf0f6b556a9d3e344e51ccf3fbe9fb7ccf6423a4b409"}}
+{"args":[{"d":[]},"/missing",[".","\ud83d\ude00","\uff5a",".","\u00e9","9"]],"outcome":{"ok":true,"value":"f57b4f492d09c41d8ca1ae1f01b97b0718e94fe358a50d3fd63cc8626872bbe3"}}
+{"args":[{"d":[]},"/missing",["B"]],"outcome":{"ok":true,"value":"6efa9beedfcbb31075ebea1bc32d3a4b5907037d40720244d58e6ab5b0383831"}}
+{"args":[{"d":[]},"/missing",[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing/deeper",["a\u0000b","\uff5a"]],"outcome":{"ok":true,"value":"e96703eecf7558fd89c90daf124667cb676849bbd0113dabfbadc4869eb73199"}}
+{"args":[{"d":[]},"/missing",["B","10","a/b","b","b"]],"outcome":{"ok":true,"value":"7b0c25bc5814eee1b6bd42fdd515e3541042069f6e5d15dd16d2f421dc9d787f"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00","a/b","b","10","\ud83d\ude00","\u00e9"]],"outcome":{"ok":true,"value":"0f9bb8d3ee202630d4bb04f46bfefe0032e151a9a6908158b6796b9d710fee37"}}
+{"args":[{"d":[]},"/missing",["9","a/b","B","\ud83d\ude00","10",""]],"outcome":{"ok":true,"value":"7ff6c201a5cd81ce6a083dfce56a377c477231a04b9eb637760d9e2eb3bae8e6"}}
+{"args":[{"d":[]},"/missing/deeper",[["a"]]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for /: 'PosixPath' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing/deeper",{"t":["b","a"]}],"outcome":{"ok":true,"value":"9059e8a0117e9caaf3c6c4208c1de91f8c658f160ded71ca4920f93bb590a64c"}}
+{"args":[{"d":[]},"/missing",["\uff5a","."]],"outcome":{"ok":true,"value":"cd56ebef3fead04a5a02e1394b4887feda6be0fe2efd9ef097280288469a2124"}}
+{"args":[{"d":[]},"/missing",["9"]],"outcome":{"ok":true,"value":"bd0c5a1c0ac4883863fd0e4cba91d07670e815f42a94951a656258c23cf890bc"}}
+{"args":[{"d":[]},"/missing/deeper",["a","."]],"outcome":{"ok":true,"value":"a9029a501e4ee844885ccc6117fc8dacc91b69232f1c6a88ab6fcbb3f34af99d"}}
+{"args":[{"d":[]},"/missing",{"t":[]}],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing/deeper",["\u00e9","\uff5a","9","\uff5a","b"]],"outcome":{"ok":true,"value":"a8962329ccca4a5cacc29aa595eea849bb4faca653db08c52526bed06f319421"}}
+{"args":[{"d":[]},"/missing/deeper",["a",null]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'<' not supported between instances of 'NoneType' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00","B"]],"outcome":{"ok":true,"value":"335bd559d2bb1f2393cc3b1b6151ad37b99c70b8ac42162916c70a367d958389"}}
+{"args":[{"d":[]},"/missing",["10"]],"outcome":{"ok":true,"value":"faa1362a700eda8d84889ab835ad5965ea254a4935eb41ac3ba0486286d5d7f5"}}
+{"args":[{"d":[]},"/missing",["\u00e9",".","a","\uff5a","a"]],"outcome":{"ok":true,"value":"c5becf3832dbf79bd7cc98dea34f736ccfa8bbb756fdac2984a93b74300c5b28"}}
+{"args":[{"d":[]},"/missing",["\u00e9","\u00e9"]],"outcome":{"ok":true,"value":"5671713e14385af4c919f7b3e964ab53c37e59b5527a4009030a3f93ad41f74f"}}
+{"args":[{"d":[]},"/missing",["a","a","\u00e9","\uff5a"]],"outcome":{"ok":true,"value":"c0a4e21ee9e0054517e62d951602b82aed33ae9c0339f19361f2cb5f6a527db8"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"'int' object is not iterable","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"d":[]},"/missing",["10"]],"outcome":{"ok":true,"value":"faa1362a700eda8d84889ab835ad5965ea254a4935eb41ac3ba0486286d5d7f5"}}
+{"args":[{"d":[]},"/missing",["b","\ud83d\ude00",".","9"]],"outcome":{"ok":true,"value":"41e431a060b5a98da870adde315aceb7b9afe1f8b5aaebe8d58e18f6378cf4f1"}}
+{"args":[{"d":[]},"/missing",["\ud83d\ude00"]],"outcome":{"ok":true,"value":"8e834caf546ca537eb2fec12d5ff443836dcf868a076aafb1569b24202261603"}}
+{"args":[{"d":[]},"/missing/deeper",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}
+{"args":[{"d":[]},"/missing",[]],"outcome":{"ok":true,"value":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}

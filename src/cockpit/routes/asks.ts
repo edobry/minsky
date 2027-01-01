@@ -8,6 +8,8 @@
  */
 import type express from "express";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
+import { ALL_ASK_STATES, TERMINAL_ASK_STATES } from "@minsky/domain/ask/state-machine";
+import { pendingOperatorAsks } from "@minsky/domain/ask/operator-inbox";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import { getServerAskRepository, describeServerPersistenceUnavailability } from "../db-providers";
@@ -385,11 +387,6 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         return;
       }
 
-      const { isTerminal, ALL_ASK_STATES, TERMINAL_ASK_STATES } = await import(
-        "@minsky/domain/ask/state-machine"
-      );
-      const { compareAskPriority } = await import("@minsky/domain/ask/pending-asks-for-window");
-
       const filter = parseAskStateFilter(req.query.state, {
         all: ALL_ASK_STATES,
         terminal: TERMINAL_ASK_STATES,
@@ -413,29 +410,8 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
       const projectScope = await resolveCockpitProjectScope(projectParam);
 
       if (filter.states === null) {
-        // Unfiltered = "what is still waiting on the operator", which spans
-        // `routed` as well as `suspended` (mt#4313).
-        //
-        // This list was suspended-only for as long as nothing ever moved an
-        // operator ask INTO `routed` — the docblock above calls `routed` a trap
-        // state precisely because its only entrances were the two inert
-        // defer/escalate buttons. The service-window reaper is now a third
-        // entrance and a legitimate one: it transitions a cohort
-        // `suspended -> routed` when its window opens. Reading only `suspended`
-        // here would make the whole cohort vanish from this page at window-open
-        // — the same disappearance mt#3491 removed the buttons to prevent.
-        //
-        // `pendingAsksForWindow` has always spanned both states, so this brings
-        // the generic page in line with the window surfaces rather than
-        // inventing a rule.
-        const [routed, suspended] = await Promise.all([
-          repo.listByState("routed", projectScope),
-          repo.listByState("suspended", projectScope),
-        ]);
-        const operatorAsks = [...routed, ...suspended].filter(
-          (a) => a.routingTarget === OPERATOR_ROUTING_TARGET && !isTerminal(a.state)
-        );
-        operatorAsks.sort(compareAskPriority);
+        // Keep explicit state searches independent of the actionable inbox.
+        const operatorAsks = await pendingOperatorAsks(repo, projectScope);
         const asks = operatorAsks.map(toAskListRow);
         res.json({ asks, total: asks.length });
         return;
