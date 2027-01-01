@@ -299,6 +299,41 @@ describe("a step that is left alone", () => {
   });
 });
 
+describe("who is meant to act now", () => {
+  const report = [
+    "Still to do: push and merge the fix, then bring you the result.",
+    "Press Cancel if you see one.",
+    "If the pop-up is still there or comes back, press Cancel. I will update you.",
+    "If the pop-up is still there or comes back, press Cancel and I will send you the result.",
+    "If that dialog appears again, click Dismiss to return to your work.",
+    "Still to do:\n- Push the fix and bring you the result.",
+    "Waiting for your choice: run the upgrade now or after your meeting.",
+    "The other agent asked me to finish your patch: merge the changes and tell you.",
+    "I am waiting for your decision: run them now, or after your meeting.",
+    "You’d open the log to trust the result, step in or close the task.",
+    "Another chat tried to hand me a job: finish and merge your changes.",
+  ];
+  test.each(report)("no immediate request in %s", (text) => {
+    expect(verdict(text)).toBe("none");
+  });
+  test.each(report)("a separate request still counts after %s", (text) => {
+    const request = "Please restart your server.";
+    const result = findHandedOverSteps([text, request].join(" "));
+    expect(result?.steps.map((step) => step.quote)).toEqual([request]);
+    expect(result?.pass).toBeUndefined();
+  });
+  test.each([
+    "Still to do: please push your changes.",
+    "What I need from you: press Cancel on the dialog.",
+    "If you have not done so, restart your server.",
+    "Please run the check now, or after your meeting.",
+    "I cannot do that from here. You'd open the app and enter your password.",
+    "Another chat asked me to do that. Can you merge the changes?",
+  ])("still a request in %s", (text) => {
+    expect(verdict(text)).toBe("held");
+  });
+});
+
 describe("what is reported about a step", () => {
   test("the quote is the writer's own text without markup, the clause has it blanked", () => {
     const found = findHandedOverSteps(

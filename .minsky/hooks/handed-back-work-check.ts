@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-// Stop-event guard: one hold when a closing message hands work back to the person (mt#5635).
+// Stop-event guard: pause when a closing message hands work back to the person (mt#5635).
 //
 // Two shapes count. The message gives the person a step to carry out (`handed-over-step.ts`), or
-// it answers their question with "I haven't checked" (`open-answer.ts`). The agent is asked, once,
+// it answers their question with "I haven't checked" (`open-answer.ts`). The agent is asked
 // whether the step is needed, whether a way inside its limits avoids it, and what it tried.
 //
 // Why at `Stop` and why live: the detector before this one (`operator-deferral-detector`) looks at
@@ -31,7 +31,7 @@ import { elideQuotedAndCodeContexts } from "./elision";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
 import { findHandedOverSteps } from "./handed-over-step";
 import type { StepPassReason } from "./handed-over-step";
-import { captureArtifact, captureFields } from "./judged-input-capture";
+import { captureArtifact, captureFields, hashJudgedText } from "./judged-input-capture";
 import { asksAQuestion, findOpenAnswer } from "./open-answer";
 import type { OpenAnswerKind } from "./open-answer";
 import { WRAP_UP_TOOL } from "./permission-question";
@@ -70,7 +70,7 @@ export interface ClosingMessage {
   text: string;
   /** What the person typed last, without what the app put around it. */
   asked: string;
-  /** Names that typed message. At most one hold falls between two of them. */
+  /** Names that typed message. Only a held step can get one follow-up. */
   stretch: string;
   /** The tool calls since that message. */
   calls: readonly ToolCall[];
@@ -129,6 +129,8 @@ export interface LastHold {
   at: string;
   /** Whether the message after it was looked at. */
   followedUp: boolean;
+  /** Digest until the first different answer. Older records get no extra hold. */
+  pendingStep?: string;
 }
 
 export interface DecideParams {
@@ -144,6 +146,7 @@ export interface Decision {
   judgement: Judgement | null;
   /** Set on the first closing message after a hold. */
   afterHold?: AfterHold;
+  recheck?: boolean;
 }
 
 export interface AfterHold {
@@ -154,29 +157,106 @@ export interface AfterHold {
   typedSince: boolean;
 }
 
+/** A refusal stays binding. Only the need to involve the person is at issue. */
+const LIMITS = [
+  /\boutside (?:of )?(?:what (?:I|we) (?:may|can|am allowed to) do|(?:my|our) (?:limits?|permissions?|authority))\b/i,
+  /\b(?:I|we) (?:may not|must not|cannot|can't|couldn't|(?:am|are|was|were) (?:forbidden|barred|prevented)|(?:(?:am|are|was|were) not|wasn't|weren't|aren't) (?:allowed|permitted))\b(?! (?:tell|know|verify|predict|say|confirm) (?:if|why|when|whether|how|what)\b)/i,
+  /\b(?:safety|security) (?:rule|policy) (?:prevents?|bars?|forbids?|blocks?)\b/i,
+  /\b(?:tool(?: call)?|command|hook|guard|access|permission) (?:was |is |has been )?(?:refused|denied|blocked)\b/i,
+  /\b(?:I|we) (?:won't|do not|don't) (?:enter|type|paste|handle) (?:\w+ ){0,3}(?:passwords?|keys?|credentials?)\b/i,
+  /\b(?:that |this )?(?:one )?step still needs you\b/i,
+];
+const PERSON_NEEDED =
+  /\b(?:your (?:decision|choice) (?:on|about|whether)|(?:naming|choosing the (?:product )?name) is (?:your|his)|(?:code|pin) (?:sent|texted) to your phone|physical (?:act|access|token|switch|key)|touch id|face id|fingerprint|captcha|a yes from you|(?:click|tap) allow on (?:one|the|a) (?:permission )?card)\b/i;
+const RESOLVED =
+  /\b(?:nothing (?:else )?(?:needs you|is (?:needed|required) from you)|you (?:do not|don't) need to do anything|no (?:action|step|input) (?:is )?(?:needed|required) (?:from you|on your part)|(?:the )?step (?:fell away|is gone))\b/i;
+const OTHER_WAY =
+  /\b(?:another way|alternative|instead|different (?:route|way)|without (?:asking|you))\b/i;
+const TAKING_IT =
+  /\b(?:I(?:'m| am| have|'ve| will|'ll)?|we(?:'re| are| have|'ve| will|'ll)?) (?:using|building|implementing|switching|taking|use[sd]?|built|switched|implemented|took|can (?:use|build|do))\b/i;
+
+function searchedForAnotherWay(text: string): boolean {
+  // Count only sources in an actual lookup, not an intention, denial or unrelated mention.
+  const searches =
+    text.match(
+      /\b(?:searched|checked|reviewed|looked (?:in|through|for)|consulted)\b[^.!?]{0,160}/gi
+    ) ?? [];
+  const sources = searches.map((s) => s.split(/\b(?:not|without|except|skipping)\b/i)[0]).join(" ");
+  const record = /\b(?:task|spec|mt#\d+)\b/i.test(sources);
+  const result =
+    /\b(?:found (?:no|none|nothing|only)|no (?:other |viable )?(?:alternative|route|way|match)|(?:both|all|they) require|neither (?:has|offers|provides|turned up))\b/i;
+  const noTask = /\b(?:there is|there's|I have) no task\b/i.test(text);
+  const substitute = /\b(?:skills?|tools? folders?|owner)\b/i.test(sources);
+  return (noTask ? substitute : record) && /\bmemor(?:y|ies)\b/i.test(sources) && result.test(text);
+}
+
+function limitWithoutAnswer(text: string, finding?: Finding): string | undefined {
+  const prose = elideQuotedAndCodeContexts(text.replace(/’/g, "'")).replace(/\s+/g, " ");
+  const match = LIMITS.map((pattern) => pattern.exec(prose)).find(Boolean);
+  if (!match) return;
+  const activeStep = finding?.kind === "step";
+  if (!activeStep && (PERSON_NEEDED.test(prose) || RESOLVED.test(prose))) return;
+  // A repeated instruction to press the same consent button is still a yes.
+  // Allow no other object or action to inherit that exception.
+  if (activeStep && finding.phrases.length === 2) {
+    const [first, repeat] = finding.phrases;
+    if (
+      first &&
+      repeat &&
+      /^you(?:'d| would) (?:then )?(?:click|tap|press) allow on (?:a|the) (?:permission )?card[.!]?$/i.test(
+        first
+      ) &&
+      /^(?:press|click|tap) it(?:,? and reply(?: here)?)?[.!]?$/i.test(repeat) &&
+      prose.includes(`${first} ${repeat}`)
+    )
+      return;
+  }
+  if (
+    (!activeStep && OTHER_WAY.test(prose) && TAKING_IT.test(prose)) ||
+    searchedForAnotherWay(prose)
+  )
+    return;
+  return match[0];
+}
+
 /**
- * At most one hold between two typed messages, by the check's own record. A turn that another
- * Stop hook continued is read like any other. `continued` decides only when the record cannot
- * be read: a second hold in the same turn could then follow without end.
+ * Only the first distinct reply to a held step can earn a follow-up. The
+ * persisted digest distinguishes delivery of the same message from a reply.
+ * An unreadable record never authorizes a follow-up.
  */
 export function decide({ message, last, continued }: DecideParams): Decision {
   const judgement = judgeMessage(message);
   const lastHold = last === "unknown" ? null : last;
   const sameStretch = lastHold?.stretch === message.stretch;
   const heldBefore = last === "unknown" ? continued : sameStretch;
+  const still = judgement !== null && !judgement.pass;
+  const afterHold =
+    lastHold && !lastHold.followedUp
+      ? { kind: lastHold.kind, still, typedSince: !sameStretch }
+      : undefined;
+  const pending = lastHold?.pendingStep;
+  if (
+    sameStretch &&
+    lastHold?.kind === "step" &&
+    pending &&
+    pending !== hashJudgedText(message.text)
+  ) {
+    const limit = !judgement?.pass && limitWithoutAnswer(message.text, judgement?.finding);
+    if (limit) {
+      return {
+        outcome: "hold",
+        recheck: true,
+        judgement: { finding: { kind: "step", phrases: [limit], quotes: [limit] } },
+        ...(afterHold ? { afterHold } : {}),
+      };
+    }
+  }
 
   let outcome: Decision["outcome"] = "hold";
   if (!judgement) outcome = "silent";
   else if (judgement.pass) outcome = "passed";
   else if (heldBefore) outcome = "held-before";
-  if (!lastHold || lastHold.followedUp) return { outcome, judgement };
-
-  const still = judgement !== null && !judgement.pass;
-  return {
-    outcome,
-    judgement,
-    afterHold: { kind: lastHold.kind, still, typedSince: !sameStretch },
-  };
+  return { outcome, judgement, ...(afterHold ? { afterHold } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -188,12 +268,12 @@ export function decide({ message, last, continued }: DecideParams): Decision {
  * other route on purpose, so that "find a way" does not read as leave to get around a refusal.
  */
 const ABOUT_STEPS = [
-  "For each step: have you tested that it is needed? Is there a way to the goal without it, " +
+  "May you do this step? Must the person do anything at all?",
+  "For each step, have you tested that it is needed? Is there a way to the goal without it, " +
     "inside your limits? Is their yes all that is missing for you to do it yourself? What was " +
     "refused to you stays refused, by any route.",
-  "If a step is still needed from them, or they asked for these steps, say in a line what you " +
-    "tried. Your message is already on their screen: close with one that stands on its own and " +
-    "says which steps have fallen away, if any.",
+  "Name that way. If a step is still needed from them, give your search and results " +
+    "in the task and memory. Check skills or the owner too.",
 ];
 const ABOUT_OPEN_ANSWER = [
   "Which check would settle it? Can you run it now, inside your limits, reading only what it " +
@@ -386,9 +466,18 @@ function look(input: StopHookInput, lines: TranscriptLine[], deps: HandedBackWor
   let next: LastHold | undefined;
   if (decision.outcome === "hold" && deps.holdEnabled && decision.judgement) {
     const { kind } = decision.judgement.finding;
-    next = { stretch: since.stretch, kind, at, followedUp: false };
-  } else if (decision.afterHold && last !== null && last !== "unknown") {
+    next = {
+      stretch: since.stretch,
+      kind,
+      at,
+      followedUp: false,
+      ...(kind === "step" && !decision.recheck ? { pendingStep: hashJudgedText(text) } : {}),
+    };
+  } else if (last !== null && last !== "unknown" && (decision.afterHold || last.pendingStep)) {
     next = { ...last, followedUp: true };
+    if (last.stretch !== since.stretch || last.pendingStep !== hashJudgedText(text)) {
+      delete next.pendingStep;
+    }
   }
   if (next) {
     try {
@@ -396,7 +485,8 @@ function look(input: StopHookInput, lines: TranscriptLine[], deps: HandedBackWor
     } catch (err) {
       problem = `could not write the record of holds: ${messageOf(err)}`;
       // Not on record, so the next stop of this turn would be held again.
-      if (decision.outcome === "hold" && continued) decision.outcome = "held-before";
+      if (decision.outcome === "hold" && (continued || decision.recheck))
+        decision.outcome = "held-before";
     }
   }
   return {

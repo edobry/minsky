@@ -2443,7 +2443,7 @@
     },
     {
       "guardName": "handed-back-work-check",
-      "description": "Holds the turn once when the closing message gives the person a step to carry out, or answers their question with something nobody checked, and asks whether the step is needed. At most one hold between two typed messages.",
+      "description": "Holds a closing message that hands back work or leaves a question unchecked. It can ask once more when the agent explains its own limit without checking whether you need to act.",
       "failureClasses": ["lost-signal"],
       "provenance": [".minsky/hooks/handed-back-work-check.ts", ".minsky/rules/hook-observers.mdc"],
       "stratum": "registry",
