@@ -1,0 +1,1 @@
+CREATE INDEX "idx_asks_filer_state" ON "asks" USING btree ("filed_by_agent_id","state");

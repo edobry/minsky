@@ -282,6 +282,9 @@ export const asksTable = pgTable(
     projectId: uuid("project_id").references(() => projectsTable.id),
   },
   (table) => ({
+    // The conversation reader filters by one exact filer and several unanswered states.
+    byFilerState: index("idx_asks_filer_state").on(table.filedByAgentId, table.state),
+
     // Composite index for the most common query pattern: filter by state + kind
     byStateKind: index("idx_asks_state_kind").on(table.state, table.kind),
 
