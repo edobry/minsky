@@ -57,7 +57,8 @@ async function emit(
   await runDispatcher(EVENT, {
     hookFilename: "dispatch-userpromptsubmit.ts",
     registrations,
-    readInputFn: () => Promise.resolve(baseInput()),
+    // As a real event does. Without a chat record the dispatcher skips the guards that read it.
+    readInputFn: () => Promise.resolve(baseInput({ transcript_path: "/made-up/chat.jsonl" })),
     writeOutputFn: (o) => written.push(o),
     logCalibrationRecordFn: () => {},
     recordFireLogFn: () => {},

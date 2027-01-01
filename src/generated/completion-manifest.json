@@ -1200,7 +1200,7 @@
             },
             {
               "name": "set",
-              "description": "Set the status of a task",
+              "description": "Set the status of a task. Before READY verify the final spec, references, approach, scope, blockers and owner. Codex: use a separate exec call per literal page 1 through page.total, same task and conversation. Replace mt#N in text((await tools.mcp__minsky__tasks_spec_get({taskId:\"mt#N\",page:1})).content[0].text). Omit section, output directives and other statements. Compare the assembled sha256 to the current spec before READY. Restart at 1 on a missing page or change.",
               "options": [
                 {
                   "flags": ["--accounting"],
@@ -1254,7 +1254,7 @@
           "subcommands": [
             {
               "name": "get",
-              "description": "Get task specification content",
+              "description": "Get task specification content. Codex: use a separate exec call per literal page 1 through page.total, same task and conversation. Replace mt#N in text((await tools.mcp__minsky__tasks_spec_get({taskId:\"mt#N\",page:1})).content[0].text). Omit section, output directives and other statements. Compare the assembled sha256 to the current spec before READY. Restart at 1 on a missing page or change.",
               "options": [
                 {
                   "flags": ["--section"],
@@ -4722,6 +4722,11 @@
               "values": ["subscription"]
             },
             {
+              "flags": ["--worker-checkout"],
+              "description": "A verified project worker in an existing checkout. Omit for local preparation. Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,cleanup,tools,steps}}. Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. Use a nonsecret label for the worker MCP connection in binding. In routes supply {binding,host,root,read} per prescribed tool. session_read_file reads shellMarker. When commands are required, session_exec reads fileMarker before edits. For session_write_file and session_search_replace record before and read in the worker shell. The writer changes fileMarker to writeMarker, then replacement changes writeMarker to replaceMarker. Use distinct markers. If the worker publishes, resolve session_commit and session_pr_create separately without publishing. For each name supply observed.publication[name]={operation,binding,host,root,repository,revision,runId,taskId,sessionId,read}. Use that operation's destination to read replaceMarker. Stop if inspection is unavailable. After all reads remove only the two probes. Supply observed.cleanup={host,root,before,after}. Before probing and after cleanup, record probesAbsent=true and matching SHA-256 digests for index and worktree including untracked files. Map tools to exercised, unverified or unavailable. Project receipts require memory_search and memory_get. List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. Optional steps contain {name,host,durationMs}. Use relative file scope. Confirm handoff.checkout matches the current run before sending. Recheck on resume. No launch or permission change.",
+              "takesValue": true
+            },
+            {
               "flags": ["--model"],
               "description": "Pin an exact worker model with targetClient. Choose a listed model or a registered Claude alias.",
               "takesValue": true
@@ -4863,6 +4868,18 @@
             }
           ],
           "commandId": "session.edit-file"
+        },
+        {
+          "name": "tailnet_key",
+          "description": "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for the private network, which a hook on that machine takes out of the answer. Do not call it anywhere else.",
+          "arguments": [
+            {
+              "name": "cloudSession",
+              "required": true,
+              "description": "The cloud session's own id, session_... or cse_..."
+            }
+          ],
+          "commandId": "session.tailnet_key"
         }
       ]
     },
@@ -5443,7 +5460,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.add"
@@ -5472,7 +5489,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.remove"
@@ -5487,7 +5504,7 @@
                 },
                 {
                   "flags": ["--provider"],
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia). Omit to recheck all configured providers.",
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale). Omit to recheck all configured providers.",
                   "takesValue": true
                 }
               ],
@@ -5516,7 +5533,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "credentials.request"
@@ -6149,6 +6166,21 @@
                 {
                   "flags": ["--context-refs"],
                   "description": "Pointers to artifacts the responder may need",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-operator"],
+                  "description": "For direction.decide and authorization.approve, say what only the operator can decide or authorize. Handle ordinary work such as filing a task, scheduling disposable checks and cleaning up your own fixtures within existing limits. Explain any material downside. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-now"],
+                  "description": "For the same decisions, state what current work changes or waits for this answer. Check the source first. Leave future questions and missing evidence with the owner.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-not-covered"],
+                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: name the places you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
                   "takesValue": true
                 },
                 {
@@ -7660,7 +7692,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "provenance.get"
@@ -7697,7 +7729,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "authorship.get"
@@ -9439,6 +9471,42 @@
               "takesValue": true
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "prime",
+      "description": "Emit harness-tailored Minsky instructions for SessionStart and compaction-recovery hooks",
+      "options": [
+        {
+          "flags": ["--harness"],
+          "description": "Target harness (claude | codex | antigravity)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--part"],
+          "description": "Emit part k of n for chunked Claude Code SessionStart hooks",
+          "takesValue": true
+        },
+        {
+          "flags": ["--max-chars"],
+          "description": "Maximum characters per Claude Code hook part (default: 10000)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--event"],
+          "description": "Antigravity hook event (session-start | pre-invocation)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--format"],
+          "description": "Output format (json | text)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--workspace"],
+          "description": "Workspace directory containing .minsky/ (default: cwd)",
+          "takesValue": true
         }
       ]
     }

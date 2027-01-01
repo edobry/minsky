@@ -470,6 +470,12 @@ describe("TranscriptSimilarityService", () => {
 // ── buildResumeHint (mt#3440) ─────────────────────────────────────────────────
 
 describe("buildResumeHint (mt#3440)", () => {
+  test("an Antigravity chat is continued with its own command", () => {
+    const hint = buildResumeHint("abc-123", "/work", "antigravity");
+    expect(hint).toStartWith("agy --conversation abc-123");
+    expect(hint).not.toContain("claude");
+  });
+
   // The defect: the hint used to be a bare `claude --resume <id>`, which fails
   // from any directory other than the conversation's own with
   // "No conversation found with session ID" — indistinguishable from the

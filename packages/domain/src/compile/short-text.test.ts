@@ -5,7 +5,12 @@
 import { describe, expect, test } from "bun:test";
 import { compileConfigSchema } from "../configuration/schemas/compile";
 import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
-import { assembleShortText, readShortTextSetting, SHORT_TEXT_SOURCE } from "./short-text";
+import {
+  assembleShortText,
+  loadAntigravityShortText,
+  readShortTextSetting,
+  SHORT_TEXT_SOURCE,
+} from "./short-text";
 import { makeAgentsMdTarget } from "./targets/agents-md";
 import { makeClaudeMdTarget } from "./targets/claude-md";
 import type { MinskyCompileFsDeps } from "./types";
@@ -276,6 +281,33 @@ describe.each(PLATFORMS)("the $platform target", ({ platform, make, output, own,
     await make().compile({}, WORKSPACE, fs);
 
     expect(written.get(output)).toContain("Rule body.");
+  });
+});
+
+describe("the part for Antigravity", () => {
+  const PART = "\n<!-- ANTIGRAVITY START -->\nAntigravity line.\n<!-- ANTIGRAVITY END -->\n";
+  const load = (source: string) =>
+    loadAntigravityShortText(WORKSPACE, makeFs({ [SOURCE]: source }).fs);
+
+  test("follows the common part, without the parts for the other apps", async () => {
+    expect(await load(`${SHORT}${PART}`)).toBe("Common line.\n\nAntigravity line.\n");
+  });
+
+  test("is in no other app's text", () => {
+    for (const { platform } of PLATFORMS) {
+      expect(assembleShortText(`${SHORT}${PART}`, platform)).toBe(
+        assembleShortText(SHORT, platform)
+      );
+    }
+  });
+
+  test("may be missing, but not half of it", async () => {
+    expect(await load(SHORT)).toBe("Common line.\n\n");
+    for (const marker of ["START", "END"]) {
+      const half = `${SHORT}${PART.replace(`<!-- ANTIGRAVITY ${marker} -->\n`, "")}`;
+      await expect(load(half)).rejects.toThrow(`ANTIGRAVITY ${marker} -->" is missing`);
+      expect(() => assembleShortText(half, "claude")).toThrow("is missing");
+    }
   });
 });
 

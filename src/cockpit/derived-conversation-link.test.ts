@@ -18,7 +18,7 @@ import {
  * issues (`select().from().where()`). Returns `rows` regardless of the
  * predicate — the function's own filtering is what's under test, not drizzle's.
  */
-function fakeDb(rows: Array<{ agentSessionId: string; startedAt: Date | null }>): {
+function fakeDb(rows: Array<{ agentSessionId: string; harness: string; startedAt: Date | null }>): {
   db: PostgresJsDatabase;
   queryCount: () => number;
 } {
@@ -98,14 +98,16 @@ describe("conversationIdFromAgentId", () => {
 describe("resolveDerivedConversationLinks", () => {
   test("derives a link when the named conversation exists", async () => {
     const startedAt = new Date("2026-07-31T21:36:57.216Z");
-    const { db } = fakeDb([{ agentSessionId: CONV_A, startedAt }]);
+    const { db } = fakeDb([{ agentSessionId: CONV_A, harness: "claude_code", startedAt }]);
 
     const derived = await resolveDerivedConversationLinks(db, [
       { sessionId: "ws-1", agentId: `com.anthropic.claude-code:conv:${CONV_A}` },
     ]);
 
+    // The header needs the transcript's provider as well as its native ID.
     expect(derived.get("ws-1")).toEqual({
       agentSessionId: CONV_A,
+      harness: "claude_code",
       startedAt: startedAt.toISOString(),
     });
   });
@@ -123,7 +125,9 @@ describe("resolveDerivedConversationLinks", () => {
   });
 
   test("omits an unlinkable workspace entirely rather than mapping it to null", async () => {
-    const { db, queryCount } = fakeDb([{ agentSessionId: CONV_A, startedAt: null }]);
+    const { db, queryCount } = fakeDb([
+      { agentSessionId: CONV_A, harness: "claude_code", startedAt: null },
+    ]);
 
     const derived = await resolveDerivedConversationLinks(db, [
       { sessionId: "ws-hash", agentId: "unknown:hash:3defa5b5675196ca" },
@@ -151,8 +155,8 @@ describe("resolveDerivedConversationLinks", () => {
 
   test("resolves several workspaces in one query", async () => {
     const { db, queryCount } = fakeDb([
-      { agentSessionId: CONV_A, startedAt: null },
-      { agentSessionId: CONV_B, startedAt: null },
+      { agentSessionId: CONV_A, harness: "claude_code", startedAt: null },
+      { agentSessionId: CONV_B, harness: "claude_code", startedAt: null },
     ]);
 
     const derived = await resolveDerivedConversationLinks(db, [

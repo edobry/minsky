@@ -553,7 +553,7 @@ export async function runReview(
     prNumber,
     config.githubTimeoutMs
   );
-  const tier = await resolveTier(prNumber, pr.body, deps.persistenceProvider ?? null);
+  const tier = await resolveTier({ owner, repo, prNumber }, pr.body, deps.persistenceProvider);
 
   // Classify the PR scope (mt#1188): drives prompt-variant selection to
   // reduce false REQUEST_CHANGES on trivial / docs-only PRs (PR #703 trigger).

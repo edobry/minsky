@@ -1,9 +1,12 @@
+import { FakeResetCache } from "../src/commands/ops/fake-reset-cache";
+import { codexObservationView } from "@minsky/domain/capacity/codex-observation";
+import { privateInputs } from "./assess-codex-reset";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { conductorLoops } from "../src/commands/ops/conductor";
 import { OPS_LOCAL_DAEMON_PORT } from "../src/commands/ops/local-daemon";
 import type { ResetReports } from "@minsky/domain/capacity/reset-report";
 import { parseReportBook, parseSupervisorReceipt } from "@minsky/domain/capacity/reset-receipts";
-import { parseResetJournal, projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
+import { projectResetOutlook } from "@minsky/domain/capacity/reset-journal";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { matchResetInterval } from "@minsky/domain/capacity/reset-interval";
 import { describe, expect, test } from "bun:test";
@@ -57,6 +60,13 @@ const row = {
 };
 
 const account = "dc124498-b03a-4b1e-8c08-c674820903cf";
+const unused = async (): Promise<never> => {
+  throw new Error("Unexpected request outside the direct allowance");
+};
+function paceCache(cache = new FakeResetCache(), encoding?: "current-period") {
+  const client = { read: unused, readMeta: unused, deadlineMs: 5000 };
+  return privateInputs({ ...example().io, cache, client, readPlan: unused }, encoding);
+}
 const pending = () => ({ status: "pending" as const, reason: "No evidence of a new week." });
 function example() {
   const writes: ResetJournal[] = [];
@@ -65,6 +75,7 @@ function example() {
     now: () => now,
     source: async () => active,
     owner: async () => account,
+    observations: { limit: 64 * 1024, read: async () => null, write: async () => {} },
     previous: async () => null,
     direct: async (key) => {
       calls.push("quota");
@@ -164,8 +175,172 @@ function allowanceReceipt(oldDeadline: number, receivedAt: number, monthlyFeeUsd
 }
 
 describe("enrolled private reset assessment", () => {
+  test("an idle subscription is observed without a conversation or a recent announcement", async () => {
+    // An expired public deadline used to suppress the independent account read.
+    const { io, writes } = example();
+    const at = deadline + RECENT_WINDOW_MS + minute;
+    const resetAt = at + 10080 * minute;
+    const seen: unknown[] = [];
+    let reads = 0;
+    await enrolledTick({
+      ...io,
+      now: () => at,
+      source: async () => ({ ...active, health: "conflict", reason: "tracker-dispute" }),
+      direct: async (key) => {
+        reads++;
+        return {
+          matched: key === account,
+          plan: "promax",
+          localPlan: "promax",
+          availableResetCredits: 0,
+          direct: [{ ...row, observedAt: at, receivedAt: at, usedPercent: 0, resetAt }],
+        };
+      },
+      passive: async () => {
+        throw new Error("No conversation history");
+      },
+      observations: {
+        limit: 64 * 1024,
+        read: async () => null,
+        write: async (page) => {
+          seen.push(page);
+        },
+      },
+    });
+    expect(reads).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      records: [
+        {
+          kind: "observed",
+          binding: resetBinding(account),
+          source: "codex-app-server",
+          observedAt: at,
+          plan: "promax",
+          availableResetCredits: 0,
+          windows: [{ durationMinutes: 10080, resetAt, usedPercent: 0 }],
+        },
+      ],
+    });
+    expect(JSON.stringify(seen)).not.toContain(account);
+    expect(writes).toHaveLength(0);
+  });
+
+  test("only announcement advice checks the second plan source and passive history", async () => {
+    const { io, writes, calls } = example();
+    let planReads = 0;
+    let historyReads = 0;
+    const inputs: ResetInputs = {
+      ...io,
+      readPlan: async () => {
+        planReads++;
+        return "pro";
+      },
+      passive: async (key) => {
+        historyReads++;
+        return io.passive(key);
+      },
+    };
+    await enrolledTick({ ...inputs, source: async () => null });
+    expect(calls).toEqual(["quota"]);
+    expect(planReads).toBe(0);
+    expect(historyReads).toBe(0);
+    await enrolledTick(inputs);
+    expect(calls).toEqual(["quota", "quota"]);
+    expect(planReads).toBe(1);
+    expect(historyReads).toBe(1);
+    expect(writes[0]?.frames).toEqual([]);
+    expect(writes[0]?.decision.starts).toBe(0);
+  });
+
+  test("the packaged account adapter retains only signed subscription evidence on restart", async () => {
+    const cache = new FakeResetCache();
+    const alternate = "00000000-0000-4000-8000-000000000000";
+    const owner = async () => account;
+    let reads = 0;
+    const tick = async (step: number, mode: "old" | "new" | "wrong" | "invalid") => {
+      const at = now + step * minute;
+      const replaced = mode === "new";
+      const io = privateInputs({
+        cache,
+        owner,
+        now: () => at,
+        client: {
+          deadlineMs: 5000,
+          readMeta: unused,
+          read: async () => {
+            reads++;
+            if (mode === "invalid") return { detail: "private diagnostic" };
+            return {
+              accountId: mode === "wrong" ? alternate : account,
+              ordinaryUsageAllowed: true,
+              rateLimits: {
+                limitId: "codex",
+                planType: replaced ? "promax" : "pro",
+                primary: {
+                  windowDurationMins: 10080,
+                  resetsAt: (periodEnd + (replaced ? 60 * minute : 0)) / 1000,
+                  usedPercent: replaced ? 0 : 91,
+                },
+                secondary: null,
+              },
+              rateLimitResetCredits: { availableCount: 0 },
+            };
+          },
+        },
+        readPlan: unused,
+        passive: unused,
+        host: unused,
+      });
+      // Never reach a real client if the adapter ignores the supplied dependencies.
+      expect(io.owner).toBe(owner);
+      await enrolledTick(io);
+      const history = await io.observations.read();
+      expect(history?.records).toHaveLength(step + 1);
+      return { history, view: codexObservationView(history, resetBinding(account), at) };
+    };
+    await tick(0, "old");
+    await tick(1, "new");
+    const repeat = await tick(2, "new");
+    expect(repeat.view.current).toMatchObject({
+      plan: "promax",
+      availableResetCredits: 0,
+      windows: [{ durationMinutes: 10080, usedPercent: 0 }],
+    });
+    expect(repeat.view.changes).toHaveLength(1);
+    expect(repeat.view.changes[0]).toMatchObject({
+      planChanged: true,
+      from: now,
+      to: now + minute,
+    });
+    const conflict = await tick(3, "wrong");
+    expect(conflict.history?.records.at(-1)).toMatchObject({
+      kind: "unavailable",
+      binding: null,
+      reason: "changed",
+    });
+    expect(conflict.view).toEqual({
+      current: null,
+      ageMs: null,
+      changes: [],
+      reason: "changed",
+    });
+    expect((await tick(4, "old")).view.changes).toEqual([]);
+    const invalid = await tick(5, "invalid");
+    expect(invalid.view.reason).toBe("invalid");
+    expect(reads).toBe(6);
+    const path = `${cache.dir}/codex-observations.json`;
+    const stored = cache.files.get(path);
+    expect(stored).toBeDefined();
+    for (const text of [account, alternate, "private diagnostic"])
+      expect(stored).not.toContain(text);
+    expect(cache.lstat(path).mode & 0o777).toBe(0o600);
+  });
+
   function correctionReplay(duration: number, receiptAt: number, editAt = Infinity) {
     const { io, writes } = example();
+    const cache = new FakeResetCache();
+    const restart = () => paceCache(cache, "current-period");
     const future = deadline + 3 * minute;
     const receipt = allowanceReceipt(
       receiptAt >= editAt ? future + minute : future,
@@ -198,6 +373,7 @@ describe("enrolled private reset assessment", () => {
         ...io,
         save: async (record) => {
           if (failure.onJournal) throw new Error("Journal interrupted");
+          await restart().save(record);
           await io.save(record);
         },
         now: () => at,
@@ -205,8 +381,7 @@ describe("enrolled private reset assessment", () => {
           at >= editAt
             ? { ...source, notice: { ...source.notice, deadline: future + minute } }
             : source,
-        previous: async () =>
-          writes.length ? parseResetJournal(JSON.parse(JSON.stringify(writes.at(-1)))) : null,
+        previous: () => restart().previous(),
         match: matchResetInterval,
         direct: async () => ({
           matched: true,
@@ -228,8 +403,34 @@ describe("enrolled private reset assessment", () => {
         },
       });
     }
-    return { read, writes, books, failure, rollover };
+    return { read, writes, books, failure, rollover, restart };
   }
+
+  test("a settled week survives restart after contradictory readings without dating a refill", async () => {
+    const { read, rollover, writes, restart } = correctionReplay(10080, deadline);
+    await read(now, now);
+    const changed = now + minute;
+    rollover.at = changed;
+    await read(changed, changed);
+    rollover.at = Infinity;
+    await read(changed + minute, changed + minute);
+    rollover.at = changed;
+    const settled = deadline + 4 * minute;
+    await read(settled, settled);
+    expect(writes.at(-1)).not.toHaveProperty("currentPeriod");
+    await read(settled + minute, settled + minute);
+    const last = await restart().previous();
+    expect(last).toEqual(writes.at(-1) ?? null);
+    expect(last?.decision).toMatchObject({ starts: 0, end: null, outlook: { status: "expired" } });
+    expect(last).toHaveProperty("currentPeriod.confirmedAt", settled + minute);
+    if (!last) throw new Error("Missing corroboration");
+    const io = paceCache();
+    await io.save(last);
+    const saved = await io.previous();
+    expect(saved?.decision).toEqual(last.decision);
+    for (const field of ["currentPeriod", "periodCandidate", "previousPeriod"])
+      expect(saved).not.toHaveProperty(field);
+  });
 
   test.each([10080, 1440, 300])(
     "a correction at a deadline edit withdraws a published %i minute gain",
@@ -769,7 +970,7 @@ describe("enrolled private reset assessment", () => {
       passive: async () => history,
       direct: async (key) => {
         const live = await io.direct(key);
-        return live ? { ...live, direct: windows } : null;
+        return live && !("kind" in live) ? { ...live, direct: windows } : live;
       },
       review: async () => ({
         binding: resetBinding(account),
@@ -937,12 +1138,11 @@ describe("enrolled private reset assessment", () => {
         passive: async () => [...samples, ...shortHistory],
         direct: async (key) => {
           const live = await io.direct(key);
-          return live
-            ? {
-                ...live,
-                direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
-              }
-            : null;
+          if (!live || "kind" in live) return live;
+          return {
+            ...live,
+            direct: [...live.direct, { ...row, durationMinutes: 300, usedPercent: 82 }],
+          };
         },
         review: async () => ({ ...offer, windows: [...offer.windows, short] }),
       });

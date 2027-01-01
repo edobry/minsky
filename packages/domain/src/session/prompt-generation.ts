@@ -98,6 +98,8 @@ export interface SkillLoader {
 export interface GeneratePromptParams {
   /** Explicit preparation cannot attest the receiving client's tools or hook installation. */
   workerTarget?: "claude-code" | "codex" | "antigravity";
+  /** Only the operations checked for this role on an existing worker. */
+  workerTools?: { files: readonly string[]; shell: boolean };
   sessionDir: string;
   sessionId: string;
   taskId: string;
@@ -446,9 +448,12 @@ export const READ_ONLY_DECLARATION = "This dispatch is declared **read-only**";
 
 function renderCommonHeader(params: GeneratePromptParams): string {
   const displayId = normalizeTaskIdForDisplay(params.taskId);
+  const fileInstructions = params.workerTools
+    ? `Use only ${params.workerTools.files.join(", ")} for files on the checked connection. Pass the workspace ID and relative paths.`
+    : `Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.`;
   return `${SESSION_LINE_PREFIX} \`${params.sessionId}\`, checked out at ${params.sessionDir}.
 
-Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
+${fileInstructions}
 
 Task ${displayId}: ${params.type.charAt(0).toUpperCase() + params.type.slice(1)} work
 
@@ -869,7 +874,7 @@ Report findings as structured output. Do NOT make any changes.`);
     if (!omitOperatingEnvelope) {
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
-    sections.push(renderToolingNote(false));
+    if (!params.workerTools || params.workerTools.shell) sections.push(renderToolingNote(false));
     return markPrompt(sections.join("\n"), "session");
   }
 
@@ -884,7 +889,7 @@ Verify the merged changes against the task spec. For each success criterion, che
     if (!omitOperatingEnvelope) {
       sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, /* readOnly */ true));
     }
-    sections.push(renderToolingNote(false));
+    if (!params.workerTools || params.workerTools.shell) sections.push(renderToolingNote(false));
     return markPrompt(sections.join("\n"), "session");
   }
 
@@ -920,7 +925,8 @@ Commit this batch before proceeding to the next.
 - Tool: \`mcp__minsky__session_commit\`
 - Parameters: \`sessionId: "${sessionId}"\`, \`all: true\``);
   } else {
-    sections.push(renderSessionExecNote(taskId));
+    if (!params.workerTools || params.workerTools.shell)
+      sections.push(renderSessionExecNote(taskId));
     // mt#2865: a read-only-intent dispatch never gets commit/PR instructions
     // — those tools are structurally denied by the write-gate guard while
     // the declaration is live, so instructing the agent to use them would
@@ -933,7 +939,9 @@ Commit this batch before proceeding to the next.
   if (hold) {
     sections.push(renderAuthorizedHoldSection(hold));
   }
-  sections.push(renderToolingNote(publicationRequired, hold));
+  if (!params.workerTools || params.workerTools.shell) {
+    sections.push(renderToolingNote(publicationRequired, hold));
+  }
   return markPrompt(sections.join("\n"), "session");
 }
 

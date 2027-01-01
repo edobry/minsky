@@ -363,6 +363,9 @@ function buildDenyMessage(
     `Merge blocked: this PR touches .minsky/rules/** and grows ${TARGET_FILE} by ` +
     `${deltaBytes} bytes (threshold: ${thresholdBytes} bytes) with no ` +
     `\`Size-budget justification:\` marker in the PR body.\n\n` +
+    `With \`compile.shortText: true\`, ${TARGET_FILE} is built from ` +
+    `.minsky/rules/always-loaded/short.md: only growth of that file is measured here, ` +
+    `and growth of the other rules is not.\n\n` +
     `Rule-admission ladder — new guidance content defaults DOWN:\n` +
     `  1. path-scoped \`.claude/rules\` — file-shaped guidance\n` +
     `  2. skill — task-shaped guidance\n` +
