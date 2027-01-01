@@ -524,6 +524,37 @@ describe("DaemonClient.send — transparent session re-initialization (Scope: re
     }
   });
 
+  test("later waiters do not extend an in-flight initialize timeout", async () => {
+    clock.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<void>();
+      const handshakeSignals: AbortSignal[] = [];
+      const { client, sent } = restarted(async (req, signal) => {
+        if (req.method === "initialize") {
+          handshakeSignals.push(signal);
+          await stalled.promise;
+          return jsonResponse({ id: req.id, result: {} }, { sessionId: "new" });
+        }
+        return jsonResponse({ id: req.id, result: "ok" });
+      });
+      await sendAll(client, INIT_REQUEST);
+      const first = sendAll(client, TOOL_CALL).catch((error: unknown) => error);
+      await pass(100, { stepMs: 100 });
+      sendAll(client, { ...TOOL_CALL, id: 3 }).catch((error: unknown) => error);
+      await pass(400, { stepMs: 400 });
+      expect(handshakeSignals).toHaveLength(1);
+      const [firstHandshake] = handshakeSignals;
+      expect(firstHandshake?.aborted).toBe(true);
+      stalled.resolve();
+      await pass(200, { stepMs: 200 });
+      await first;
+      expect(sent.filter(([method]) => method === "initialize").length).toBeGreaterThan(1);
+      expect(clock.getTimerCount()).toBe(0);
+    } finally {
+      clock.useRealTimers();
+    }
+  });
+
   test("the recovery deadline also bounds a stalled replay", async () => {
     clock.useFakeTimers();
     try {

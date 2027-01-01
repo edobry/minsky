@@ -354,9 +354,12 @@ export class DaemonClient {
   // previously established connection failed and needs a new handshake.
   private connection: Connection | null = { id: null };
   private recovery?: Promise<boolean>;
+  private recoveryInFlight = false;
   /** Latest caller deadline participating in the in-flight recovery attempt. */
   private recoveryDeadline = 0;
-  /** In-flight handshake POST whose silence bound may grow as new waiters join. */
+  /** When true, the last recovery attempt failed for a reason that must not be retried. */
+  private recoveryDefinitiveFailure = false;
+  /** In-flight handshake POST silence (never extended when later waiters join). */
   private handshakeSilence: SilenceLimit | null = null;
   private nextHandshakeAt = 0;
   private closed = false;
@@ -511,46 +514,61 @@ export class DaemonClient {
   }
 
   private async waitForRecovery(deadline: number): Promise<boolean> {
-    const previous = this.recoveryDeadline;
     this.recoveryDeadline = Math.max(this.recoveryDeadline, deadline);
-    if (this.recoveryDeadline > previous && this.handshakeSilence) {
-      const remaining = this.recoveryDeadline - Date.now();
-      if (remaining > 0) {
-        this.handshakeSilence.restart(Math.min(this.requestTimeoutMs, remaining));
-      }
-    }
-    if (!this.recovery) {
-      this.recovery = this.reinitialize().finally(() => {
-        this.recovery = undefined;
-        this.recoveryDeadline = 0;
-        this.handshakeSilence = null;
-      });
-    }
-
-    // Every waiter, including the owner, keeps its own retry budget.
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return false;
-    const limit = startSilenceLimit(remaining);
     try {
-      const expired = new Promise<boolean>((resolve) => {
-        limit.signal.addEventListener("abort", () => resolve(false), { once: true });
-      });
-      return await Promise.race([this.recovery, expired]);
+      for (;;) {
+        if (Date.now() >= deadline) return false;
+        if (!this.recovery) {
+          this.recoveryInFlight = true;
+          this.recovery = this.reinitialize().finally(() => {
+            this.recovery = undefined;
+            this.recoveryInFlight = false;
+            this.handshakeSilence = null;
+          });
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return false;
+        const limit = startSilenceLimit(remaining);
+        try {
+          const expired = new Promise<boolean>((resolve) => {
+            limit.signal.addEventListener("abort", () => resolve(false), { once: true });
+          });
+          const ok = await Promise.race([this.recovery, expired]);
+          if (ok) return true;
+          if (this.recoveryInFlight) {
+            if (Date.now() < deadline) continue;
+            return false;
+          }
+          if (this.recoveryDefinitiveFailure) return false;
+          if (Date.now() < deadline && Date.now() < this.recoveryDeadline) continue;
+          return false;
+        } finally {
+          limit.stop();
+        }
+      }
     } finally {
-      limit.stop();
+      if (Date.now() >= this.recoveryDeadline) this.recoveryDeadline = 0;
     }
   }
 
   /** Publish a replacement only after its own matching reply and notification. */
   private async reinitialize(): Promise<boolean> {
-    if (!this.lastInitializeRequest || Date.now() >= this.recoveryDeadline) return false;
+    this.recoveryDefinitiveFailure = false;
+    if (!this.lastInitializeRequest || Date.now() >= this.recoveryDeadline) {
+      this.recoveryDefinitiveFailure = true;
+      return false;
+    }
     // A retiring daemon is still listening while it flushes the final replies.
     // All waiters share this delay, and it consumes the original retry budget.
-    if (this.nextHandshakeAt >= this.recoveryDeadline) return false;
+    if (this.nextHandshakeAt >= this.recoveryDeadline) {
+      this.recoveryDefinitiveFailure = true;
+      return false;
+    }
     const delay = this.nextHandshakeAt - Date.now();
     if (delay > 0) {
       await this.sleep(delay);
       if (this.closed || Date.now() < this.nextHandshakeAt || Date.now() >= this.recoveryDeadline) {
+        this.recoveryDefinitiveFailure = true;
         return false;
       }
     }
@@ -561,25 +579,40 @@ export class DaemonClient {
       let accepted = false;
       for await (const reply of this.sendWithRetry(replay, this.recoveryDeadline, candidate)) {
         if (!isReply(reply)) continue;
-        if (accepted || reply.id !== replay.id || reply.error) return false;
+        if (accepted || reply.id !== replay.id || reply.error) {
+          this.recoveryDefinitiveFailure = true;
+          return false;
+        }
         if (!reply.result || typeof reply.result !== "object" || Array.isArray(reply.result)) {
+          this.recoveryDefinitiveFailure = true;
           return false;
         }
         accepted = true;
       }
-      if (!accepted || !candidate.id || this.closed) return false;
+      if (!accepted || !candidate.id || this.closed) {
+        this.recoveryDefinitiveFailure = true;
+        return false;
+      }
       if (this.lastInitializedNotification) {
         const messages = this.postOnce(this.lastInitializedNotification, candidate, true);
         for await (const message of messages) {
-          if (message.error) return false;
+          if (message.error) {
+            this.recoveryDefinitiveFailure = true;
+            return false;
+          }
         }
       }
-      if (this.closed || Date.now() >= this.recoveryDeadline) return false;
+      if (this.closed || Date.now() >= this.recoveryDeadline) {
+        this.recoveryDefinitiveFailure = true;
+        return false;
+      }
       this.connection = candidate;
       this.log("[shim] re-initialize succeeded; retrying original request");
       return true;
-    } catch {
-      // intentional-swallow: all waiters receive the same explicit session-lost failure.
+    } catch (err) {
+      if (!(err instanceof UnconfirmedDeliveryError && err.kind === "timeout")) {
+        this.recoveryDefinitiveFailure = true;
+      }
       return false;
     }
   }
