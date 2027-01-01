@@ -89,6 +89,40 @@ describe("Grok Build plan usage", () => {
     expect(read({})).toMatchObject({ paidUsage: "off", includedOnly: true });
   });
 
+  test("keeps a capped CLI zero separate from verified account usage", () => {
+    // mt#7244: Grok's dashboard showed additional usage despite this CLI reading.
+    const meter = { mode: "limited", usedCents: 0, limitCents: 100 };
+    const result = read({ plan: "Ultra", payAsYouGo: { ...meter, email: "private" } });
+    expect(result).toMatchObject({
+      payAsYouGo: meter,
+      paidUsage: "unverified",
+      includedOnly: false,
+      weekly: { remainingFraction: 0.575 },
+    });
+    expect(result.how).toContain("Grok CLI reports $0.00 of $1.00");
+    expect(result.how).toContain("Usage & Billing");
+    expect(JSON.stringify(result)).not.toContain("private");
+  });
+
+  test("shows reported cents without inventing an amount or echoing unknown fields", () => {
+    const payAsYouGo = { mode: "limited", usedCents: 51, limitCents: 200 };
+    const result = read({ payAsYouGo });
+    expect(result).toMatchObject({ payAsYouGo, paidUsage: "unverified", includedOnly: false });
+    expect(result.how).toContain("Grok CLI reports $0.51 of $2.00");
+    for (const usedCents of [undefined, null, "0", -1, 0.1, Number.MAX_SAFE_INTEGER + 1]) {
+      const partial = read({ payAsYouGo: { ...payAsYouGo, usedCents } });
+      expect(partial).toMatchObject({
+        payAsYouGo: { mode: "limited", usedCents: null, limitCents: 200 },
+        paidUsage: "unverified",
+      });
+      expect(partial.how).toContain("$2.00 limit");
+      expect(partial.how).toContain("usage unknown");
+      expect(partial.how).not.toContain("$0.00");
+    }
+    expect(read({ payAsYouGo: { mode: "private" } })).toMatchObject({ payAsYouGo: null });
+    expect(grokPlan(null, now)).toMatchObject({ payAsYouGo: null });
+  });
+
   test("asks for a billing check once paid usage appears, or when it cannot be ruled out", () => {
     for (const patch of [
       { payAsYouGo: { mode: "unlimited", usedCents: 1 } },
