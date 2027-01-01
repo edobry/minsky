@@ -47,6 +47,7 @@ import {
 } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
+  MigrationRefusedError,
   reportReviewerMigrationApprovalRequired,
   type TerminationMessageSink,
 } from "@minsky/domain/persistence/migration-approval-message";
@@ -114,7 +115,9 @@ export async function runReviewerMigrationScript(
   } catch (err: unknown) {
     survivingError = err;
     hasError = true;
-    logError(`[reviewer migrate] FAILED: ${getLoggableErrorSummary(err)}`);
+    const failureDetail =
+      err instanceof MigrationRefusedError ? err.message : getLoggableErrorSummary(err);
+    logError(`[reviewer migrate] FAILED: ${failureDetail}`);
     exitCode = 1;
   } finally {
     // Best-effort pool shutdown so the process doesn't hang on an open

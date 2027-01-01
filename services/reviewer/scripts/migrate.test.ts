@@ -250,6 +250,31 @@ describe("runReviewerMigrationScript", () => {
     expect(written).toEqual([]);
   });
 
+  test("logs the full MigrationRefusedError text without log-summary truncation", async () => {
+    const tailMarker = "OPERATOR_TAIL_MARKER";
+    const longMessage = `${"pending-metadata-".repeat(140)}${tailMarker}`;
+    expect(longMessage.length).toBeGreaterThan(2000);
+
+    const logged: string[] = [];
+    const exitCode = await runReviewerMigrationScript({
+      env: makeReviewerJobEnv(),
+      argv: REVIEWER_ARGV,
+      resolveLocalMigrationLogin: () => null,
+      createMigrationDb: () => makeFakeDb(),
+      applyMigrations: async () => {
+        throw new MigrationRefusedError(longMessage);
+      },
+      terminationSink: { write: () => ({ written: true, bytesWritten: 1 }) },
+      log: () => {},
+      logError: (line) => logged.push(line),
+    });
+
+    expect(exitCode).toBe(1);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain(tailMarker);
+    expect(logged[0].length).toBeGreaterThan(longMessage.length);
+  });
+
   test("preserves exit code 1 when the termination sink fails or throws", async () => {
     const failedSinkExit = await runReviewerMigrationScript({
       env: makeReviewerJobEnv(),
