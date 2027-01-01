@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import {
+  GitHubApiError,
+  handleOctokitError,
+} from "../../packages/domain/src/repository/github-error-handler";
+import {
   checkDenial,
   findGhApiEndpoint,
   findGhApiMethod,
@@ -45,6 +49,31 @@ describe("gh target flags are ignored before rules are matched (mt#5793)", () =>
     expect(findGhApiMethod(args)).toBe("PUT");
   });
 });
+
+// mt#3532: a branch name can look like a mutation to the hook even in a read-only query.
+it.each(["team/createPullRequest", "team/convertPullRequestToDraft"])(
+  "allows the emitted classic protection read for %s",
+  (branch) => {
+    let command: string | undefined;
+    try {
+      handleOctokitError(Object.assign(new Error("Forbidden"), { status: 403 }), {
+        operation: "read branch protection",
+        owner: "owner",
+        repo: "repo",
+        protectionReadBranch: branch,
+      });
+    } catch (error) {
+      if (!(error instanceof GitHubApiError)) throw error;
+      command = error.message.split("\n").find((line) => line.includes("gh api graphql -f"));
+    }
+    if (!command) throw new Error("Expected a runnable GraphQL read");
+    expect(command).toContain(`refs/heads/${branch}`);
+    expect(parseCommands(command)).toMatchObject([
+      { binary: "gh", args: expect.arrayContaining(["api", "graphql"]) },
+    ]);
+    expect(denied(command)).toBe(false);
+  }
+);
 
 describe("gh api graphql with the query in a file (mt#5793)", () => {
   const CREATE = "mutation { createPullRequest(input: {}) { clientMutationId } }";
