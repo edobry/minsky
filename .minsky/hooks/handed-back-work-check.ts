@@ -184,8 +184,28 @@ const ROUTE_PURPOSE =
 const SEARCH_RESULT =
   /^(?:(?:I|we) )?(?:found (?:none|nothing|(?:no|only) (?:other |viable |different )?(?:alternatives?|routes?|ways?|match(?:es)?))|no (?:other |viable )?(?:alternative|route|way|match)|neither (?:has|offers|provides|turned up) (?:another (?:way|route)|an alternative)|(?:both|all|they) require (?:a |the |your )?(?:physical (?:key|token|switch)|approval|input|decision|presence|phone code))[.!?]?$/i;
 
+// A named purpose must be grounded in this request. "Without you" alone does not
+// make a search for a different goal relevant. Compare complete words, ignoring articles.
+const NAMED_ROUTE =
+  / for (?:an? |another |any |a different |an alternative )?(?:alternative|route|way|workaround) to (.{1,160}?)(?: without (?:you|your (?:help|input)|asking))?$/i;
+
+function goalWords(text: string): string {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+    .filter((word) => !/^(?:a|an|the)$/.test(word))
+    .join(" ");
+}
+
+function searchObjects(search: string, asked: string): string {
+  const clause = search.replace(/[.!?]$/, "");
+  const named = NAMED_ROUTE.exec(clause);
+  if (!named?.[1]) return clause.replace(ROUTE_PURPOSE, "");
+  const goal = goalWords(named[1]);
+  const request = goalWords(elideQuotedAndCodeContexts(asked));
+  return goal && ` ${request} `.includes(` ${goal} `) ? clause.slice(0, named.index) : clause;
+}
+
 /** Count only direct objects of completed, relevant searches and their immediate result. */
-function searchedForAnotherWay(text: string): boolean {
+function searchedForAnotherWay(text: string, asked: string): boolean {
   const noTask = /\b(?:there is|there's|I have) no task\b/i.test(text);
   const source = noTask
     ? /^(?:skills?|tools? folders?|owner)$/i
@@ -205,7 +225,7 @@ function searchedForAnotherWay(text: string): boolean {
     const [search = "", result = ""] = action.split(
       /(?:,?\s+(?:and|so|but)\s+|,\s+)(?=(?:(?:I|we) )?(?:found|no |neither |both |all |they ))/i
     );
-    const objects = search.replace(/[.!?]$/, "").replace(ROUTE_PURPOSE, "");
+    const objects = searchObjects(search, asked);
     for (const part of objects.split(/,\s*(?:and\s+)?|\s+and\s+/i)) {
       const object = part
         .replace(SEARCH_ACTOR, "")
@@ -225,7 +245,7 @@ function searchedForAnotherWay(text: string): boolean {
   return false;
 }
 
-function limitWithoutAnswer(text: string, finding?: Finding): string | undefined {
+function limitWithoutAnswer(text: string, asked: string, finding?: Finding): string | undefined {
   const prose = elideQuotedAndCodeContexts(text.replace(/’/g, "'")).replace(/\s+/g, " ");
   const match = LIMITS.map((pattern) => pattern.exec(prose)).find(Boolean);
   if (!match) return;
@@ -248,7 +268,7 @@ function limitWithoutAnswer(text: string, finding?: Finding): string | undefined
   }
   if (
     (!activeStep && OTHER_WAY.test(prose) && TAKING_IT.test(prose)) ||
-    searchedForAnotherWay(prose)
+    searchedForAnotherWay(prose, asked)
   )
     return;
   return match[0];
@@ -276,7 +296,8 @@ export function decide({ message, last, continued }: DecideParams): Decision {
     pending &&
     pending !== hashJudgedText(message.text)
   ) {
-    const limit = !judgement?.pass && limitWithoutAnswer(message.text, judgement?.finding);
+    const limit =
+      !judgement?.pass && limitWithoutAnswer(message.text, message.asked, judgement?.finding);
     if (limit) {
       return {
         outcome: "hold",
