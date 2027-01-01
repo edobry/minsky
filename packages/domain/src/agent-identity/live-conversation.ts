@@ -32,7 +32,7 @@
  * @see packages/shared/src/conversation-pid-map.ts — the mapping this reads
  */
 
-import { isValidAgentId } from "./format";
+import { isValidAgentId, parseAgentId } from "./format";
 import { KNOWN_KINDS, type KnownKind } from "./kinds";
 import {
   readConversationMapping,
@@ -95,6 +95,25 @@ export function resolveConversationAgentIdFromEnv(
   const raw = env[CLAUDE_CODE_SESSION_ID_ENV];
   if (typeof raw !== "string") return null;
   return toConversationAgentId(raw.trim());
+}
+
+/**
+ * Whether `conversationAgentId` may be stamped onto `tools/call` frames for a
+ * client whose `initialize` handshake identified `observedClientKind` (mt#7161).
+ *
+ * Shared by both wire writers (the local-daemon shim and the stdio proxy) so
+ * neither stamps an inherited `com.anthropic.claude-code` agentId onto a
+ * different recognized client such as Antigravity (`antigravity-client`), even
+ * if the spawn-time `ps` ancestor walk failed.
+ */
+export function isAgentIdCompatibleWithClientKind(
+  conversationAgentId: string,
+  observedClientKind: KnownKind | null | undefined
+): boolean {
+  if (!observedClientKind || observedClientKind === KNOWN_KINDS.UNKNOWN) return true;
+  const parsed = parseAgentId(conversationAgentId);
+  if (!parsed) return true;
+  return parsed.kind === observedClientKind;
 }
 
 /**

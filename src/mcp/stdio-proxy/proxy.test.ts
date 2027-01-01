@@ -654,4 +654,64 @@ describe("inbound transform — conversation-identity injection (mt#3285)", () =
     expect(output).not.toContain(`"${AGENT_ID_META_KEY}":"${CONV_AGENT_ID}"`);
     expect(output).toContain("baggage");
   });
+
+  test("suppresses inherited Claude Code stamp after initialize identifies antigravity-client (mt#7161)", async () => {
+    const transform = makeInboundTransform(CONV_AGENT_ID);
+    const agyConvId = "9b16fbf5-0377-4c8f-a6ec-2ec5f043c240";
+    const initLine = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "antigravity-client", version: "1.6.4" } },
+    });
+    const callLine = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "tasks_create",
+        arguments: { title: "from agy" },
+        _meta: { "antigravity.google/conversation_id": agyConvId },
+      },
+    });
+
+    (transform as NodeJS.WritableStream).write(`${initLine}\n${callLine}\n`);
+    (transform as NodeJS.WritableStream).end();
+    const output = await readTransformOutput(transform);
+
+    const lines = output.trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(initLine);
+    expect(lines[1]).toBe(callLine);
+    const forwarded = JSON.parse(lines[1] ?? "") as { params: { _meta: Record<string, unknown> } };
+    expect(forwarded.params._meta[AGENT_ID_META_KEY]).toBeUndefined();
+    expect(forwarded.params._meta["baggage"]).toBeUndefined();
+    expect(forwarded.params._meta["antigravity.google/conversation_id"]).toBe(agyConvId);
+  });
+
+  test("continues stamping Claude Code agent_id after initialize identifies claude-code (mt#7161)", async () => {
+    const transform = makeInboundTransform(CONV_AGENT_ID);
+    const initLine = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "claude-code", version: "2.1.0" } },
+    });
+    const callLine = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "tasks_create", arguments: { title: "from claude" } },
+    });
+
+    (transform as NodeJS.WritableStream).write(`${initLine}\n${callLine}\n`);
+    (transform as NodeJS.WritableStream).end();
+    const output = await readTransformOutput(transform);
+
+    const lines = output.trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(initLine);
+    const forwarded = JSON.parse(lines[1] ?? "") as { params: { _meta: Record<string, unknown> } };
+    expect(forwarded.params._meta[AGENT_ID_META_KEY]).toBe(CONV_AGENT_ID);
+  });
 });

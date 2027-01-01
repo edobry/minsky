@@ -48,11 +48,7 @@
 
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { parseAgentId, serializeAgentId } from "@minsky/domain/agent-identity/format";
-import {
-  KNOWN_KINDS,
-  normalizeClientInfoNameToKind,
-  type KnownKind,
-} from "@minsky/domain/agent-identity/kinds";
+import { normalizeClientInfoNameToKind, type KnownKind } from "@minsky/domain/agent-identity/kinds";
 import {
   PROCESS_AGENT_ID_META_KEY,
   getDefaultProcessSignals,
@@ -66,12 +62,12 @@ import {
 } from "@minsky/domain/agent-identity/baggage";
 import {
   CLAUDE_CODE_SESSION_ID_ENV,
+  isAgentIdCompatibleWithClientKind,
   resolveConversationAgentIdFromEnv,
   resolveHarness,
   resolveHarnessPid,
   resolveLiveConversationAgentId,
   type HarnessKind,
-  type ResolvedHarness,
 } from "@minsky/domain/agent-identity/live-conversation";
 import type { JsonRpcMessage } from "./protocol";
 
@@ -79,13 +75,9 @@ export { AGENT_ID_META_KEY, BAGGAGE_META_KEY, PROCESS_AGENT_ID_META_KEY };
 
 export {
   CLAUDE_CODE_SESSION_ID_ENV,
-  KNOWN_KINDS,
   resolveHarness,
   resolveHarnessPid,
   resolveLiveConversationAgentId,
-  type HarnessKind,
-  type KnownKind,
-  type ResolvedHarness,
 };
 
 /**
@@ -252,11 +244,7 @@ export function allowsConversationStampForClient(
   conversationAgentId: string,
   processIdentity: ShimProcessIdentity | undefined
 ): boolean {
-  const observedKind = processIdentity?.clientKind();
-  if (!observedKind || observedKind === KNOWN_KINDS.UNKNOWN) return true;
-  const parsed = parseAgentId(conversationAgentId);
-  if (!parsed) return true;
-  return parsed.kind === observedKind;
+  return isAgentIdCompatibleWithClientKind(conversationAgentId, processIdentity?.clientKind());
 }
 
 /**

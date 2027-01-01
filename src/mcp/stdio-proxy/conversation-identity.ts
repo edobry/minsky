@@ -49,11 +49,9 @@ import {
   CLAUDE_CODE_SESSION_ID_ENV,
   CONVERSATION_MAPPING_TTL_MS,
   resolveConversationAgentIdFromEnv,
-  resolveHarness,
   resolveLiveConversationAgentId,
   resetConversationMappingCache,
   type HarnessKind,
-  type ResolvedHarness,
 } from "@minsky/domain/agent-identity/live-conversation";
 import type { JsonRpcMessage } from "./tools";
 
@@ -62,11 +60,8 @@ export { BAGGAGE_META_KEY };
 export {
   CLAUDE_CODE_SESSION_ID_ENV,
   CONVERSATION_MAPPING_TTL_MS,
-  resolveHarness,
   resolveLiveConversationAgentId,
   resetConversationMappingCache,
-  type HarnessKind,
-  type ResolvedHarness,
 };
 
 /**
