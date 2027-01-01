@@ -51,7 +51,7 @@ import {
   injectAgentIdMeta,
   redactAgentId,
 } from "./conversation-identity";
-import { resolveHarnessPid } from "@minsky/shared/conversation-pid-map";
+import { resolveHarness } from "@minsky/shared/conversation-pid-map";
 import { armChildMemoryCeiling, writeChildBreachRecord } from "./child-memory-ceiling";
 import type { MemoryCeilingBreach, StoppableWatcher } from "../orphan-exit";
 
@@ -370,16 +370,11 @@ export class MinskyStdioProxy {
       this.childCommand = resolved.command;
       this.childArgs = resolved.args;
     }
-    this.conversationAgentId =
-      options.conversationAgentId !== undefined
-        ? options.conversationAgentId
-        : resolveConversationAgentId();
-
-    // mt#3900: the ancestor walk shells out to `ps`, and the answer cannot
-    // change for this process's lifetime — so resolve it once here, never per
-    // frame. null means "no harness ancestor found" (manual invocation, a
-    // non-Claude-Code parent, tests), in which case the per-frame resolution
-    // below degrades to the spawn-time env value exactly as before.
+    // mt#3900 + mt#7161: the ancestor walk shells out to `ps`, and the answer
+    // cannot change for this process's lifetime — so resolve it once here, never
+    // per frame. Knowing the nearest harness lets us both key the Claude PID map
+    // and suppress inherited `CLAUDE_CODE_SESSION_ID` when a non-Claude client
+    // (such as `agy`) was launched from a Claude shell.
     //
     // A caller that supplied `conversationAgentId` explicitly is CONTROLLING
     // identity — including `null` for "identity inactive" — so the mapping must
@@ -387,12 +382,24 @@ export class MinskyStdioProxy {
     // the mapping. Without this, a test asking for an inactive identity would
     // still get one from whatever mapping happens to exist on the machine
     // running the suite, which is exactly what surfaced here.
+    const detectedHarness =
+      options.harnessPid !== undefined || options.conversationAgentId !== undefined
+        ? null
+        : resolveHarness();
+
+    this.conversationAgentId =
+      options.conversationAgentId !== undefined
+        ? options.conversationAgentId
+        : resolveConversationAgentId(process.env, detectedHarness?.harness);
+
     this.harnessPid =
       options.harnessPid !== undefined
         ? options.harnessPid
         : options.conversationAgentId !== undefined
           ? null
-          : resolveHarnessPid();
+          : detectedHarness?.harness === "claude-code"
+            ? detectedHarness.pid
+            : null;
   }
 
   /**

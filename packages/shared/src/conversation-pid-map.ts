@@ -162,10 +162,40 @@ export interface ConversationPidMapping {
 }
 
 /**
- * Process names accepted as "the harness". Matched against the basename of the
- * executable, case-sensitively.
+ * Agent harness identified by the process-tree walk (mt#7161).
+ *
+ * - `"claude-code"`: Claude Code (CLI and desktop Code tab). Uses the
+ *   `<claude-pid> -> conversationId` map so in-process `/clear` and `compact`
+ *   switches reach the MCP proxy/shim.
+ * - `"antigravity"`: Google Antigravity (`agy` CLI and desktop app). Must NOT
+ *   write to or read from an ancestor Claude process's PID map; Antigravity
+ *   carries its own per-request `_meta["antigravity.google/conversation_id"]`.
  */
-const HARNESS_PROCESS_NAMES: readonly string[] = ["claude"];
+export type HarnessKind = "claude-code" | "antigravity";
+
+export interface ResolvedHarness {
+  readonly pid: number;
+  readonly harness: HarnessKind;
+}
+
+/**
+ * Process names recognized as an agent harness, matched against the basename
+ * of the executable, case-sensitively.
+ *
+ * Listing Antigravity's executables alongside `claude` ensures the ancestor
+ * walk STOPS at the nearest client process instead of walking past a nested
+ * `agy` worker into the `claude` chat that launched it (mt#7161):
+ * - `antigravity`: the binary `/opt/homebrew/bin/agy` `exec`s (agy 1.6.4)
+ * - `agy`: direct binary or wrapper name
+ * - `language_server`, `Antigravity`: Antigravity desktop app processes
+ */
+const PROCESS_NAME_TO_HARNESS: Readonly<Record<string, HarnessKind>> = {
+  claude: "claude-code",
+  agy: "antigravity",
+  antigravity: "antigravity",
+  Antigravity: "antigravity",
+  language_server: "antigravity",
+};
 
 /**
  * How many ancestors to examine before giving up.
@@ -303,25 +333,29 @@ function ownParentPid(): number {
 }
 
 /**
- * Walk up from `startPid` to the nearest harness process and return its pid.
+ * Walk up from `startPid` to the nearest recognized harness process and return
+ * both its pid and which harness it is (mt#7161).
  *
- * Returns null when no harness ancestor is found within {@link MAX_ANCESTOR_HOPS}
- * — a non-Claude-Code parent, a manually launched proxy, a test. Callers fall
- * back to their existing behavior rather than guessing.
+ * Stopping at the FIRST recognized harness is load-bearing: when a Claude Code
+ * chat launches an `agy` worker from its shell (`hook -> agy -> zsh -> claude`),
+ * walking past `agy` would land on the chat's `claude` process, letting the
+ * worker overwrite the chat's mapping or read the chat's id as its own.
  *
- * Both the SessionStart writer and the proxy reader MUST use this same
- * function; that shared use is the whole point of putting it here.
+ * Returns null when no recognized harness ancestor is found within
+ * {@link MAX_ANCESTOR_HOPS} (a bare shell, CI, or a manually launched proxy).
  */
-export function resolveHarnessPid(
+export function resolveHarness(
   startPid: number = ownParentPid(),
   readInfo: (pid: number) => { ppid: number; comm: string } | null = readProcessInfo
-): number | null {
+): ResolvedHarness | null {
   let pid = startPid;
 
   for (let hop = 0; hop < MAX_ANCESTOR_HOPS; hop++) {
     const info = readInfo(pid);
     if (!info) return null;
-    if (HARNESS_PROCESS_NAMES.includes(info.comm)) return pid;
+    const basename = info.comm.slice(info.comm.lastIndexOf("/") + 1);
+    const harness = PROCESS_NAME_TO_HARNESS[basename];
+    if (harness !== undefined) return { pid, harness };
 
     // pid 1 (init/launchd) has itself or 0 as parent; either way there is
     // nothing above it worth examining.
@@ -330,6 +364,26 @@ export function resolveHarnessPid(
   }
 
   return null;
+}
+
+/**
+ * Walk up from `startPid` to the nearest harness process and return its pid
+ * when that nearest harness is Claude Code, or null otherwise.
+ *
+ * Returns null when no harness ancestor is found within {@link MAX_ANCESTOR_HOPS}
+ * OR when the nearest harness is a non-Claude client such as Antigravity
+ * (`agy`, `antigravity`, `Antigravity`, `language_server`) — a nested worker
+ * must never address an ancestor `claude` process's mapping (mt#7161).
+ *
+ * Both the SessionStart writer and the proxy/shim readers MUST use this same
+ * walk; that shared use is the whole point of putting it here (mt#3900).
+ */
+export function resolveHarnessPid(
+  startPid: number = ownParentPid(),
+  readInfo: (pid: number) => { ppid: number; comm: string } | null = readProcessInfo
+): number | null {
+  const found = resolveHarness(startPid, readInfo);
+  return found?.harness === "claude-code" ? found.pid : null;
 }
 
 /**

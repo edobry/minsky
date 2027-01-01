@@ -21,7 +21,9 @@ import {
 import {
   CONVERSATION_MAPPING_TTL_MS,
   resetConversationMappingCache,
+  toConversationAgentId,
 } from "@minsky/domain/agent-identity/live-conversation";
+import { KNOWN_KINDS } from "@minsky/domain/agent-identity/kinds";
 import {
   GEN_AI_CONVERSATION_ID_KEY,
   MAX_BAGGAGE_MEMBERS,
@@ -54,6 +56,22 @@ describe("resolveConversationAgentId", () => {
 
   test("returns null for an empty string", () => {
     expect(resolveConversationAgentId({ CLAUDE_CODE_SESSION_ID: "" })).toBeNull();
+  });
+
+  test("mt#7161: suppresses inherited CLAUDE_CODE_SESSION_ID when nearest harness is antigravity", () => {
+    expect(
+      resolveConversationAgentId({ CLAUDE_CODE_SESSION_ID: VALID_UUID }, "antigravity")
+    ).toBeNull();
+    expect(resolveConversationAgentId({ CLAUDE_CODE_SESSION_ID: VALID_UUID }, "claude-code")).toBe(
+      EXPECTED_AGENT_ID
+    );
+  });
+
+  test("mt#7161: toConversationAgentId honors an explicit non-Claude client kind", () => {
+    expect(toConversationAgentId(VALID_UUID, KNOWN_KINDS.ANTIGRAVITY)).toBe(
+      `com.google.antigravity:conv:${VALID_UUID}`
+    );
+    expect(toConversationAgentId(VALID_UUID)).toBe(EXPECTED_AGENT_ID);
   });
 });
 

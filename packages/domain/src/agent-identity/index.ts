@@ -35,6 +35,7 @@ export {
   readDeclaredIdentity,
   buildDeclaredIdentityKeys,
   DEFAULT_DECLARED_IDENTITY_KEYS,
+  ANTIGRAVITY_CONVERSATION_ID_META_KEY,
 } from "./declared";
 export type { DeclaredIdentityKey, DeclaredIdentityHit, DeclaredKeyForm } from "./declared";
 

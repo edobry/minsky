@@ -11,7 +11,7 @@ import {
 } from "./resolve";
 import { AGENT_ID_META_KEY } from "./layer2";
 import { BAGGAGE_META_KEY, GEN_AI_CONVERSATION_ID_KEY } from "./baggage";
-import { buildDeclaredIdentityKeys } from "./declared";
+import { ANTIGRAVITY_CONVERSATION_ID_META_KEY, buildDeclaredIdentityKeys } from "./declared";
 import { KNOWN_KINDS } from "./kinds";
 import { PROCESS_AGENT_ID_META_KEY, type ProcessSignals } from "./layer1";
 
@@ -175,7 +175,13 @@ describe("resolveAgentIdWithLayer (provenance output, mt#3986)", () => {
     expect(resolution.layer).toBe(1);
     expect(resolution.keyThatAnswered).toBeNull();
     expect(events.length).toBe(1);
-    expect(events[0]?.keysTried).toEqual([AGENT_ID_META_KEY, BAGGAGE_META_KEY]);
+    // Expectation updated in mt#7161: DEFAULT_DECLARED_IDENTITY_KEYS now includes
+    // `antigravity.google/conversation_id`. Previously: [AGENT_ID_META_KEY, BAGGAGE_META_KEY].
+    expect(events[0]?.keysTried).toEqual([
+      AGENT_ID_META_KEY,
+      BAGGAGE_META_KEY,
+      ANTIGRAVITY_CONVERSATION_ID_META_KEY,
+    ]);
     expect(events[0]?.layer).toBe(1);
     expect(events[0]?.agentId).toBe(resolution.agentId);
   });
@@ -190,11 +196,34 @@ describe("resolveAgentIdWithLayer (provenance output, mt#3986)", () => {
       onFallback: (event) => events.push(event),
     });
 
+    // Expectation updated in mt#7161: includes `antigravity.google/conversation_id`
+    // before the configured protocol key.
     expect(events[0]?.keysTried).toEqual([
       AGENT_ID_META_KEY,
       BAGGAGE_META_KEY,
+      ANTIGRAVITY_CONVERSATION_ID_META_KEY,
       "io.modelcontextprotocol/conversationId",
     ]);
+  });
+
+  test("mt#7161: resolves Antigravity worker calls to com.google.antigravity:conv:<id>", () => {
+    const resolution = resolveAgentIdWithLayer({
+      clientInfo: { name: "antigravity-client" },
+      extras: {
+        mcpReq: {
+          _meta: {
+            [ANTIGRAVITY_CONVERSATION_ID_META_KEY]: CONVERSATION_UUID,
+            "antigravity.google/root_conversation_id": CONVERSATION_UUID,
+          },
+        },
+      },
+      signals: BASE_SIGNALS,
+    });
+
+    expect(resolution.layer).toBe(2);
+    expect(resolution.keyThatAnswered).toBe(ANTIGRAVITY_CONVERSATION_ID_META_KEY);
+    expect(resolution.agentId).toBe(`${KNOWN_KINDS.ANTIGRAVITY}:conv:${CONVERSATION_UUID}`);
+    expect(isConversationGrain(resolution)).toBe(true);
   });
 
   test("mt#5326: the fallback event carries _meta key NAMES, sorted, and no values", () => {

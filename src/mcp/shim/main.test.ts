@@ -741,4 +741,25 @@ describe("handleLine — process identity when no conversation resolves (mt#5446
   test("before any initialize, the id is the unknown-kind hash form", () => {
     expect(new ShimProcessIdentity(SIGNALS_A).agentId()).toMatch(/^unknown:hash:[0-9a-f]{16}$/);
   });
+
+  test("mt#7161: does NOT stamp an inherited Claude Code agentId onto an antigravity-client call", async () => {
+    const claudeChatId = "com.anthropic.claude-code:conv:cc49e097-9f80-4d90-9e13-1dc306506773";
+    const workerConvId = "7f85e127-091c-4931-af28-27efe76c2907";
+    const sent = await run(
+      [
+        initializeAs("antigravity-client"),
+        toolCall({ "antigravity.google/conversation_id": workerConvId }),
+      ],
+      {
+        conversationAgentId: claudeChatId,
+        processIdentity: new ShimProcessIdentity(SIGNALS_A),
+      }
+    );
+    const meta = metaOf(sent[1]);
+    // Must never shadow Antigravity's conversation id with Claude Code's.
+    expect(meta[AGENT_ID_META_KEY]).toBeUndefined();
+    expect(meta[BAGGAGE_META_KEY]).toBeUndefined();
+    expect(meta["antigravity.google/conversation_id"]).toBe(workerConvId);
+    expect(meta[PROCESS_AGENT_ID_META_KEY]).toMatch(/^com\.google\.antigravity:proc:[0-9a-f]{16}$/);
+  });
 });

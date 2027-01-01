@@ -3,6 +3,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import {
+  ANTIGRAVITY_CONVERSATION_ID_META_KEY,
   DEFAULT_DECLARED_IDENTITY_KEYS,
   buildDeclaredIdentityKeys,
   isReservedMcpKey,
@@ -17,6 +18,7 @@ import { serializeAgentId } from "./format";
 const UUID = "2154425b-1c30-4f0e-9d51-0b73b9a2f5a1";
 const OTHER_UUID = "9f8e7d6c-5b4a-4392-8271-605f4e3d2c1b";
 const DECLARED_AGENT_ID = `${KNOWN_KINDS.CLAUDE_CODE}:conv:${UUID}`;
+const ANTIGRAVITY_CLIENT = "antigravity-client";
 
 /** A hypothetical protocol-native key — MCP defines none today (see declared.ts). */
 const PROTOCOL_KEY = "io.modelcontextprotocol/conversationId";
@@ -31,19 +33,31 @@ function expectHit(hit: DeclaredIdentityHit | null): DeclaredIdentityHit {
 }
 
 describe("DEFAULT_DECLARED_IDENTITY_KEYS", () => {
+  // Expectation updated in mt#7161: adds Antigravity's native per-request
+  // conversation id key (`antigravity.google/conversation_id`) after
+  // `io.minsky/agent_id` and `baggage`. Previously: [AGENT_ID_META_KEY, BAGGAGE_META_KEY].
   test("is data, in the documented order", () => {
     expect(DEFAULT_DECLARED_IDENTITY_KEYS.map((k) => k.key)).toEqual([
       AGENT_ID_META_KEY,
       BAGGAGE_META_KEY,
+      ANTIGRAVITY_CONVERSATION_ID_META_KEY,
     ]);
   });
 });
 
 describe("buildDeclaredIdentityKeys", () => {
+  // Expectation updated in mt#7161: DEFAULT_DECLARED_IDENTITY_KEYS now includes
+  // `antigravity.google/conversation_id`, so a configured protocol key lands at index 3.
+  // Previously: [AGENT_ID_META_KEY, BAGGAGE_META_KEY, PROTOCOL_KEY] (index 2).
   test("appends a key under a reserved MCP prefix", () => {
     const keys = buildDeclaredIdentityKeys(PROTOCOL_KEY);
-    expect(keys.map((k) => k.key)).toEqual([AGENT_ID_META_KEY, BAGGAGE_META_KEY, PROTOCOL_KEY]);
-    expect(keys[2]?.form).toBe("conversation-id");
+    expect(keys.map((k) => k.key)).toEqual([
+      AGENT_ID_META_KEY,
+      BAGGAGE_META_KEY,
+      ANTIGRAVITY_CONVERSATION_ID_META_KEY,
+      PROTOCOL_KEY,
+    ]);
+    expect(keys[3]?.form).toBe("conversation-id");
   });
 
   test("ignores a key that is not under a reserved MCP prefix", () => {
@@ -195,5 +209,42 @@ describe("readDeclaredIdentity", () => {
       expect(hit.parsed.kind).toBe(KNOWN_KINDS.CLAUDE_CODE);
       expect(hit.parsed.scope).toBe("conv");
     }
+  });
+
+  test("resolves Antigravity's native conversation_id with its client kind (mt#7161)", () => {
+    const hit = expectHit(
+      readDeclaredIdentity(
+        metaExtras({ [ANTIGRAVITY_CONVERSATION_ID_META_KEY]: UUID }),
+        DEFAULT_DECLARED_IDENTITY_KEYS,
+        ANTIGRAVITY_CLIENT
+      )
+    );
+    expect(hit.key).toBe(ANTIGRAVITY_CONVERSATION_ID_META_KEY);
+    expect(serializeAgentId(hit.parsed)).toBe(`${KNOWN_KINDS.ANTIGRAVITY}:conv:${UUID}`);
+  });
+
+  test("ignores whitespace-only Antigravity conversation_id values (mt#7161)", () => {
+    expect(
+      readDeclaredIdentity(
+        metaExtras({ [ANTIGRAVITY_CONVERSATION_ID_META_KEY]: "   " }),
+        DEFAULT_DECLARED_IDENTITY_KEYS,
+        ANTIGRAVITY_CLIENT
+      )
+    ).toBeNull();
+  });
+
+  test("io.minsky/agent_id still outranks antigravity.google/conversation_id", () => {
+    const hit = expectHit(
+      readDeclaredIdentity(
+        metaExtras({
+          [AGENT_ID_META_KEY]: DECLARED_AGENT_ID,
+          [ANTIGRAVITY_CONVERSATION_ID_META_KEY]: OTHER_UUID,
+        }),
+        DEFAULT_DECLARED_IDENTITY_KEYS,
+        ANTIGRAVITY_CLIENT
+      )
+    );
+    expect(hit.key).toBe(AGENT_ID_META_KEY);
+    expect(hit.parsed.id).toBe(UUID);
   });
 });

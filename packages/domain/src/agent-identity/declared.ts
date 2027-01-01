@@ -51,6 +51,13 @@ export interface DeclaredIdentityKey {
 }
 
 /**
+ * `_meta` key Google Antigravity (desktop app and `agy` CLI) sends on every
+ * MCP `tools/call` request, carrying the calling conversation's id (observed
+ * in live daemon fallback logs, mt#7161).
+ */
+export const ANTIGRAVITY_CONVERSATION_ID_META_KEY = "antigravity.google/conversation_id";
+
+/**
  * The resolution order, as data.
  *
  * Order is the contract: `io.minsky/agent_id` stays first because a caller that
@@ -61,6 +68,7 @@ export interface DeclaredIdentityKey {
 export const DEFAULT_DECLARED_IDENTITY_KEYS: readonly DeclaredIdentityKey[] = [
   { key: AGENT_ID_META_KEY, form: "agent-id" },
   { key: BAGGAGE_META_KEY, form: "baggage", entry: GEN_AI_CONVERSATION_ID_KEY },
+  { key: ANTIGRAVITY_CONVERSATION_ID_META_KEY, form: "conversation-id" },
 ];
 
 /** The labels MCP reserves when they appear as a prefix's SECOND label. */
@@ -153,8 +161,8 @@ export function readDeclaredIdentity(
     const conversationId =
       candidate.form === "baggage"
         ? readBaggageEntry(raw, candidate.entry ?? GEN_AI_CONVERSATION_ID_KEY)
-        : typeof raw === "string" && raw.length > 0
-          ? raw
+        : typeof raw === "string" && raw.trim().length > 0
+          ? raw.trim()
           : null;
 
     if (!conversationId) continue;

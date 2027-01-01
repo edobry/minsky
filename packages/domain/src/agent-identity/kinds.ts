@@ -13,6 +13,7 @@ export const KNOWN_KINDS = {
   CLAUDE_CODE: "com.anthropic.claude-code",
   CLAUDE_DESKTOP: "com.anthropic.claude-desktop",
   CODEX: "com.openai.codex",
+  ANTIGRAVITY: "com.google.antigravity",
   CURSOR: "com.cursor.cursor",
   ZED: "app.zed.zed",
   MINSKY_NATIVE_SUBAGENT: "minsky.native-subagent",
@@ -24,7 +25,8 @@ export type KnownKind = (typeof KNOWN_KINDS)[keyof typeof KNOWN_KINDS];
 
 /**
  * Mapping from clientInfo.name values to reverse-domain kind strings.
- * Empirically verified: claude-code from live capture (Claude Code 2.1.117).
+ * Empirically verified: claude-code from live capture (Claude Code 2.1.117);
+ * antigravity-client from live daemon fallback logs (mt#7161).
  * Other entries from published docs or expected convention.
  */
 const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
@@ -35,6 +37,9 @@ const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
   // OpenAI Codex — from OpenAI docs
   "codex-tui": KNOWN_KINDS.CODEX,
   codex_vscode: KNOWN_KINDS.CODEX,
+  // Google Antigravity (desktop app and `agy` CLI) — observed in daemon fallback log (mt#7161)
+  "antigravity-client": KNOWN_KINDS.ANTIGRAVITY,
+  antigravity: KNOWN_KINDS.ANTIGRAVITY,
   // Cursor — expected convention (clientInfo.name not yet empirically verified)
   cursor: KNOWN_KINDS.CURSOR,
   // Zed — expected convention (clientInfo.name not yet empirically verified)
