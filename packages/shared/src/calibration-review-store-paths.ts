@@ -1,14 +1,14 @@
 /**
  * Shared resolver for the calibration-review STATE stores — mt#4880.
  *
- * Three JSON stores plus one lock, written and read by three modules in three
+ * Three JSON stores plus one lock, written and read by four modules in three
  * different trees:
  *
  * - `.minsky/hooks/calibration-review-cadence-detector.ts` — writes the watermark
  *   and last-warned stores.
  * - `src/adapters/shared/commands/calibration.ts` — writes the watermark store,
  *   the claim store (mt#4164), and holds the lock across both.
- * - `src/cockpit/ask-state-cache.ts` — READS the watermark store.
+ * - `src/cockpit/ask-state-cache.ts` and `src/cockpit/interceptor-calibration.ts` read watermarks.
  *
  * Until mt#4880 each of those six-plus call sites did its own
  * `join(repoRoot, ".minsky/calibration-review-*.json")`, which put the stores in
@@ -46,7 +46,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getMinskyStateDir } from "./paths";
 
 /** Bare filenames — no `.minsky/` prefix; the resolver supplies the directory. */
@@ -93,9 +94,9 @@ export function calibrationReviewStoreDir(repoRoot: string): string {
  * written under, since `dispatcher.ts` hashes exactly what `findRepoRoot` returns
  * without further normalization, and the store must land beside the logs it indexes.
  *
- * All three callers therefore derive the root the same way, and each is one call from
+ * Callers therefore derive the root the same way, and each is one call from
  * the log-path resolution it must agree with: `findRepoRoot` in the cadence detector,
- * `findGitRepoRoot` in the calibration command (the same function
+ * `findGitRepoRoot` in the calibration command and interceptor snapshot (the function
  * `resolveCalibrationStatePath` uses for the logs), and `findRepoRoot([process.cwd()])`
  * in the cockpit sweeper that feeds the reader.
  *
@@ -108,4 +109,41 @@ export function calibrationReviewStoreDir(repoRoot: string): string {
  */
 export function calibrationReviewStorePath(filename: string, repoRoot: string): string {
   return join(calibrationReviewStoreDir(repoRoot), filename);
+}
+
+/** Both the review command and Cockpit hash the nearest checkout root. A worktree
+ * may have a gitdir file. With no repository, keep the command's absolute fallback. */
+export function findGitRepoRoot(startDir: string): string {
+  const isGitRepoRootCandidate = (dir: string): boolean => {
+    const dotGit = join(dir, ".git");
+    if (!existsSync(dotGit)) return false;
+    try {
+      if (statSync(dotGit).isDirectory()) return true;
+      // `.git` is a file — accept only a parseable `gitdir:` indirection
+      // (worktree layout) whose target exists and is a directory. Mirrors
+      // `.minsky/hooks/types.ts`'s `resolveGitDir`/`isRepoRootCandidate`.
+      const content = String(readFileSync(dotGit, "utf-8"));
+      const match = content.match(/^gitdir:\s*(.+?)\s*$/m);
+      if (!match?.[1]) return false;
+      const target = match[1].trim();
+      const resolved = isAbsolute(target) ? target : resolve(dir, target);
+      return existsSync(resolved) && statSync(resolved).isDirectory();
+    } catch {
+      // intentional-swallow: a broken gitdir cannot identify a root, so continue the ascent.
+      return false;
+    }
+  };
+
+  let dir = resolve(startDir);
+  for (;;) {
+    if (isGitRepoRootCandidate(dir)) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return resolve(startDir);
+    dir = parent;
+  }
+}
+
+/** Keep the registry path as the watermark key and translate it only at read time. */
+export function calibrationLogPath(repoRoot: string, relPath: string): string {
+  return join(calibrationReviewStoreDir(repoRoot), relPath.replace(/^\.minsky\//, ""));
 }
