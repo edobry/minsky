@@ -33,9 +33,11 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { createServer } from "http";
 import type { Server } from "http";
-import { createCockpitServer } from "./server";
-import { drizzle } from "drizzle-orm/pg-proxy";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { createCockpitServer } from "./server";
+import type { ConversationTaskOwner } from "./session-detail";
+import { buildWorkspaceOverview } from "./workspace-overview";
+import { drizzle } from "drizzle-orm/pg-proxy";
 
 const TEST_TOKEN = "test-conversation-overview-token";
 
@@ -71,6 +73,117 @@ describe("GET /api/conversation/:agentSessionId", () => {
     closeList.push(s.close);
     return s.url;
   }
+
+  async function ownerReader(initialHarness: string) {
+    const id = crypto.randomUUID();
+    const address = { agentSessionId: crypto.randomUUID(), harness: "codex" };
+    const claim = { state: "claimed" as const, conversationId: "owner-one" };
+    const record = {
+      sessionId: crypto.randomUUID(),
+      repoName: "example",
+      repoUrl: "https://example.test/example",
+      createdAt: "2026-01-01T00:00:00Z",
+      taskId: "mt#75",
+    };
+    let builds = 0;
+    const destination = { ...address, harness: initialHarness };
+    const db = {
+      select: (fields: Record<string, unknown> = {}) => ({
+        from: () => ({
+          where: () => {
+            if (fields.agentSessionId && fields.harness) {
+              return { limit: async () => [destination] };
+            }
+            if (fields.harness) {
+              return { limit: async () => [{ harness: "codex", cwd: null, title: "Reader" }] };
+            }
+            return Promise.resolve([{ n: 2 }]);
+          },
+        }),
+      }),
+    };
+    const getDb = async () => db as unknown as PostgresJsDatabase;
+    const url = await server({
+      overrideConversationLiveTail: {
+        getDb,
+        readLinkedWorkspace: async () => {
+          builds++;
+          return buildWorkspaceOverview(record, null, undefined, getDb, async () => ({
+            title: "Check tax",
+            ownerConversationId: claim.conversationId,
+            ownerAddress: { ...address, conversationId: claim.conversationId },
+          }));
+        },
+      },
+    });
+    const checkOwner = async (expected: ConversationTaskOwner) => {
+      const response = await fetch(`${url}/api/conversation/${id}/overview`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body).toHaveProperty("workspace.session.sessionId", record.sessionId);
+      expect(body).toHaveProperty("workspace.session.taskOwner", expected);
+    };
+
+    return { address, claim, destination, checkOwner, builds: () => builds };
+  }
+
+  test("a warm reader drops a remapped owner link and can recover it", async () => {
+    const { address, claim, destination, checkOwner, builds } = await ownerReader("codex");
+    await checkOwner({ ...claim, address });
+    destination.harness = "claude";
+    await checkOwner(claim);
+    destination.harness = "codex";
+    await checkOwner({ ...claim, address });
+    expect(builds()).toBe(1);
+  });
+
+  test("a cold provider mismatch recovers on the next read without a reader turn", async () => {
+    const { address, claim, destination, checkOwner } = await ownerReader("claude");
+    await checkOwner(claim);
+    destination.harness = "codex";
+    await checkOwner({ ...claim, address });
+  });
+
+  test("a failed workspace join is unavailable, not a cached negative lookup", async () => {
+    const id = "9719ef08-e14b-4657-9881-bbc8e1991276";
+    let attempts = 0;
+    const db = {
+      select: (fields: Record<string, unknown> = {}) => ({
+        from: () => ({
+          where: () =>
+            fields.harness
+              ? { limit: async () => [{ harness: "codex", cwd: null, title: "Reader" }] }
+              : Promise.resolve([{ n: 2 }]),
+          leftJoin: () => ({
+            where: async () => {
+              attempts++;
+              if (attempts === 1) throw new Error("workspace query failed");
+              return [];
+            },
+          }),
+        }),
+      }),
+    };
+    const url = await server({
+      overrideConversationLiveTail: { getDb: async () => db as unknown as PostgresJsDatabase },
+    });
+    const read = async () => {
+      const response = await fetch(`${url}/api/conversation/${id}/overview`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const failed = await read();
+    expect(failed).toMatchObject({
+      agentSessionId: id,
+      conversationMeta: { harness: "codex", turnCount: 2 },
+      workspace: null,
+      workspaceUnavailable: true,
+    });
+    const recovered = await read();
+    expect(recovered).toMatchObject({ agentSessionId: id, workspace: null });
+    expect(recovered).not.toHaveProperty("workspaceUnavailable");
+    expect(attempts).toBe(2);
+  });
 
   describe("waiting-asks", () => {
     const id = "a29f3b63-4ac3-4232-ae0d-bfacd4c97201";

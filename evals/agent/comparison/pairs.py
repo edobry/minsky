@@ -43,6 +43,9 @@ def without_text(manifest):
 def load_manifests(paths):
     """Per text, its manifest's path and hash. PATHS maps the text's name to the file."""
     loaded = {name: run.pins.load(path) for name, path in paths.items()}
+    for pinned, _ in loaded.values():
+        client.invalid(run.pins.kind_of(pinned) == 'claude', 'this batch plans sessions of both texts and prices them for Claude; a Codex '
+                       'run has the short text only: start its sessions one by one with run.py')
     for name, (manifest, _) in loaded.items():
         if manifest.get('short_text') != name:
             raise batch.Stop(f"{paths[name]} names the short text {manifest.get('short_text')!r}, not {name!r}")

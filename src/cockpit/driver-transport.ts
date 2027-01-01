@@ -25,7 +25,7 @@
  * @see mt#4934 — this split
  * @see docs/architecture/adr-047-driver-transport-interface.md
  * @see ./driven-session-host.ts — the supervisor this interface serves
- * @see ./claude-transport.ts — the first (only) implementation
+ * @see ./claude-transport.ts — the Claude Code implementation
  */
 
 import {
@@ -88,15 +88,9 @@ export const DEFAULT_PERMISSION_MODE: PermissionMode = "bypassPermissions";
 /**
  * The credential/identity posture a transport drives under (mt#4935, ADR-047
  * §Consequences):
- *   - `"subscription"` — the user's own Claude Code login, no Agent SDK, no
- *     env mutation. The only value ever exercised before this task, and
- *     still the only one refused for any `harness_kind` other than
- *     `"claude-code"` until that harness's own subscription path is
- *     verified (the seam: mt#2237/mt#2750).
- *   - `"api-key"` — the transport sets `ANTHROPIC_API_KEY` in the spawned
- *     child's env from the configured `ai.providers.anthropic.apiKey`
- *     credential, leaving the operator's own subscription login untouched.
- *     Refused with a clear error when no credential is configured.
+ *   - `"subscription"` uses the local Claude binary or Codex's own ChatGPT sign-in.
+ *     The Claude ACP adapter remains API-only under ADR-047.
+ *   - `"api-key"` requires the selected provider's configured key on start and resume.
  *
  * The customer-facing auth POLICY (which mode a given launch should use) is
  * ask#11489, filed under mt#4933 — explicitly out of this task's scope.
@@ -314,6 +308,8 @@ export class DriverTransportFailure extends Error {
  * `attachParser`, in ./claude-transport.ts).
  */
 export interface DriverTransport {
+  /** Wait for an authenticated resume before disclosing local history. */
+  readyForReplay?(proc: ProcessLike): Promise<boolean>;
   /** Stable id for this transport (mt#4935 will select by it). */
   readonly id: string;
   /** Fresh spawn. Returns `{ ok: false, reason }` without spawning anything

@@ -443,9 +443,10 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       await expect(ingestAntigravityConversation(db, id, steps.slice(0, 3))).rejects.toThrow(
         "prefix"
       );
-      await expect(ingestAntigravityConversation(db, id, steps, trusted(id))).rejects.toThrow(
-        "prefix"
-      );
+      // Until 31 December 2026 a proof that came later was refused as a changed prefix, and the
+      // chat could then never be saved again. Now it counts for new lines only.
+      const later = await ingestAntigravityConversation(db, id, steps, trusted(id));
+      expect(later.appended).toBe(0);
       expect(await versions(id)).toEqual(before);
       await client`delete from transcript_lines where agent_session_id=${id} and line_ordinal=0`;
       await expect(ingestAntigravityConversation(db, id, [...steps, plan])).rejects.toThrow(

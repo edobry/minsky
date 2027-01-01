@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stageBundle } from "./build";
+import { createMacPin } from "./lib/mac-pin";
 import {
   macJobs,
   macReleaseAction,
@@ -105,6 +106,7 @@ async function main() {
     console.log(`Build ${commit} and check Cockpit, MCP and Ops in a disposable home.`);
     console.log("bun scripts/package-mac.ts --verify");
     console.log(`bun scripts/package-mac.ts --execute /tmp/mac-${commit}.tar.gz`);
+    console.log("Add --serial N to print the proposed Mac pin as the last line.");
     return;
   }
   if (process.platform !== "darwin") throw new Error("Build this release on the target Mac");
@@ -127,9 +129,17 @@ async function main() {
         throw new Error("Workspace changed during build");
       }
       const output = resolve(action.output);
+      const pin =
+        action.serial === undefined
+          ? undefined
+          : createMacPin(release, action.serial, readFileSync(packed));
       copyFileSync(packed, output, constants.COPYFILE_EXCL);
-      const { version, platform, bun } = release;
-      console.log(JSON.stringify({ version, platform, bun, commit, sha256: fileDigest(output) }));
+      if (pin !== undefined) {
+        process.stdout.write(pin);
+      } else {
+        const { version, platform, bun } = release;
+        console.log(JSON.stringify({ version, platform, bun, commit, sha256: fileDigest(output) }));
+      }
     } else {
       console.log("Isolated Mac service checks passed. No archive retained.");
     }

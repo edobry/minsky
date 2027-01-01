@@ -3,7 +3,7 @@
     uv run --locked python pilot/matrix.py --provider claude --models haiku --efforts high \\
         --repeats 1 --task suite/v2/tasks/<id> --offline-client [--execute]
 
-pilot/matrix.py --offline-client puts Offline<Haiku|Luna><Stock|Minsky> in the Harbor job in place of
+pilot/matrix.py --offline-client puts Offline<Haiku|Luna|Gemini><Stock|Minsky> in the Harbor job in place of
 the model adapters. Everything else is the benchmark's own path: the matrix's gates, its job split
 and launch environment, Harbor, agent/adapter.py's checkout, prompt and patch replay, and the
 independent grader. In development mode the client starts the task's container and bridge exactly
@@ -15,7 +15,7 @@ results.
 from pathlib import Path
 import json, os, subprocess as sp, sys
 
-LEVELS = {'claude': 'haiku', 'codex': 'luna'}
+LEVELS = {'claude': 'haiku', 'codex': 'luna', 'gemini': 'gemini'}
 DEV_COMMAND = ['./dev', 'check']
 
 
@@ -99,3 +99,4 @@ else:
 
     OfflineHaikuStock, OfflineHaikuMinsky = _offline('haiku', 'stock'), _offline('haiku', 'minsky')
     OfflineLunaStock, OfflineLunaMinsky = _offline('luna', 'stock'), _offline('luna', 'minsky')
+    OfflineGeminiStock, OfflineGeminiMinsky = _offline('gemini', 'stock'), _offline('gemini', 'minsky')

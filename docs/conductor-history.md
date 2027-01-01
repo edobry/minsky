@@ -384,11 +384,28 @@ to stop further checks. If a tick holds the lock, wait for it to finish
 and retry. Restart Ops to remove the idle job. Leave the ledger in place.
 
 Both client processes wait for the helper to durably record their PID before
-they can start. An interrupted helper leaves a private reservation. While
-that PID remains live or cannot be checked, new attempts, disable and rearm
-all refuse. A reused PID can delay recovery. Wait for the process to exit
-or restart the Mac, check the client, then rearm explicitly. Never signal
-a process based on a recorded PID alone or delete the ledger to clear it.
+they can start. A check that is cut off (its helper killed, the Mac without
+power, Ops forced to stop) leaves that reservation and the halt `incomplete`.
+So does a check whose last look at the account before the usage command takes
+longer than three seconds; the usage command then never starts.
+The next scheduled tick or request goes on by itself: the check counts as a
+failed one, so the next waits for the backoff of 10, 20, 40 and then 60 minutes,
+and the daily cap applies. The same holds for a version read that was cut off:
+it takes a slot of the daily cap as well, and the changed program is read again
+after the backoff. No number of such checks in a row stops the checker.
+
+The helper first makes sure that the recorded client is gone. It knows the
+client by its PID and the time its process started:
+
+- A process that started more than ten seconds after the reservation, or that
+  belongs to another user, only reuses the PID. It is left alone.
+- The client itself is waited for until 58 seconds after the reservation, the
+  longest a whole check may take. Until then new attempts, disable and rearm
+  refuse. After that it is ended.
+- If the start time cannot be read, or lies before the reservation, everything
+  refuses as long as that process runs. Never signal a process based on a
+  recorded PID alone or delete the ledger to clear it.
+
 The running helper limits authentication to five seconds and waits up to
 twenty-seven for usage output. A client that has produced output gets ten more
 seconds to exit, because a result counts only after exit 0; one that has
@@ -432,12 +449,15 @@ A successful local command with no fresh evidence backs off exponentially
 to hourly. A lost login, unsafe or mismatched identity, a client the check may
 not follow (another path, a missing or unsafe file, a version outside the
 accepted range, or three version reads in a row that settle nothing),
-backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. A client that changed at the same path to an accepted
-version does not stop them. One result is not unexpected at first: a usage command
+backwards clock or unexpected command result stops automatic requests. A check
+that was cut off does not (see above). A client that changed at the same path to
+an accepted version does not stop them either. One result is not unexpected at first: a usage command
 killed at its deadline without any output is a failed check with that backoff,
 and only the third in a row stops them
-([below](#diagnosing-an-unexpected-command-result)). While enabled and halted, every scheduled Ops tick fails
+([below](#diagnosing-an-unexpected-command-result)). A sign-in check that gives no
+answer within its five seconds is a failed check too, however many follow each
+other: no usage command starts after it. Only an answer that shows no login, or
+one that cannot be read, stops the checks as `auth`. While enabled and halted, every scheduled Ops tick fails
 without launching anything, so `/health` shows a fresh `lastErrorAt` for
 `capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
 Verify the signed-in account and client and resolve the cause before explicitly running
@@ -452,7 +472,7 @@ One usage command that is killed at its deadline without any output does not hal
 counts as a failed check: the ledger's `failures` goes up by one, the next check waits for the usual
 backoff of 10, 20, 40 and then 60 minutes, and the ledger gets a field `timeouts` with the number of
 such timeouts in a row. The third in a row halts with `unexpected-command`. A timeout after any
-output, a nonzero exit and an unexpected answer halt at once, as before. The first attested answer
+output, a nonzero exit, output that is too long or not JSON, and an unexpected answer halt at once. The first attested answer
 removes the field.
 
 A build from before this rule refuses a ledger that has the `timeouts` field. Before going back to
@@ -635,7 +655,9 @@ What happens when the program changes:
   starts with the new file. That check ends, and the next one reads the version.
 
 A version read is not a usage request. It is not counted as an attempt, so it
-does not show in `attempts24h` and does not use the daily cap.
+does not show in `attempts24h` and does not use the daily cap. The exception is
+a read that was cut off, which counts as a failed check. After a failed check of
+any kind, a version read waits for the same backoff as the next check.
 
 What does not change: the path is never followed, so a setting or a ledger that
 names another path stops the checks with `client-changed`. A file that is

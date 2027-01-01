@@ -94,6 +94,7 @@ import {
 import * as served from "./asks-create-texts";
 import { OPERATOR_NEED_KEY } from "@minsky/shared/ask-operator-need";
 import { checkOpenDecision, operatorNeedFor, operatorNeedParams } from "./asks-operator-need";
+import { ownRequestDeps, ownRequestFor, ownRequestParams } from "./asks-own-request";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
@@ -715,6 +716,7 @@ export const asksCreateParams = {
     required: false,
   },
   ...operatorNeedParams,
+  ...ownRequestParams,
   downsideIfWrong: {
     schema: z.string().optional(),
     description: DOWNSIDE_PARAM_DESCRIPTION,
@@ -2309,6 +2311,7 @@ export function registerAsksCommands(
           : {};
 
         const need = operatorNeedFor(params);
+        const whyNotCovered = await ownRequestFor(params, ownRequestDeps(container));
         const filing: CreateAskParams = {
           blocking: params.blocking,
           waiterId: params.waiterId,
@@ -2338,7 +2341,7 @@ export function registerAsksCommands(
           projectId: resolvedProjectId,
         };
         if (need) {
-          filing.metadata = { ...filing.metadata, [OPERATOR_NEED_KEY]: need };
+          filing.metadata = { ...filing.metadata, [OPERATOR_NEED_KEY]: need, whyNotCovered };
           await checkOpenDecision(repo, normalizeQuestionForLint(filing), need);
         }
         const {

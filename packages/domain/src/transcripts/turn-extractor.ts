@@ -19,7 +19,7 @@
 
 import { principalAuthoredText } from "./principal-authored-text";
 import { queuedPrincipalText } from "./queued-message";
-import { CODEX_HARNESS, isSuppliedHarness, type RawTurnLine } from "./transcript-source";
+import { isSuppliedHarness, type RawTurnLine } from "./transcript-source";
 import {
   DISPATCH_BRIEF_ORIGIN,
   OPERATOR_ORIGIN,
@@ -539,16 +539,15 @@ function walkTurns(
       // flush, don't overwrite pending state, don't count it). Left
       // unexcluded, it can pair with a following assistant line and inflate
       // turnCount with a synthetic non-turn.
-      const codex = line["harness"] === CODEX_HARNESS;
       const supplied = isSuppliedHarness(line["harness"]);
       if (!supplied && isSyntheticInterruptLine(blocks)) continue;
 
       // Each supplied prompt is a separate message, including adjacent
       // sends from different authors. Keep that boundary on later rebuilds.
-      // Stored Codex outputs use user envelopes for compatibility. They
+      // Stored outputs of Codex and Antigravity use user envelopes for compatibility. They
       // belong to the ongoing exchange and never open a prompt of their own.
       if (
-        codex &&
+        supplied &&
         blocks.length &&
         blocks.every((block) => block.type === "tool_result" || block.type === "codex_tool_output")
       ) {

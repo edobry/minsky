@@ -41,6 +41,7 @@ import { join } from "node:path";
 import { getGuardHealthStateDir } from "./guard-health";
 import { storeFileName } from "./turn-end-scan-store";
 import type { GuardHealthSummary } from "./guard-health";
+import { FIRE_LOG_BLOCK_BYTES, scanDecisionsBackward, type FireLogSource } from "./fire-log";
 
 /**
  * Minimum time between two notifications of the SAME critical-escalation
@@ -105,6 +106,103 @@ export interface EscalationNotifyOptions {
   dir?: string;
 }
 
+/** Was this signature already shown to this session within the cooldown? Reads only. */
+export function isEscalationCoolingDown(
+  sessionId: string,
+  signature: string,
+  options?: EscalationNotifyOptions
+): boolean {
+  const fs = options?.fs ?? REAL_FS;
+  const now = (options?.now ?? (() => new Date()))();
+  const cooldownMs = options?.cooldownMs ?? ESCALATION_NOTIFY_COOLDOWN_MS;
+  const path = join(options?.dir ?? storeDir(options?.env), `${storeFileName(sessionId)}.json`);
+
+  let prior: NotifyState | null = null;
+  try {
+    if (fs.existsSync(path)) {
+      const parsed = JSON.parse(fs.readFileSync(path, "utf-8")) as Partial<NotifyState>;
+      if (typeof parsed.signature === "string" && typeof parsed.lastSurfacedAt === "string") {
+        prior = { signature: parsed.signature, lastSurfacedAt: parsed.lastSurfacedAt };
+      }
+    }
+  } catch {
+    prior = null; // fail-open: unreadable store reads as "never surfaced"
+  }
+
+  return (
+    prior !== null &&
+    prior.signature === signature &&
+    now.getTime() - new Date(prior.lastSurfacedAt).getTime() < cooldownMs
+  );
+}
+
+export const CLEAN_RUNS_FILE = "clean-runs.json";
+
+/** Per guard: when a clean run was found, or how far the log was searched without one. */
+interface CleanRunMemo {
+  logId: number;
+  guards: Record<string, { cleanAt?: number; checkedTo?: number }>;
+}
+
+/**
+ * Find any clean run of these guards in the whole decision log. For a guard
+ * that never had one that means reading all of it, so the answer is kept, for
+ * every chat, with the size of the log it was given for. A lost or unreadable
+ * file only means searching again.
+ */
+export function everRanClean(
+  guardNames: readonly string[],
+  source: FireLogSource,
+  options?: EscalationNotifyOptions
+): Map<string, number> {
+  const fs = options?.fs ?? REAL_FS;
+  const dir = options?.dir ?? storeDir(options?.env);
+  const path = join(dir, CLEAN_RUNS_FILE);
+
+  let memo: CleanRunMemo = { logId: source.id, guards: {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path, "utf-8")) as Partial<CleanRunMemo>;
+    if (parsed.logId === source.id && parsed.guards) memo = { ...memo, guards: parsed.guards };
+  } catch {
+    // intentional-swallow: nothing remembered yet, or not readable. Search the whole log.
+  }
+
+  const found = new Map<string, number>();
+  const open: string[] = [];
+  let floor = source.size;
+  for (const name of guardNames) {
+    const known = memo.guards[name];
+    if (typeof known?.cleanAt === "number") {
+      found.set(name, known.cleanAt);
+      continue;
+    }
+    open.push(name);
+    const checkedTo = typeof known?.checkedTo === "number" ? known.checkedTo : 0;
+    floor = Math.min(floor, checkedTo > source.size ? 0 : checkedTo);
+  }
+  if (open.length === 0) return found;
+
+  // One block earlier, for a row that was only partly written at that size.
+  const newly = scanDecisionsBackward(
+    source,
+    open,
+    (latest) => latest.size === open.length,
+    Math.max(0, floor - FIRE_LOG_BLOCK_BYTES)
+  );
+  for (const name of open) {
+    const cleanAt = newly.get(name);
+    memo.guards[name] = cleanAt === undefined ? { checkedTo: source.size } : { cleanAt };
+    if (cleanAt !== undefined) found.set(name, cleanAt);
+  }
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path, JSON.stringify(memo));
+  } catch {
+    // intentional-swallow: the next note that needs this searches again.
+  }
+  return found;
+}
+
 /**
  * Decide whether `signature` should surface a notification to `sessionId`
  * right now, and persist that decision for next time. Pure decision, real
@@ -131,28 +229,10 @@ export function shouldNotifyEscalation(
 ): boolean {
   const fs = options?.fs ?? REAL_FS;
   const now = (options?.now ?? (() => new Date()))();
-  const cooldownMs = options?.cooldownMs ?? ESCALATION_NOTIFY_COOLDOWN_MS;
   const dir = options?.dir ?? storeDir(options?.env);
   const path = join(dir, `${storeFileName(sessionId)}.json`);
 
-  let prior: NotifyState | null = null;
-  try {
-    if (fs.existsSync(path)) {
-      const parsed = JSON.parse(fs.readFileSync(path, "utf-8")) as Partial<NotifyState>;
-      if (typeof parsed.signature === "string" && typeof parsed.lastSurfacedAt === "string") {
-        prior = { signature: parsed.signature, lastSurfacedAt: parsed.lastSurfacedAt };
-      }
-    }
-  } catch {
-    prior = null; // fail-open: unreadable store reads as "never surfaced"
-  }
-
-  const withinCooldown =
-    prior !== null &&
-    prior.signature === signature &&
-    now.getTime() - new Date(prior.lastSurfacedAt).getTime() < cooldownMs;
-
-  if (withinCooldown) return false;
+  if (isEscalationCoolingDown(sessionId, signature, { ...options, now: () => now })) return false;
 
   try {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
