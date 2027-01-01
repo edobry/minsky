@@ -25,10 +25,25 @@ import type {
 const LIST_REL = ".cursor/hooks.json";
 const ADAPTER_REL = ".cursor/hooks/grok-hook-adapter.ts";
 const WITHHELD_REL = ".cursor/hooks.withheld.md";
-const ADAPTER_SRC = join(import.meta.dir, "..", "grok-hook-adapter.ts");
+
+function adapterSourceCandidates(): string[] {
+  const here = import.meta.dir;
+  return [
+    join(here, "grok-hook-adapter.ts"),
+    join(here, "..", "grok-hook-adapter.ts"),
+    join(here, "..", "packages", "domain", "src", "compile", "grok-hook-adapter.ts"),
+  ];
+}
 
 async function readAdapterSource(): Promise<string> {
-  return String(await realFs.readFile(ADAPTER_SRC, "utf-8"));
+  for (const path of adapterSourceCandidates()) {
+    try {
+      return String(await realFs.readFile(path, "utf-8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+    }
+  }
+  throw new Error("Grok hook adapter source not found beside the compile target or the bundle");
 }
 
 async function existingListIsForeign(listPath: string, fs: MinskyCompileFsDeps): Promise<boolean> {

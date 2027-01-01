@@ -26,6 +26,18 @@ describe("normalizeGrokHookInput", () => {
       normalizeGrokHookInput({ tool_name: "MCP:create_pull_request", tool_input: {} }).tool_name
     ).toBe("mcp__github__create_pull_request");
   });
+
+  test("leaves PascalCase native tools unchanged and maps run_in_terminal", () => {
+    expect(normalizeGrokHookInput({ tool_name: "NotebookEdit", tool_input: {} }).tool_name).toBe(
+      "NotebookEdit"
+    );
+    expect(normalizeGrokHookInput({ tool_name: "AskUserQuestion", tool_input: {} }).tool_name).toBe(
+      "AskUserQuestion"
+    );
+    expect(normalizeGrokHookInput({ tool_name: "run_in_terminal", tool_input: {} }).tool_name).toBe(
+      "mcp__terminal__run_in_terminal"
+    );
+  });
 });
 
 describe("translateClaudeHookOutput", () => {

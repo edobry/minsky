@@ -69,17 +69,17 @@ export interface TranslatedHookOutput {
 function mapToolName(toolName: string): string {
   if (toolName === "Shell") return "Bash";
   if (toolName === "Task") return "Agent";
+  if (toolName === "run_in_terminal") return "mcp__terminal__run_in_terminal";
   if (toolName.startsWith("MCP:")) {
     const bare = toolName.slice(4);
+    if (bare === "run_in_terminal") return "mcp__terminal__run_in_terminal";
     if (GITHUB_MCP_WRITE_TOOLS.has(bare)) return `mcp__github__${bare}`;
     return `mcp__minsky__${bare}`;
   }
   if (toolName.startsWith("mcp__")) return toolName;
-  if (!GROK_NATIVE_TOOLS.has(toolName)) {
-    if (GITHUB_MCP_WRITE_TOOLS.has(toolName)) return `mcp__github__${toolName}`;
-    return `mcp__minsky__${toolName}`;
-  }
-  return toolName;
+  if (GROK_NATIVE_TOOLS.has(toolName) || /^[A-Z]/.test(toolName)) return toolName;
+  if (GITHUB_MCP_WRITE_TOOLS.has(toolName)) return `mcp__github__${toolName}`;
+  return `mcp__minsky__${toolName}`;
 }
 
 export function normalizeGrokHookInput(raw: GrokHookInput): GrokHookInput {
