@@ -1,5 +1,6 @@
-import { spawn } from "child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
 import { log } from "@minsky/shared/logger";
+import { envForOneShotMcpStart } from "@minsky/domain/configuration/local-cli-selection";
 import { resolveMinskyServerSpawn } from "../../mcp/resolve-server-command";
 
 /**
@@ -48,7 +49,12 @@ export function parseToolArgs(args: string[]): Record<string, string> {
 export async function callMcpToolDirectly(
   toolName: string,
   args: string[],
-  options: { repo?: string; timeout?: number } = {}
+  options: { repo?: string; timeout?: number } = {},
+  spawnServer: (
+    command: string,
+    argv: string[],
+    options: { stdio: ["pipe", "pipe", "pipe"]; cwd: string; env: NodeJS.ProcessEnv }
+  ) => ChildProcessWithoutNullStreams = spawn
 ): Promise<void> {
   // Parse BEFORE spawning: a malformed --arg is a caller error, and failing here avoids
   // starting a server process only to reject and leave it to be torn down (mt#4459).
@@ -73,10 +79,10 @@ export async function callMcpToolDirectly(
     const { command: spawnCommand, args: spawnArgs } = resolveMinskyServerSpawn(serverArgs);
 
     log.debug(`Spawning ${spawnCommand} with args: ${JSON.stringify(spawnArgs)}`);
-    const child = spawn(spawnCommand, spawnArgs, {
+    const child = spawnServer(spawnCommand, spawnArgs, {
       stdio: ["pipe", "pipe", "pipe"],
       cwd: process.cwd(),
-      env: { ...process.env },
+      env: envForOneShotMcpStart(process.env),
     });
 
     let stdout = "";
