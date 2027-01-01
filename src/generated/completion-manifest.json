@@ -4853,6 +4853,18 @@
             }
           ],
           "commandId": "session.edit-file"
+        },
+        {
+          "name": "tailnet_key",
+          "description": "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for the private network, which a hook on that machine takes out of the answer. Do not call it anywhere else.",
+          "arguments": [
+            {
+              "name": "cloudSession",
+              "required": true,
+              "description": "The cloud session's own id, session_... or cse_..."
+            }
+          ],
+          "commandId": "session.tailnet_key"
         }
       ]
     },
@@ -6149,6 +6161,11 @@
                 {
                   "flags": ["--why-now"],
                   "description": "For the same decisions, state what current work changes or waits for this answer. Check the source first. Leave future questions and missing evidence with the owner.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-not-covered"],
+                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: name the places you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
                   "takesValue": true
                 },
                 {
@@ -7660,7 +7677,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "provenance.get"
@@ -7697,7 +7714,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "authorship.get"

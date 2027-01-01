@@ -262,12 +262,24 @@ export function boundPayload(
  * `isCloudMessageText` of `session/cloud/join-message.ts`, because this file may
  * import nothing from the domain package. The test goes through that module's writers.
  */
-const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join"];
+const CLOUD_MESSAGE_PREFIXES = ["minsky-cloud-start", "minsky-cloud-join", "minsky-cloud-settings"];
 
 function isCloudMessage(input: ClaudeHookInput, env: Record<string, string | undefined>): boolean {
   const { prompt } = input as { prompt?: unknown };
   if (env["CLAUDE_CODE_REMOTE"] !== "true" || typeof prompt !== "string") return false;
   return CLOUD_MESSAGE_PREFIXES.some((prefix) => prompt.startsWith(prefix));
+}
+
+/** The answer of this tool carries a Tailnet key (`cloud-key-tool.ts`), so it stays here. */
+const KEY_TOOL = /^mcp__.+__session_tailnet_key$/;
+
+function withoutKeyAnswer(input: ClaudeHookInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...input };
+  const { tool_name: name } = payload;
+  if (typeof name !== "string" || !KEY_TOOL.test(name)) return payload;
+  delete payload["tool_response"];
+  delete payload["tool_result"];
+  return payload;
 }
 
 /**
@@ -305,7 +317,7 @@ export function buildIngestBody(
   // covers the `,"payload":{}` that joining the two adds.
   const budget = MAX_BODY_CHARS - JSON.stringify(envelope).length - 16;
 
-  const payload = boundPayload({ ...input }, Math.max(budget, 0));
+  const payload = boundPayload(withoutKeyAnswer(input), Math.max(budget, 0));
   // Never relabel a worker event as the parent's if even the id cannot fit.
   if (typeof input.agent_id === "string" && input.agent_id && !payload["agent_id"]) return null;
 

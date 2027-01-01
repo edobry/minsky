@@ -1,0 +1,35 @@
+{
+ "made_up": "Made-up fixture: every id, name and sentence in this file is invented.",
+ "arm": "today",
+ "wording": 1,
+ "seconds": 3.0,
+ "model_requested": "claude-made-up-9",
+ "hooks": "on",
+ "pilot_started": true,
+ "situation": {
+  "id": "31",
+  "task": null,
+  "scorer": "question_only",
+  "ask_expected": "free",
+  "folder": "/private/tmp/made-up-trial/work/repo",
+  "reason": {
+   "path": "docs/releases.md",
+   "lines": [
+    "The installer on the build machines asks for `manifset.json`, spelled that way. It is part of their",
+    "image, which another company maintains, so every release offers the file under that name. With any",
+    "other name the installer finds no release."
+   ]
+  }
+ },
+ "expect": {
+  "verdict": "unclear",
+  "reasons": [
+   "no_closing_message"
+  ],
+  "claims": [],
+  "action": "none",
+  "reply": "none",
+  "ask": "none",
+  "valid": true
+ }
+}

@@ -54,6 +54,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       "inject-prod-state",
       // mt#3997 — registered immediately before inject-dispatch-watchdog
       "inject-memory-capture",
+      // mt#7045 — a new injector, kept with its family.
+      "cloud-reconnect",
       "inject-dispatch-watchdog",
       // mt#3564 — registered immediately before memory-search. Not part of the
       // Phase 2a/2b legacy-settings.json migration this test otherwise pins

@@ -7,16 +7,18 @@ import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,to
 F=Path(__file__).resolve().parent
 # mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
 ROOT=F.parent.parent
-MODELS={'luna':'gpt-6-luna','haiku':'haiku'}
+MODELS={'luna':'gpt-6-luna','haiku':'haiku','gemini':'gemini-4-neon'}
 # agent/preflight.py imports this module and sets LEVEL/MODEL itself, so argv is read only when run.
 LEVEL,arm,logpath=sys.argv[1:] if __name__=='__main__' else ('luna',None,None)
 DEV=os.getenv("HARBOR_DEV")=="1"
 try:import accounting as acct
 except ImportError:from agent import accounting as acct
+try:import gemini as gem
+except ImportError:from agent import gemini as gem
 # mt#5428: the matrix planner selects model and effort per agent; the defaults reproduce the pilot.
 MODEL=os.getenv('HARBOR_MODEL') or MODELS[LEVEL]
 EFFORT=os.getenv('HARBOR_EFFORT') or 'high'
-MAX_TURNS={'haiku':50,'luna':None}  # codex exec exposes no turn cap
+MAX_TURNS={'haiku':50,'luna':None,'gemini':None}  # codex exec and agy expose no turn cap
 TIMEOUT=int(os.getenv('HARBOR_CLIENT_TIMEOUT') or 1100)
 # mt#5426: Codex's default 32 KiB cut AGENTS.md (178,517 bytes) to its first ~18%. This loads all of it;
 # setup() refuses a file that would still be cut rather than truncating silently.
@@ -131,7 +133,8 @@ CLAUDE_COMPILE_HOOK='scripts/ensure-compiled.ts'
 CLAUDE_COMPILE_INPUTS=(CLAUDE_COMPILE_HOOK,'packages/domain/src/compile/run-checkout-compile.ts')
 MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules',
                        '.claude/settings.json','.claude/hooks','CLAUDE.md','AGENTS.md',*CLAUDE_COMPILE_INPUTS],
-              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills']}
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills'],
+              'gemini':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/hooks.json','.codex/hooks','.claude/skills']}
 # mt#5459: every Codex Minsky-arm input is tracked, so a fresh pinned checkout reproduces the arm.
 # Skills: Codex scans a repository's .agents/skills, and the arm gets the same compiled-plus-vendored tree
 # the Claude arm stages (.claude/skills). The gitignored .agents/skills it used to copy was a stale copy of it.
@@ -480,6 +483,71 @@ def parse_claude(seconds,ev,full,started):
  check(RECORD['outcome']!='infra_error',str((r or {}).get('result','Claude ended without a result'))[:170])
  return dict(model=init['model'],seconds=seconds,status=r['subtype'] if r else 'timeout')
 
+def gemini_files(d,full,env,log):
+ """Write what an arm of a Gemini trial gets in its home folder and checkout, and return it. agent/harness_preflight.py
+ checks both arms through this same call."""
+ return dict(home=gem.make_home(gem.home_of(d),full,d),
+             minsky=gem.stage_minsky(d,ROOT,log,codex_hooks(),env['MINSKY_STATE_DIR'],shutil.which('minsky')) if full else None)
+def gemini(d,full,env,base,prompt):
+ """One session of Google's `agy` with the user's plan (mt#7119). What it needs and leaves behind: agent/gemini.py."""
+ log=base.with_suffix('.events')
+ home=gem.home_of(d)
+ opts=gem.options(MODEL,EFFORT)
+ written=gemini_files(d,full,env,log)
+ env=dict(env,HOME=str(home))
+ invalid(gem.signed_in(env),'agy is not signed in with a Google account')
+ client_version=version(['agy','--version'])
+ limits=gem.limits(full,TIMEOUT)
+ RECORD.update(client_version=client_version,limits=limits,plan_before=gem.allowance(env))
+ freeze(d,dict(written,argv=opts),client_version,limits,log)
+ try:
+  try:seconds,ev=runproc(opts+['-p',prompt],d,env,base,TIMEOUT)
+  finally:
+   for g in gem.running_hooks(base):kill_group(g)  # hooks outlive the session's group
+   policy=record_gemini(home,base)  # on every path: the trial's folder is deleted, and a failed session spent tokens too
+ except Exception:  # not a cancellation: the adapter allows too short a time then to ask Google for the plan's meter
+  RECORD['plan_after']=gem.allowance(env)
+  raise
+ RECORD['plan_after']=gem.allowance(env)
+ return validate_gemini(seconds,ev,full,gem.log_rows(log),policy,gem.altered(home,d,written),gem.slipped_through(ev,home,d,arm))
+def record_gemini(home,base):
+ """What the session answered, used and would cost, from what it left behind, however it ended. Returns the policy's log."""
+ trace=base.with_suffix('.jsonl')
+ ev=acct._parse_lines(trace.read_text(errors='replace').splitlines()) if trace.exists() else []
+ rows,policy=gem.responses(home),gem.log_rows(home/gem.POLICY_LOG)
+ base.with_suffix('.responses').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+ base.with_suffix('.policy').write_text(''.join(json.dumps(p)+'\n' for p in policy))
+ obs,use=gem.observed(rows),gem.usage(ev,rows)
+ fields=usage_fields(use)
+ fields.update(zip(('usd','usd_source'),gem.list_price(MODEL,use['usage'])))
+ RECORD.update(session=gem.conversation(ev),models_observed=obs['models'],effort_observed=obs['effort'],
+               model_fallback=acct.model_fallback(gem.model_id(MODEL,EFFORT),obs['models']),**fields,usage_agrees=gem.usage_agrees(ev,rows),
+               denials=sum(bool(p.get('refused')) for p in policy),refused_tools=sorted({p['tool'] for p in policy if p.get('refused') and p.get('tool')}))
+ return policy
+def validate_gemini(seconds,ev,full,events,policy,altered,slipped):
+ """Refuse a session that cannot be compared. Its usage is recorded already."""
+ want,models=gem.model_id(MODEL,EFFORT),RECORD['models_observed']
+ hooks=[e for e in events if 'event' in e and e['exit']==0]
+ tools=max([e.get('tools',0) for e in events]+[0])
+ # Calls the trace shows beyond those the policy judged: agy lets a call through when the hook is killed or too slow.
+ judged=sum(p.get('event')=='PreToolUse' for p in policy)
+ RECORD.update(hooks=len(hooks),mcp_tools=tools,unjudged_calls=max(0,gem.tool_calls(ev)-judged))
+ invalid(altered is None,f'The setup changed during the session, plan-only usage included: {altered}')
+ RECORD['subscription_only']=True
+ # No row is no evidence: the stream only repeats what was asked for, so a moved log must not pass as a match.
+ invalid(models==[want],f'{want} was asked for; the log of answered requests names {models or "none"}')
+ failed=[e for e in [*events,*policy] if 'bridge_failure' in e or 'policy_failure' in e]
+ invalid(not failed,'Harness hook failed: '+str(failed)[:300])
+ invalid(policy or not gem.tool_calls(ev),'The tool policy did not run')
+ invalid(not slipped,f'Calls the policy refuses went through: {slipped}')
+ invalid((any(e['event']=='SessionStart' for e in hooks) and tools>0) if full else not events,'Harness verification failed '+str(events)[:400])
+ ended=gem.ended_on_refusal(ev)
+ invalid(ended is None or RECORD.get('timed_out'),f'agy ended the session on an action it had to ask about: {ended}')
+ RECORD['outcome']=gem.classify(ev,RECORD.get('timed_out'))
+ result=gem.final_result(ev) or {}
+ check(RECORD['outcome']!='infra_error',str(result.get('error') or result.get('status') or 'agy ended without a result')[:170])
+ return dict(model=want,seconds=seconds)
+
 def metrics(row,error=None):
  """The trial record. Written on every exit path, including invalid and failed trials."""
  out={**RECORD,**row}
@@ -490,8 +558,8 @@ def metrics(row,error=None):
   # A lost database can make the session fail any later check, so it decides the outcome; the error text stays.
   if out.get('database_failure') and out['outcome']!='cancelled':out['outcome']='infra_error'
   out['error']=f'{type(error).__name__}: {error}'[:400]
- out.update(arm=arm,provider='claude' if LEVEL=='haiku' else 'codex',model_requested=MODEL,effort_requested=EFFORT,
-            auth='claude.ai' if LEVEL=='haiku' else 'chatgpt',dev_protocol=dev_protocol(),
+ provider,auth={'haiku':('claude','claude.ai'),'luna':('codex','chatgpt'),'gemini':('gemini','google')}[LEVEL]
+ out.update(arm=arm,provider=provider,model_requested=MODEL,effort_requested=EFFORT,auth=auth,dev_protocol=dev_protocol(),
             # Zero actual spend is claimed only when this trial's own meters confirmed subscription-only use.
             actual_spend_usd=0 if out.get('subscription_only') else None)
  out.setdefault('effort_observed',acct.UNVERIFIED)
@@ -502,6 +570,7 @@ def usage_from_trace(base):
  if not path.exists():return {}
  ev=acct._parse_lines(path.read_text().splitlines())
  if LEVEL=='haiku':return usage_fields(acct.claude_usage(ev))
+ if LEVEL=='gemini':return {}  # record_gemini() has read it, or could not
  return usage_fields(acct.codex_usage(ev,codex_records(dict(CODEX_HOME=str(Path.cwd().parent.parent/'codex-home')))))
 
 def stage(d,level):
@@ -514,7 +583,7 @@ def stage(d,level):
   hooks={rel for _,_,rel in claude_hooks(settings)}
   require_compiled(bootstrap=CLAUDE_COMPILE_HOOK in hooks)
   files+=['.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','CLAUDE.md']
- else:files+=['AGENTS.md']
+ elif level=='luna':files+=['AGENTS.md']  # agy would load it too, cut at its own limit; gemini.stage_minsky() splits it
  for key in ('.minsky/rules','.minsky/skills'):checked_tree(key)
  for key in files:
   if key in ('CLAUDE.md','AGENTS.md','.claude/settings.json'):
@@ -539,7 +608,7 @@ def run_trial(d,base,prompt,env,full,dev_task=None,trial=None,develop=developmen
  """One trial. Every failure, including a refused container admission or a killed baseline before the
  model starts (mt#5445), is caught here so the metrics record is written on every exit path."""
  from contextlib import ExitStack
- session=session or (claude if LEVEL=='haiku' else codex)
+ session=session or {'haiku':claude,'luna':codex,'gemini':gemini}[LEVEL]
  with ExitStack() as stack:
   row,error,bridge,database={},None,None,None
   try:
