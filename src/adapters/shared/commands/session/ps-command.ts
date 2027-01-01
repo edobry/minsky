@@ -16,6 +16,7 @@ import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
 } from "@minsky/domain/persistence/types";
+import type { LsofRunner } from "@minsky/domain/session/index";
 import { log } from "@minsky/shared/logger";
 import { sessionPsCommandParams } from "./session-parameters";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -23,12 +24,22 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 const PS_DESCRIPTION =
   "List sessions with a live runtime attachment (self-registered), cross-checked " +
   "against a local `lsof -d cwd` scan. Reports stored-but-not-live and " +
-  "live-but-not-stored discrepancies distinctly. Local-host only (v0).";
+  "live-but-not-stored discrepancies distinctly. A cwd match whose workspace " +
+  "record is missing, whose path is not a directory, or whose record lookup " +
+  "failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not " +
+  "liveProcesses. Local-host only (v0).";
+
+export interface SessionPsCommandDeps {
+  lsofRunner?: LsofRunner;
+  sessionsDir?: string;
+  directoryExists?: (sessionId: string, sessionsDir: string) => boolean;
+}
 
 async function executeSessionPs(
   params: Record<string, unknown>,
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  commandDeps: SessionPsCommandDeps = {}
 ): Promise<{
   success: true;
   entries: unknown[];
@@ -81,11 +92,15 @@ async function executeSessionPs(
     };
   }
 
-  const sessionsDir = getSessionsDir();
+  const sessionsDir = commandDeps.sessionsDir ?? getSessionsDir();
   let knownSessionIds: Set<string> | undefined;
+  let sessionLookupWarning: string | undefined;
   try {
     const deps = await getDeps();
-    if (deps.sessionProvider) {
+    if (!deps.sessionProvider) {
+      sessionLookupWarning =
+        "Session records could not be listed — cwd matches are not treated as live workspaces.";
+    } else {
       const records = await deps.sessionProvider.listSessions();
       knownSessionIds = new Set(records.map((record) => record.sessionId));
     }
@@ -93,10 +108,13 @@ async function executeSessionPs(
     log.debug("[session.ps] Failed to list session records", {
       error: getLoggableErrorSummary(err),
     });
+    sessionLookupWarning =
+      "Failed to list session records — cwd matches are not treated as live workspaces.";
   }
-  let report = await buildSessionPsReport(repo, sessionsDir, undefined, {
+  let report = await buildSessionPsReport(repo, sessionsDir, commandDeps.lsofRunner, {
+    directoryExists: commandDeps.directoryExists,
     sessionRecordExists: async (sessionId) =>
-      knownSessionIds === undefined ? true : knownSessionIds.has(sessionId),
+      knownSessionIds === undefined ? false : knownSessionIds.has(sessionId),
   });
 
   const sessionIdFilter = params.sessionId as string | undefined;
@@ -111,12 +129,18 @@ async function executeSessionPs(
     report = record ? report.filter((entry) => entry.sessionId === record.sessionId) : [];
   }
 
-  return { success: true, entries: report, ...(reaped ? { reaped } : {}) };
+  return {
+    success: true,
+    entries: report,
+    ...(sessionLookupWarning ? { warning: sessionLookupWarning } : {}),
+    ...(reaped ? { reaped } : {}),
+  };
 }
 
 export function createSessionPsCommand(
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  commandDeps: SessionPsCommandDeps = {}
 ): CommandDefinition {
   return {
     id: "session.ps",
@@ -125,14 +149,15 @@ export function createSessionPsCommand(
     description: PS_DESCRIPTION,
     parameters: sessionPsCommandParams,
     execute: withErrorLogging("session.ps", (params: Record<string, unknown>) =>
-      executeSessionPs(params, getDeps, getPersistenceProvider)
+      executeSessionPs(params, getDeps, getPersistenceProvider, commandDeps)
     ),
   };
 }
 
 export function createSessionAttachedCommand(
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  commandDeps: SessionPsCommandDeps = {}
 ): CommandDefinition {
   return {
     id: "session.attached",
@@ -141,7 +166,7 @@ export function createSessionAttachedCommand(
     description: `${PS_DESCRIPTION} (alias of \`session ps\`)`,
     parameters: sessionPsCommandParams,
     execute: withErrorLogging("session.attached", (params: Record<string, unknown>) =>
-      executeSessionPs(params, getDeps, getPersistenceProvider)
+      executeSessionPs(params, getDeps, getPersistenceProvider, commandDeps)
     ),
   };
 }

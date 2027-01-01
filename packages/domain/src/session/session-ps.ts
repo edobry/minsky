@@ -11,10 +11,11 @@
  *   that never self-registered — e.g. a shell hand-`cd`'d into the workspace.
  *
  * A cwd under the sessions root is not enough to call a workspace live (mt#6882):
- * a missing session record or a missing workspace directory is an orphan.
+ * a missing session record or a path that is not a directory is an orphan.
+ * Those PIDs are listed in `orphanLiveProcesses`, not in `liveProcesses`.
  */
 
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { PresenceClaimRepository } from "../presence/index";
 import { listAllSessionAttachments, type SessionAttachment } from "./attachment";
@@ -34,7 +35,7 @@ export interface SessionPsEntry {
   storedNotLive: SessionAttachment[];
   /** Live processes found via lsof with no matching stored attachment. */
   liveNotStored: LiveSessionProcess[];
-  /** True when the session record or workspace directory is gone. */
+  /** True when the session record is missing or the workspace path is not a directory. */
   orphaned: boolean;
   /** Live cwd matches that belong to an orphaned workspace, not a live one. */
   orphanLiveProcesses: LiveSessionProcess[];
@@ -45,8 +46,29 @@ export interface SessionPsDeps {
   sessionRecordExists?: (sessionId: string) => Promise<boolean>;
 }
 
+export type WorkspacePathStat = {
+  isDirectory: () => boolean;
+};
+
+/**
+ * True only when `sessionsDir/sessionId` exists and is a directory.
+ * A regular file at that path is not a workspace.
+ */
+export function workspaceDirectoryExists(
+  sessionId: string,
+  sessionsDir: string,
+  statPath: (path: string) => WorkspacePathStat = (path) => statSync(path)
+): boolean {
+  try {
+    return statPath(join(sessionsDir, sessionId)).isDirectory();
+  } catch {
+    // intentional-swallow: a missing or unreadable workspace path is not a live directory
+    return false;
+  }
+}
+
 const defaultDirectoryExists = (sessionId: string, sessionsDir: string): boolean =>
-  existsSync(join(sessionsDir, sessionId));
+  workspaceDirectoryExists(sessionId, sessionsDir);
 
 /**
  * Build the full `session ps` report: every session with either a stored

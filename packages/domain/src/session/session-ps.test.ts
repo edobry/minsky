@@ -6,7 +6,7 @@
 
 import { describe, test, expect, mock } from "bun:test";
 import type { PresenceClaim, PresenceClaimRepository } from "../presence/index";
-import { buildSessionPsReport } from "./session-ps";
+import { buildSessionPsReport, workspaceDirectoryExists } from "./session-ps";
 
 const SESSIONS_DIR = "/Users/edobry/.local/state/minsky/sessions";
 
@@ -104,8 +104,9 @@ describe("buildSessionPsReport", () => {
     const repo = makeRepo([]);
     const lsofRunner = async () => `p24238\nfcwd\nn${SESSIONS_DIR}/gone-session/infra`;
 
+    // Directory stays present so this case fails if record checking is removed.
     const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, {
-      directoryExists: () => false,
+      directoryExists: () => true,
       sessionRecordExists: async () => false,
     });
 
@@ -144,5 +145,44 @@ describe("buildSessionPsReport", () => {
     expect(report[0]?.liveProcesses).toHaveLength(1);
     expect(report[0]?.liveProcesses[0]?.pid).toBe(55);
     expect(report[0]?.orphanLiveProcesses).toEqual([]);
+  });
+
+  test("workspaceDirectoryExists is false when the path is a regular file", () => {
+    const exists = workspaceDirectoryExists("replaced-dir", SESSIONS_DIR, () => ({
+      isDirectory: () => false,
+    }));
+
+    expect(exists).toBe(false);
+  });
+
+  test("workspaceDirectoryExists is true when the path is a directory", () => {
+    const exists = workspaceDirectoryExists("live-session", SESSIONS_DIR, () => ({
+      isDirectory: () => true,
+    }));
+
+    expect(exists).toBe(true);
+  });
+
+  test("workspaceDirectoryExists is false when the path is missing", () => {
+    const exists = workspaceDirectoryExists("missing-dir", SESSIONS_DIR, () => {
+      throw new Error("ENOENT");
+    });
+
+    expect(exists).toBe(false);
+  });
+
+  test("a regular file at the workspace path is labeled orphan even when the record remains", async () => {
+    const repo = makeRepo([]);
+    const lsofRunner = async () => `p9\nfcwd\nn${SESSIONS_DIR}/replaced-dir`;
+
+    const report = await buildSessionPsReport(repo, SESSIONS_DIR, lsofRunner, {
+      directoryExists: (sessionId, sessionsDir) =>
+        workspaceDirectoryExists(sessionId, sessionsDir, () => ({ isDirectory: () => false })),
+      sessionRecordExists: async () => true,
+    });
+
+    expect(report[0]?.orphaned).toBe(true);
+    expect(report[0]?.liveProcesses).toEqual([]);
+    expect(report[0]?.orphanLiveProcesses[0]?.pid).toBe(9);
   });
 });
