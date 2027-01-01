@@ -55,6 +55,8 @@ import {
   homeResolutionPathEditParam,
   mergeHomeResolutionIntoEditMetadata,
   stampCreateHomeResolution,
+  validateCreateHomeResolution,
+  validateEditHomeResolution,
 } from "./asks-home-resolution-command";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
@@ -2299,6 +2301,7 @@ export function registerAsksCommands(
         // Acknowledging a form warning cannot replace the reason for involving the operator.
         validateFormLintNotViolated(normalizeQuestionForLint(params));
         operatorNeedFor(params);
+        validateCreateHomeResolution(params as Record<string, unknown>);
       },
       execute: async (params, ctx: CommandExecutionContext): Promise<AsksCreateResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.create"));
@@ -2546,6 +2549,15 @@ export function registerAsksCommands(
             options: params.options as AskOption[] | undefined,
             acknowledgeFormWarnings: params.acknowledgeFormWarnings as boolean | undefined,
           });
+        }
+
+        if (params.homeResolutionPath !== undefined || params.contextRefs !== undefined) {
+          const repo = await buildAskRepository(container);
+          const resolvedId = await resolveAskIdInput(params.id as string, container);
+          const existing = repo ? await repo.getById(resolvedId) : null;
+          if (existing) {
+            validateEditHomeResolution(params as Record<string, unknown>, existing);
+          }
         }
       },
       execute: async (params): Promise<AsksEditResult> => {

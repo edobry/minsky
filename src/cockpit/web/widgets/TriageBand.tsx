@@ -36,7 +36,10 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { readAskHomeResolutionPath } from "@minsky/shared/ask-home-resolution";
+import {
+  askHasWorkspaceDestination,
+  readAskHomeResolutionPath,
+} from "@minsky/shared/ask-home-resolution";
 import { fetchAsksScoped, KIND_PRIORITY, type AskItem, type AsksListResponse } from "./AskDetail";
 import { projectLabelById, shouldShowProjectIndicator, useProject } from "../lib/project-context";
 import { entityToPath } from "../lib/entity-codec";
@@ -174,7 +177,9 @@ function workspaceEvidenceRefs(ask: AskItem): string[] {
 
 function decisionAction(ask: AskItem) {
   if (readAskHomeResolutionPath(ask.metadata) === "workspace") {
-    return { icon: FolderSearch, label: "Check workspace first" };
+    return askHasWorkspaceDestination(ask)
+      ? { icon: FolderSearch, label: "Check workspace first" }
+      : { icon: FolderSearch, label: "Workspace visit required" };
   }
   switch (answerModeFor(ask)) {
     case "panel":

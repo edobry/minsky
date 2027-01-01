@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   ASK_HOME_RESOLUTION_PATH_KEY,
+  askHasWorkspaceDestination,
   readAskHomeResolutionPath,
   withHomeResolutionMetadata,
 } from "./ask-home-resolution";
@@ -23,5 +24,15 @@ describe("readAskHomeResolutionPath", () => {
       [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace",
     });
     expect(withHomeResolutionMetadata(undefined, undefined)).toBeUndefined();
+  });
+
+  test("askHasWorkspaceDestination reads parent or cited session", () => {
+    expect(askHasWorkspaceDestination({ parentSessionId: "ws-1" })).toBe(true);
+    expect(askHasWorkspaceDestination({ contextRefs: [{ kind: "session", ref: "ws-2" }] })).toBe(
+      true
+    );
+    expect(askHasWorkspaceDestination({ contextRefs: [{ kind: "task", ref: "mt#1" }] })).toBe(
+      false
+    );
   });
 });

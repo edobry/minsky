@@ -6190,7 +6190,7 @@
                 },
                 {
                   "flags": ["--home-resolution-path"],
-                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. Pair 'workspace' with a session in contextRefs and/or parentSessionId so Home can offer a link.",
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
                   "takesValue": true,
                   "values": ["inline", "workspace"]
                 },
@@ -6332,7 +6332,7 @@
                 },
                 {
                   "flags": ["--home-resolution-path"],
-                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. Pair 'workspace' with a session in contextRefs and/or parentSessionId so Home can offer a link.",
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
                   "takesValue": true,
                   "values": ["inline", "workspace"]
                 },

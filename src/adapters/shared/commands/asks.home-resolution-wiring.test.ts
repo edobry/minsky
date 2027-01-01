@@ -11,6 +11,19 @@ import { sharedCommandRegistry } from "../command-registry";
 import { registerAsksCommands } from "./asks";
 
 const CREATE = "asks.create";
+const LABEL_ORDER_ASK = {
+  kind: "direction.decide" as const,
+  title: "Choose a label order",
+  question: "Which order should the batch use?",
+  options: [
+    { label: "Season", value: "season" },
+    { label: "Size", value: "size" },
+  ],
+  whyOperator: "Only the operator sets the preferred batch order.",
+  whyNow: "The relabel job is paused until this order is chosen.",
+  whyNotCovered: 'The request was "refresh the label list" and does not name an order.',
+  classifierVersion: "v1.0.0",
+};
 
 function unregisterAsks(): void {
   for (const { id } of sharedCommandRegistry.getAllCommands()) {
@@ -38,18 +51,8 @@ describe("asks.create: homeResolutionPath wiring", () => {
     const repo = new FakeAskRepository();
     registerAsksCommands(undefined, { repo });
     const params = {
-      kind: "direction.decide" as const,
-      title: "Choose a label order",
-      question: "Which order should the batch use?",
-      options: [
-        { label: "Season", value: "season" },
-        { label: "Size", value: "size" },
-      ],
-      whyOperator: "Only the operator sets the preferred batch order.",
-      whyNow: "The relabel job is paused until this order is chosen.",
-      whyNotCovered: 'The request was "refresh the label list" and does not name an order.',
+      ...LABEL_ORDER_ASK,
       [HOME_RESOLUTION_PATH_PARAM]: "inline" as const,
-      classifierVersion: "v1.0.0",
     };
     const result = (await createCommand().execute(params as never, {} as never)) as {
       id: string;
@@ -76,17 +79,8 @@ describe("asks.edit: homeResolutionPath wiring", () => {
     registerAsksCommands(undefined, { repo });
     const created = (await createCommand().execute(
       {
-        kind: "direction.decide",
-        title: "Choose a label order",
-        question: "Which order should the batch use?",
-        options: [
-          { label: "Season", value: "season" },
-          { label: "Size", value: "size" },
-        ],
-        whyOperator: "Only the operator sets the preferred batch order.",
-        whyNow: "The relabel job is paused until this order is chosen.",
-        whyNotCovered: 'The request was "refresh the label list" and does not name an order.',
-        classifierVersion: "v1.0.0",
+        ...LABEL_ORDER_ASK,
+        parentSessionId: "labels-12",
       } as never,
       {} as never
     )) as { id: string };
@@ -98,5 +92,27 @@ describe("asks.edit: homeResolutionPath wiring", () => {
     );
     const stored = await repo.getById(created.id);
     expect(stored?.metadata?.[ASK_HOME_RESOLUTION_PATH_KEY]).toBe("workspace");
+  });
+});
+
+describe("homeResolutionPath workspace destination", () => {
+  afterAll(unregisterAsks);
+
+  test("asks.create refuses workspace without a session destination", async () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    let message = "";
+    try {
+      await createCommand().validate?.(
+        {
+          ...LABEL_ORDER_ASK,
+          [HOME_RESOLUTION_PATH_PARAM]: "workspace",
+        } as never,
+        {} as never
+      );
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("parentSessionId or a session in contextRefs");
   });
 });

@@ -247,8 +247,13 @@ describe("TriageBand component", () => {
     expect((await screen.findByText(required)).closest("a")?.getAttribute("href")).toBe(
       "/ask/logs"
     );
-    expect(screen.getByText(required).closest("a")?.textContent).toContain("Check workspace first");
+    expect(screen.getByText(required).closest("a")?.textContent).toContain(
+      "Workspace visit required"
+    );
     expect(screen.getByText(required).closest("a")?.textContent).not.toContain("Write a reply");
+    expect(screen.getByText(required).closest("a")?.textContent).not.toContain(
+      "Check workspace first"
+    );
     expect(screen.getByText(inline).closest("a")?.getAttribute("href")).toBe("/ask/color");
     // Long instructions remain readable without leaving Home, even without a workspace ID.
     const long = screen.getByText("A long conditional request. ".repeat(10).trim());

@@ -184,8 +184,10 @@ happy-dom (no layout engine — every measurement reads 0).
 
 **Needs you** lists pending Asks. Open a request to answer it. Its primary
 action, priority, age and deadline help you decide where to start. When the
-Ask carries `homeResolutionPath: workspace` in metadata, the primary action is
-**Check workspace first**. When it carries `homeResolutionPath: inline`, the
+Ask carries `homeResolutionPath: workspace` in metadata and names a parent or
+cited session, the primary action is **Check workspace first**. If that path
+is set and no session is named, Home shows **Workspace visit required**
+instead of a reply action. When it carries `homeResolutionPath: inline`, the
 ordinary reply control applies (for example **Write a reply**). Without that
 metadata, Home does not infer a requirement from the wording. If a request
 names a workspace shown on Home, its activity appears inside the request.

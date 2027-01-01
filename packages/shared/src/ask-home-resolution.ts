@@ -26,8 +26,20 @@ export const HOME_RESOLUTION_PATH_PARAM_DESCRIPTION =
   "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the " +
   "operator should inspect a cited or parent workspace before answering; use 'inline' when " +
   "the ask can be answered on the Ask page without visiting another workspace. Omit when " +
-  "unknown. Pair 'workspace' with a session in contextRefs and/or parentSessionId so Home " +
-  "can offer a link.";
+  "unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can " +
+  "offer a destination.";
+
+/** True when the Ask names a session Home can open. */
+export function askHasWorkspaceDestination(input: {
+  parentSessionId?: string | null;
+  contextRefs?: Array<{ kind?: string; ref?: string }> | null;
+}): boolean {
+  if (typeof input.parentSessionId === "string" && input.parentSessionId.trim()) return true;
+  if (!Array.isArray(input.contextRefs)) return false;
+  return input.contextRefs.some(
+    (item) => item?.kind === "session" && typeof item.ref === "string" && item.ref.trim()
+  );
+}
 
 /** Stamp metadata on the stored ask row when the filing surface supplies a path. */
 export function withHomeResolutionMetadata(
