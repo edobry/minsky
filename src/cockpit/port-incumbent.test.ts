@@ -25,6 +25,13 @@ import {
 
 const JSON_HEADERS = { "content-type": "application/json" } as const;
 
+/** Whether this machine has IPv6 at all. Claude's cloud machines do not. */
+const HAS_IPV6 = await new Promise<boolean>((resolve) => {
+  const server = createServer();
+  server.once("error", () => resolve(false));
+  server.listen(0, "::1", () => server.close(() => resolve(true)));
+});
+
 /** A holder whose start time corroborates the record — the displace-eligible shape. */
 const CONSISTENT_START: Pick<IncumbentEvidence, "holderStartedAtMs" | "recordedStartedAtMs"> = {
   holderStartedAtMs: 1_000_000,
@@ -375,17 +382,23 @@ describe("healthProbeAuthorities — probe the door the incumbent is holding", (
     }
   }
 
-  test("a wildcard probe reaches the IPv6 cockpit after an IPv4 reset", async () => {
-    const { answer, seen } = await probeWildcard("reset");
-    expect(answer).toEqual({ service: COCKPIT_SERVICE_IDENTITY });
-    expect(seen).toEqual(["IPv4", "IPv6"]);
-  });
+  test.skipIf(!HAS_IPV6)(
+    "a wildcard probe reaches the IPv6 cockpit after an IPv4 reset",
+    async () => {
+      const { answer, seen } = await probeWildcard("reset");
+      expect(answer).toEqual({ service: COCKPIT_SERVICE_IDENTITY });
+      expect(seen).toEqual(["IPv4", "IPv6"]);
+    }
+  );
 
-  test("an unrelated IPv4 answer wins before the IPv6 cockpit on the same port", async () => {
-    const { answer, seen } = await probeWildcard("answer");
-    expect(answer).toEqual({ service: null });
-    expect(seen).toEqual(["IPv4"]);
-  });
+  test.skipIf(!HAS_IPV6)(
+    "an unrelated IPv4 answer wins before the IPv6 cockpit on the same port",
+    async () => {
+      const { answer, seen } = await probeWildcard("answer");
+      expect(answer).toEqual({ service: null });
+      expect(seen).toEqual(["IPv4"]);
+    }
+  );
 });
 
 describe("realIncumbentProbes.health — what counts as an ANSWER", () => {

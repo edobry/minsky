@@ -31,6 +31,9 @@ import {
   useIsolatedStateDir,
 } from "./test-support/dispatcher-harness";
 
+/** A shell call as an app without a readable chat record sends it: no `transcript_path`. */
+const MINSKY_COMMAND = "bun run src/cli.ts tasks get mt#1";
+
 /** The injection-capable event, used to check the invariant holds off PreToolUse too. */
 const UPS_EVENT = "UserPromptSubmit";
 
@@ -325,5 +328,56 @@ describe("updatedInput aggregation (mt#3612)", () => {
     // R1 non-blocking: the trailing newline is part of the contract — these are
     // written verbatim, so a missing one would run two audit lines together.
     expect(line.endsWith("\n")).toBe(true);
+  });
+});
+
+describe("a call without the chat's record", () => {
+  const note = "no call has succeeded in this chat";
+  const guard = (needsTranscript: boolean): GuardRegistration => ({
+    name: needsTranscript ? "reads-the-chat" : "reads-the-call",
+    event: "PreToolUse",
+    matcher: "Bash",
+    module: () => Promise.resolve({ run: () => ({ additionalContext: note }) }),
+    timeoutMs: 1000,
+    denyCapable: false,
+    needsTranscript,
+    effects: [
+      {
+        effect: "inject",
+        verdictShape: "injector",
+        failurePolicy: { failurePolicy: "open", degradedPolicy: "open" },
+      },
+    ],
+  });
+  async function run(needsTranscript: boolean, transcript_path?: string) {
+    const written: HookOutput[] = [];
+    await runDispatcher("PreToolUse", {
+      hookFilename: DISPATCH_HOOK_FILENAME,
+      registrations: [guard(needsTranscript)],
+      readInputFn: () => Promise.resolve({ ...baseInput({ tool_name: "Bash" }), transcript_path }),
+      writeOutputFn: (output) => written.push(output),
+      stderrWrite: () => undefined,
+      resolveDispatchContextFn: () => stubContext(),
+    });
+    return written.length;
+  }
+
+  test("runs no guard that reads the record, and every other one", async () => {
+    expect(await run(true)).toBe(0);
+    expect(await run(true, "/chat.jsonl")).toBe(1);
+    expect(await run(false)).toBe(1);
+  });
+
+  test("the real entry point says nothing about a Minsky command", async () => {
+    const call = baseInput({ tool_name: "Bash", tool_input: { command: MINSKY_COMMAND } });
+    const child = Bun.spawn(["bun", join(import.meta.dir, "dispatch-pretooluse.ts")], {
+      stdin: new Blob([JSON.stringify({ ...call, transcript_path: undefined })]),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, MINSKY_STATE_DIR: getStateDir() },
+    });
+    const stdout = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    expect(stdout).not.toContain("mcp__minsky");
   });
 });

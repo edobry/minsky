@@ -20,6 +20,7 @@
  * other. The page's test readings carry all five (`conductor-plan-values.test.ts`).
  */
 import { z } from "zod";
+import type { FleetPace } from "./conductor-fleet";
 
 const ms = z.number();
 const percent = z.number();
@@ -282,6 +283,8 @@ export type PaceRead = Omit<Whole, "plan" | "needsPrincipal"> &
     kind: "pace";
     /** Not shown by the page; null when it did not come as a number. */
     assembledAt: number | null;
+    /** The combined work estimate is optional, including on older Cockpit servers. */
+    fleetPace?: FleetPace;
     plan: Whole["plan"] | Unread;
     needsPrincipal: Whole["needsPrincipal"] | Unread;
     /** The parts that did not check. Left out by a reading built in a test, where all did. */

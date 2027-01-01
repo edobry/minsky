@@ -94,6 +94,7 @@ import {
 import * as served from "./asks-create-texts";
 import { OPERATOR_NEED_KEY } from "@minsky/shared/ask-operator-need";
 import { checkOpenDecision, operatorNeedFor, operatorNeedParams } from "./asks-operator-need";
+import { ownRequestDeps, ownRequestFor, ownRequestParams } from "./asks-own-request";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
@@ -128,6 +129,7 @@ import {
   respondAsCaller,
   respondFromTranscript,
   typedWordsParams,
+  type ChatLookup,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -715,6 +717,7 @@ export const asksCreateParams = {
     required: false,
   },
   ...operatorNeedParams,
+  ...ownRequestParams,
   downsideIfWrong: {
     schema: z.string().optional(),
     description: DOWNSIDE_PARAM_DESCRIPTION,
@@ -1996,6 +1999,7 @@ export function registerAsksCommands(
   container?: AppContainerInterface,
   workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep"> & {
     answerSinks?: AnsweredAskSinks;
+    typedChat?: ChatLookup;
   },
   synchronizeCodex?: SynchronizeCodex
 ): void {
@@ -2200,12 +2204,13 @@ export function registerAsksCommands(
                 recordedBy: source.responder,
               },
               await getAskDb(container),
-              synchronizeCodex
+              synchronizeCodex,
+              workflow?.typedChat
             )
           : respondAsCaller(repo, { id, message: params.message as string, ...source });
 
         return answered.then(async (result) => {
-          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          // No write by this call means no event or wake, even if another reply closed the Ask.
           if (result.recorded === false) return result;
           await notifyAnsweredAskBestEffort(result.ask, answerSinks);
           if (typed) return result;
@@ -2309,6 +2314,7 @@ export function registerAsksCommands(
           : {};
 
         const need = operatorNeedFor(params);
+        const whyNotCovered = await ownRequestFor(params, ownRequestDeps(container));
         const filing: CreateAskParams = {
           blocking: params.blocking,
           waiterId: params.waiterId,
@@ -2338,7 +2344,7 @@ export function registerAsksCommands(
           projectId: resolvedProjectId,
         };
         if (need) {
-          filing.metadata = { ...filing.metadata, [OPERATOR_NEED_KEY]: need };
+          filing.metadata = { ...filing.metadata, [OPERATOR_NEED_KEY]: need, whyNotCovered };
           await checkOpenDecision(repo, normalizeQuestionForLint(filing), need);
         }
         const {
@@ -2423,7 +2429,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: packagingReminderFor(result),
+          packagingReminder: packagingReminderFor(result, wait),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(waitNext ? { waitNext } : {}),

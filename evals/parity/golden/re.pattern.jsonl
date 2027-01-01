@@ -1,0 +1,477 @@
+{"schema":2,"target":{"module":"parity.text_expressions","fn":"regex"},"source":{"path":"parity/text_expressions.py","sha256":"444a7b38b0934a5e9a513e06f5e251725238ce0b729915bc026a3c0027e4ce0e"},"python":"3.13.18","inputs":"76 hand-picked, then 400 generated (fast-check, seed 1434638387)","coverage":{"coveredFunctions":["regex"],"uncoveredLines":[],"unenteredFunctions":{"character_ranges":[30,41],"path_name":[49,51],"sorted_by":[44,46]}}}
+{"args":["findall","^FAIL (.+)$","M","FAIL a\rb\nFAIL c"],"outcome":{"ok":true,"value":["a\rb","c"]}}
+{"args":["findall","^b","M","a\rb\u2028b\nb"],"outcome":{"ok":true,"value":["b"]}}
+{"args":["findall","a.b","","a\rb a\nb a\u2028b"],"outcome":{"ok":true,"value":["a\rb","a\u2028b"]}}
+{"args":["search","_test\\.go$","","x_test.go\n"],"outcome":{"ok":true,"value":["_test.go"]}}
+{"args":["search","_test\\.go$","","x_test.go\n\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","_test\\.go\\Z","","x_test.go\n"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","[0-9a-f]{40}","","0123456789012345678901234567890123456789\n"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","(\\d+) passed","","\u0663 passed"],"outcome":{"ok":true,"value":["\u0663"]}}
+{"args":["findall","\\w+","","\u00e9_1 \u65e5\u672c a\u0301 \u088f"],"outcome":{"ok":true,"value":["\u00e9_1","\u65e5\u672c","a"]}}
+{"args":["findall","\\s","","\u0085\u001c\u00a0\ufeff\u200b"],"outcome":{"ok":true,"value":["\u0085","\u001c","\u00a0"]}}
+{"args":["findall","\\b\u00e9","","\u00e9 a\u00e9 \u0663\u00e9"],"outcome":{"ok":true,"value":["\u00e9"]}}
+{"args":["findall","a\\B.","","ab a-"],"outcome":{"ok":true,"value":["ab"]}}
+{"args":["search","\\B","",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","\\B","","-"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","[^\\W\\d]+","","a1\u00e9\u0663_"],"outcome":{"ok":true,"value":["a","\u00e9","_"]}}
+{"args":["search","fixtures","I","F\u0130XTURES"],"outcome":{"ok":true,"value":["F\u0130XTURES"]}}
+{"args":["search","fixtures","I","f\u0131xtures"],"outcome":{"ok":true,"value":["f\u0131xtures"]}}
+{"args":["search","[i-k]","I","\u212a"],"outcome":{"ok":true,"value":["\u212a"]}}
+{"args":["findall","[^i]","I","aI\u0130\u0131\u017f"],"outcome":{"ok":true,"value":["a","\u017f"]}}
+{"args":["search","specs","I","\u017fPEC\u017f"],"outcome":{"ok":true,"value":["\u017fPEC\u017f"]}}
+{"args":["findall","[]a]","","]ab["],"outcome":{"ok":true,"value":["]","a"]}}
+{"args":["findall","[^]a]","","]ab["],"outcome":{"ok":true,"value":["b","["]}}
+{"args":["findall","a{,2}b","","aaab"],"outcome":{"ok":true,"value":["aab"]}}
+{"args":["findall","x{1","","x{1"],"outcome":{"ok":true,"value":["x{1"]}}
+{"args":["findall","a{}","","a{}"],"outcome":{"ok":true,"value":["a{}"]}}
+{"args":["search","(a)|(b)","","b"],"outcome":{"ok":true,"value":["b",null,"b"]}}
+{"args":["findall","(a)|(b)","","ab"],"outcome":{"ok":true,"value":[{"t":["a",""]},{"t":["","b"]}]}}
+{"args":["findall","(a)(b)","","ab"],"outcome":{"ok":true,"value":[{"t":["a","b"]}]}}
+{"args":["findall","(a)|b","","ab"],"outcome":{"ok":true,"value":["a",""]}}
+{"args":["match","a|ab","","ab"],"outcome":{"ok":true,"value":["a"]}}
+{"args":["fullmatch","a|ab","","ab"],"outcome":{"ok":true,"value":["ab"]}}
+{"args":["fullmatch","a+?","","aaa"],"outcome":{"ok":true,"value":["aaa"]}}
+{"args":["split","^(?=diff --git )","M","diff --git a\ndiff --git b\n"],"outcome":{"ok":true,"value":["","diff --git a\n","diff --git b\n"]}}
+{"args":["split","^(?=diff --git )","M","x\ndiff --git b\n"],"outcome":{"ok":true,"value":["x\n","diff --git b\n"]}}
+{"args":["split","-","","-a--b-"],"outcome":{"ok":true,"value":["","a","","b",""]}}
+{"args":["sub","^","M","a\nb\n"],"outcome":{"ok":true,"value":"<>a\n<>b\n<>"}}
+{"args":["sub","\\x1b\\[[0-9;]*[A-Za-z]","","\u001b[31mred\u001b[0m"],"outcome":{"ok":true,"value":"<>red<>"}}
+{"args":["sub","(?=\ud83d\ude00)","","a\ud83d\ude00\ud83d\ude00"],"outcome":{"ok":true,"value":"a<>\ud83d\ude00<>\ud83d\ude00"}}
+{"args":["findall","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","=== RUN   TestA\n--- PASS: TestA (0.00s)\n    --- FAIL: TestA/b c (0.01s)\nok  \tx\n"],"outcome":{"ok":true,"value":[{"t":["PASS","TestA"]},{"t":["FAIL","TestA/b c"]}]}}
+{"args":["findall","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","PASS\nok  \tx.y/good\t0.1s\nFAIL\tx.y/bad [build failed]\n?   \tx.y/none\t[no test files]\nFAIL\n"],"outcome":{"ok":true,"value":[{"t":["ok","x.y/good"]},{"t":["FAIL","x.y/bad"]},{"t":["?","x.y/none"]}]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","internal/config/config_test.go"],"outcome":{"ok":true,"value":["internal/config/config_test.go"]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","internal/config/config.go"],"outcome":{"ok":true,"value":["internal/config/config.go"]}}
+{"args":["sub","\\x1b\\[[0-9;]*[A-Za-z]","","\u001b[42mpassing\u001b[0m: 812 \u001b[1;31mfailing\u001b[0m: 0"],"outcome":{"ok":true,"value":"<>passing<>: 812 <>failing<>: 0"}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","","packages/components/containers/x/Modal.test.tsx"],"outcome":{"ok":true,"value":["packages/components/containers/x/Modal.test.tsx"]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","test/tests/api/CryptoFacadeTest.ts"],"outcome":{"ok":true,"value":["test/tests/api/CryptoFacadeTest.ts"]}}
+{"args":["findall","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","","passing: 810 failing: 2 skipped: 3\npassing: 812 failing: 0 skipped: \u0663\n"],"outcome":{"ok":true,"value":[{"t":["810","2","3"]},{"t":["812","0","\u0663"]}]}}
+{"args":["findall","^FAIL (.+)$","M","passing: 1\nFAIL O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail"]}}
+{"args":["split","^(?=diff --git )","M","diff --git a/x b/x\n-a\n+b\ndiff --git a/y b/y\n"],"outcome":{"ok":true,"value":["","diff --git a/x b/x\n-a\n+b\n","diff --git a/y b/y\n"]}}
+{"args":["match","diff --git a/(\\S+) b/(\\S+)","","diff --git a/src/a.ts b/src/b.ts\nsimilarity index 90%\n"],"outcome":{"ok":true,"value":["diff --git a/src/a.ts b/src/b.ts","src/a.ts","src/b.ts"]}}
+{"args":["search","^new file mode","M","diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n"],"outcome":{"ok":true,"value":["new file mode"]}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","instance_element-hq__element-web-0123456789abcdef-vnan"],"outcome":{"ok":true,"value":["instance_element-hq__element-web-0123456789abcdef","element-hq","element-web"]}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","test/units/module_utils/test_basic.py"],"outcome":{"ok":true,"value":["test/units/module_utils/test_basic.py"]}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","openlibrary/catalog/marc/tests/test_parse.py"],"outcome":{"ok":true,"value":["openlibrary/catalog/marc/tests/test_parse.py"]}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","tests/unit/misc/test_guiprocess.py"],"outcome":{"ok":true,"value":["tests/unit/misc/test_guiprocess.py"]}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","src/components/__Tests__/a.ts"],"outcome":{"ok":true,"value":["/__Tests__/","/","__Tests__","/",null,null,null]}}
+{"args":["fullmatch","[0-9a-f]{40}","","0123456789abcdef0123456789abcdef01234567"],"outcome":{"ok":true,"value":["0123456789abcdef0123456789abcdef01234567"]}}
+{"args":["findall","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","--- PASS: --- FAIL:TestA (0.00s)\n\r    ()\u2028"],"outcome":{"ok":true,"value":[{"t":["PASS","--- FAIL:TestA"]}]}}
+{"args":["findall","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","okFAIL?  \t\npkg/a\u0085\u00a0\r"],"outcome":{"ok":true,"value":[]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","a/tests/test/units/test_a.pya_test.gox.go/\u00e9\u0663\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","a/tests/test/units/test_a.pya_test.gox.go/\u00e9\u0663\n"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\\x1b\\[[0-9;]*[A-Za-z]","","\u001b[\u001b31;m[Ktext\u00e9"],"outcome":{"ok":true,"value":"\u001b[\u001b31;m[Ktext\u00e9"}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","","packages/components/a//b.test.ts.test.tsx\nx"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","test/tests/a//bTest.ts\nx"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","","passing:  failing:  skipped: 123\u0663\nx"],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","^FAIL (.+)$","M","FAIL a > b\n\r\u2028 x\u0085"],"outcome":{"ok":true,"value":["a > b"]}}
+{"args":["split","^(?=diff --git )","M","diff --git a/x b/y\nnew file mode 100644--- /dev/null diff \r"],"outcome":{"ok":true,"value":["","diff --git a/x b/y\nnew file mode 100644--- /dev/null diff \r"]}}
+{"args":["match","diff --git a/(\\S+) b/(\\S+)","","diff --git a/x b/y\nnew file mode 100644--- /dev/null diff \r"],"outcome":{"ok":true,"value":["diff --git a/x b/y","x","y"]}}
+{"args":["search","^new file mode","M","diff --git a/x b/y\nnew file mode 100644--- /dev/null diff \r"],"outcome":{"ok":true,"value":["new file mode"]}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","instance_element-hq___element-web-0123456789abcdefg"],"outcome":{"ok":true,"value":["instance_element-hq___element-web-0123456789abcdef","element-hq","_element-web"]}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","a/tests/test/units/test_a.pya_test.gox.go/\u00e9\u0663\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","openlibrary/scripts/a/tests/test/units/test_a.pya_test.gox.go/\u00e9\u0663\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","tests/unit/a/tests/test/units/test_a.pya_test.gox.go/\u00e9\u0663\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I",".claudetestsTESTf\u0131xturesF\u0130XTURES\u017fpecs.minsKyCLAUDE.mdagents.MD.Spec._test.go_TEST.GO/a\n"],"outcome":{"ok":true,"value":[".Spec.",null,null,null,null,null,"Spec"]}}
+{"args":["fullmatch","[0-9a-f]{40}","","0123456789abcdef0123ABCDEF0123\n0"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","a/.CLAUDE/x"],"outcome":{"ok":true,"value":["/.CLAUDE/","/",".CLAUDE","/",null,null,null]}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","instance_a-b__c-d-0123456789abcdef-v1"],"outcome":{"ok":true,"value":["instance_a-b__c-d-0123456789abcdef","a-b","c-d"]}}
+{"args":["match","1{1,}[^\\n]|\\.","M","sa\u2028\u001c"],"outcome":{"ok":true,"value":null}}
+{"args":["search","-{1,2}?","","S1\u0085"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[^\\W\\d]?|\\n","","S\u00a0:"],"outcome":{"ok":true,"value":["S"]}}
+{"args":["search","|[^a]","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","\\db","","]a\u00a0b\u001c::\u212a"],"outcome":{"ok":true,"value":["]a\u00a0b\u001c::\u212a"]}}
+{"args":["match","^-","M","-"],"outcome":{"ok":true,"value":["-"]}}
+{"args":["search","","MI","-}\u0663:.1\u001b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","\\Ba","M","a"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|k","","\u0131\u001b-K\u00a01\u001c\u0663"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","\n\\Za","","-"],"outcome":{"ok":true,"value":null}}
+{"args":["split","[]a]*\u0130b","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","",""],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","s:[\\]x]?","I","\u001bS\u0131"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","","M","-\u001cx\u001b"],"outcome":{"ok":true,"value":"<>-<>\u001c<>x<>\u001b<>"}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["split","","MI","\u001c\n}:a"],"outcome":{"ok":true,"value":["","\u001c","\n","}",":","a",""]}}
+{"args":["findall","[^]a]{1,}","M","\u00a0\u001bIk\u2028K"],"outcome":{"ok":true,"value":["\u00a0\u001bIk\u2028K"]}}
+{"args":["search","","I",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","| ","I","\u0085s"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","a\\b","","-\n"],"outcome":{"ok":true,"value":"-\n"}}
+{"args":["split","","MI","_--\u2028\ufeff"],"outcome":{"ok":true,"value":["","_","-","-","\u2028","\ufeff",""]}}
+{"args":["match","diff --git a/(\\S+) b/(\\S+)",""," \n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^FAIL (.+)$","M","\n\u0085a > b\r\u0085\u0085 "],"outcome":{"ok":true,"value":null}}
+{"args":["findall","-^-","","a"],"outcome":{"ok":true,"value":[]}}
+{"args":["sub","[a-c1]$","M","\u001c_\u2028"],"outcome":{"ok":true,"value":"\u001c_\u2028"}}
+{"args":["match","[^\\W\\d]{1,}k{1,}k","MI","S]:x\ud83d"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\\x1b\\[[0-9;]*[A-Za-z]","","K\u001b\u00e9\u00e931\u001b["],"outcome":{"ok":true,"value":"K\u001b\u00e9\u00e931\u001b["}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["findall","\ud83d\ude00{1,2}?","","\u01301"],"outcome":{"ok":true,"value":[]}}
+{"args":["sub","","","1"],"outcome":{"ok":true,"value":"<>1<>"}}
+{"args":["fullmatch","\\S[^]a]_{,2}","","\u001c\u0131\u2028\u0085IaK-Kx"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","[]a]?|","","\u0131.\u01311\u00a0_\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["split","","MI","a\rKiK"],"outcome":{"ok":true,"value":["","a","\r","K","i","K",""]}}
+{"args":["split","|","M","{k:s-\u0663k\u017fa"],"outcome":{"ok":true,"value":["","{","k",":","s","-","\u0663","k","\u017f","a",""]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","Test.tstest/tests/x\nTest.ts//a/"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^FAIL (.+)$","M","\u0085a > ba > b\u2028 a > b"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\n$\n","","\n"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\u0663tests/test_a.py/\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\Z[a-]","","\nb_"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","^-","","a"],"outcome":{"ok":true,"value":"a"}}
+{"args":["match","","","{S.{\n\u00e9_\r\ufeff_"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","test/units/\u00e9\u0663\ntest_a.py/"],"outcome":{"ok":true,"value":null}}
+{"args":["split","\n\\Z\n","M",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["sub","\\.","MI","\u0131k-_\r\ud83d\ude00\u001b\u0085 -"],"outcome":{"ok":true,"value":"\u0131k-_\r\ud83d\ude00\u001b\u0085 -"}}
+{"args":["match","[^\\W\\d]","","}"],"outcome":{"ok":true,"value":null}}
+{"args":["search","[^a]*\\b|[^]a]+[\\w.-][ -~]","M","\u2028i\ufeff\r_\u0130i"],"outcome":{"ok":true,"value":["\u2028i\ufeff\r_\u0130i"]}}
+{"args":["fullmatch","[0-9a-f]{40}","","abcdef0123abcdef0123012345678901234567890\n0123456789"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","?"],"outcome":{"ok":true,"value":null}}
+{"args":["search","","","x\ud83d\ude00s\u0663\u212a\u0131"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","^FAIL (.+)$","M",""],"outcome":{"ok":true,"value":[]}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","tests/a/\n/tests/a/a_test.gotest/units//"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\n{2}{\\B|","M","K Kab1]-"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","^FAIL (.+)$","M","a > b "],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","","","\u0085\u0085s\ufeffsk\ud83d\ude00a}"],"outcome":{"ok":true,"value":["","","","","","","","","",""]}}
+{"args":["findall","","I",".:\ud83d\u212a"],"outcome":{"ok":true,"value":["","","","",""]}}
+{"args":["findall","[^a]","","s K1bx1"],"outcome":{"ok":true,"value":["s"," ","K","1","b","x","1"]}}
+{"args":["search","\\s{1,}[^\\s:]??.*?","MI","\u017fb\u212a-s"],"outcome":{"ok":true,"value":null}}
+{"args":["match"," $[\\w.-]","MI","a}K_\ud83d"],"outcome":{"ok":true,"value":null}}
+{"args":["match","diff --git a/(\\S+) b/(\\S+)","","diff "],"outcome":{"ok":true,"value":null}}
+{"args":["match","|\\b[^\\n]","M","\u0131\u0085"],"outcome":{"ok":true,"value":[""]}}
+{"args":["sub","$-","M","\n"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["sub","","I","sb]"],"outcome":{"ok":true,"value":"<>s<>b<>]<>"}}
+{"args":["sub","-\\b","M","-"],"outcome":{"ok":true,"value":"-"}}
+{"args":["sub","-\\B\n","M",""],"outcome":{"ok":true,"value":""}}
+{"args":["split","{a??[\\]x][\\]x]","","_x"],"outcome":{"ok":true,"value":["_x"]}}
+{"args":["match","\\S?","","{\ufeff."],"outcome":{"ok":true,"value":["{"]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","xTest.tsTest.ts\n"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","","","1\ud83d\ude00-\ud83d"],"outcome":{"ok":true,"value":"<>1<>\ud83d\ude00<>-<>\ud83d<>"}}
+{"args":["sub","_-[^a]??|.{1,2}\ud83d\ude00}{1,2}","","\rK}_\u017f\u0085"],"outcome":{"ok":true,"value":"\rK}_\u017f\u0085"}}
+{"args":["search","|","M","."],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","","MI","k.\n1\u0085\u0085"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","passing: (\\d+) failing: (\\d+) skipped: (\\d+)",""," skipped:  failing: passing: passing: \u0663passing:  failing:  failing:  failing: "],"outcome":{"ok":true,"value":[]}}
+{"args":["sub","1+?[\\]x]:{,2}","MI","\u212a.]\n}\u00a0"],"outcome":{"ok":true,"value":"\u212a.]\n}\u00a0"}}
+{"args":["match","\\Ba","M","-"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","","","ks\ufeff-\u017f\u00a0"],"outcome":{"ok":true,"value":"<>k<>s<>\ufeff<>-<>\u017f<>\u00a0<>"}}
+{"args":["split","\ud83d\ude00\\s\\b","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","-\\Ba","M","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","","I","ka\u001b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","tests/"],"outcome":{"ok":true,"value":null}}
+{"args":["split","","","\u212ab\ud83d\ude00\u017f-\u00e9"],"outcome":{"ok":true,"value":["","\u212a","b","\ud83d\ude00","\u017f","-","\u00e9",""]}}
+{"args":["fullmatch","|","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","\u017fpecs"],"outcome":{"ok":true,"value":["\u017fpecs","","\u017fpecs","",null,null,null]}}
+{"args":["match","(?:\\u0085){1,}","M","\u2028i:\u00a0  I"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","","","ia-\ud83d\u00a0\n\u0663b\n\n"],"outcome":{"ok":true,"value":null}}
+{"args":["split","","","-_.}\u001c\u00a0a_a"],"outcome":{"ok":true,"value":["","-","_",".","}","\u001c","\u00a0","a","_","a",""]}}
+{"args":["sub","\\Z-","","\n"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["search","\\b\\Wi|","","-]k\u001cI "],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","","I","k-\n\r1-b\u0085\u00a0\u00e9"],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","-\\ba","M",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","[\\w.-]\\W??|[^]a]{,2}[a-c1][a-]","M","}1_b-Ik_\ud83d-"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^-","","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","xxtest/tests/"],"outcome":{"ok":true,"value":null}}
+{"args":["split","","MI","\ud83d\ude001"],"outcome":{"ok":true,"value":["","\ud83d\ude00","1",""]}}
+{"args":["split","","",""],"outcome":{"ok":true,"value":["",""]}}
+{"args":["findall","[^a]","M","i\n"],"outcome":{"ok":true,"value":["i","\n"]}}
+{"args":["fullmatch","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","(--- PASS: ("],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\S\u0130??\\B|_.[\\]x]*?","","\nb\nb:"],"outcome":{"ok":true,"value":null}}
+{"args":["search","[0-9a-f]{40}","","0\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[a-][\\w.-]","M","_\u00e9s\u00a0_\ufeff\u00a0x"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\n\u00e9\u00e9test/units//tests/\n/\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\D\u00e9*","","\nk \ufeff\u212a\ud83d\ude00Ss{1"],"outcome":{"ok":true,"value":["\n"]}}
+{"args":["split","\\W","","bx\u00a0"],"outcome":{"ok":true,"value":["bx",""]}}
+{"args":["findall","","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","/"],"outcome":{"ok":true,"value":null}}
+{"args":["split","}{2}(?![^\\s:])s","","1\u00e9.bab\u00a0a\u001b"],"outcome":{"ok":true,"value":["1\u00e9.bab\u00a0a\u001b"]}}
+{"args":["search","","M",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","element-hq"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","","MI",""],"outcome":{"ok":true,"value":"<>"}}
+{"args":["search","","I","1_-}]\nKI\n"],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","^(?=diff --git )","M","--- /dev/null diff \nnew file mode 100644"],"outcome":{"ok":true,"value":["--- /dev/null diff \nnew file mode 100644"]}}
+{"args":["match","^(?=diff --git )","M","\nnew file mode 100644 diff --git a/x b/y"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","testsf\u0131xturesCLAUDE.mdtestsf\u0131xtures.claudeagents.MD"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\D*?[]a]","M","I"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","\\x1b",""," a"],"outcome":{"ok":true,"value":[]}}
+{"args":["search","","I","{b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","-\\b\n","M","a-"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","[a-c1]{2}","","-\u2028 -\r-\u0663:"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","s{,2}\\d?[\\D1]{1,}|^","","\nKb"],"outcome":{"ok":true,"value":["\nKb"]}}
+{"args":["findall","[^]a]{1,}","","]11b]-\u0131}\u0085."],"outcome":{"ok":true,"value":["11b","-\u0131}\u0085."]}}
+{"args":["search","^FAIL (.+)$","M","\u2028a > b\r\n\n\n\u0085"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","b\\D+?","","-\ns\u00a0]{"],"outcome":{"ok":true,"value":"-\ns\u00a0]{"}}
+{"args":["fullmatch","\\.[^\\W\\d]?\\S","M","]-a\u0085{"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","test/units/test/units/x.go"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","_TEST.GOf\u0131xtures_test.gof\u0131xtures.claudeTESTagents.MD"],"outcome":{"ok":true,"value":null}}
+{"args":["split","]","I","b\u00a0\u2028-b\u0131_ s-"],"outcome":{"ok":true,"value":["b\u00a0\u2028-b\u0131_ s-"]}}
+{"args":["findall","\\w *?[a-c1]","",""],"outcome":{"ok":true,"value":[]}}
+{"args":["split","\\n\\d^","","\ud83dk{\u00a0b_a\u0663bS"],"outcome":{"ok":true,"value":["\ud83dk{\u00a0b_a\u0663bS"]}}
+{"args":["search","}*\\s:","","\ud83d\u0663-\u00e9b\n1:}"],"outcome":{"ok":true,"value":null}}
+{"args":["split","s[]a]{1,}|}.\\D??","","bb\u017f \u001c.-b"],"outcome":{"ok":true,"value":["bb\u017f \u001c.-b"]}}
+{"args":["fullmatch","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","test/units/tests/\u0663x.go"],"outcome":{"ok":true,"value":["test/units/tests/\u0663x.go"]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","test/units/a_test.gotests/\u0663/test_a.pytest_a.py"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\s","","\u0130\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[0-9a-f]{40}","","abcdef012300123456789abcdef0123\nabcdef01230abcdef0123\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","",".test.tsx.test.ts\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","}{1,}","","1-I-\ufeff{-\u001c\r\u001b"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","|$","MI","\ud83d\ude00b\nb\ufeff\u00a0] \u2028"],"outcome":{"ok":true,"value":"<>\ud83d\ude00<>b<>\n<>b<>\ufeff<>\u00a0<>]<> <>\u2028<>"}}
+{"args":["fullmatch","\\x1b\\[[0-9;]*[A-Za-z]","","mK[;"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","\ntests/unit/test/units/\ntests/unit/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","test_a.py\u0663\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","\u2028)\n"],"outcome":{"ok":true,"value":[]}}
+{"args":["split","^(?=diff --git )","M","diff --git a/x b/ydiff \r --- /dev/nulldiff "],"outcome":{"ok":true,"value":["","diff --git a/x b/ydiff \r --- /dev/nulldiff "]}}
+{"args":["sub","_","","\u001c \ud83ds\ud83d\ude00_"],"outcome":{"ok":true,"value":"\u001c \ud83ds\ud83d\ude00<>"}}
+{"args":["sub","s*?[^a]+?_{1,2}","MI","\u06631x\u017fsa-aa\r"],"outcome":{"ok":true,"value":"\u06631x\u017fsa-aa\r"}}
+{"args":["findall","i","I","}\n\n\r\u001ci\r\r"],"outcome":{"ok":true,"value":["i"]}}
+{"args":["search","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\n\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","","M","\n\u001c\u212as\u017f"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","","a/.test.tsxa/x\n.test.tsxxpackages/components/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","xxxTest.ts\nbtest/tests/b"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","\\n{1,2}?[\\w.-]{1,2}?","I","_Sb{a\u00e9"],"outcome":{"ok":true,"value":[]}}
+{"args":["search","k|}[^]a]","I","b-1a"],"outcome":{"ok":true,"value":null}}
+{"args":["search","a\\Z","M","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\b","MI","\u00e91i\nx\ud83d\ude00-K-\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","gelement-webelement-hq__element-hqelement-web0123456789"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","][^\\n]","","]kKK\u0130-\u00e9\ud83d"],"outcome":{"ok":true,"value":"<>KK\u0130-\u00e9\ud83d"}}
+{"args":["match","\\Z","M","-\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\u0085","M","\u2028.{\u0085\u0131\u001b\ud83d\ude00"],"outcome":{"ok":true,"value":null}}
+{"args":["search",":?b+","","\u0131b1:\r"],"outcome":{"ok":true,"value":["b"]}}
+{"args":["search","a$a","",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","[^]a]","I",":\ufeff"],"outcome":{"ok":true,"value":[":"]}}
+{"args":["fullmatch","[^\\s:][a-][^]a]?|[\\]x]","MI","]\u0663k\nbS_\u00e9\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","\\Z","I","\u001b:s\u001b1\ud83d\u0130"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","a_test.go"],"outcome":{"ok":true,"value":["a_test.go"]}}
+{"args":["findall","^FAIL (.+)$","M","x\u0085 x "],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","\u00e9{1,}","M","\n1"],"outcome":{"ok":true,"value":[]}}
+{"args":["sub","","MI","\rS\n\u212a\u001c]x-"],"outcome":{"ok":true,"value":"<>\r<>S<>\n<>\u212a<>\u001c<>]<>x<>-<>"}}
+{"args":["split","_??\\x1b+?","","\u001b"],"outcome":{"ok":true,"value":["",""]}}
+{"args":["split","[a-]","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["sub","|\\Z","","\u00a0K\u00e9\u2028-s"],"outcome":{"ok":true,"value":"<>\u00a0<>K<>\u00e9<>\u2028<>-<>s<>"}}
+{"args":["fullmatch","[]a]| *?","I","_.a\u0663:"],"outcome":{"ok":true,"value":null}}
+{"args":["search","","","-\u017f\u017fKba1xk"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","[^a][^\\n]","","{\u2028"],"outcome":{"ok":true,"value":["{\u2028"]}}
+{"args":["findall","[\\]x]\\W*?[\\w.-]?","","\ud83d\u00a0_{]_\n"],"outcome":{"ok":true,"value":["]_"]}}
+{"args":["match","\\x1b\\[[0-9;]*[A-Za-z]","","31K;"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","TEST_TEST.GOF\u0130XTURESf\u0131xturesf\u0131xturesa/"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\\u0085]]+|s","","\u017f\u212a}\u212a:\u0085_\u0131"],"outcome":{"ok":true,"value":"\u017f\u212a}\u212a:\u0085_\u0131"}}
+{"args":["match","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","     (0.00s)\n (0.00s)(TestA--- PASS:     "],"outcome":{"ok":true,"value":null}}
+{"args":["sub","$","I","\ud83d\ude00\u0131S"],"outcome":{"ok":true,"value":"\ud83d\ude00\u0131S<>"}}
+{"args":["match","[\\D1]{,2}","","_1\u017f"],"outcome":{"ok":true,"value":["_1"]}}
+{"args":["split","","MI","\u212a_\u001c-s"],"outcome":{"ok":true,"value":["","\u212a","_","\u001c","-","s",""]}}
+{"args":["sub","[a-]$|[^a]\\Z","M","-"],"outcome":{"ok":true,"value":"<>"}}
+{"args":["findall","|","MI","K-\ud83d\ude00"],"outcome":{"ok":true,"value":["","","",""]}}
+{"args":["findall","\\s*?b","I",""],"outcome":{"ok":true,"value":[]}}
+{"args":["search","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\u0130\\B","","\u00e91 b\u017fk\r1\r"],"outcome":{"ok":true,"value":"\u00e91 b\u017fk\r1\r"}}
+{"args":["split","\\w","","\n.K"],"outcome":{"ok":true,"value":["\n.",""]}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","x.goa//a_test.goa/a/x.goopenlibrary/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","diff --git a/(\\S+) b/(\\S+)","","diff --git a/x b/y"],"outcome":{"ok":true,"value":["diff --git a/x b/y","x","y"]}}
+{"args":["search","^new file mode","M","diff --git a/x b/y\r\r"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","[^\\s:][\\]x]{,2}","","-"],"outcome":{"ok":true,"value":["-"]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","test/tests/Test.tsa/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","x.goa/\u0663\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["match","","I","_"],"outcome":{"ok":true,"value":[""]}}
+{"args":["sub","[a-]|[a-c1]??-??[ab]{1,2}?","MI","]\u0131_\u0663aa"],"outcome":{"ok":true,"value":"]\u0131_\u0663<><>"}}
+{"args":["split","^(?=diff --git )","M","new file mode 100644\n\rdiff "],"outcome":{"ok":true,"value":["new file mode 100644\n\rdiff "]}}
+{"args":["match","[ab][ -~]*s{1,2}?","MI","\u00e9}k"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","_TEST.GOCLAUDE.md.minsKy"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","","MI",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\u00e9x.goa_test.gotests/\ntest/units/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","","\n.test.tsx/.test.tsxpackages/components/xpackages/components/b"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","",""],"outcome":{"ok":true,"value":[]}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","",".test.tsx"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\D*?|","","\n\r_\n{b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","\\B","M","-"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","xxa/xbTest.tsa/a/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\Z-","","--"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","(\u2028    ) (0.00s)\r)\n\r"],"outcome":{"ok":true,"value":null}}
+{"args":["split","","M","}\u001bb\u0663\u0085_"],"outcome":{"ok":true,"value":["","}","\u001b","b","\u0663","\u0085","_",""]}}
+{"args":["findall","","MI","\u0131"],"outcome":{"ok":true,"value":["",""]}}
+{"args":["search","[^\\s:]|\\W[ab]","","\u001b\ud83d_\n"],"outcome":{"ok":true,"value":["\u001b"]}}
+{"args":["sub","","I",""],"outcome":{"ok":true,"value":"<>"}}
+{"args":["fullmatch","(|) {2}1{1,2}?","","K\u00a0\u00a0I}"],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\u0085[ -~]{","","\u0663-:k\u0130_\u0085"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","}i+?","","i\ufeff\u00a0"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","[]a]{1,2}\\.","M","1"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","","MI",":\u01301b.\r"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","{{1,2}?(?:|)$","",":\u0085_"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","[0-9a-f]{40}","",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","a\\b","","--"],"outcome":{"ok":true,"value":null}}
+{"args":["match","(?!|)\\s(?!|)|","I","\u00a0"],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","a\\B","M",""],"outcome":{"ok":true,"value":null}}
+{"args":["split","[]a]","","b\u0131 _\ud83d"],"outcome":{"ok":true,"value":["b\u0131 _\ud83d"]}}
+{"args":["match","","MI","."],"outcome":{"ok":true,"value":[""]}}
+{"args":["match",":+?","","i"],"outcome":{"ok":true,"value":null}}
+{"args":["match","|[ab]*?i{,2}{","I",":\u017f1\n_\u017fi\n"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","","M","\ud83d}sK1i"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","1","MI","\u00e9\ra-{-"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","\\B|","I",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","{\\ns+?","I","\u0130 .\u0663}\u0085_"],"outcome":{"ok":true,"value":null}}
+{"args":["search","\\n{1,2}|","I","\ufeff\u0085S\u212abI\n"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","[\\w.-]","MI","\u2028\ufeffS_{aS\u00a0i\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","test/units/\n/a_test.go\u0663\u0663\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["match","(?:)-|\\w[a-]{2}[^]a]*?","",""],"outcome":{"ok":true,"value":null}}
+{"args":["sub","[\\w.-]+?","I","\u0085.\u00e9"],"outcome":{"ok":true,"value":"\u0085<><>"}}
+{"args":["fullmatch","[^\\W\\d]|\\s","MI","1}_"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\n\\Z","","-a"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","\\s |\\Z[ -~]","I","bba"],"outcome":{"ok":true,"value":"bba"}}
+{"args":["search","a1","MI",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","diff --git a/(\\S+) b/(\\S+)","","new file mode 100644diff --git a/x b/y--- /dev/nullnew file mode 100644\r"],"outcome":{"ok":true,"value":null}}
+{"args":["match","","","\u2028"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","\\u0085\\b","","b\r\u017f\ud83d:_i"],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","$|","I",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","","MI","1a\r"],"outcome":{"ok":true,"value":["","1","a","\r",""]}}
+{"args":["fullmatch","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","\r\tpkg/a\t\u00a0"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","-\\Z-","M","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","","M","\u00e9\u0131"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","\\.\\s??|\u00e9\u0130{,2}","","k"],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","--- FAIL:--- PASS:     \r)\n--- FAIL:)"],"outcome":{"ok":true,"value":[]}}
+{"args":["split","b","MI",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["sub","-^a","","\n"],"outcome":{"ok":true,"value":"\n"}}
+{"args":["match","","I","1s\ud83d\u0085-si\r.\ud83d\ude00"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\u0663\u0663/"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","]","",""],"outcome":{"ok":true,"value":[]}}
+{"args":["search","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","\na/x.gotest/units//"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\D","I","1\u0130-\ud83db"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[ab]*?}*","I","\ud83d"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","test/units/tests/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","element-hq_element-web__g___"],"outcome":{"ok":true,"value":null}}
+{"args":["match","|.{1,2}?(?:k+?){1,2}\\d+","I"," ]\u2028]}.\u2028.."],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","^(?=diff --git )","M","--- /dev/null\n\n  --- /dev/nullnew file mode 100644new file mode 100644\n"],"outcome":{"ok":true,"value":["--- /dev/null\n\n  --- /dev/nullnew file mode 100644new file mode 100644\n"]}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","","MI","\r.b{I\u00a0"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","","","."],"outcome":{"ok":true,"value":["",""]}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["match","\\x1b\\[[0-9;]*[A-Za-z]","","K"],"outcome":{"ok":true,"value":null}}
+{"args":["match","({[^\\n]?)\\W{1,}|[^\\s:]\\d{1,2}","","\u0085\u0131_."],"outcome":{"ok":true,"value":null}}
+{"args":["search","\\S{|","","b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","Test.ts/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\u0663x.go\u00e9test_a.pytest_a.py\u00e9a/\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["match","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","__-element-hqg"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","|","","k\r"],"outcome":{"ok":true,"value":"<>k<>\r<>"}}
+{"args":["fullmatch","^new file mode","M","new file mode 100644diff diff --git a/x b/ynew file mode 100644diff "],"outcome":{"ok":true,"value":null}}
+{"args":["sub","_^\\S|\\b1{1,2}?\\S","I","\u212ab:-\ud83dbi_-\u0131"],"outcome":{"ok":true,"value":"\u212ab:-\ud83dbi_-\u0131"}}
+{"args":["match","{?^}|[a-]?[ab]","",":}\u001b_-\u0131:K"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|\\.[\\w.-]{1,2}","MI",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^tests/unit/(?:[^/]+/)*test_[^/]+\\.py$","","a/\u00e9\u0663\u00e9/"],"outcome":{"ok":true,"value":null}}
+{"args":["match","bb\\S|{\\.b","I","}"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","k{,2}|","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","tests//a_test.go"],"outcome":{"ok":true,"value":null}}
+{"args":["split","[]a]{2}-|[ -~]{1,2}","I","\u212a\u00a0\ud83d\n\ufeff\u00e9"],"outcome":{"ok":true,"value":["","\u00a0\ud83d\n\ufeff\u00e9"]}}
+{"args":["search","[^]a]{1,2}(?:|)(?:)|","M","K_\u0663KS\u0085-\ud83d\ude00"],"outcome":{"ok":true,"value":["K_"]}}
+{"args":["match","\\w\\S-{1,2}?","MI","\u001cb\u00a0"],"outcome":{"ok":true,"value":null}}
+{"args":["match","-$","M","a"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","\u0663a/"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|\\d+?1","","\u00a0b b \u00e9\n_"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","","","."],"outcome":{"ok":true,"value":null}}
+{"args":["split","^(?=diff --git )","M","\n diff "],"outcome":{"ok":true,"value":["\n diff "]}}
+{"args":["fullmatch","\ud83d\ude00[ab]","M",":.\u0131S\u00e9\u0663\u001cb"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[\\w.-]|[ -~]\\n*","","s__\u2028-\n_\u0130i"],"outcome":{"ok":true,"value":["s"]}}
+{"args":["match","\\.[a-c1]","M"," "],"outcome":{"ok":true,"value":null}}
+{"args":["match",".\\Z","","axi_x"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","test/units/\u0663test_a.pya/tests/\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","|}","MI","xi_\u001b}x"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","x.go/\ntest/units/test/units/\u0663\u0663test_a.py"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|","","k{1_]ai:i\u0663"],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","^(?=diff --git )","M"," \r\ndiff --git a/x b/y\ndiff --git a/x b/ydiff --git a/x b/y"],"outcome":{"ok":true,"value":[" \r\n","diff --git a/x b/y\n","diff --git a/x b/ydiff --git a/x b/y"]}}
+{"args":["match","^s|[ -~]\\n*\\S","MI","]"],"outcome":{"ok":true,"value":null}}
+{"args":["match","[\\w.-]{1,2}?[a-]?|-*?","MI","I.\u001b-"],"outcome":{"ok":true,"value":["I"]}}
+{"args":["sub","[a-c1][^]a]","","\ud83d\ude00a1\u212a\u00e9k\u001c\n"],"outcome":{"ok":true,"value":"\ud83d\ude00<>\u212a\u00e9k\u001c\n"}}
+{"args":["fullmatch","[ab]\\b","","-\n1b\n\u00a0\ufeff\ufeff"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","\\d\\b","","\u212a\u00a0\rK]"],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M",""],"outcome":{"ok":true,"value":[]}}
+{"args":["sub","\\x1b\\[[0-9;]*[A-Za-z]","","text\u001b[\u001b[K\u001b[\u001b[[\u001b"],"outcome":{"ok":true,"value":"text\u001b[<>\u001b[\u001b[[\u001b"}}
+{"args":["match","\\w[ab]{1,}[ab]","MI","_b}"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","  FAILpkg/a\r  \u00a0\r?ok"],"outcome":{"ok":true,"value":[]}}
+{"args":["findall","^(ok|FAIL|\\?)[ \\t]+(\\S+)","M","\u0085  \u0085  "],"outcome":{"ok":true,"value":[]}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","\u00e9test/units/\u0663test/units/\u0663"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","a$-","","\n\n"],"outcome":{"ok":true,"value":"\n\n"}}
+{"args":["search","","","k\ufeff{\u0663\nx\n\u2028b1"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","","I","s]b\u001b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","| ","I","x.\u0131_\u2028\u2028\rsK"],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","(?!)","I","K\na\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["split","-^","","-\n"],"outcome":{"ok":true,"value":["-\n"]}}
+{"args":["split","","","x\u00e9}"],"outcome":{"ok":true,"value":["","x","\u00e9","}",""]}}
+{"args":["match","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","_test.go.minsKy.Spec.CLAUDE.mdagents.MD_test.go\n"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|[a-c1]*?","I","b"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","\n\\Z","","a"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:openlibrary|scripts)/(?:[^/]+/)*tests/(?:[^/]+/)*test_[^/]+\\.py$","","x.go/"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\w[ab]{,2}\\B","MI","-\u0663_b\u001bI\u0085aS\u0131"],"outcome":{"ok":true,"value":null}}
+{"args":["split","\\Z","","\ud83dsK \u00a0\rs."],"outcome":{"ok":true,"value":["\ud83dsK \u00a0\rs.",""]}}
+{"args":["search","^\n","M","\n"],"outcome":{"ok":true,"value":["\n"]}}
+{"args":["fullmatch","","","\u017fa\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["search",".{1,2}?}+?[^]a]{2}","M","a_\ns\nk"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\B|","I","\u001cK"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","}|[^]a][ -~]]","I","\rx}\ufeff\n\u001c\u001c"],"outcome":{"ok":true,"value":["}"]}}
+{"args":["match","^FAIL (.+)$","M",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","[]a]{1,2}","I","xI1"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","|\\Z","","]a"],"outcome":{"ok":true,"value":"<>]<>a<>"}}
+{"args":["match","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","","passing: passing:  failing: passing: "],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","a$\n","","a-"],"outcome":{"ok":true,"value":null}}
+{"args":["findall","[\\w.-]{1,2}|\\n{2}]","","\u017f\u01301{S"],"outcome":{"ok":true,"value":["\u017f\u0130","1","S"]}}
+{"args":["search","\\.$|k\\D\\b","","s\u0663_"],"outcome":{"ok":true,"value":null}}
+{"args":["search","^FAIL (.+)$","M"," \u0085x "],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","",".test.tspackages/components/x"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","-\\Z\n","M","a\n"],"outcome":{"ok":true,"value":"a\n"}}
+{"args":["search","(?!\\B[^]a][ab])|_ [^\\W\\d]","I","_\u0085_"],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","1{a[\\D1]","I","\ufeff-\u0085\n"],"outcome":{"ok":true,"value":["\ufeff-\u0085\n"]}}
+{"args":["search","-\\B","M","a"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","diff --git a/(\\S+) b/(\\S+)","","new file mode 100644new file mode 100644"],"outcome":{"ok":true,"value":null}}
+{"args":["split","_\\u0085{1,2}?","",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","[ -~]^","","\n-1"],"outcome":{"ok":true,"value":[]}}
+{"args":["match","^packages/components/(?:[^/]+/)*[^/]+\\.test\\.tsx?$","","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M","\n\n(TestA\n    \r\r"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","$","M","a"],"outcome":{"ok":true,"value":"a<>"}}
+{"args":["fullmatch","b.*?","",""],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I",".Spec.CLAUDE.md\u017fpecs"],"outcome":{"ok":true,"value":[".Spec.",null,null,null,null,null,"Spec"]}}
+{"args":["match","^test/tests/(?:[^/]+/)*[^/]+Test\\.ts$","","\n/a//xb"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","test_a.pytest/units/\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["match","","M","\n"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","(|)[ab][^\\s:]{1,2}?","","\u017f\ud83da\u20281I"],"outcome":{"ok":true,"value":null}}
+{"args":["search","instance_([^_]+(?:-[^_]+)*)__([^-]+(?:-[^-]+)*?)-[0-9a-f]{10,}","","gabcdef0123456789"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\u0085\u00e9","","i\u212a"],"outcome":{"ok":true,"value":null}}
+{"args":["search","","MI","\ufeff{1\u00a0a_"],"outcome":{"ok":true,"value":[""]}}
+{"args":["split","{a[\\]x]","I","\u00a01ix1"],"outcome":{"ok":true,"value":["\u00a01ix1"]}}
+{"args":["split","\\W}*?","M","1 \n}\ud83d\ude00"],"outcome":{"ok":true,"value":["1","","","",""]}}
+{"args":["split","\\S","","\u0663\u0085"],"outcome":{"ok":true,"value":["","\u0085"]}}
+{"args":["sub","[ -~]\\w{,2}","","I\u017f]_\u0131xa--S"],"outcome":{"ok":true,"value":"<><><><><>"}}
+{"args":["search","[a-c1]??","I","\u2028a\u212a 1b\ufeff\u0663"],"outcome":{"ok":true,"value":[""]}}
+{"args":["match","^|","M",":\u0130aS\u0131a"],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","diff --git a/(\\S+) b/(\\S+)",""," diff \n\nnew file mode 100644--- /dev/nullnew file mode 100644 "],"outcome":{"ok":true,"value":null}}
+{"args":["search","\\b[a-c1]","I","\u0085}\ud83d\ude001\u00e9\u00e9.x\ud83d\ude00K"],"outcome":{"ok":true,"value":["1"]}}
+{"args":["fullmatch","\\Z|^[^\\W\\d]\u0130{1,}","",".a"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","\\W\\n","M","x\nb\u0085 \u0131"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch",":+","","]b_\u0130"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","\u00e9a/tests/test_a.pya_test.gotest_a.pytest_a.py"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","^(?:[\\w.@+-]+/)*[\\w.@+-]+_test\\.go$","","a_test.gotests/"],"outcome":{"ok":true,"value":null}}
+{"args":["sub","","","{ix\ud83d\ude00-\n\ufeffI"],"outcome":{"ok":true,"value":"<>{<>i<>x<>\ud83d\ude00<>-<>\n<>\ufeff<>I<>"}}
+{"args":["fullmatch","","I",".\u0130b"],"outcome":{"ok":true,"value":null}}
+{"args":["search","","I","\u0131-.\ud83dI_\u00e9iSi"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","[ -~]_\\b","M","]_"],"outcome":{"ok":true,"value":["]_"]}}
+{"args":["search","\\B","","a-"],"outcome":{"ok":true,"value":[""]}}
+{"args":["findall","","M","_\u2028\ud83d\ude00b-1S-"],"outcome":{"ok":true,"value":["","","","","","","","",""]}}
+{"args":["findall","[^a][^\\n]{1,2}?|[^]a]",""," ."],"outcome":{"ok":true,"value":[" ."]}}
+{"args":["split","a\\B","M",""],"outcome":{"ok":true,"value":[""]}}
+{"args":["fullmatch","","M","K1"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^(?:[\\w.@+-]+/)*[\\w.@+-]+\\.go$","","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["match","^test/units/(?:[^/]+/)*test_[^/]+\\.py$","","\u0663\u00e9a/\ntest/units/a_test.go\u0663\n\u00e9"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","^\\s*--- (PASS|FAIL|SKIP|ERROR):\\s+(.+?)\\s+\\(.*\\)$","M",""],"outcome":{"ok":true,"value":null}}
+{"args":["findall","_^[]a]","","}\ud83d\u001b\u212a"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","-{,2}_{1,}\\b","M","\u0130_]_I"],"outcome":{"ok":true,"value":null}}
+{"args":["fullmatch","^new file mode","M","diff  "],"outcome":{"ok":true,"value":null}}
+{"args":["match","\ud83d\ude00[^]a]$","M",""],"outcome":{"ok":true,"value":null}}
+{"args":["findall","a^a","","a-"],"outcome":{"ok":true,"value":[]}}
+{"args":["fullmatch","sk{,2}|\\D{,2}[]a]a","MI","{"],"outcome":{"ok":true,"value":null}}
+{"args":["search","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","\u017fpecs.minsKyaf\u0131xtures"],"outcome":{"ok":true,"value":null}}
+{"args":["split","^(?=diff --git )","M"," --- /dev/nulldiff diff --git a/x b/y"],"outcome":{"ok":true,"value":[" --- /dev/nulldiff diff --git a/x b/y"]}}
+{"args":["findall","passing: (\\d+) failing: (\\d+) skipped: (\\d+)","","passing: 1 failing: x1x1 failing: \u0663"],"outcome":{"ok":true,"value":[]}}
+{"args":["search","{{1,}\\B","","\u00a0\u0663\u212a-.\u212a\u0085s"],"outcome":{"ok":true,"value":null}}
+{"args":["search","|]","I","\ud83d\ude00s}a\n\u0663"],"outcome":{"ok":true,"value":[""]}}
+{"args":["search","$:[a-]","","\ud83d{-_\u0085\n"],"outcome":{"ok":true,"value":null}}
+{"args":["split","\ud83d\ude00+\\x1b","M","1\u00e9\ud83d"],"outcome":{"ok":true,"value":["1\u00e9\ud83d"]}}
+{"args":["search","[^\\W\\d]{1,2}|{a{,2}","","11\ud83d}.\u001b\u00a0b"],"outcome":{"ok":true,"value":["b"]}}
+{"args":["match","_[\\w.-]*?\\b|\\w*?:{1,2}?","MI","ia\u0130\u0130"],"outcome":{"ok":true,"value":null}}
+{"args":["match","(^|/)(\\.claude|\\.codex|\\.agents|\\.minsky|node_modules|__tests__|tests?|specs?|fixtures|__snapshots__)(/|$)|(^|/)(CLAUDE|AGENTS)\\.md$|\\.(test|spec)\\.|_test\\.go$","I","F\u0130XTURES"],"outcome":{"ok":true,"value":["F\u0130XTURES","","F\u0130XTURES","",null,null,null]}}

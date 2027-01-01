@@ -99,6 +99,7 @@ export interface ToilMinerTickDeps {
     | "recordSuperseded"
     | "recordProposed"
   >;
+  completionLogger?: Pick<typeof log, "info">;
   mineClustersFn?: typeof mineClusters;
   analyzeClustersFn?: typeof analyzeClusters;
   fileProposalFn?: typeof fileProposal;
@@ -157,7 +158,8 @@ export async function toilMinerTick(
 
   // Stage 1: deterministic mining.
   const miningStart = performance.now();
-  const { clusters, turnsScanned } = await mine(deps.db, options);
+  const { clusters, turnsScanned, commandRecurrence } = await mine(deps.db, options);
+  counters.commandRecurrence = commandRecurrence ?? null;
   counters.miningMs = Math.round(performance.now() - miningStart);
   counters.turnsScanned = turnsScanned;
   counters.clustersFound = clusters.length;
@@ -440,7 +442,7 @@ export async function toilMinerTick(
     });
   }
 
-  log.info("engprod_toil_miner.run_completed", {
+  (deps.completionLogger ?? log).info("engprod_toil_miner.run_completed", {
     event: "engprod_toil_miner.run_completed",
     runId,
     ...counters,

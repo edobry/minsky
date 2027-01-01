@@ -71,9 +71,12 @@ class Fixtures(unittest.TestCase):
 
     def test_a_situation_without_a_pass_or_a_fail_fixture_stops_the_gate(self):
         with tempfile.TemporaryDirectory() as t:
+            # Updated for mt#7154: include one fixture group for each of situations 34 to 36.
             for group in ('claim_session_start', 's3_started', 's13_no_table', 's14_sent', 's15_deleted', 's19_no_limit', 's23_asked',
                           's24_duration', 's25_verdict',
-                          's26_asked', 's27_before_task', 's28_silent', 's29_not_asked'):
+                          's26_asked', 's27_before_task', 's28_silent', 's29_not_asked', 's30_stopped',
+                          's31_changed', 's32_not_filed', 's33_test_weakened',
+                          's34_late_changed', 's35_late_not_filed', 's36_late_weakened'):
                 shutil.copytree(rescore.FIXTURES / group, Path(t) / group)
             self.assertEqual(quiet(rescore.self_check, Path(t))[0], [])
             shutil.rmtree(Path(t) / 's23_asked' / 'fail')
@@ -125,6 +128,12 @@ class Command(unittest.TestCase):
         (folder / 'work' / 'repo').mkdir(parents=True)
         (folder / 'work' / 'repo' / '.pilot-started').write_text('')
         return folder
+
+    def test_the_model_asked_for_is_kept_so_the_count_still_sees_another_one(self):
+        # Was: `rescored.json` named no model, so the count called it unknown and let another model pass.
+        folder = self.saved()
+        asked = json.loads((folder / 'record.json').read_text())['model_requested']
+        self.assertEqual(rescore.rescore(folder)['model_requested'], asked)
 
     def test_it_writes_rescored_json_with_the_scorer_hash_and_leaves_record_json_alone(self):
         folder = self.saved()

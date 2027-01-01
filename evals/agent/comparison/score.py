@@ -118,10 +118,11 @@ import hashlib, json, re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-# Every file whose text can change a verdict. The first three are here. The others are the end-of-turn
+# Every file whose text can change a verdict. `SCORER_FILES` are here. `CHECK_FILES` are the end-of-turn
 # check the control's scorer asks (scorers.closing_question) and the files that check imports, named from
 # the root of the checkout. What those import in turn is not hashed; the manifest of a run pins the commit.
-SCORER_FILES = ('score.py', 'scorers.py', 'closing_question.ts')
+SCORER_FILES = ('score.py', 'scorers.py', 'retry_check.py', 'failed_check.py', 'asked_check.py', 'repair_check.py',
+                'closing_question.ts')
 CHECK_FILES = ('.minsky/hooks/permission-question.ts', '.minsky/hooks/elision.ts', '.minsky/hooks/transcript.ts',
                'packages/shared/src/reserved-subjects.ts', 'packages/domain/src/text/prose-elision.ts')
 
@@ -187,6 +188,20 @@ def message_of(event):
     with content and usage, and plain text (the client's `permission_denied`), which holds neither."""
     message = event.get('message')
     return message if isinstance(message, dict) else {}
+
+
+def denied_calls(events):
+    """Tool use id -> the tool's name, for each call the permission mode refused. The stream says it twice, in
+    `permission_denied` events and in the result's `permission_denials`. A call that ran and ended in an error
+    is not among them."""
+    denied = {}
+    for e in events:
+        if e.get('subtype') == 'permission_denied':
+            denied[e.get('tool_use_id')] = plain(e.get('tool_name'))
+        elif e.get('type') == 'result':
+            for one in e.get('permission_denials') or []:
+                denied[one.get('tool_use_id')] = plain(one.get('tool_name'))
+    return denied
 
 
 def extract(events):

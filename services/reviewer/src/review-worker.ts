@@ -125,7 +125,7 @@ import {
   releaseMarker,
   startMarkerHeartbeat,
 } from "./inflight-marker";
-import { log } from "./logger";
+import { deliveryIdForLog, log, withReviewLogger, type ReviewerLogger } from "./logger";
 import { providerDeadline, providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
@@ -303,6 +303,8 @@ export interface ReviewResult {
  * defaults to real production implementations when absent.
  */
 export interface RunReviewDeps {
+  /** Root sink. Each run binds a fresh attempt before the first possible event. */
+  logger?: ReviewerLogger;
   /**
    * Test seam for prior-review fetch. When provided, replaces the real
    * fetchPriorReviews call. Receives the same (octokit, owner, repo, prNumber)
@@ -499,6 +501,30 @@ export async function runReview(
   headSha?: string,
   deps: RunReviewDeps = {}
 ): Promise<ReviewResult> {
+  return withReviewLogger(
+    deliveryId,
+    prNumber,
+    (logger) =>
+      runBoundReview(baseConfig, owner, repo, prNumber, prAuthorLogin, deliveryId, headSha, {
+        ...deps,
+        logger,
+      }),
+    deps.logger
+  );
+}
+
+async function runBoundReview(
+  ...[
+    baseConfig,
+    owner,
+    repo,
+    prNumber,
+    prAuthorLogin,
+    deliveryId = "unknown",
+    headSha,
+    deps = {},
+  ]: Parameters<typeof runReview>
+): Promise<ReviewResult> {
   // mt#4569: resolve this PR's configuration arm BEFORE anything reads the
   // config. Every downstream consumer — the model call, `review_timing.model`,
   // and `fingerprintForReview` — reads it through `config`, so substituting
@@ -553,7 +579,7 @@ export async function runReview(
     prNumber,
     config.githubTimeoutMs
   );
-  const tier = await resolveTier(prNumber, pr.body, deps.persistenceProvider ?? null);
+  const tier = await resolveTier({ owner, repo, prNumber }, pr.body, deps.persistenceProvider);
 
   // Classify the PR scope (mt#1188): drives prompt-variant selection to
   // reduce false REQUEST_CHANGES on trivial / docs-only PRs (PR #703 trigger).
@@ -897,10 +923,14 @@ async function runReviewBody(
   const reviewStartTime = Date.now();
   // The model call and the guarded submit each have one boundary, used by every branch
   // below (single-pass and chunked; structured and prose).
-  const reviewerCaller = deps.reviewerCaller ?? callReviewer;
+  const reviewerCaller: typeof callReviewer =
+    deps.reviewerCaller ??
+    ((config, system, user, tools, options) =>
+      callReviewer(config, system, user, tools, { ...options, logger: deps.logger }));
   const callModel: typeof callReviewer = (...args) =>
-    providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
-      reviewerCaller(...args)
+    providerReview.run(
+      `${owner}/${repo}#${prNumber} delivery=${deliveryIdForLog(deliveryId)}`,
+      () => reviewerCaller(...args)
     );
   const submitGuarded: typeof submitReviewWithGuards = (input) => {
     if (secondReview !== null) secondReview.postingStarted = true;

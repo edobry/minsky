@@ -17,12 +17,17 @@
  * it is the driven-session home, and an operator who navigated here to start
  * work should not have to go back to the chrome to do it.
  */
+import { SubscriptionMenu } from "../components/SubscriptionMenu";
 import { Play } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { Agents } from "../widgets/Agents";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
-import { NEW_CONVERSATION_DESCRIPTION, NEW_CONVERSATION_LABEL } from "../lib/new-conversation";
+import {
+  CODEX_SUBSCRIPTION,
+  NEW_CONVERSATION_DESCRIPTION,
+  NEW_CONVERSATION_LABEL,
+} from "../lib/new-conversation";
 
 function NewConversationPageButton() {
   const start = useStartDrivenSession();
@@ -37,17 +42,24 @@ function NewConversationPageButton() {
       <Button variant="outline" size="sm" asChild className="h-7 px-2.5 text-xs">
         <Link to="/agents/cost">Cost &amp; usage</Link>
       </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => start.mutate({})}
-        disabled={start.isPending}
-        className="h-7 px-2.5 text-xs"
-        title={NEW_CONVERSATION_DESCRIPTION}
-      >
-        <Play className="h-3.5 w-3.5 mr-1" />
-        {start.isPending ? "Starting…" : NEW_CONVERSATION_LABEL}
-      </Button>
+      <div className="flex shrink-0">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => start.mutate({})}
+          disabled={start.isPending}
+          className="h-7 rounded-r-none px-2.5 text-xs"
+          title={NEW_CONVERSATION_DESCRIPTION}
+        >
+          <Play className="h-3.5 w-3.5 mr-1" />
+          {start.isPending ? "Starting…" : NEW_CONVERSATION_LABEL}
+        </Button>
+        <SubscriptionMenu
+          disabled={start.isPending}
+          onClaude={() => start.mutate({})}
+          onCodex={() => start.mutate(CODEX_SUBSCRIPTION)}
+        />
+      </div>
     </div>
   );
 }

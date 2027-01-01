@@ -5,12 +5,15 @@
 //     tuple, two dicts. JavaScript's `<` answers all of them
 //   - `sorted` keeps equal items in the order they came in (`1`, `True` and `1.0` are equal),
 //     never compares a single item, and raises TypeError for a mix it cannot order
+//   - in reverse, equal items still keep the order they came in
 //   - JavaScript's own `sort` compares text: 10 before 9, and an emoji before U+FF5A
 import * as fc from "fast-check";
 import { args, pyAny, pyBytes, pyFloat, pyHashable, pyInt, pyStr } from "../harness/arbitraries";
 import { parity } from "../harness/suite";
-import { pyIter } from "./access";
-import { pyLessThan, pySorted } from "./order";
+import { pyGetItem, pyIter } from "./access";
+import { pyMul } from "./arith";
+import { pyLessThan, pySorted, type SortOptions } from "./order";
+import { pyLen, pyStr as text } from "./text";
 import { PyDict, PySet, PyTuple, type PyValue } from "./values";
 
 function notNaN(value: PyValue): boolean {
@@ -181,5 +184,80 @@ parity({
   mutants: {
     "sorts the JavaScript way": ([items]) => [...pyIter(items ?? null)].sort(jsOrder),
     "puts equal items in reverse": ([items]) => pySorted([...pyIter(items ?? null)].reverse()),
+  },
+});
+
+/** The key functions of `parity/text_expressions.py`, by their names there. */
+const KEYS: Record<string, (item: PyValue) => PyValue> = {
+  len: (item) => BigInt(typeof item === "string" ? pyLen(item) : pyIter(item).length),
+  neg: (item) => pyMul(item, -1n),
+  str: text,
+  first: (item) => pyGetItem(item, 0n),
+};
+
+function sortedBy([items, key, reverse]: PyValue[], change: SortOptions<PyValue> = {}): PyValue {
+  const named = KEYS[String(key)];
+  const options = { reverse: reverse === true, ...(named ? { key: named } : {}), ...change };
+  return pySorted(pyIter(items ?? null), options);
+}
+
+const small = fc.bigInt({ min: -3n, max: 3n });
+
+parity({
+  name: "sorted.by",
+  target: { module: "parity.text_expressions", fn: "sorted_by" },
+  source: "parity/text_expressions.py",
+  port: (values) => sortedBy(values),
+  inputs: fc.oneof(
+    args(
+      fc.array(fc.oneof(fc.string({ maxLength: 3 }), pyStr()), { maxLength: 9 }),
+      fc.constantFrom<PyValue>("len", "str", null),
+      fc.boolean()
+    ),
+    args(
+      fc.array(fc.oneof<fc.Arbitrary<PyValue>[]>(small, fc.boolean(), fc.constantFrom(1, 2.5)), {
+        maxLength: 9,
+      }),
+      fc.constantFrom<PyValue>("neg", null),
+      fc.boolean()
+    ),
+    args(
+      fc.array(
+        fc.tuple(small, pyStr()).map((pair): PyValue => new PyTuple(pair)),
+        { maxLength: 9 }
+      ),
+      fc.constantFrom<PyValue>("first", "len"),
+      fc.boolean()
+    )
+  ),
+  examples: [
+    [["b", "aa", "a", "cc"], "len", false],
+    [["b", "aa", "a", "cc"], "len", true],
+    [["a", "b", "a"], null, true],
+    [["😀", "ab"], "len", true],
+    [[1n, true, 1], null, true],
+    [[1n, true, 0n, 1], "neg", false],
+    [[new PyTuple([1n, "b"]), new PyTuple([1n, "a"]), new PyTuple([0n, "c"])], "first", true],
+    [[10n, 9n], "str", false],
+    [["a", 1n], "len", false],
+    [["a", 1n], null, true],
+    [[], "len", true],
+  ],
+  mutants: {
+    "reads the ascending list backwards": (values) => {
+      const ascending = sortedBy(values, { reverse: false });
+      return values[2] === true && Array.isArray(ascending) ? ascending.reverse() : ascending;
+    },
+    "orders items of one key by themselves": ([items, key, reverse]) => {
+      const first = sortedBy([items ?? null, null, reverse ?? null]);
+      return sortedBy([first, key ?? null, reverse ?? null]);
+    },
+    "takes the length in UTF-16 units": (values) =>
+      values[1] === "len"
+        ? sortedBy(values, {
+            key: (item) =>
+              typeof item === "string" ? BigInt(item.length) : BigInt(pyIter(item).length),
+          })
+        : sortedBy(values),
   },
 });

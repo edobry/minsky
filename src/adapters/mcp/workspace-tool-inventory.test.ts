@@ -31,8 +31,9 @@ const advertised: Record<string, string> = {
   "session.focus": "attachment sessionId task",
   // Parent publication added two optional inputs after the client snapshot.
   // Keep the exact field and required-flag comparison for both client identities.
+  // Both clients now advertise workerCheckout. It remains optional for local preparation.
   "session.generate_prompt":
-    "billingRoute instructions! intent model omitOperatingEnvelope reasoningEffort scope scopeNotes targetClient task! type! workerCatalog workerContext workerNewFiles workerTestFiles",
+    "billingRoute instructions! intent model omitOperatingEnvelope principalHoldQuote reasoningEffort scope scopeNotes targetClient task! type! workerCatalog workerCheckout workerContext workerNewFiles workerTestFiles",
   "session.get": "repo sessionId since task until",
   "session.goto": "attachment sessionId task",
   "session.grep_search":
@@ -74,6 +75,7 @@ const advertised: Record<string, string> = {
   "session.start":
     "branch description noStatusUpdate packageManager quiet recover repo sessionId skipInstall task",
   "session.status": "probe sessionId!",
+  "session.tailnet_key": "cloudSession!",
   "session.update":
     "autoResolveDeleteConflicts branch dryRun force noPush noStash repo sessionId skipConflictCheck skipIfAlreadyMerged task",
   "session.write_file": "content! createDirs path! sessionId!",
@@ -216,7 +218,7 @@ describe("Workspace tool inventory before enabling aliases", () => {
     expect(shared.filter((name) => !canonical.includes(name))).toEqual([hidden]);
     expect(canonical.filter((name) => !shared.includes(name))).toEqual(native);
     expect(canonical).toEqual(Object.keys(advertised).sort());
-    expect(new Set([...shared, ...canonical]).size).toBe(53);
+    expect(new Set([...shared, ...canonical]).size).toBe(54);
   });
 
   test("local and connector clients advertise the expected keys and requirements once", () => {

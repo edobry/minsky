@@ -1,49 +1,35 @@
 import { describe, expect, test } from "bun:test";
-import {
-  createExchangeId,
-  createHandoverKeyPair,
-  createOneTimeCode,
-  type HandoverResult,
-  openSecret,
-  writeRequest,
-  writeResult,
-} from "@minsky/domain/session/cloud/key-handover";
+import { claudeSessionUrl } from "@minsky/domain/session/cloud/claude-session";
+import { readCloudMessage, writeSettingsMessage } from "@minsky/domain/session/cloud/join-message";
 import { WORKER_KEY_SECONDS, WorkerKeyError } from "@minsky/domain/tailscale/worker-keys";
 import type { ClaudeCommand } from "./claude-cloud";
 import {
+  CARD_AFTER_MS,
   connectClaudeWorkspace,
   type ConnectDeps,
   type ConnectRequest,
   deviceSuffix,
   JOIN_WAIT_MS,
-  REQUEST_WAIT_MS,
 } from "./claude-tailnet-connect";
 
 const SESSION = "session_01Hh2QNWtH5ZwwrBhULbpGxW";
 const TAG = "tag:invented-worker";
-const SECRET = "tskey-auth-kMadeUp-InventedForThisTestOnly";
+const SECRET_PART = "InventedForThisTestOnly";
+const SECRET = `tskey-auth-kMadeUp-${SECRET_PART}`;
 /** What a failure says when the reply to a message was lost. */
 const UNCONFIRMED = "not known whether";
-const SECRET_PART = "InventedForThisTestOnly";
 const SUFFIX = deviceSuffix(SESSION);
-const PREFIX = `claude/tailnet-${SUFFIX}-`;
 const DEVICE = `claude-cloud-${SUFFIX}`;
 const KEY = { id: "kMadeUp", authKey: SECRET, expiresAt: "2026-01-01T00:15:00.000Z" };
 const REQUEST: ConnectRequest = { sessionId: SESSION, directory: "/project", workerTag: TAG };
-/** One pair for all tests: making one takes most of the time. */
-const PAIR = createHandoverKeyPair();
 
 const REPLIES = {
   accepted: {
     exit: 0,
-    text: JSON.stringify({
-      ok: true,
-      session_id: SESSION,
-      url: `https://claude.ai/code/${SESSION}?from=cli`,
-    }),
+    text: JSON.stringify({ ok: true, session_id: SESSION, url: claudeSessionUrl(SESSION) }),
   },
   lost: { exit: null, text: "" },
-  missing: {
+  refused: {
     exit: 1,
     text: JSON.stringify({
       ok: false,
@@ -72,55 +58,55 @@ interface Options {
   devices?: Device[];
   /** The addresses that answer a ping. */
   alive?: string[];
-  branches?: Record<string, string>;
-  ask?: Reply;
   send?: Reply;
-  /** What the machine publishes when it is asked. Null: nothing. */
-  offer?: (exchange: { exchangeId: string; code: string }) => string | null;
-  /** What the machine reports instead of joining. */
-  report?: HandoverResult;
-  /** The machine takes the key and never comes online. */
+  /** The machine never comes online. */
   silent?: boolean;
+  /** The machine comes online only while the key is being deleted. */
+  joinsLate?: boolean;
   create?: () => Promise<typeof KEY>;
   removeKey?: () => Promise<void>;
-  undeletable?: boolean;
   noTailscale?: boolean;
+  /** Every status and ping takes all the time it is given. */
+  slow?: boolean;
+  /** The machine comes online this long after the key message, as after a card. */
+  onlineAfterMs?: number;
+  /** What becomes of the message without a key. */
+  second?: Reply | "throws";
+  relays?: string[];
+  cockpitUrl?: string;
 }
 
-/** A Mac, GitHub, Tailscale and a cloud machine, all in memory. */
+/** A Mac, Tailscale and a cloud machine with its hook, all in memory. */
 function world(options: Options = {}) {
   let clock = 0;
   const devices = [...(options.devices ?? [])];
   const alive = new Set(options.alive ?? []);
-  const branches = new Map(Object.entries(options.branches ?? {}));
   const claudeCommands: ClaudeCommand[] = [];
   const tailscaleCommands: string[][] = [];
+  /** When each status and ping before the key's deletion would end at the latest. */
+  const latestEnds: number[] = [];
   const deletedKeys: string[] = [];
   const progress: string[] = [];
-  const received: string[] = [];
+  const received: { key: string; suffix: string }[] = [];
   let created = 0;
-  let exchange = { exchangeId: "", code: "" };
+  let joinsAt = Number.POSITIVE_INFINITY;
+  const secondMessagesAt: number[] = [];
+  const carried: { relays?: string[]; cockpitUrl?: string }[] = [];
 
-  /** The machine does what the message asks for. */
+  const join = (address: string) => {
+    devices.push(device(address));
+    alive.add(address);
+  };
+
+  /** What the hook of the machine does with the message. */
   const machine = (brief: string) => {
-    const asked = /request ([0-9a-f]{32}) ([0-9a-f]{8}) <<'CODE'\n([0-9a-f]{64})\n/.exec(brief);
-    if (asked) {
-      exchange = { exchangeId: asked[1] ?? "", code: asked[3] ?? "" };
-      const offer = options.offer ?? ((made) => writeRequest(made, PAIR.publicKey));
-      const text = offer(exchange);
-      if (text !== null) branches.set(`${PREFIX}request-${exchange.exchangeId}`, text);
-      return;
-    }
-    const sent = /accept (\w+) \w+ ([0-9a-f]{64}) <<'BLOCK'\n([0-9a-f ]+)\n/.exec(brief);
-    if (!sent) throw new Error("the machine does not know this message");
-    const block = { block: sent[3] ?? "", sha256: sent[2] };
-    received.push(openSecret(block, PAIR.privateKey, sent[1] ?? ""));
-    if (options.report) {
-      branches.set(`${PREFIX}result-${exchange.exchangeId}`, writeResult(exchange, options.report));
-    } else if (!options.silent) {
-      devices.push(device("100.64.0.9"));
-      alive.add("100.64.0.9");
-    }
+    const message = readCloudMessage(brief);
+    if (message.kind === "settings") return void secondMessagesAt.push(clock);
+    if (message.kind !== "join") throw new Error("the machine does not know this message");
+    received.push({ key: message.key, suffix: message.suffix });
+    carried.push({ relays: message.relays, cockpitUrl: message.cockpitUrl });
+    if (options.onlineAfterMs !== undefined) joinsAt = clock + options.onlineAfterMs;
+    else if (!options.silent && !options.joinsLate) join("100.64.0.9");
   };
 
   const deps: ConnectDeps = {
@@ -128,9 +114,12 @@ function world(options: Options = {}) {
       now: () => clock,
       spawn: (command) => {
         claudeCommands.push(command);
-        const isAsk = command.stdin?.includes(" request ") === true;
-        const reply = REPLIES[(isAsk ? options.ask : options.send) ?? "accepted"];
-        if (reply === REPLIES.accepted) machine(command.stdin ?? "");
+        const isSecond = command.stdin === writeSettingsMessage();
+        if (isSecond && options.second === "throws") throw new Error(`no claude; ${SECRET}`);
+        const second = options.second === "throws" ? undefined : options.second;
+        const reply = REPLIES[(isSecond ? second : options.send) ?? "accepted"];
+        // A message whose reply was lost arrives too.
+        if (reply !== REPLIES.refused) machine(command.stdin ?? "");
         return {
           output: (async function* () {
             yield new TextEncoder().encode(reply.text);
@@ -139,26 +128,21 @@ function world(options: Options = {}) {
         };
       },
     },
-    branches: {
-      read: async (branch) => branches.get(branch) ?? null,
-      list: async (prefix) => [...branches.keys()].filter((name) => name.startsWith(prefix)),
-      remove: async (branch) => {
-        if (options.undeletable) throw new Error("refused");
-        return branches.delete(branch) ? "service" : "already-gone";
-      },
-    },
     keys: {
       create: async () => {
         created += 1;
         return options.create ? options.create() : KEY;
       },
       remove: async ({ id }) => {
+        if (options.joinsLate) join("100.64.0.7");
         await options.removeKey?.();
         deletedKeys.push(id);
       },
     },
-    tailscale: async (args) => {
+    tailscale: async (args, timeoutMs) => {
       tailscaleCommands.push(args);
+      if (deletedKeys.length === 0) latestEnds.push(clock + timeoutMs);
+      if (options.slow) clock += timeoutMs;
       if (options.noTailscale) return { exitCode: 127, stdout: "" };
       if (args[0] === "status") {
         const Peer = Object.fromEntries(devices.map((peer, index) => [`key${index}`, peer]));
@@ -174,17 +158,25 @@ function world(options: Options = {}) {
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
+      if (clock >= joinsAt) {
+        joinsAt = Number.POSITIVE_INFINITY;
+        join("100.64.0.9");
+      }
     },
+    relayHosts: async () => options.relays ?? ["derp1f.tailscale.com"],
+    cockpitUrl: options.cockpitUrl,
     onProgress: (text) => void progress.push(text),
   };
   return {
     deps,
-    branches,
     claudeCommands,
     tailscaleCommands,
     deletedKeys,
     progress,
     received,
+    latestEnds,
+    secondMessagesAt,
+    carried,
     created: () => created,
     elapsed: () => clock,
     connect: () => connectClaudeWorkspace(REQUEST, deps),
@@ -192,20 +184,22 @@ function world(options: Options = {}) {
 }
 
 describe("connectClaudeWorkspace", () => {
-  test("hands the machine a key and counts it as connected when it answers a ping", async () => {
+  test("sends one key in one message and counts the device that answers a ping", async () => {
     const w = world();
     const result = await w.connect();
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       status: "connected",
       address: "100.64.0.9",
       alreadyConnected: false,
       deviceName: DEVICE,
+      notes: [],
     });
-    expect(w.received).toEqual([SECRET]);
+    expect(w.received).toEqual([{ key: SECRET, suffix: SUFFIX }]);
+    expect(w.claudeCommands[0]?.stdin).toContain(`"expires":"${KEY.expiresAt}"`);
     expect(w.created()).toBe(1);
-    expect(w.deletedKeys).toEqual([]);
-    expect([...w.branches.keys()]).toEqual([]);
-    expect(result.notes.join("\n")).toContain("with the service token");
+    expect(w.claudeCommands).toHaveLength(1);
+    // Another join of the machine may have brought it online, so the key may be unused.
+    expect(w.deletedKeys).toEqual([KEY.id]);
     expect(w.tailscaleCommands).toContainEqual([
       "ping",
       "--until-direct=false",
@@ -215,16 +209,30 @@ describe("connectClaudeWorkspace", () => {
     ]);
   });
 
-  test("the key is in no message, argument, note or progress text", async () => {
-    const good = world();
-    const bad = world({ silent: true });
-    const results = [await good.connect(), await bad.connect()];
-    for (const w of [good, bad]) {
-      const seen = [w.claudeCommands, w.tailscaleCommands, w.progress, [...w.branches], results];
+  test("the key goes over stdin, and into no argument, note, error or progress text", async () => {
+    const outcomes: Options[] = [
+      {},
+      { silent: true },
+      { send: "refused" },
+      { send: "lost", silent: true },
+      {
+        silent: true,
+        removeKey: async () => {
+          throw new Error(`failed with ${SECRET}`);
+        },
+      },
+    ];
+    for (const options of outcomes) {
+      const w = world(options);
+      const result = await w.connect();
+      // A silent machine gets one more message, which holds no key (mt#7062).
+      expect(w.claudeCommands).toHaveLength(options.silent && !options.send ? 2 : 1);
+      expect(w.claudeCommands.slice(1).map((c) => c.stdin)).not.toContain(SECRET);
+      const [command] = w.claudeCommands;
+      expect(command?.args).toEqual(["-p", "--cloud", SESSION, "--output-format", "json"]);
+      expect(command?.stdin).toContain(SECRET);
+      const seen = [command?.args, w.tailscaleCommands, w.progress, result];
       expect(JSON.stringify(seen)).not.toContain(SECRET_PART);
-      for (const { args } of w.claudeCommands) {
-        expect(args).toEqual(["-p", "--cloud", SESSION, "--output-format", "json"]);
-      }
     }
   });
 
@@ -258,6 +266,7 @@ describe("connectClaudeWorkspace", () => {
     const w = world({ noTailscale: true });
     expect(await w.connect()).toMatchObject({ status: "failed", failedStep: "device" });
     expect(w.claudeCommands).toEqual([]);
+    expect(w.created()).toBe(0);
   });
 
   test("a text that is no session id is refused and not repeated", async () => {
@@ -268,136 +277,88 @@ describe("connectClaudeWorkspace", () => {
     expect(w.claudeCommands).toEqual([]);
   });
 
-  describe("before a key exists", () => {
-    const other = { exchangeId: createExchangeId(), code: createOneTimeCode() };
-    const wrongFingerprint = (made: typeof other) => {
-      const request = JSON.parse(writeRequest(made, PAIR.publicKey)) as Record<string, unknown>;
-      return JSON.stringify({ ...request, sha256: "0".repeat(64) });
-    };
-
-    test.each<[string, Options, string, string]>([
-      ["a refused message", { ask: "missing" }, "ask", "session_not_found"],
-      ["a message without a reply", { ask: "lost" }, "ask", UNCONFIRMED],
-      ["no request in time", { offer: () => null }, "request", "15 minutes"],
-      [
-        "a request with a wrong code",
-        { offer: ({ exchangeId }) => writeRequest({ ...other, exchangeId }, PAIR.publicKey) },
-        "request",
-        "authentication code",
-      ],
-      [
-        "a request of another exchange",
-        { offer: () => writeRequest(other, PAIR.publicKey) },
-        "request",
-        "another exchange",
-      ],
-      ["a wrong fingerprint", { offer: wrongFingerprint }, "request", "fingerprint"],
-    ])("%s names its step and creates no key", async (_name, options, step, words) => {
-      const w = world(options);
-      const result = await w.connect();
-      expect(result).toMatchObject({ status: "failed", failedStep: step });
-      expect(result.status === "failed" && result.message).toContain(words);
-      expect(w.created()).toBe(0);
-      expect(w.claudeCommands).toHaveLength(1);
-      expect([...w.branches.keys()]).toEqual([]);
-      expect(w.elapsed()).toBeLessThanOrEqual(REQUEST_WAIT_MS + 10_000);
+  test.each<[string, Error, string]>([
+    [
+      "a refused creation",
+      new WorkerKeyError("create", "Tailscale created no key (HTTP 403)"),
+      "HTTP 403",
+    ],
+    [
+      "a key with a wrong expiry or tag",
+      new WorkerKeyError("check", "Tailscale returned a key that is not as ordered"),
+      "not as ordered",
+    ],
+    ["an unknown error", new Error(`failed with ${SECRET}`), "unexpected error"],
+  ])("%s names the key step and sends nothing", async (_name, error, words) => {
+    const w = world({
+      create: async () => {
+        throw error;
+      },
     });
-
-    test("a request is found although the reply to the message was lost", async () => {
-      const w = world({ ask: "lost" });
-      const { spawn } = w.deps.claude;
-      let first = true;
-      w.deps.claude.spawn = (command) => {
-        if (first) {
-          first = false;
-          const lost = spawn(command);
-          const asked = /request ([0-9a-f]{32}) \w+ <<'CODE'\n([0-9a-f]{64})/.exec(
-            command.stdin ?? ""
-          );
-          const exchangeId = asked?.[1] ?? "";
-          const made = writeRequest({ exchangeId, code: asked?.[2] ?? "" }, PAIR.publicKey);
-          w.branches.set(`${PREFIX}request-${exchangeId}`, made);
-          return lost;
-        }
-        return spawn(command);
-      };
-      expect((await w.connect()).status).toBe("connected");
-      expect(w.claudeCommands).toHaveLength(2);
-    });
-
-    test.each<[string, Error, string]>([
-      [
-        "a refused creation",
-        new WorkerKeyError("create", "Tailscale created no key (HTTP 403)"),
-        "HTTP 403",
-      ],
-      [
-        "a key with a wrong expiry or tag",
-        new WorkerKeyError("check", "Tailscale returned a key that is not as ordered"),
-        "not as ordered",
-      ],
-      ["an unknown error", new Error(`failed with ${SECRET}`), "unexpected error"],
-    ])("%s names the key step and sends no key", async (_name, error, words) => {
-      const w = world({
-        create: async () => {
-          throw error;
-        },
-      });
-      const result = await w.connect();
-      expect(result).toMatchObject({ status: "failed", failedStep: "key" });
-      expect(result.status === "failed" && result.message).toContain(words);
-      expect(JSON.stringify(result)).not.toContain(SECRET_PART);
-      expect(w.claudeCommands).toHaveLength(1);
-    });
+    const result = await w.connect();
+    expect(result).toMatchObject({ status: "failed", failedStep: "key" });
+    expect(result.status === "failed" && result.message).toContain(words);
+    expect(JSON.stringify(result)).not.toContain(SECRET_PART);
+    expect(w.claudeCommands).toEqual([]);
   });
 
   describe("once a key exists", () => {
-    const report: HandoverResult = {
-      status: "failed",
-      steps: ["key", "daemon"],
-      failedStep: "join",
-      message: "Tailscale refused the key",
-    };
-
-    test.each<[string, Options, string, string]>([
-      ["a refused message", { send: "missing" }, "send", "session_not_found"],
-      ["a message without a reply", { send: "lost" }, "send", UNCONFIRMED],
-      ["a reported failure", { report }, "join", "Tailscale refused the key"],
-      ["no device in time", { silent: true }, "join", "10 minutes"],
-    ])("%s names its step, and the key is deleted", async (_name, options, step, words) => {
-      const w = world(options);
+    test("a refused message ends at once, and the key is deleted", async () => {
+      const w = world({ send: "refused" });
       const result = await w.connect();
-      expect(result).toMatchObject({ status: "failed", failedStep: step });
-      expect(result.status === "failed" && result.message).toContain(words);
+      expect(result).toMatchObject({ status: "failed", failedStep: "send" });
+      expect(result.status === "failed" && result.message).toContain("session_not_found");
       expect(w.deletedKeys).toEqual([KEY.id]);
-      expect(w.created()).toBe(1);
-      expect(w.claudeCommands).toHaveLength(2);
-      expect([...w.branches.keys()]).toEqual([]);
+      expect(result.notes).toEqual([`Key ${KEY.id} was deleted`]);
+      expect(w.claudeCommands).toHaveLength(1);
+      expect(w.elapsed()).toBe(0);
     });
 
-    test("the progress text does not claim that an unconfirmed message arrived", async () => {
-      const lost = world({ send: "lost" });
-      await lost.connect();
-      expect(lost.progress.at(-1)).toContain(UNCONFIRMED);
+    test("an unconfirmed message is waited for and not sent again", async () => {
+      const w = world({ send: "lost" });
+      expect(await w.connect()).toMatchObject({ status: "connected", alreadyConnected: false });
+      expect(w.claudeCommands).toHaveLength(1);
+      expect(w.progress.at(-1)).toContain(UNCONFIRMED);
     });
 
-    test("a reported failure ends the wait at once", async () => {
-      const w = world({ report });
-      await w.connect();
-      expect(w.elapsed()).toBeLessThan(JOIN_WAIT_MS);
-    });
-
-    test("a report that this machine did not write is ignored", async () => {
-      const w = world({ silent: true });
-      const { read } = w.deps.branches;
-      w.deps.branches.read = async (branch) => {
-        const exchangeId = /-result-(\w+)$/.exec(branch)?.[1];
-        if (exchangeId === undefined) return read(branch);
-        return writeResult({ exchangeId, code: createOneTimeCode() }, report);
-      };
+    test("an unconfirmed message and no device name the send step", async () => {
+      const w = world({ send: "lost", silent: true });
       const result = await w.connect();
-      expect(result.status === "failed" && result.message).not.toContain("refused the key");
-      expect(w.elapsed()).toBeGreaterThanOrEqual(JOIN_WAIT_MS);
+      expect(result).toMatchObject({ status: "failed", failedStep: "send" });
+      expect(result.status === "failed" && result.message).toContain(UNCONFIRMED);
+      expect(w.claudeCommands).toHaveLength(1);
+      expect(w.deletedKeys).toEqual([KEY.id]);
+    });
+
+    // Updated expectation (mt#7062): 10 minutes and one message before; now the wait ends
+    // with the key's 15 minutes, after a second message without the key.
+    test("no device in time names the likely causes, after the key's time", async () => {
+      const w = world({ silent: true });
+      const result = await w.connect();
+      expect(result).toMatchObject({ status: "failed", failedStep: "join" });
+      const message = result.status === "failed" ? result.message : "";
+      for (const words of [
+        "15 minutes",
+        "older than the hook",
+        "blocks Tailscale",
+        "did not start",
+        claudeSessionUrl(SESSION),
+      ]) {
+        expect(message).toContain(words);
+      }
+      expect(w.elapsed()).toBe(WORKER_KEY_SECONDS * 1000);
+      expect(w.claudeCommands).toHaveLength(2);
+      expect(w.deletedKeys).toEqual([KEY.id]);
+    });
+
+    test("a device that appears while the key is deleted counts as connected", async () => {
+      const w = world({ joinsLate: true });
+      expect(await w.connect()).toMatchObject({
+        status: "connected",
+        address: "100.64.0.7",
+        alreadyConnected: true,
+      });
+      expect(w.deletedKeys).toEqual([KEY.id]);
     });
 
     test("a key that cannot be deleted is reported with its id and expiry", async () => {
@@ -417,38 +378,107 @@ describe("connectClaudeWorkspace", () => {
     });
   });
 
-  describe("branches", () => {
-    test("leftovers of this session are deleted, those of another are kept", async () => {
-      const foreign = "claude/tailnet-00000000-request-1";
-      const w = world({ branches: { [`${PREFIX}result-old`]: "old", [foreign]: "in use" } });
-      expect((await w.connect()).status).toBe("connected");
-      expect([...w.branches.keys()]).toEqual([foreign]);
+  test("a key that cannot be deleted after a success is reported, and it stays a success", async () => {
+    const w = world({
+      removeKey: async () => {
+        throw new WorkerKeyError("delete", `Key ${KEY.id} expires ${KEY.expiresAt}`);
+      },
     });
+    const result = await w.connect();
+    expect(result).toMatchObject({ status: "connected", alreadyConnected: false });
+    expect(result.notes).toEqual([`Key ${KEY.id} expires ${KEY.expiresAt}`]);
+  });
 
-    test("one that cannot be deleted is named, and the connection still counts", async () => {
-      const w = world({ undeletable: true });
-      const result = await w.connect();
-      expect(result.status).toBe("connected");
-      const [branch] = [...w.branches.keys()];
-      expect(branch).toStartWith(`${PREFIX}request-`);
-      expect(result.notes).toEqual([`Branch ${branch} could not be deleted; delete it on GitHub`]);
-    });
-
-    test("GitHub out of reach is reported, not thrown", async () => {
-      const w = world();
-      const unreachable = async () => {
-        throw new Error("no network");
-      };
-      w.deps.branches.list = unreachable;
-      w.deps.branches.read = unreachable;
-      const result = await w.connect();
-      expect(result).toMatchObject({ status: "failed", failedStep: "request" });
-      expect(result.status === "failed" && result.message).toContain("GitHub could not be read");
-      expect(result.notes.join("\n")).toContain(PREFIX);
-    });
+  test("no status or ping in the wait may run past its end", async () => {
+    const stale = [1, 2, 3, 4].map((n) => device(`100.64.0.${n}`));
+    const w = world({ devices: stale, silent: true, slow: true });
+    expect(await w.connect()).toMatchObject({ status: "failed", failedStep: "join" });
+    // The look before the key was made comes before the wait, and takes its own time.
+    const beforeTheWait = 10_000 + stale.length * 20_000;
+    // Updated expectation (mt#7062): the wait ends with the key's time, not after 10 minutes.
+    expect(Math.max(...w.latestEnds)).toBeLessThanOrEqual(
+      beforeTheWait + WORKER_KEY_SECONDS * 1000
+    );
   });
 
   test("the key lives longer than the wait for the join", () => {
+    expect(JOIN_WAIT_MS).toBe(10 * 60_000);
     expect(JOIN_WAIT_MS).toBeLessThan(WORKER_KEY_SECONDS * 1000);
+  });
+});
+
+describe("a machine whose environment may block a host", () => {
+  const RELAY = "derp1f.tailscale.com";
+  const ADDRESS = "https://cockpit.example.invalid";
+  const cardLines = (lines: string[]) => lines.filter((line) => line.includes("a card now"));
+
+  test("the key message carries the relays and the Cockpit's address", async () => {
+    const w = world({ cockpitUrl: ADDRESS });
+    await w.connect();
+    expect(w.carried).toEqual([{ relays: [RELAY], cockpitUrl: ADDRESS }]);
+  });
+
+  test("without relays the key goes anyway, and the command says so", async () => {
+    const w = world({ relays: [] });
+    expect((await w.connect()).status).toBe("connected");
+    expect(w.carried).toEqual([{ relays: undefined, cockpitUrl: undefined }]);
+    expect(w.progress.join("\n")).toContain("relays of this Mac's region could not be read");
+  });
+
+  test("a device that is online at once: no second message and no line", async () => {
+    const w = world();
+    await w.connect();
+    expect(w.claudeCommands).toHaveLength(1);
+    expect(cardLines(w.progress)).toEqual([]);
+  });
+
+  test("a device that comes late: after 2 minutes one message more and one line", async () => {
+    const w = world({ onlineAfterMs: 5 * 60_000 });
+    expect(await w.connect()).toMatchObject({ status: "connected", alreadyConnected: false });
+
+    expect(w.claudeCommands.map((command) => command.stdin)[1]).toBe(writeSettingsMessage());
+    expect(w.secondMessagesAt).toEqual([CARD_AFTER_MS]);
+    expect(cardLines(w.progress)).toEqual([
+      "The machine is not online yet. If its environment does not allow Tailscale's hosts, " +
+        `the session shows a card now; accept it here: ${claudeSessionUrl(SESSION)}`,
+    ]);
+    expect(w.created()).toBe(1);
+  });
+
+  test("a device that comes after 10 minutes and within the key's time counts", async () => {
+    const w = world({ onlineAfterMs: 12 * 60_000 });
+    expect((await w.connect()).status).toBe("connected");
+  });
+
+  test("when it does not come, the key is deleted and one resume is enough later", async () => {
+    const w = world({ silent: true });
+    const result = await w.connect();
+    expect(w.deletedKeys).toEqual([KEY.id]);
+    expect(w.received).toHaveLength(1);
+    const message = result.status === "failed" ? result.message : "";
+    expect(message).toEndWith(
+      'After a later "Accept" one `resume` is enough; run it only after the card was answered.'
+    );
+  });
+
+  test.each(["refused", "throws"] as const)(
+    "a second message that %s ends nothing: the wait stays 10 minutes",
+    async (second) => {
+      const w = world({ silent: true, second });
+      const result = await w.connect();
+
+      expect(result).toMatchObject({ status: "failed", failedStep: "join" });
+      expect(w.elapsed()).toBe(JOIN_WAIT_MS);
+      expect(cardLines(w.progress)).toEqual([]);
+      expect(w.progress.join("\n")).toContain("did not take the second message");
+      expect(JSON.stringify([w.progress, result])).not.toContain(SECRET_PART);
+    }
+  );
+
+  test("after a key message that may not have arrived, no second message goes", async () => {
+    const w = world({ send: "lost", silent: true });
+    await w.connect();
+    expect(w.claudeCommands).toHaveLength(1);
+    expect(w.elapsed()).toBe(JOIN_WAIT_MS);
   });
 });

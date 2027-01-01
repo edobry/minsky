@@ -47,11 +47,97 @@ export const toolDenials: ToolDenialRule[] = [
   },
 ];
 
-/**
- * The verdict: a denial reason for `toolName`, or `null` when the call is
- * permitted.
- */
-export function checkToolDenial(toolName: string): string | null {
-  const rule = toolDenials.find((r) => r.toolName === toolName);
-  return rule ? rule.reason : null;
+// Connector writes carry their own destination. This project's PR policy must not
+// follow the user to unrelated repositories. The original server rules above
+// apply by tool name alone. When the connector omits a usable target, warn
+// that the check is inconclusive without assuming which project it addresses.
+const PROJECT = "edobry/minsky";
+const REPOSITORY = "repository_full_name";
+const CONNECTOR = "mcp__codex_apps__github__";
+
+interface ConnectorRule {
+  repositoryKey: typeof REPOSITORY | "repo_full_name";
+  reason: string;
+}
+
+function viaMinsky(message: string): string {
+  return `${message} If Minsky is unavailable, stop and report the missing tool.`;
+}
+
+const connectorRules = new Map<string, ConnectorRule>([
+  [
+    `${CONNECTOR}create_pull_request`,
+    {
+      repositoryKey: REPOSITORY,
+      reason: viaMinsky(
+        "Use mcp__minsky__session_pr_create with draft: false. The reviewer skips drafts. Only if the user asked for a draft, pass draft: true and draftReason explaining the request."
+      ),
+    },
+  ],
+  [
+    `${CONNECTOR}convert_pull_request_to_draft`,
+    {
+      repositoryKey: REPOSITORY,
+      reason:
+        "Leave the pull request ready for review. The reviewer skips drafts and this conversion cannot record a draftReason.",
+    },
+  ],
+  [
+    `${CONNECTOR}update_pull_request`,
+    {
+      repositoryKey: REPOSITORY,
+      reason: viaMinsky(
+        "Use mcp__minsky__session_pr_edit for edits or mcp__minsky__session_pr_close to close the pull request."
+      ),
+    },
+  ],
+  [
+    `${CONNECTOR}merge_pull_request`,
+    {
+      repositoryKey: REPOSITORY,
+      reason: viaMinsky(
+        "Use mcp__minsky__session_pr_merge so Minsky checks review and records the merge."
+      ),
+    },
+  ],
+  [
+    `${CONNECTOR}add_review_to_pr`,
+    {
+      repositoryKey: "repo_full_name",
+      reason: viaMinsky(
+        "Use mcp__minsky__session_pr_review_submit so the review uses the configured identity."
+      ),
+    },
+  ],
+]);
+
+type WriteDecision = { decision: "deny" | "warn"; reason: string } | { decision: "allow" };
+
+export function assessGitHubPrWrite(
+  toolName: string,
+  input?: Readonly<Record<string, unknown>>
+): WriteDecision {
+  const serverRule = toolDenials.find((rule) => rule.toolName === toolName);
+  if (serverRule) return { decision: "deny", reason: serverRule.reason };
+  const rule = connectorRules.get(toolName);
+  if (!rule) return { decision: "allow" };
+
+  const value = input?.[rule.repositoryKey];
+  const target = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (target === PROJECT) return { decision: "deny", reason: rule.reason };
+  if (/^[a-z\d-]+\/[a-z\d._-]+$/.test(target)) return { decision: "allow" };
+  return {
+    decision: "warn",
+    reason:
+      "Minsky could not identify the repository for this GitHub write. Verify the target and the pull request policy before relying on this check.",
+  };
+}
+
+/** Existing callers request a reason only when the operation must be denied. */
+export function checkToolDenial(
+  toolName: string,
+  input?: Readonly<Record<string, unknown>>
+): string | null {
+  const result = assessGitHubPrWrite(toolName, input);
+  return result.decision === "deny" ? result.reason : null;
 }

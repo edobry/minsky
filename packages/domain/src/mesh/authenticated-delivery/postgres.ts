@@ -14,21 +14,23 @@ export async function updateInTransaction(
   return changed;
 }
 
-/**
- * Pass the controller's dedicated autocommit connection, never a transaction or a general
- * peer's role. An inserted reservation must survive a crash before the receiving RPC.
- * Only opaque ciphertext and routing keys cross this connection.
- */
-export function postgresArchive(sql: postgres.Sql, web: Crypto, key: CryptoKey) {
-  const rows: Rows = {
-    async insert(row) {
-      const result = await sql`
-        INSERT INTO public.peer_message_originals
-          (project_id, request_id, attempt_id, original, evidence)
-        VALUES (${row.projectId}, ${row.requestId}, ${row.attemptId}, ${row.original}, NULL)
-        ON CONFLICT DO NOTHING RETURNING request_id`;
-      return result.length === 1;
-    },
+/** Parameter values never enter the SQL text. Both callers use the same insert. */
+export async function insertSealedRow(
+  sql: Pick<postgres.TransactionSql, "unsafe">,
+  row: SealedRow
+): Promise<boolean> {
+  const result = await sql.unsafe(
+    `INSERT INTO public.peer_message_originals
+      (project_id, request_id, attempt_id, original, evidence)
+      VALUES ($1, $2, $3, $4, NULL)
+      ON CONFLICT DO NOTHING RETURNING request_id`,
+    [row.projectId, row.requestId, row.attemptId, row.original]
+  );
+  return result.length === 1;
+}
+
+export function committedRows(sql: postgres.Sql): Pick<Rows, "find" | "replaceEvidence"> {
+  return {
     async find({ projectId, requestId, attemptId }) {
       const result = await sql<SealedRow[]>`
         SELECT project_id AS "projectId", request_id AS "requestId", attempt_id AS "attemptId",
@@ -66,6 +68,18 @@ export function postgresArchive(sql: postgres.Sql, web: Crypto, key: CryptoKey) 
         throw error;
       }
     },
+  };
+}
+
+/**
+ * Pass the controller's dedicated autocommit connection, never a transaction or a general
+ * peer's role. An inserted reservation must survive a crash before the receiving RPC.
+ * Only opaque ciphertext and routing keys cross this connection.
+ */
+export function postgresArchive(sql: postgres.Sql, web: Crypto, key: CryptoKey) {
+  const rows: Rows = {
+    ...committedRows(sql),
+    insert: (row) => insertSealedRow(sql, row),
   };
   return createArchive(rows, web, key);
 }

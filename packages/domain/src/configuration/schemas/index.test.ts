@@ -146,3 +146,29 @@ describe("configurationSchema — tailscale slot", () => {
     expect(result.error?.message).not.toContain("made-up-value");
   });
 });
+
+describe("configurationSchema — claudeCloud slot", () => {
+  test("is a top-level key of its own, so older code drops it instead of refusing", () => {
+    const claudeCloud = {
+      workerTag: "tag:made-up",
+      enrollment: { enabled: true, actorCheck: "log" as const },
+    };
+    const result = configurationSchema.safeParse({ claudeCloud });
+
+    expect(KNOWN_TOP_LEVEL_KEYS.has("claudeCloud")).toBe(true);
+    expect(result.data?.claudeCloud).toEqual(claudeCloud);
+  });
+
+  test("refuses a misspelled key inside it", () => {
+    const claudeCloud = { workerTga: "tag:made-up" };
+    expect(configurationSchema.safeParse({ claudeCloud }).success).toBe(false);
+  });
+
+  // mt#7061: nothing reads `enrollment` any more, and a Mac's configuration may still have it.
+  // Until then an unknown name inside it was refused; now whatever it holds loads.
+  test("loads settings that still have the removed enrollment key, whatever it holds", () => {
+    for (const enrollment of [{ enabled: true }, { enabled: true, madeUp: 1 }, "anything"]) {
+      expect(configurationSchema.safeParse({ claudeCloud: { enrollment } }).success).toBe(true);
+    }
+  });
+});

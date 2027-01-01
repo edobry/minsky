@@ -1,4 +1,4 @@
-{"schema":2,"target":{"module":"parity.selfcheck","fn":"bases"},"source":{"path":"parity/selfcheck.py","sha256":"e07fd605e5c056abfa51c7d92ac61ebffd340a6cdb50102cf736596fa3ebf010"},"python":"3.13.18","inputs":"56 hand-picked, then 1 generated (fast-check, seed 304258523)","coverage":{"coveredFunctions":["bases","bases.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"keep":[33,36],"never_called":[29,30],"one_line":[19,19],"stdin_is_empty":[13,16]}}}
+{"schema":2,"target":{"module":"parity.selfcheck","fn":"bases"},"source":{"path":"parity/selfcheck.py","sha256":"bc15f8c53968be6efad4717891d8852a4f191c68ce0bd40547d4d16ed55d74a2"},"python":"3.13.18","inputs":"57 hand-picked, then 1 generated (fast-check, seed 304258523)","coverage":{"coveredFunctions":["bases","bases.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"keep":[35,38],"never_called":[31,32],"one_line":[20,20],"stdin_is_empty":[14,17]}}}
 {"args":["ArithmeticError"],"outcome":{"ok":true,"value":["ArithmeticError","Exception","BaseException"]}}
 {"args":["AssertionError"],"outcome":{"ok":true,"value":["AssertionError","Exception","BaseException"]}}
 {"args":["AttributeError"],"outcome":{"ok":true,"value":["AttributeError","Exception","BaseException"]}}
@@ -45,6 +45,7 @@
 {"args":["SyntaxError"],"outcome":{"ok":true,"value":["SyntaxError","Exception","BaseException"]}}
 {"args":["SystemError"],"outcome":{"ok":true,"value":["SystemError","Exception","BaseException"]}}
 {"args":["SystemExit"],"outcome":{"ok":true,"value":["SystemExit","BaseException"]}}
+{"args":["TOMLDecodeError"],"outcome":{"ok":true,"value":["TOMLDecodeError","ValueError","Exception","BaseException"]}}
 {"args":["TimeoutError"],"outcome":{"ok":true,"value":["TimeoutError","OSError","Exception","BaseException"]}}
 {"args":["TimeoutExpired"],"outcome":{"ok":true,"value":["TimeoutExpired","SubprocessError","Exception","BaseException"]}}
 {"args":["TypeError"],"outcome":{"ok":true,"value":["TypeError","Exception","BaseException"]}}
@@ -55,4 +56,4 @@
 {"args":["UnicodeTranslateError"],"outcome":{"ok":true,"value":["UnicodeTranslateError","UnicodeError","ValueError","Exception","BaseException"]}}
 {"args":["ValueError"],"outcome":{"ok":true,"value":["ValueError","Exception","BaseException"]}}
 {"args":["ZeroDivisionError"],"outcome":{"ok":true,"value":["ZeroDivisionError","ArithmeticError","Exception","BaseException"]}}
-{"args":["AttributeError"],"outcome":{"ok":true,"value":["AttributeError","Exception","BaseException"]}}
+{"args":["AssertionError"],"outcome":{"ok":true,"value":["AssertionError","Exception","BaseException"]}}

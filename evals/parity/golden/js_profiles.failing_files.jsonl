@@ -1,0 +1,162 @@
+{"schema":2,"target":{"module":"agent.js_profiles","fn":"failing_files"},"source":{"path":"agent/js_profiles.py","sha256":"69cd25e19e838216aa6b94cc07da8c2c399bd66fe1fbfad1b34cfcb2167abc4f"},"python":"3.13.18","inputs":"11 hand-picked, then 150 generated (fast-check, seed 341878230)","coverage":{"coveredFunctions":["failing_files","failing_files.<locals>.<genexpr>","otest_counts","otest_counts.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"executed_tests":[170,175],"test_file":[185,188]}}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","build finished!\nTypeError: x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","passing: 1\u001b[31 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","passing: \u0663 failing: 1 skipped: 0"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","passing: 1 failing: 2 skipped: 3\nFAIL b\nFAIL a\nFAIL b\n"],"outcome":{"ok":true,"value":["a","b"]}}
+{"args":["otest","passing: 1 failing: 2 skipped: 3\nFAIL a\rb \nFAIL \ud83d\ude00\nFAIL \uff5a"],"outcome":{"ok":true,"value":["a\rb","\uff5a","\ud83d\ude00"]}}
+{"args":["karma","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL \uff5a\u0085\nFAILED x\nFAIL \npassing: \u0663 failing: 0 skipped: 12\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAILED x\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob","\uff5a"]}}
+{"args":["otest","passing: \u0663 failing: 0 skipped: 12\u001b[1;31m"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nFAIL a\rb\n\r\npassing: 1 failing: 2passing: 1 failing: 2"],"outcome":{"ok":true,"value":["a\rb"]}}
+{"args":["otest","FAILED x\nFAIL a\npassing: 1  failing: 2 skipped: 3\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL a\npassing: 1  failing: 2 skipped: 3\nFAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\npassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","FAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL  a \nFAIL \nFAIL \ud83d\ude00\nFAIL \ud83d\ude00\n\u001b"],"outcome":{"ok":true,"value":null}}
+{"args":["","\u001b[1;31m"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[passing: 1 failing: 2\u001bpassing: \u0663 failing: 0 skipped: 12FAIL \n"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","FAIL a\rb\nFAIL a\npassing: 1  failing: 2 skipped: 3\u2028\u001b[1;31FAILED x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL \n\n\n FAIL x\nx\r"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["","\u001b\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAIL a\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[1;31m\u001b\u001b[1;31m\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b["],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\npassing: 1 failing: 2 skipped: 3FAIL  a \npassing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","\u001b[1;31m"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31mFAIL \uff5a\u0085\npassing: 1 failing: 2\u001b[\u001b[1;31"],"outcome":{"ok":true,"value":null}}
+{"args":["karma",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","FAIL a\rb\nFAILED x\npassing: 1 failing: 2 skipped: 3passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","xpassing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":null}}
+{"args":["","x"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","x\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nFAIL a\rb\nFAILED x\n\r"],"outcome":{"ok":true,"value":["a\rb"]}}
+{"args":["","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","\u001bpassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL b > a | t\npassing: 1  failing: 2 skipped: 3FAIL \uff5a\u0085\n\u001b[FAIL \uff5a\u0085\nFAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31mFAIL  a \n"],"outcome":{"ok":true,"value":null}}
+{"args":["karma","FAILED x\npassing: 1 failing: 2\n\u001b[1;31mpassing: 1 failing: 2 skipped: 3FAIL \uff5a\u0085\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL  a \n\u2028FAIL a\n FAIL x\n\u001b[1;31FAIL a\n"],"outcome":{"ok":true,"value":null}}
+{"args":["","\u001b[\u2028"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","FAILED x\nFAIL a\rb\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL a\n\u2028\nFAIL \uff5a\u0085\n\rFAIL \ud83d\ude00\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\npassing: \u0663 failing: 0 skipped: 12FAILED x\npassing: 1 failing: 2 skipped: 3passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":[]}}
+{"args":["","passing: 1 failing: 2 skipped: 3x\u2028FAIL \uff5a\u0085\npassing: 1  failing: 2 skipped: 3\u001b["],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1 failing: 2passing: 1 failing: 2 skipped: 3\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[1;31m"],"outcome":{"ok":true,"value":[]}}
+{"args":["karma",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\npassing: 1 failing: 2 skipped: 3\u001b\u2028"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","\u001b[1;31mFAIL \nxpassing: 1 failing: 2"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL b > a | t\nFAIL a\nFAIL \ud83d\ude00\n\u001b[1;31m\n\u001b["],"outcome":{"ok":true,"value":null}}
+{"args":["","\u2028x"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL a\n\r"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u2028FAIL b > a | t\n"],"outcome":{"ok":true,"value":null}}
+{"args":["","FAIL a\nFAIL \uff5a\u0085\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL \ud83d\ude00\n\u001b[1;31mFAIL \uff5a\u0085\n\u2028\u001b[1;31FAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":null}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1 failing: 2 skipped: 3passing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","FAIL  a \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest"," FAIL x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u2028FAILED x\nx\u001b[1;31"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31m"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL  a \nFAIL b > a | t\nFAIL b > a | t\nFAIL b > a | t\n FAIL x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","passing: 1 failing: 2 skipped: 3FAIL \uff5a\u0085\n\r\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","\u001bFAIL \ud83d\ude00\npassing: \u0663 failing: 0 skipped: 12FAIL  a \n"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","\u001b[1;31mFAIL a\rb\nFAIL \uff5a\u0085\n FAIL x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["karma"," FAIL x\n\u001bFAIL \ud83d\ude00\n\rFAIL \uff5a\u0085\n\u001b[1;31"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31FAIL \n FAIL x\npassing: 1 failing: 2"],"outcome":{"ok":true,"value":null}}
+{"args":["karma","FAIL \n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\rpassing: 1 failing: 2 skipped: 3FAIL b > a | t\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","passing: 1 failing: 2 skipped: 3x\u001b[1;31\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL a\nFAIL b > a | t\nFAIL b > a | t\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31mFAIL a\rb\n"],"outcome":{"ok":true,"value":null}}
+{"args":["karma","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nx\u001b[\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","xFAILED x\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["","FAIL \n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","\u2028FAIL \nFAIL \ud83d\ude00\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL b > a | t\n\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001bFAIL \uff5a\u0085\nFAIL a\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob","a","b > a | t"]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\n FAIL x\n\u001b[1;31m"],"outcome":{"ok":true,"value":[]}}
+{"args":["karma","FAIL \nFAIL a\rb\n\rFAILED x\npassing: 1 failing: 2FAIL \uff5a\u0085\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma"," FAIL x\npassing: 1 failing: 2FAIL a\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","FAIL \uff5a\u0085\n\u2028"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL a\rb\npassing: 1 failing: 2\u001b[1;31m\u001bpassing: 1 failing: 2FAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u2028\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nFAIL a\nFAIL \n\u2028x"],"outcome":{"ok":true,"value":["a"]}}
+{"args":["","\nFAIL \n\rpassing: 1 failing: 2 skipped: 3 FAIL x\npassing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL a\rb\n\u001bpassing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":["a\rb"]}}
+{"args":["otest","\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","\r"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","passing: 1 failing: 2FAIL  a \n\u001b["],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[ FAIL x\npassing: 1 failing: 2"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["karma","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1 failing: 2\u2028passing: \u0663 failing: 0 skipped: 12FAIL a\rb\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","FAIL a\n\u001b[FAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u2028\u001b[\u001b[passing: 1 failing: 2 skipped: 3\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL a\n\u2028\u001b[1;31mFAIL b > a | t\npassing: \u0663 failing: 0 skipped: 12\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob","a"]}}
+{"args":["otest","passing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[1;31m\rpassing: 1 failing: 2\u001b\u001b[1;31m"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL  a \n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nxpassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":["a"]}}
+{"args":["otest","\r FAIL x\n\u001b"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[FAIL \ud83d\ude00\npassing: 1 failing: 2 skipped: 3passing: 1 failing: 2passing: \u0663 failing: 0 skipped: 12\u001b["],"outcome":{"ok":true,"value":[]}}
+{"args":["otest","FAIL a\n FAIL x\n\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["","\u001b[1;31\u001b[ FAIL x\nFAIL a\n\u001b[1;31m"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","FAIL b > a | t\n\rpassing: 1 failing: 2"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","passing: \u0663 failing: 0 skipped: 12FAILED x\n\u001b[1;31m"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","\r\u001bFAIL b > a | t\nFAILED x\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","\rpassing: \u0663 failing: 0 skipped: 12\u2028\rpassing: 1 failing: 2FAIL a\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\rpassing: 1 failing: 2FAIL \n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["karma","\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b["],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1  failing: 2 skipped: 3FAIL  a \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b["],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL \n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","x"],"outcome":{"ok":true,"value":null}}
+{"args":["karma",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["","passing: 1 failing: 2\r\u001b[1;31\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["","passing: \u0663 failing: 0 skipped: 12FAIL \n FAIL x\npassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","FAIL \ud83d\ude00\nx\u001bFAIL \ud83d\ude00\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","FAIL a\nFAIL b > a | t\nFAIL \uff5a\u0085\npassing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b[\u001b[1;31m\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","passing: 1 failing: 2"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","xpassing: 1  failing: 2 skipped: 3\r\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAIL  a \n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob","a"]}}
+{"args":["","\u001b[1;31m\r\u001b[1;31m FAIL x\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["",""],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1  failing: 2 skipped: 3FAIL \ud83d\ude00\n\r FAIL x\n FAIL x\nFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":null}}
+{"args":["karma","\u001bFAILED x\npassing: 1 failing: 2x"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["karma","passing: 1 failing: 2FAIL a\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[1;31mFAIL a\n\u001b[1;31\u2028"],"outcome":{"ok":true,"value":null}}
+{"args":["","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\npassing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[passing: 1  failing: 2 skipped: 3 FAIL x\n"],"outcome":{"ok":true,"value":null}}
+{"args":["","FAIL b > a | t\n"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b"],"outcome":{"ok":true,"value":null}}
+{"args":["karma","FAIL b > a | t\nx"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","\u001b[1;31m"],"outcome":{"ok":true,"value":null}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["karma","FAIL  a \nFAIL \n\u001b[1;31mpassing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":false,"error":{"type":"ValueError","message":"karma","mro":["ValueError","Exception","BaseException"]}}}
+{"args":["otest","passing: 1  failing: 2 skipped: 3FAIL \n\u001b[1;31"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAILED x\nFAILED x\n"],"outcome":{"ok":true,"value":["O > MailIndexer | processNewMail","O > crypto facade > resolve session key | MailDetailsBlob"]}}
+{"args":["otest","FAIL \nFAIL \ud83d\ude00\nFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL b > a | t\npassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":["b > a | t"]}}
+{"args":["otest","passing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":[]}}
+{"args":["otest",""],"outcome":{"ok":true,"value":null}}
+{"args":["otest","FAIL \n FAIL x\nFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":null}}

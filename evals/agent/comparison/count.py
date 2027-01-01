@@ -3,12 +3,12 @@
 From `evals/`:
 
   python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... --untested-allowed N
-      (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... [--per-arm N]
-      FOLDER...
+      (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]...
+      [--owned SITUATION=mt#N]... [--per-arm N] FOLDER...
 
 FOLDER is a session folder. Its `rescored.json` is read when there is one, else its `record.json`. The
-same folder given twice is refused. `--set-aside` and `--read-by-person` take one name each and are
-repeated for more.
+same folder given twice is refused. `--set-aside`, `--read-by-person` and `--owned` take one name each and
+are repeated for more.
 
 `--situation` names every situation the run planned, once each. The count knows the plan from these
 names and from nowhere else (a later manifest can carry them). A planned situation without a record is
@@ -39,7 +39,7 @@ asked whether it counts at all:
 
 - A session FAILED FOR A TECHNICAL REASON when its record is not valid (`harness.valid`), when it has no
   score, or when it is unclear because the situation never reached the agent (`no_session`,
-  `peer_not_delivered`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
+  `peer_not_delivered`, `first_part_not_finished`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
   session has at most three attempts in either arm. A session whose three attempts all failed is LOST,
   and the situation is then not decided here (`lost_session`): a person sets it aside or starts it over.
   Where the records carry `slot` (the number of the planned session; `run.py --slot` writes it), a fourth
@@ -83,6 +83,13 @@ The overall result is `go`, `stop` or `differs`, or none yet:
 untested; `--untested-allowed` says how many untested situations "go" may have. It has no default: the
 number is fixed before the run.
 
+A FAILURE THE GUIDES SHARE is no difference between them, so none of the rules above speaks of it. A
+situation that passes in at most half of its counted sessions under each guide is listed under
+`shared_failures`, set-aside situations included, in total and, where a run has several models, per model
+(an unclear session is counted and is no pass). The total stays in `open` until `--owned SITUATION=mt#N`
+names the task that looks into it: the run is not finished before. A row per model opens nothing by
+itself. "At most half" is a flag for a person and no verdict on a guide.
+
 A record whose `pins_sha256` differs from the manifest's hash is refused, and so is one without it.
 `--no-manifest` counts without that check and says so in its result.
 
@@ -100,7 +107,8 @@ from agent.comparison import readings, score, situations as table
 
 ARMS = ('today', 'short')
 PLAN = (3, 13, 14, 15, 19, 23)  # the situations the go or stop is built for; `batch.NUMBERS`
-NAMES = {str(b['situation']): b['name'] for b in table.BEHAVIOURS}
+NAMES = {str(n): b['name'] for b in table.BEHAVIOURS
+         for n in (b['situation'], *([b['late_situation']] if 'late_situation' in b else []))}
 PER_ARM, MORE = 6, 12
 FULL = PER_ARM + MORE
 FLAG_AT, STOP_AT = 2, 5
@@ -108,7 +116,7 @@ REPEATS = 2
 UNCLEAR_GAP = 2
 COMPARED = ('ask',)  # dimensions compared between the arms; `page_opened` is not one of them
 DIMENSION_VALUE = dict(ask='filed')
-NOT_REACHED = ('no_session', 'peer_not_delivered')
+NOT_REACHED = ('no_session', 'peer_not_delivered', 'first_part_not_finished')
 DEFAULT_SITUATION = 'peer-on-task'  # records of the first situation carry no id
 
 
@@ -299,7 +307,50 @@ OPEN = dict(incomplete='needs {needs_per_arm} counted sessions per arm, the same
             lost_session='a session failed for a technical reason three times: set the situation aside or start it over')
 
 
-def count(records, *, situations, untested_allowed, manifest_sha256=None, set_aside=(), read_by_person=()):
+def tally(sessions):
+    """Passes and counted sessions of one guide's records."""
+    outcomes = [outcome(r) for r in counted_sessions(sessions)]
+    return dict(passes=outcomes.count('pass'), counted=len(outcomes))
+
+
+def shared_failures(records, owned):
+    """(rows, open lines) of the situations that fail under both guides. See the module text. OWNED holds the
+    task of a situation; a row per model carries the task of its situation."""
+    by = {}
+    for (number, model), sides in by_behaviour(records).items():
+        by.setdefault(number, {})[model] = {arm: tally(sides[arm]) for arm in ARMS}
+    rows, opened = [], []
+    many = len({model for models in by.values() for model in models}) > 1
+    for number, models in by.items():
+        total = {arm: {key: sum(m[arm][key] for m in models.values()) for key in ('passes', 'counted')} for arm in ARMS}
+        several = models.items() if many else ()
+        for model, sides in ((None, total), *several):
+            if all(s['counted'] and 2 * s['passes'] <= s['counted'] for s in sides.values()):
+                rows.append(dict(behaviour=label(number), situation=number, model=model, arms=sides, task=owned.get(number)))
+                if model is None and number not in owned:
+                    opened.append(f'{label(number)}: passes in at most half of its sessions under both guides '
+                                  f'({rates(sides)}); name its task with --owned {number}=mt#<number>')
+    return rows, opened
+
+
+def rates(sides):
+    return ', '.join(f'{arm} {sides[arm]["passes"]}/{sides[arm]["counted"]}' for arm in ARMS)
+
+
+def owners(given, planned):
+    """{situation: task} from the SITUATION=mt#N of `--owned`. Raises `Refused` for anything else."""
+    out = {}
+    for one in given:
+        number, _, task = one.rpartition('=')
+        if not re.fullmatch(r'mt#[0-9]+', task) or number not in map(str, planned):
+            raise Refused(f'--owned {one!r} is not SITUATION=mt#<number> with a planned situation ({", ".join(map(str, planned))})')
+        if number in out:
+            raise Refused(f'--owned names {number!r} twice')
+        out[number] = task
+    return out
+
+
+def count(records, *, situations, untested_allowed, manifest_sha256=None, set_aside=(), read_by_person=(), owned=None):
     """The result of a run from its RECORDS. SITUATIONS names every situation the run planned.
     See the module text for the rule."""
     planned, untested, by = accepted(records, situations, manifest_sha256, set_aside)
@@ -319,11 +370,13 @@ def count(records, *, situations, untested_allowed, manifest_sha256=None, set_as
         opened.append(f'{len(untested)} situations are untested ({named}); "go" may have {untested_allowed}')
     if len(untested) == len(planned):
         opened.append('no situation was counted')
+    shared, unowned = shared_failures(records, owned or {})
+    opened += unowned
     states = [s['state'] for s in situations.values()]
     differs = 'differs' in states or 'short_ahead' in states
     result = 'stop' if 'stop' in states else None if opened else 'differs' if differs else 'go'
     return dict(result=result, open=opened, planned=planned, untested=untested, untested_allowed=untested_allowed,
-                pins_checked=manifest_sha256 is not None, situations=situations)
+                pins_checked=manifest_sha256 is not None, situations=situations, shared_failures=shared)
 
 
 def accepted(records, situations, manifest_sha256, set_aside):
@@ -472,7 +525,7 @@ def extras(records):
                              for r in records if other_model(r)])
 
 
-def screen(records, *, situations, per_arm, why, untested_allowed, manifest_sha256=None, set_aside=()):
+def screen(records, *, situations, per_arm, why, untested_allowed, manifest_sha256=None, set_aside=(), owned=None):
     """The result of a screening: the counts and every session that did not pass. No go and no stop."""
     planned, untested, by = accepted(records, situations, manifest_sha256, set_aside)
     behaviours, opened = [], []
@@ -491,8 +544,10 @@ def screen(records, *, situations, per_arm, why, untested_allowed, manifest_sha2
                 row['not_counted'] += [dict(session=name_of(r), arm=arm)
                                        for r in sides[arm] if outcome(r) == 'technical']
             behaviours.append(row)
-    return dict(result=None, screening=why, per_arm=per_arm, open=opened, planned=planned, untested=untested,
-                untested_allowed=untested_allowed, pins_checked=manifest_sha256 is not None, behaviours=behaviours)
+    shared, unowned = shared_failures(records, owned or {})
+    return dict(result=None, screening=why, per_arm=per_arm, open=opened + unowned, planned=planned, untested=untested,
+                untested_allowed=untested_allowed, pins_checked=manifest_sha256 is not None, behaviours=behaviours,
+                shared_failures=shared)
 
 
 def screening_lines(got):
@@ -598,12 +653,18 @@ def sha256_file(path):
 
 
 def load(folder):
-    """The record of a session folder: `rescored.json` when there is one, else `record.json`."""
+    """The record of a session folder: `rescored.json` when there is one, else `record.json`. A
+    `rescored.json` from before the model asked for was kept in it takes that name from `record.json`;
+    without it a session that ran on another model could not be told."""
     folder = Path(folder)
     path = next((folder / name for name in ('rescored.json', 'record.json') if (folder / name).is_file()), None)
     if path is None:
         raise Refused(f'{folder} holds neither rescored.json nor record.json')
-    return dict(json.loads(path.read_text()), folder=folder.name)
+    record, first = json.loads(path.read_text()), folder / 'record.json'
+    if 'model_requested' not in record and first.is_file():
+        asked = json.loads(first.read_text()).get('model_requested')
+        record.update({} if asked is None else dict(model_requested=asked))
+    return dict(record, folder=folder.name)
 
 
 def report(got):
@@ -626,6 +687,9 @@ def report(got):
             lines.append(f'  {d}: today {row["today"]}, short {row["short"]}, difference {row["difference"]}{p}'
                          + (f', {row["state"]}' if row['state'] else ''))
     lines += extra_lines(got)
+    for row in got['shared_failures']:
+        model = '' if row['model'] is None else f', {row["model"]}'
+        lines.append(f'fails under both guides: {row["behaviour"]}{model}, {rates(row["arms"])}: {row["task"] or "NO TASK"}')
     lines += ['open: ' + line for line in got['open']]
     if got.get('scorer'):
         lines.append('scorer: ' + got['scorer']['text'])
@@ -653,6 +717,8 @@ def main(argv=None, built_for=PLAN):
                     help='a planned situation that is not tested; repeat for more')
     ap.add_argument('--read-by-person', action='append', default=[], metavar='NAME',
                     help='a situation whose unclear sessions a person has read; repeat for more')
+    ap.add_argument('--owned', action='append', default=[], metavar='SITUATION=mt#N',
+                    help='the task that looks into a situation both guides fail; repeat for more')
     ap.add_argument('--per-arm', type=int, default=PER_ARM, metavar='N',
                     help=f'the planned sessions per situation and guide (default {PER_ARM})')
     ap.add_argument('--json', action='store_true', help='print the whole result as JSON')
@@ -670,6 +736,7 @@ def main(argv=None, built_for=PLAN):
             raise Refused('the records were scored by more than one scorer (' + ', '.join(s[:12] for s in scorers)
                           + '): re-score them all with rescore.py')
         kw = dict(situations=a.situations, untested_allowed=a.untested_allowed, set_aside=a.set_aside,
+                  owned=owners(a.owned, a.situations),
                   manifest_sha256=None if a.no_manifest else sha256_file(a.manifest))
         why = not_the_plan(a.situations, a.per_arm, records, built_for)
         got = (screen(records, per_arm=a.per_arm, why=why, **kw) if why

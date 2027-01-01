@@ -4,19 +4,14 @@ import { generateKeyPairSync } from "node:crypto";
 import {
   createExchangeId,
   createHandoverKeyPair,
-  createOneTimeCode,
+  deviceSuffix,
   fingerprint,
   groupHex,
   type HandoverRefusal,
   HandoverRefusedError,
-  type HandoverResult,
   MAX_SECRET_BYTES,
   openSecret,
-  readRequest,
-  readResult,
   sealSecret,
-  writeRequest,
-  writeResult,
 } from "./key-handover";
 
 const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
@@ -24,8 +19,8 @@ const SECRET = "tskey-auth-kMadeUpCNTRL-InventedForThisTestOnly0000000000000";
 // Making an RSA key is slow, so the tests share two. None of them changes a pair.
 const pair = createHandoverKeyPair();
 const otherPair = createHandoverKeyPair();
-const exchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
-const otherExchange = { exchangeId: createExchangeId(), code: createOneTimeCode() };
+const exchange = { exchangeId: createExchangeId() };
+const otherExchange = { exchangeId: createExchangeId() };
 
 /** The named reason of a refusal, after checking that nothing in the error holds the secret. */
 function refusal(action: () => unknown): HandoverRefusal | "accepted" {
@@ -41,11 +36,6 @@ function refusal(action: () => unknown): HandoverRefusal | "accepted" {
 
 /** The same hex with its last digit changed. */
 const changed = (hex: string) => `${hex.slice(0, -1)}${hex.endsWith("0") ? "1" : "0"}`;
-
-function withField(message: string, field: string, change: (value: string) => unknown): string {
-  const fields = JSON.parse(message) as Record<string, string>;
-  return JSON.stringify({ ...fields, [field]: change(String(fields[field])) });
-}
 
 describe("seal and open", () => {
   test("the receiver gets the same text", () => {
@@ -117,77 +107,7 @@ describe("seal and open", () => {
   });
 });
 
-describe("request", () => {
-  const request = writeRequest(exchange, pair.publicKey);
-
-  test("gives the public key back, also with a line break at the end as Git adds it", () => {
-    expect(readRequest(`${request}\n`, exchange)).toBe(pair.publicKey);
-  });
-
-  test("holds neither the one-time code nor the private key", () => {
-    expect(request).not.toContain(exchange.code);
-    expect(request).not.toContain("PRIVATE");
-  });
-
-  test("a wrong fingerprint is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "sha256", changed), exchange))).toBe(
-      "fingerprint"
-    );
-  });
-
-  test("a wrong authentication code is refused", () => {
-    expect(refusal(() => readRequest(withField(request, "hmac", changed), exchange))).toBe(
-      "authentication"
-    );
-  });
-
-  test("a key offered by someone without the one-time code is refused", () => {
-    const forged = writeRequest({ ...exchange, code: otherExchange.code }, otherPair.publicKey);
-
-    expect(refusal(() => readRequest(forged, exchange))).toBe("authentication");
-  });
-
-  test("a request for another exchange is refused, also when it names this one", () => {
-    const stale = writeRequest({ ...otherExchange, code: exchange.code }, pair.publicKey);
-    const renamed = withField(stale, "exchangeId", () => exchange.exchangeId);
-
-    expect(refusal(() => readRequest(stale, exchange))).toBe("exchange");
-    expect(refusal(() => readRequest(renamed, exchange))).toBe("authentication");
-  });
-
-  test.each([
-    ["no JSON", "hello"],
-    ["another version", withField(request, "version", () => 2)],
-    ["an extra field", withField(request, "extra", () => "x")],
-    ["a public key that is no hex", withField(request, "publicKey", () => "zz")],
-  ])("%s is refused", (_name, text) => {
-    expect(refusal(() => readRequest(text, exchange))).toBe("format");
-  });
-});
-
-describe("result", () => {
-  const failed: HandoverResult = {
-    status: "failed",
-    steps: ["key", "daemon"],
-    failedStep: "join",
-    message: "Tailscale refused the key",
-  };
-
-  test("comes back as it was written, with and without a failed step", () => {
-    const ready: HandoverResult = { status: "ready", steps: ["join"], message: "Joined" };
-
-    expect(readResult(writeResult(exchange, failed), exchange)).toEqual(failed);
-    expect(readResult(writeResult(exchange, ready), exchange)).toEqual(ready);
-  });
-
-  test("a changed field, another exchange and a request in its place are refused", () => {
-    const text = writeResult(exchange, failed);
-    const edited = withField(text, "failedStep", () => "minsky");
-
-    expect(refusal(() => readResult(edited, exchange))).toBe("authentication");
-    expect(refusal(() => readResult(text, otherExchange))).toBe("exchange");
-    expect(refusal(() => readResult(writeRequest(exchange, pair.publicKey), exchange))).toBe(
-      "format"
-    );
-  });
+test("the device suffix is the start of the session id's SHA-256", () => {
+  expect(deviceSuffix("session_01Hh2QNWtH5ZwwrBhULbpGxW")).toMatch(/^[0-9a-f]{8}$/);
+  expect(deviceSuffix("abc")).toBe("ba7816bf");
 });

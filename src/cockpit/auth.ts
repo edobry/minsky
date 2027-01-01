@@ -19,6 +19,7 @@ import { randomBytes } from "crypto";
 import fs from "fs";
 import path from "path";
 import type { NextFunction, Request, Response } from "express";
+import { CLOUD_WORKER_TOOLS_PATH } from "@minsky/domain/session/cloud/worker-tools";
 import { getStateDir } from "./lifecycle";
 
 export const COCKPIT_COOKIE_NAME = "minsky_cockpit";
@@ -575,6 +576,12 @@ export function mutationAuthMiddleware(
 
     if (!isRequestOriginAllowed(req, trustedHttpsOrigins)) {
       res.status(403).json({ error: "Cross-origin mutation rejected" });
+      return;
+    }
+
+    // A cloud worker has no token; this one route checks its caller itself (mt#7148).
+    if (req.method === "POST" && req.path?.startsWith(CLOUD_WORKER_TOOLS_PATH)) {
+      next();
       return;
     }
 

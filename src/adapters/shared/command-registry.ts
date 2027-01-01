@@ -60,6 +60,13 @@ export enum CommandCategory {
   DEPLOYMENT = "DEPLOYMENT",
 }
 
+/** Public operation metadata only. Wire keys are the ones accepted by this server. */
+export interface DiscoveredMethod {
+  readonly id: string;
+  readonly description: string;
+  readonly keys: readonly string[];
+}
+
 /**
  * Command execution context
  */
@@ -101,6 +108,8 @@ export interface CommandExecutionContext {
    * under a name that says so.
    */
   callerCapabilities?: ClientCapabilityRegistry;
+  /** Read this request's MCP catalog without exposing the server or its handlers. */
+  getMcpCatalog?: () => readonly DiscoveredMethod[];
   /**
    * Fires when the caller gives up on this call (mt#3881). Present only on the MCP interface, where
    * the client can cancel a call while the command runs on. A command that

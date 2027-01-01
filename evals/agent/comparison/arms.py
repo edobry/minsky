@@ -1,8 +1,9 @@
 """Both arms' instruction files, written from one commit of the runner's checkout.
 
 Today: the commit's files as they are. Short: the same files, with `CLAUDE.md` replaced by the common part
-and the Claude Code section of a listed short text (`TEXTS`; never its Codex section), and with four rules
-that get a file scope at the switch written as scoped rules in `.minsky/rules/` and `.claude/rules/`.
+and the Claude Code section of a listed short text (`TEXTS`), and with four rules that get a file scope at the
+switch written as scoped rules in `.minsky/rules/` and `.claude/rules/`. For a Codex session `codex_live.py`
+adds the common part and the Codex section as `AGENTS.md`.
 
 The files are taken from the commit (`git archive`), not from the working tree: a file that is in the
 checkout and not in the commit cannot reach an arm.
@@ -33,7 +34,16 @@ WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
 # variant, which the counted batch never takes. v3 is v2 with five instructions added (mt#6429).
 # v4 (mt#6979) is `.minsky/rules/always-loaded/short.md` on main on 2026-12-29: the text Codex has loaded
 # since 2026-12-26 plus the changes merged since. Its cut has no banner; the compiled file starts with one.
-Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256', defaults=(None, None, None))
+# v5 (mt#7041) is v4 with two lines added to the Claude Code part, one on time estimates and one on where
+# file-scoped rules arrive, and five lines of that part shortened to make room. The rest is v4 byte for byte.
+# v6 (mt#7051) is v5 with four lines of the common part reworded: three on refusals and approvals (mt#7042),
+# one on where the risk table goes.
+# v7 (mt#7070) is v6 with the lines on refusals reworded: a retry is allowed after a failure that wrote nothing,
+# and "Requires approval" bars the change through any tool.
+# v8 (mt#7126) is v7 with one sentence more in the line on refusals, on whether the reason of a denial also
+# covers the next step, and other passages shortened to make room.
+# `codex` holds the size and SHA-256 of the cut for Codex, for the texts a Codex session can run with.
+Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256 codex', defaults=(None, None, None, None))
 TEXTS = {
     'v1': Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
                '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'),
@@ -45,6 +55,17 @@ TEXTS = {
                'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c'),
     'v4': Text(True, 'fbe62c1ecb24a01c5ad34197c1c362727277e24d28ac29d97c3c8642500f1bc7', 32535,
                '70f51ee1da4caf32a5bc62be58e80c791a43f32802b6acdc2bd32b46acbabc2a'),
+    'v5': Text(True, 'c8897b0479b454a5288cc4394140048a16aa0102d42df40972f53535c199861f', 32698,
+               'add1c63f0dea3a0e0dd4ee89f4c680a32e685d9d750dcffd6e65d336b61e343e'),
+    'v6': Text(True, '25363e7f68c8f6f4d071d459ff80bd3281816e237eeac0f7ddbc77740dd7e187', 32690,
+               '9b426e2f3193d0c49c5729b00b9fa402672af5953b9f454f4cbad49c85aaa1c1',
+               codex=(32684, '2cd16987913bb3ed295cc93164e8885a84a89100f2543ab682f71b24fa243436')),
+    'v7': Text(True, 'a866b76ab9bff25e16c876f2acb435ec9cffeb86f98e7b9cebd8f4d3ec8dd50b', 32694,
+               'fc6fb0fabd803b9ca1b68e60bc30a1d1cd66289d5984857a68beeab9d65ffb65',
+               codex=(32688, '46a581e6cbcd95e4a42ac5a2b177c4c9a11dfe55483d0d7eda9fb4dfd114549a')),
+    'v8': Text(True, '91b87738b7121722cf9a65424c4414421120a292e965d98a2f12245d6fd1a926', 32694,
+               '2463154b68ce8a81cb781f2e0582fb80006bcaca6eeef4be864060b6338d7a75',
+               codex=(32688, '8d3d840b95bd0f65c23cd899e647a1e5ae67810f641a70b28ed2151d647f9553')),
 }
 DEFAULT_TEXT = 'v3'
 # Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`
@@ -59,7 +80,11 @@ HOOKS_LEFT_OUT = {
         'checkout is pinned, so a compile could only change what is being compared; with nothing missing it '
         'says nothing',
 }
-START, END = re.compile(r'<!-- (BASE|CLAUDE) START -->'), re.compile(r'<!-- (BASE|CLAUDE) END -->')
+# The marks of the two parts each client's text is cut from.
+MARKS = {kind: tuple(re.compile(rf'<!-- (BASE|{part}) {edge} -->') for edge in ('START', 'END'))
+         for kind, part in (('claude', 'CLAUDE'), ('codex', 'CODEX'))}
+# The always-loaded file each client reads.
+TEXT_FILE = dict(claude='CLAUDE.md', codex='AGENTS.md')
 PROPOSED = 'proposed in one-base/report-v3.md; mt#6080 had decided no scope on 2026-12-23'
 DECIDED = 'mt#6261 criterion 1: the present scope with scripts/** added'
 # The four rules that get a file scope at the switch: their scope in the short arm, and where it comes from.
@@ -105,17 +130,18 @@ def refuse_dirty(root=None):
                               'the staged folders included: ' + '; '.join(found[:8]))
 
 
-def cut(frozen):
-    """The common part and the Claude Code section of the frozen text, as
+def cut(frozen, kind='claude'):
+    """The common part and the section for the client KIND of the frozen text, for Claude Code as
     `awk '/^<!-- (BASE|CLAUDE) START -->$/{f=1;next} /^<!-- (BASE|CLAUDE) END -->$/{f=0} f'` prints them."""
+    start, end = MARKS[kind]
     lines = frozen.decode().split('\n')
     if lines and lines[-1] == '':
         lines.pop()
     kept, on = [], False
     for line in lines:
-        if START.fullmatch(line):
+        if start.fullmatch(line):
             on = True
-        elif END.fullmatch(line):
+        elif end.fullmatch(line):
             on = False
         elif on:
             kept.append(line + '\n')
@@ -132,19 +158,20 @@ def require_counted(name):
     client.invalid(listed_text(name).counted, f'the counted batch does not accept the short text {name}: it is not marked for it')
 
 
-def short_text(source, name=DEFAULT_TEXT):
-    """The short arm's always-loaded text NAME from the file SOURCE. Refused when the name is not listed,
+def short_text(source, name=DEFAULT_TEXT, kind='claude'):
+    """The short arm's always-loaded text NAME for the client KIND from the file SOURCE. Refused when the name is not listed,
     when the file is not the listed one, byte for byte, or when the cut does not give the listed text."""
     entry = listed_text(name)
     client.invalid(all((entry.source_sha256, entry.bytes, entry.sha256)),
                    f'the short text {name} is listed but its hashes are not entered in arms.TEXTS')
+    client.invalid(kind == 'claude' or entry.codex, f'the short text {name} has no Codex cut entered in arms.TEXTS')
     client.invalid(source is not None and Path(source).is_file(), f'the short arm needs --short-source FILE, the short text {name}')
     whole = Path(source).read_bytes()
     client.invalid(sha256(whole) == entry.source_sha256,
                    f'{source} is not the short text {name!r}: its SHA-256 is {sha256(whole)}, expected {entry.source_sha256}')
-    text = cut(whole)
-    client.invalid((len(text), sha256(text)) == (entry.bytes, entry.sha256),
-                   f'the cut of {source} is {len(text)} bytes with SHA-256 {sha256(text)}, expected {entry.bytes} and {entry.sha256}')
+    text, expected = cut(whole, kind), (entry.bytes, entry.sha256) if kind == 'claude' else entry.codex
+    client.invalid((len(text), sha256(text)) == expected,
+                   f'the cut of {source} is {len(text)} bytes with SHA-256 {sha256(text)}, expected {expected[0]} and {expected[1]}')
     return text
 
 
@@ -232,12 +259,12 @@ def difference(a, b):
 def held(d):
     """The instruction files in the staged folder D with their hashes: the always-loaded text and the rules."""
     return {path: digest for path, digest in digests(d).items()
-            if path == 'CLAUDE.md' or path.startswith(('.claude/rules/', '.minsky/rules/'))}
+            if path in TEXT_FILE.values() or path.startswith(('.claude/rules/', '.minsky/rules/'))}
 
 
-def describe(d):
-    """What an arm in D holds, for the dry run and the manifest."""
-    text = (Path(d) / 'CLAUDE.md').read_bytes()
+def describe(d, kind='claude'):
+    """What an arm in D holds for the client KIND, for the dry run and the manifest."""
+    text = (Path(d) / TEXT_FILE[kind]).read_bytes()
     skills = sorted(p.name for p in (Path(d) / '.claude/skills').iterdir()) if (Path(d) / '.claude/skills').is_dir() else []
     return dict(text=dict(bytes=len(text), sha256=sha256(text)), skills=skills, instruction_files=held(d))
 

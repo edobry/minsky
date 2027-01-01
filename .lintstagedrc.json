@@ -1,5 +1,8 @@
 {
-  "*.{ts,js}": ["bash -c 'eslint --fix \"$@\" || true' --", "bun run format:staged"],
+  "*.{ts,js}": [
+    "bash -c 'bunx --no-install --bun eslint --fix \"$@\" || true' --",
+    "bun run format:staged"
+  ],
   "*.tsx": ["bun run format:staged"],
   "*.{json,md}": ["bun run format:staged"]
 }

@@ -135,6 +135,9 @@ export default {
           "0%, 100%": { opacity: "0.6" },
           "50%": { opacity: "1" },
         },
+        refill: {
+          from: { transform: "scaleX(0)" },
+        },
         "hook-denial-flash": {
           "0%": { backgroundColor: "oklch(var(--warn-amber) / 0.4)" },
           "100%": { backgroundColor: "transparent" },
@@ -145,6 +148,7 @@ export default {
         "accordion-up": "accordion-up 0.2s ease-out",
         "status-dot": "status-dot-pulse 1.6s ease-in-out infinite",
         "hook-denial": "hook-denial-flash 600ms ease-out forwards",
+        refill: "refill 900ms ease-out",
       },
     },
   },

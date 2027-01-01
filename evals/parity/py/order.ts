@@ -3,7 +3,7 @@
  *
  * `compareStr` and `compareNumbers` order two values of one kind. `pyLessThan` is `a < b` for any
  * two values, with the TypeError Python raises for a pair it cannot order. `pySorted` is
- * `sorted(items)`.
+ * `sorted(items)`, also with a `key` and in reverse.
  *
  * Not reproduced, and refused with a plain Error instead of a guess:
  *   - `sorted` over NaN or over sets. `<` is not a total order there, so the result depends on
@@ -108,29 +108,48 @@ export function pyLessThan(a: PyValue, b: PyValue): boolean {
   return lessThan(a, b, () => {});
 }
 
+export interface SortOptions<Item> {
+  /** What to order an item by. Python asks for it once per item, in the order they come. */
+  readonly key?: (item: Item) => PyValue;
+  readonly reverse?: boolean;
+}
+
 /**
  * `sorted(items)`: a new list in ascending order, where equal items keep the order they came
  * in. An item that cannot be ordered against another raises TypeError; a single item is never
  * compared, so `sorted([None])` is `[None]`.
+ *
+ * With `reverse` the order is descending, and equal items still keep the order they came in: the
+ * result is not the ascending list read backwards.
  */
-export function pySorted(items: Iterable<PyValue>): PyValue[] {
+export function pySorted<Item extends PyValue>(
+  items: Iterable<Item>,
+  options: SortOptions<Item> = {}
+): Item[] {
+  const { key = (item: Item): PyValue => item, reverse = false } = options;
   const less: Less = (a, b) =>
     lessThan(a, b, (what) => {
       throw new Error(`sorted() over ${what} is not reproduced: the result depends on the order`);
     });
-  const merge = (list: PyValue[]): PyValue[] => {
+  type Keyed = { readonly key: PyValue; readonly item: Item };
+  const merge = (list: Keyed[]): Keyed[] => {
     if (list.length < 2) return list;
     const middle = Math.floor(list.length / 2);
     const left = merge(list.slice(0, middle));
     const right = merge(list.slice(middle));
-    const out: PyValue[] = [];
+    const out: Keyed[] = [];
     let i = 0;
     let j = 0;
-    while (i < left.length && j < right.length) {
-      const fromLeft = left[i] ?? null;
-      const fromRight = right[j] ?? null;
-      // The right item goes first only when it is strictly less, which keeps equal items in order.
-      if (less(fromRight, fromLeft)) {
+    for (;;) {
+      const fromLeft = left[i];
+      const fromRight = right[j];
+      if (fromLeft === undefined || fromRight === undefined) break;
+      // The right item goes first only when it belongs strictly before the left one, which keeps
+      // equal items in order.
+      const before = reverse
+        ? less(fromLeft.key, fromRight.key)
+        : less(fromRight.key, fromLeft.key);
+      if (before) {
         out.push(fromRight);
         j += 1;
       } else {
@@ -140,5 +159,7 @@ export function pySorted(items: Iterable<PyValue>): PyValue[] {
     }
     return [...out, ...left.slice(i), ...right.slice(j)];
   };
-  return merge([...items]);
+  // The items are taken first and their keys asked for afterwards, as Python does.
+  const taken = [...items];
+  return merge(taken.map((item) => ({ key: key(item), item }))).map(({ item }) => item);
 }

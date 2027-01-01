@@ -27,20 +27,11 @@
  * §Widgets). New registry widgets no longer auto-append here.
  */
 import type { ReactNode } from "react";
-import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { TriageBand } from "../widgets/TriageBand";
 import { StandingGoalsCard } from "../widgets/StandingGoalsCard";
-import {
-  COCKPIT_DAEMON_WIDGET_ID,
-  CockpitDaemonStatus,
-  OPS_DAEMON_WIDGET_ID,
-  OpsDaemonStatus,
-} from "../widgets/DaemonStatus";
-import { EmbeddingsHealth } from "../widgets/EmbeddingsHealth";
-import { McpServerStatus } from "../widgets/McpServerStatus";
-import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
+import { SubstrateBand } from "./HomeServiceHealth";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
@@ -48,6 +39,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useProject } from "../lib/project-context";
 import { useOpenAskCount, useUnscopedOpenAskCount } from "../hooks/useOpenAskCount";
 import { elsewhereCount } from "../lib/attention-leak";
+export { isSubsystemAnomalous } from "./HomeServiceHealth";
 
 // ---------------------------------------------------------------------------
 // Needs-you cross-project leak line (mt#4794) — see Rail.tsx's AttentionDigest
@@ -216,216 +208,6 @@ function FleetStrip() {
       <FleetGauge dotClass="bg-liveness-stale" count={counts.stale} unit="stale" />
       <span className="ml-auto pl-3 text-muted-foreground">→</span>
     </Link>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Substrate band — anomaly-only expansion over the health widgets.
-// ---------------------------------------------------------------------------
-
-type SubstrateId =
-  | "mcp-server-status"
-  | "reviewer-bot-status"
-  | typeof OPS_DAEMON_WIDGET_ID
-  | typeof COCKPIT_DAEMON_WIDGET_ID
-  | "embeddings-health";
-
-interface SubsystemHealth {
-  id: SubstrateId;
-  label: string;
-  anomalous: boolean;
-}
-
-/**
- * Per-subsystem anomaly predicates. Each mirrors the top-level status
- * derivation its widget component renders (kept intentionally small — the
- * full detail renders via the widget card itself when anomalous):
- *
- * - A widget-level `degraded` state is always anomalous.
- * - MCP: any anomaly flag set, or health probe not ok (mirrors
- *   McpServerStatus's `overallStatus`).
- * - Reviewer: any per-cycle DB query failure (the mt#2758 convention —
- *   failed-query zeros must never render as healthy), a failed health probe,
- *   or any anomaly flag set — the card's own rule: if it would render an
- *   anomaly banner, home expands it. The reviewer DB is separate from the
- *   reviewer process, so queries keep succeeding while the process is down.
- *   Trend flags (a4-a6) are included: no firing-rate history exists to justify
- *   excluding them; restrict to outage flags (a1-a3) if they prove noisy
- *   (measurement and decision tracked in mt#5491).
- * - Ops daemon and cockpit daemon: any anomaly flag set. For the ops daemon
- *   that covers a daemon that has stayed down, a loop whose last run failed,
- *   and a loop past its own interval. A single unanswered probe is not one:
- *   these daemons restart themselves onto new code several times a day, and
- *   the card's own "down" flag waits out that gap before it is raised.
- * - Embeddings: provider status not "healthy".
- */
-export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefined): boolean {
-  if (!data) return false; // loading — not yet an anomaly
-  if (data.state === "degraded") return true;
-  const payload = data.payload as Record<string, unknown>;
-  // A malformed/absent payload on an "ok" response is treated like loading,
-  // not like an alarm (PR #2021 R1): the widget-level degraded state and the
-  // field-guarded per-subsystem checks below carry the real signal; alarming
-  // on shape alone would false-positive during version skew.
-  if (payload == null || typeof payload !== "object") return false;
-
-  switch (id) {
-    case "mcp-server-status": {
-      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
-      const health = payload["health"] as { ok?: boolean } | undefined;
-      if (anomalies && Object.values(anomalies).some(Boolean)) return true;
-      return health?.ok === false;
-    }
-    case "reviewer-bot-status": {
-      const db = payload["db"] as { queryFailureCount?: number } | undefined;
-      const health = payload["health"] as { ok?: boolean } | undefined;
-      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
-      if ((db?.queryFailureCount ?? 0) > 0) return true;
-      if (health?.ok === false) return true;
-      return anomalies !== undefined && Object.values(anomalies).some(Boolean);
-    }
-    case OPS_DAEMON_WIDGET_ID:
-    case COCKPIT_DAEMON_WIDGET_ID: {
-      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
-      return anomalies !== undefined && Object.values(anomalies).some(Boolean);
-    }
-    case "embeddings-health": {
-      const status = payload["status"];
-      return typeof status === "string" && status !== "healthy";
-    }
-    default:
-      return false;
-  }
-}
-
-const SUBSTRATE_WIDGETS: {
-  id: SubstrateId;
-  label: string;
-  Card: React.ComponentType<{ title?: string }>;
-}[] = [
-  { id: "mcp-server-status", label: "MCP", Card: McpServerStatus },
-  { id: "reviewer-bot-status", label: "reviewer", Card: ReviewerBotStatus },
-  { id: OPS_DAEMON_WIDGET_ID, label: "ops", Card: OpsDaemonStatus },
-  { id: COCKPIT_DAEMON_WIDGET_ID, label: "cockpit", Card: CockpitDaemonStatus },
-  { id: "embeddings-health", label: "embeddings", Card: EmbeddingsHealth },
-];
-
-function useSubstrateHealth(): SubsystemHealth[] {
-  // Deliberately-global (mt#4731, not project-scoped): the MCP server, the
-  // reviewer bot, the ops daemon, the cockpit daemon, and the embeddings
-  // pipeline are each ONE process serving every project — there is no
-  // per-project MCP server or reviewer instance to scope this to. Same query keys the widgets themselves use — one
-  // cache, whether the data renders as a calm-line mention or as the
-  // expanded card.
-  const mcp = useQuery<WidgetData, Error>({
-    queryKey: ["widget", "mcp-server-status"],
-    queryFn: () => fetchWidgetData("mcp-server-status"),
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-  });
-  const reviewer = useQuery<WidgetData, Error>({
-    queryKey: ["widget", "reviewer-bot-status"],
-    queryFn: () => fetchWidgetData("reviewer-bot-status"),
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-  });
-  const embeddings = useQuery<WidgetData, Error>({
-    queryKey: ["widget", "embeddings-health"],
-    queryFn: () => fetchWidgetData("embeddings-health"),
-    staleTime: 15_000,
-    refetchInterval: 15_000,
-  });
-  const ops = useQuery<WidgetData, Error>({
-    queryKey: ["widget", OPS_DAEMON_WIDGET_ID],
-    queryFn: () => fetchWidgetData(OPS_DAEMON_WIDGET_ID),
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-  });
-  const cockpit = useQuery<WidgetData, Error>({
-    queryKey: ["widget", COCKPIT_DAEMON_WIDGET_ID],
-    queryFn: () => fetchWidgetData(COCKPIT_DAEMON_WIDGET_ID),
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-  });
-
-  const dataById: Record<SubstrateId, WidgetData | undefined> = {
-    "mcp-server-status": mcp.data,
-    "reviewer-bot-status": reviewer.data,
-    [OPS_DAEMON_WIDGET_ID]: ops.data,
-    [COCKPIT_DAEMON_WIDGET_ID]: cockpit.data,
-    "embeddings-health": embeddings.data,
-  };
-
-  return SUBSTRATE_WIDGETS.map(({ id, label }) => ({
-    id,
-    label,
-    anomalous: isSubsystemAnomalous(id, dataById[id]),
-  }));
-}
-
-function SubstrateBand() {
-  const subsystems = useSubstrateHealth();
-  const anomalous = subsystems.filter((s) => s.anomalous);
-  const healthy = subsystems.filter((s) => !s.anomalous);
-
-  return (
-    <div className="flex flex-col gap-3">
-      {/* Substrate health is instance-level (mt#4727 census); say so while a
-          project filter is active (mt#4773). */}
-      <InstanceScopeCue compact />
-      {/* Anomalies expand to their full existing status cards — the one off
-          thing must be louder than every healthy thing combined. */}
-      {anomalous.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {anomalous.map(({ id }) => {
-            const entry = SUBSTRATE_WIDGETS.find((w) => w.id === id);
-            if (!entry) return null;
-            const { Card } = entry;
-            return (
-              <ErrorBoundary key={id} id={id}>
-                {id === "reviewer-bot-status" && (
-                  <Link className="text-sm underline underline-offset-2" to="/reviewer">
-                    Open Reviewer
-                  </Link>
-                )}
-                <Card />
-              </ErrorBoundary>
-            );
-          })}
-        </div>
-      )}
-
-      {/* The calm line: healthy subsystems earn one line, not cards. System-
-          speaks voice (warm-mono italic, brand-system.md §1) — this is
-          Minsky reporting on its own substrate, not operator-facing UI copy. */}
-      {healthy.length > 0 && (
-        <p
-          className="font-warm-mono italic text-xs text-muted-foreground"
-          data-testid="substrate-calm-line"
-        >
-          {anomalous.length === 0 ? "Substrate healthy" : "Otherwise healthy"} ·{" "}
-          {healthy.map((s, i) => (
-            <span key={s.id}>
-              {i > 0 && " · "}
-              <Link
-                to={s.id === "reviewer-bot-status" ? "/reviewer" : `/services#${s.id}`}
-                className="hover:text-foreground transition-colors underline-offset-2 hover:underline"
-                data-testid={`calm-link-${s.id}`}
-              >
-                {s.label}
-              </Link>
-            </span>
-          ))}
-          <Link
-            to="/services"
-            className="ml-2 not-italic hover:text-foreground transition-colors"
-            aria-label="Service status details"
-          >
-            details →
-          </Link>
-        </p>
-      )}
-    </div>
   );
 }
 
