@@ -8,6 +8,10 @@
 
 import { z } from "zod";
 import {
+  noteContainsQuestionSentence,
+  QUESTION_IN_NOTE_GUIDANCE,
+} from "@minsky/domain/ask/note-question-sentence";
+import {
   waitForBlockingAsk,
   waitUntilAnswered,
   type BlockingWait,
@@ -263,7 +267,12 @@ export async function runAsksWait(
     const { response, ...rest } = result;
     // A typed limit can live only in the chat message or the numbered part, even on a claim.
     const answer = { answerGuidance: READ_FULL_ANSWER, response, ...rest };
-    return mayAct ? { mayAct, ...answer } : answer;
+    const questionInNote =
+      params.claim && mayAct && response.note && noteContainsQuestionSentence(response.note)
+        ? QUESTION_IN_NOTE_GUIDANCE
+        : undefined;
+    const merged = questionInNote ? { ...answer, questionInNote } : answer;
+    return mayAct ? { mayAct, ...merged } : merged;
   }
   return mayAct ? { ...result, mayAct } : result;
 }
