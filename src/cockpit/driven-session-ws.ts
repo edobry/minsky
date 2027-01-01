@@ -379,10 +379,27 @@ async function sendReplayHistory(
   }
 }
 
+// A drive address and generation can recur on a newly registered driver.
+// Share the id across sockets and native-id discovery, never across drivers.
+const draftDrivers = new WeakMap<
+  DrivenSessionRecord,
+  { proc: DrivenSessionRecord["proc"]; generation: number; id: string }
+>();
+
+function draftDriverId(record: DrivenSessionRecord): string {
+  const previous = draftDrivers.get(record);
+  const { proc, driverGeneration: generation } = record;
+  if (previous && previous.proc === proc && previous.generation === generation) return previous.id;
+  const id = crypto.randomUUID();
+  draftDrivers.set(record, { proc, generation, id });
+  return id;
+}
+
 /** The conversation a draft must name exactly to be delivered through `record`. */
 function buildDraftTargetFrame(record: DrivenSessionRecord): string {
   return JSON.stringify({
     type: DRAFT_TARGET_TYPE,
+    driverInstanceId: draftDriverId(record),
     projectId: record.projectId,
     harnessKind: record.harnessKind,
     harnessSessionId: record.harnessSessionId,
@@ -406,6 +423,7 @@ function deliverDraft(
   // Only a deliberate launch message may target that exact unbound driver.
   if (frame["type"] === DRAFT_LAUNCH_TYPE) {
     if (record.harnessSessionId !== null || frame["localId"] !== record.localId) return false;
+    if (frame["driverInstanceId"] !== draftDriverId(record)) return false;
   } else if (record.harnessSessionId === null) return false;
   // Strict comparison also refuses an omitted field: `undefined` never equals
   // the `null` project of a scratch drive.

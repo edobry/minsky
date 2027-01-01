@@ -3,6 +3,7 @@ import {
   createConversationDraftStore,
   type ConversationRecipient,
   type DraftTarget,
+  type DraftSubmission,
   type LaunchDraft,
 } from "../lib/conversation-drafts";
 
@@ -26,6 +27,7 @@ interface Binding {
   harnessKind: string;
   harnessSessionId: string | null;
   driverGeneration: number;
+  driverInstanceId: string | null;
 }
 
 function validPart(value: unknown): value is string {
@@ -34,26 +36,54 @@ function validPart(value: unknown): value is string {
 
 function readBinding(data: Record<string, unknown>): Binding | null {
   const { projectId, harnessKind, harnessSessionId, driverGeneration } = data;
+  // An older server can still address a known conversation. Only an observed
+  // driver instance can receive or reclaim an unbound first prompt.
+  const driverInstanceId = validPart(data.driverInstanceId) ? data.driverInstanceId : null;
   if (
     !(projectId === null || validPart(projectId)) ||
     !validPart(harnessKind) ||
     !(harnessSessionId === null || validPart(harnessSessionId)) ||
+    (harnessSessionId === null && !driverInstanceId) ||
     typeof driverGeneration !== "number" ||
     !Number.isSafeInteger(driverGeneration) ||
     driverGeneration < 0
   )
     return null;
-  return { projectId, harnessKind, harnessSessionId, driverGeneration };
+  return { projectId, harnessKind, harnessSessionId, driverGeneration, driverInstanceId };
+}
+
+interface SeparateReply {
+  id: string;
+  text: string;
+  status?: DraftSubmission["status"];
+}
+
+function separateReplies({ id, launch }: PrivateLaunch): SeparateReply[] {
+  const { text, revision, submissions } = drafts.getSnapshot(launch);
+  const replies: SeparateReply[] = submissions.map((attempt) => ({
+    id: `${id}-${attempt.revision}`,
+    text: attempt.text,
+    status: attempt.status,
+  }));
+  if (text && !submissions.some((attempt) => attempt.revision === revision)) {
+    replies.push({ id: `${id}-${revision}`, text });
+  }
+  return replies;
 }
 
 interface DraftView {
   target: DraftTarget;
   ready: boolean;
-  separate: { id: number; text: string }[];
+  separate: SeparateReply[];
 }
 
 function launchKey(binding: Binding) {
-  return JSON.stringify([binding.projectId, binding.harnessKind, binding.driverGeneration]);
+  return JSON.stringify([
+    binding.projectId,
+    binding.harnessKind,
+    binding.driverGeneration,
+    binding.driverInstanceId,
+  ]);
 }
 
 function channelFor(localId: string | null | undefined) {
@@ -76,24 +106,25 @@ function channelFor(localId: string | null | undefined) {
 
   function refresh() {
     const separate = savedLaunches()
-      .filter(
-        (saved) =>
-          saved.launch !== target &&
-          binding &&
-          (!saved.binding ||
-            (saved.binding.projectId === binding.projectId &&
-              saved.binding.harnessKind === binding.harnessKind))
-      )
-      .map(({ id, launch }) => ({ id, text: drafts.getSnapshot(launch).text }))
-      .filter(({ text }) => text.length > 0);
+      .filter((saved) => {
+        if (!binding || saved.launch === target) return false;
+        if (!saved.binding) return true;
+        if (!saved.conflict) return launchKey(saved.binding) === launchKey(binding);
+        return (
+          saved.binding.projectId === binding.projectId &&
+          saved.binding.harnessKind === binding.harnessKind &&
+          saved.binding.harnessSessionId === binding.harnessSessionId
+        );
+      })
+      .flatMap(separateReplies);
     view = { target, ready, separate };
     for (const notify of observers) notify();
   }
 
-  function retainLaunch(text: string) {
+  function keepLaunch(keep: boolean) {
     if (!localId) return;
     const saved = privateLaunches.get(localId) ?? new Map<LaunchDraft, PrivateLaunch>();
-    if (text) {
+    if (keep) {
       const previous = saved.get(launch);
       saved.set(launch, {
         launch,
@@ -106,6 +137,12 @@ function channelFor(localId: string | null | undefined) {
       saved.delete(launch);
       if (!saved.size) privateLaunches.delete(localId);
     }
+  }
+
+  // An empty editor can still have an earlier refused or uncertain reply.
+  function syncLaunch() {
+    const { text, submissions } = drafts.getSnapshot(launch);
+    keepLaunch(text !== "" || submissions.length > 0);
   }
 
   function uncertain() {
@@ -140,8 +177,7 @@ function channelFor(localId: string | null | undefined) {
     ready = true;
     if (!next.harnessSessionId) {
       target = launch;
-      const text = drafts.getSnapshot(launch).text;
-      if (text) retainLaunch(text);
+      syncLaunch();
       refresh();
       return;
     }
@@ -154,7 +190,7 @@ function channelFor(localId: string | null | undefined) {
       harnessSessionId: next.harnessSessionId,
     };
     if (drafts.promoteLaunch(launch, recipient) === "promoted") {
-      retainLaunch("");
+      keepLaunch(false);
     } else {
       // We now know which conversation the pending text met. A later adoption
       // by the same driver cannot use its generation to claim that text.
@@ -187,32 +223,38 @@ function channelFor(localId: string | null | undefined) {
       interrupted = true;
       refresh();
     },
-    receive(ws: WebSocket, data: Record<string, unknown>) {
-      if (typeof data.type !== "string" || !data.type.startsWith("minsky_draft_")) return false;
-      if (ws !== socket) return true;
+    receive(ws: WebSocket, data: Record<string, unknown>): "target" | "handled" | "transcript" {
+      if (typeof data.type !== "string" || !data.type.startsWith("minsky_draft_")) {
+        return "transcript";
+      }
+      if (ws !== socket) return "handled";
       if (data.type === "minsky_draft_target") {
-        identify(readBinding(data));
+        const next = readBinding(data);
+        identify(next);
+        return next ? "target" : "handled";
       } else if (data.type === "minsky_draft_receipt" && validPart(data.submissionId)) {
         const id = data.submissionId;
         const recipient = pending.get(id);
-        if (!recipient) return true;
+        if (!recipient) return "handled";
         pending.delete(id);
         if (data.accepted === true) {
           const result = drafts.acknowledge(recipient, id);
           if (result === "cleared" && recipient === launch) {
-            retainLaunch("");
-            refresh();
+            if (target === launch) syncLaunch();
+            else if (!drafts.getSnapshot(launch).submissions.length) keepLaunch(false);
           }
         } else if (data.accepted === false) drafts.markFailed(recipient, id);
         else drafts.markUncertain(recipient, id);
+        // A collided launch has its own snapshot, separate from the active editor.
+        refresh();
       }
-      return true;
+      return "handled";
     },
     edit(current: DraftTarget, text: string) {
       // A keystroke queued during a binding change belongs to the editor that
       // received it. The store follows a promoted launch, never an adopted sibling.
-      if (current === target && target === launch) retainLaunch(text);
       drafts.setText(current, text);
+      if (current === target && target === launch) syncLaunch();
     },
     send(current: DraftTarget) {
       if (
@@ -232,8 +274,15 @@ function channelFor(localId: string | null | undefined) {
           JSON.stringify({
             ...(binding.harnessSessionId
               ? { type: "minsky_draft_input" }
-              : { type: "minsky_draft_launch", localId }),
-            ...binding,
+              : {
+                  type: "minsky_draft_launch",
+                  localId,
+                  driverInstanceId: binding.driverInstanceId,
+                }),
+            projectId: binding.projectId,
+            harnessKind: binding.harnessKind,
+            harnessSessionId: binding.harnessSessionId,
+            driverGeneration: binding.driverGeneration,
             submissionId: submission.id,
             text: submission.text.trim(),
           })

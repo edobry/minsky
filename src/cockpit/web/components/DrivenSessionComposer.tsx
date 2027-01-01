@@ -143,7 +143,16 @@ export function DrivenSessionComposer({
       {draft?.separate.map((item, index) => (
         <details key={item.id} className="w-full text-xs">
           <summary>
-            Separate unsent draft from launch{draft.separate.length > 1 ? ` ${index + 1}` : ""}
+            <span role="status">
+              {item.status === "sending"
+                ? "Sending… · Separate reply"
+                : item.status === "uncertain"
+                  ? "Delivery uncertain · Separate reply"
+                  : item.status === "failed"
+                    ? "Not sent · Separate reply"
+                    : "Separate unsent draft from launch"}
+            </span>
+            {draft.separate.length > 1 ? ` ${index + 1}` : ""}
           </summary>
           <p className="whitespace-pre-wrap break-words">{item.text}</p>
         </details>

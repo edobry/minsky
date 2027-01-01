@@ -485,12 +485,15 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         return; // malformed frame — fail open, skip (mirrors useLiveTail's posture).
       }
       if (payload === null || typeof payload !== "object") return;
-      if (channel.receive(ws, payload as Record<string, unknown>)) return;
+      const kind = channel.receive(ws, payload as Record<string, unknown>);
+      if (kind === "handled") return;
       everLiveRef.current = true;
       // A frame proves the channel works. An open alone does not: a server that
       // accepts and drops at once would otherwise be retried for ever.
       liveReconnectAttemptsRef.current = 0;
       liveReconnectStartedAtRef.current = null;
+      // A verified target proves a quiet driver is live, but carries no history.
+      if (kind === "target") return;
       const frame = payload as Record<string, unknown>;
       if (startOverOnNextFrameRef.current) {
         startOverOnNextFrameRef.current = false;

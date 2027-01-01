@@ -1092,6 +1092,7 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
         harnessKind: DRAFT_HARNESS_KIND,
         harnessSessionId: null as string | null,
         driverGeneration: 0,
+        driverInstanceId: expect.any(String),
       };
       expect(messages).toEqual([{ type: "early" }, target]);
 
@@ -1268,10 +1269,44 @@ describe("POST /api/driven-session + /api/driven-session/:id/ws (mt#2750)", () =
       expect(drive.delivered).toEqual([]);
     });
 
+    async function announcedDriver(client: Awaited<ReturnType<typeof connect>>) {
+      await waitUntil(() => targetsIn(client.messages).length > 0);
+      const { driverInstanceId } = first(targetsIn(client.messages));
+      if (typeof driverInstanceId !== "string" || !driverInstanceId) {
+        throw new Error("Missing driver instance on the target");
+      }
+      return driverInstanceId;
+    }
+
+    test("a replacement at the same address and generation cannot take an earlier launch", async () => {
+      const drive = startDrive(DRAFT_PROJECT_ID);
+      const server = await serve(drive);
+      const original = await announcedDriver(await connect(server));
+      expect(await announcedDriver(await connect(server))).toBe(original);
+
+      drive.registry.register({ ...drive.record, subscribers: new Set() });
+      const next = await connect(server);
+      const fresh = await announcedDriver(next);
+      expect(fresh).not.toBe(original);
+      const frame = {
+        type: "minsky_draft_launch",
+        localId: DRAFT_DRIVE_ID,
+        harnessSessionId: null,
+      };
+      expect(await submit(next, draft("missing", frame))).toBe(false);
+      expect(await submit(next, draft("stale", { ...frame, driverInstanceId: original }))).toBe(
+        false
+      );
+      expect(drive.delivered).toEqual([]);
+      expect(await submit(next, draft("fresh", { ...frame, driverInstanceId: fresh }))).toBe(true);
+      expect(drive.delivered).toEqual(["text of fresh"]);
+    });
+
     test("only an explicit first message for this unbound launch can start a conversation", async () => {
       const drive = startDrive(DRAFT_PROJECT_ID);
       const client = await connect(await serve(drive));
       const first = {
+        driverInstanceId: await announcedDriver(client),
         type: "minsky_draft_launch",
         localId: DRAFT_DRIVE_ID,
         harnessSessionId: null,

@@ -188,7 +188,12 @@ describe("Conversation drafts", () => {
   const typeDraft = (value: string) => fireEvent.change(draftInput(), { target: { value } });
   const sendDraft = () => fireEvent.keyDown(draftInput(), { key: "Enter" });
 
-  function identify(harnessSessionId: string, driverGeneration = 0, projectId = "invoice") {
+  function identify(
+    harnessSessionId: string,
+    driverGeneration = 0,
+    projectId = "invoice",
+    driverInstanceId = `instance-${driverGeneration}`
+  ) {
     const socket = currentWs();
     act(() => {
       socket.simulateOpen();
@@ -199,6 +204,7 @@ describe("Conversation drafts", () => {
         harnessKind: "codex",
         harnessSessionId,
         driverGeneration,
+        driverInstanceId,
       });
     });
     return socket;
@@ -241,6 +247,7 @@ describe("Conversation drafts", () => {
         harnessKind: "codex",
         harnessSessionId: null,
         driverGeneration,
+        driverInstanceId: `instance-${driverGeneration}`,
       });
     });
     return socket;
@@ -256,6 +263,7 @@ describe("Conversation drafts", () => {
     expect(request).toMatchObject({
       type: "minsky_draft_launch",
       localId: "waiting-for-input",
+      driverInstanceId: "instance-0",
       harnessSessionId: null,
       driverGeneration: 0,
       projectId: "invoice",
@@ -268,6 +276,7 @@ describe("Conversation drafts", () => {
         projectId: "invoice",
         harnessKind: "codex",
         harnessSessionId: "new-invoice",
+        driverInstanceId: "instance-0",
         driverGeneration: 0,
       })
     );
@@ -282,6 +291,42 @@ describe("Conversation drafts", () => {
     expect(socket.sent).toHaveLength(1);
   });
 
+  test("a replacement at the same address and generation cannot promote a private draft", () => {
+    const first = renderPage("reused-address");
+    waitingForIdentity(0);
+    typeDraft("First driver only");
+    first.unmount();
+    const second = renderPage("reused-address");
+    const replacement = identify("new-at-same-address", 0, "invoice", "replacement-driver");
+    expect(draftInput().value).toBe("");
+    expect(screen.queryByText("First driver only")).toBeNull();
+    expect(replacement.sent).toHaveLength(0);
+    second.unmount();
+    renderPage("reused-address");
+    const original = identify("confirmed-first");
+    expect(draftInput().value).toBe("First driver only");
+    expect(original.sent).toHaveLength(0);
+  });
+
+  test("an unbound target without an instance cannot authorize a first message", () => {
+    renderPage("missing-instance");
+    const socket = currentWs();
+    act(() => {
+      socket.simulateOpen();
+      socket.simulateMessage({
+        type: "minsky_draft_target",
+        projectId: "invoice",
+        harnessKind: "codex",
+        harnessSessionId: null,
+        driverGeneration: 0,
+      });
+    });
+    typeDraft("Keep it in the editor");
+    sendDraft();
+    expect(socket.sent).toHaveLength(0);
+    expect(draftInput().value).toBe("Keep it in the editor");
+  });
+
   test("a private draft follows only the original launch across navigation", () => {
     const first = renderPage("start-before-name");
     waitingForIdentity(4);
@@ -290,7 +335,8 @@ describe("Conversation drafts", () => {
     const second = renderPage("start-before-name");
     const replacement = identify("new-recipient", 5);
     expect(draftInput().value).toBe("");
-    expect(screen.getByText("Private before adoption")).toBeTruthy();
+    // Reusing a drive address must not disclose a different driver's private text.
+    expect(screen.queryByText("Private before adoption")).toBeNull();
     expect(replacement.sent).toHaveLength(0);
     second.unmount();
     renderPage("start-before-name");
@@ -319,6 +365,38 @@ describe("Conversation drafts", () => {
     expect(socket.sent).toHaveLength(1);
   });
 
+  test.each(["erased", "accepted"])(
+    "a refused first send stays recoverable after a newer edit is %s",
+    (later) => {
+      const address = `first-recovery-${later}`;
+      const page = renderPage(address);
+      const socket = waitingForIdentity(0);
+      typeDraft("Earlier refused prompt");
+      sendDraft();
+      const receipt = (index: number, accepted: boolean) => {
+        const { submissionId } = JSON.parse(socket.sent[index] ?? "{}");
+        act(() => socket.simulateMessage({ type: "minsky_draft_receipt", submissionId, accepted }));
+      };
+      receipt(0, false);
+      typeDraft("Later edit");
+      if (later === "erased") typeDraft("");
+      else {
+        sendDraft();
+        receipt(1, true);
+      }
+      expect(draftInput().value).toBe("");
+      expect(screen.getByText("Earlier refused prompt")).toBeDefined();
+      page.unmount();
+
+      renderPage(address);
+      const returned = identify(`confirmed-${later}`);
+      expect(draftInput().value).toBe("");
+      expect(screen.getByText("Earlier refused prompt")).toBeDefined();
+      expect(screen.getByText("Not sent · Previous reply")).toBeDefined();
+      expect(returned.sent).toHaveLength(0);
+    }
+  );
+
   test("a private draft stays out of another project even if the drive address is reused", () => {
     const source = renderPage("project-change");
     waitingForIdentity(1);
@@ -346,9 +424,49 @@ describe("Conversation drafts", () => {
 
     const next = identify("different-recipient", 7);
     expect(draftInput().value).toBe("");
-    expect(screen.getByText("Private note for the original")).toBeDefined();
+    // This text acquired a known recipient on collision. Even a separate
+    // disclosure would reveal the first conversation's text to the next.
+    expect(screen.queryByText("Private note for the original")).toBeNull();
     expect(next.sent).toHaveLength(0);
+    identify("occupied-recipient", 7);
+    expect(screen.getByText("Private note for the original")).toBeDefined();
+    expect(draftInput().value).toBe("The original text");
   });
+
+  test.each(["lost", "refused"])(
+    "a separate first reply preserves its delivery state when the receipt is %s",
+    (outcome) => {
+      const recipient = `receipt-${outcome}`;
+      const original = renderPage(`existing-${outcome}`);
+      identify(recipient);
+      typeDraft("An existing edit");
+      original.unmount();
+
+      renderPage(`first-${outcome}`);
+      const socket = waitingForIdentity(3);
+      typeDraft("Addressed first reply");
+      sendDraft();
+      const { submissionId } = JSON.parse(socket.sent[0] ?? "{}");
+      identify(recipient, 3);
+      expect(screen.getByText("Sending… · Separate reply")).toBeDefined();
+      if (outcome === "lost") {
+        act(() => socket.simulateClose(4001));
+        act(() => clock.advanceTimersByTime(300));
+        identify(recipient, 4);
+        expect(screen.getByText("Delivery uncertain · Separate reply")).toBeDefined();
+        expect(currentWs().sent).toHaveLength(0);
+      } else {
+        act(() =>
+          socket.simulateMessage({ type: "minsky_draft_receipt", submissionId, accepted: false })
+        );
+        expect(screen.getByText("Not sent · Separate reply")).toBeDefined();
+      }
+      expect(screen.queryByText("Separate unsent draft from launch")).toBeNull();
+      expect(screen.getByText("Addressed first reply")).toBeDefined();
+      expect(draftInput().value).toBe("An existing edit");
+      expect(socket.sent).toHaveLength(1);
+    }
+  );
 
   test("two unbound drivers keep both private drafts when the page reopens", () => {
     const first = renderPage("two-launches");
@@ -363,10 +481,17 @@ describe("Conversation drafts", () => {
     const third = renderPage("two-launches");
     const next = identify("unrelated-to-both", 3);
     expect(draftInput().value).toBe("");
-    expect(screen.getByText("First launch draft")).toBeDefined();
-    expect(screen.getByText("Second launch draft")).toBeDefined();
+    // Neither unbound draft belongs to this third driver, even in the disclosure.
+    expect(screen.queryByText("First launch draft")).toBeNull();
+    expect(screen.queryByText("Second launch draft")).toBeNull();
     expect(next.sent).toHaveLength(0);
     third.unmount();
+    const other = renderPage("two-launches");
+    const restored = waitingForIdentity(2);
+    expect(draftInput().value).toBe("Second launch draft");
+    expect(screen.queryByText("First launch draft")).toBeNull();
+    expect(restored.sent).toHaveLength(0);
+    other.unmount();
     renderPage("two-launches");
     const back = waitingForIdentity(1);
     expect(draftInput().value).toBe("First launch draft");
@@ -434,6 +559,38 @@ describe("Conversation drafts", () => {
       })
     );
     expect(draftInput().value).toBe("");
+  });
+
+  test("a quiet driver can reconnect repeatedly after announcing only its target", () => {
+    renderPage("quiet-launch");
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const socket = waitingForIdentity(0);
+      act(() => socket.simulateClose(1006));
+      // A working connection restarts the delay. No ordinary transcript frame
+      // was needed and the identity message must not be added to history.
+      act(() => clock.advanceTimersByTime(500));
+      expect(currentWs()).not.toBe(socket);
+      expect(socket.sent).toHaveLength(0);
+    }
+    expect(screen.queryByText(/minsky_draft_target/)).toBeNull();
+  });
+
+  test("a malformed target does not reset reconnect backoff", () => {
+    renderPage("quiet-broken");
+    const socket = waitingForIdentity(0);
+    act(() => socket.simulateClose(1006));
+    act(() => clock.advanceTimersByTime(500));
+    const next = currentWs();
+    expect(next).not.toBe(socket);
+    act(() => {
+      next.simulateOpen();
+      next.simulateMessage({ type: "minsky_draft_target" });
+      next.simulateClose(1006);
+    });
+    act(() => clock.advanceTimersByTime(500));
+    expect(currentWs()).toBe(next);
+    act(() => clock.advanceTimersByTime(500));
+    expect(currentWs()).not.toBe(next);
   });
 
   test("a live disconnect and automatic reconnect cannot send an offline edit", () => {
