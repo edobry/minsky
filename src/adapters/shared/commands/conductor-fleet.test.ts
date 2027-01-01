@@ -211,6 +211,39 @@ test("protect exempt use once while applying an ordinary limit to the other prov
   expect(result.point?.feasibleCeiling?.value).toBe(0.875);
 });
 
+test("unpriced admission holds work without proving zero placement", async () => {
+  const rates: (number | null)[] = [];
+  for (const mode of ["both", "one", "hold", "paused"] as const) {
+    const result = await compareChangedWork((work, authority) => {
+      const { queue } = work;
+      const resources = queue.input.resources.map((r) =>
+        !r.demand || (mode === "one" && r.provider === "openai")
+          ? r
+          : { ...r, demand: { ...r.demand, outcomes: [] } }
+      );
+      const hold = { holdId: "all", scope: { kind: "all" as const }, startsAt: at, endsAt: null };
+      const input = { ...queue.input, resources, holds: mode === "hold" ? [hold] : [] };
+      return {
+        authority,
+        work: {
+          ...work,
+          queue: { ...queue, input, pace: mode === "paused" ? "paused" : queue.pace },
+        },
+      };
+    });
+    if (mode === "both") {
+      expect(result.admission?.kind).toBe("hold");
+      expect(result.admission?.held[0]?.resources.map((r) => r.reason)).toEqual([
+        "cost-unmeasured",
+        "cost-unmeasured",
+      ]);
+    }
+    expect(result.point?.availableRate?.value).toBe(1.5);
+    rates.push(result.point?.feasibleCeiling?.value ?? null);
+  }
+  expect(rates).toEqual([null, null, 0, 0]);
+});
+
 test("waiting jobs also share their secondary machine pools", async () => {
   const rates: (number | null)[] = [];
   for (const limit of [
@@ -354,9 +387,30 @@ test("a short-window provider floor constrains placement even when the weekly pr
       preferred: [],
       providers: [{ provider: route.provider, effect: "allow", floors }],
     } as const;
+    // Bind the second route too. Only Claude is allowed by this policy.
+    // An absent binding would leave eligibility unknown before the floor comparison.
+    const other = queue.input.resources.find((r) => r.provider === "openai");
+    const otherModel = other?.models[0];
+    if (!other || !otherModel) throw new Error("Missing second route for floor check");
+    const excluded = {
+      ...route,
+      resourceId: other.resourceId,
+      accountRef: other.accountRef,
+      subscriptionId: other.subscriptionId,
+      planId: other.planId,
+      modelId: otherModel,
+      provider: "codex",
+      payer: other.provider,
+      evidenceId: "excluded-route",
+    };
     const jobs = queue.input.jobs.map((job) => ({
       ...job,
-      delegation: { jobId: job.jobId, attemptId: "run", client: "local", routes: [route] },
+      delegation: {
+        jobId: job.jobId,
+        attemptId: "run",
+        client: "local",
+        routes: [route, excluded],
+      },
     }));
     const input = { ...queue.input, delegationPolicy, jobs };
     return { authority, work: { ...work, queue: { ...queue, input } } };

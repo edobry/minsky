@@ -940,6 +940,21 @@ function listCandidates(job: AdmissionJob, input: AdmissionInput) {
     .sort((a, b) => compare(a.rank, b.rank));
 }
 
+// A known limit or policy can rule out a placement. A missing measurement
+// or invalid binding instead leaves the achievable rate unknown.
+const definitePlacementHolds = new Set<ResourceHoldReason>([
+  "model-incompatible",
+  "plan-incompatible",
+  "subscription-incompatible",
+  "not-included-capacity",
+  "independent-hold",
+  "provider-stopped",
+  "provider-not-allowed",
+  "pace-target-reached",
+  "window-exhausted",
+  "cost-exceeds-headroom",
+]);
+
 /** Assess each forecast edge against the original queue, including the full
  * priority census. Unlike selection this does not stop at the first match. */
 export function placementEligibility(input: AdmissionInput) {
@@ -977,7 +992,7 @@ export function placementEligibility(input: AdmissionInput) {
           windows: result.proposal.windows,
           validUntil: Math.min(validUntil, result.proposal.validUntil),
         }
-      : { eligible: false, validUntil };
+      : { eligible: definitePlacementHolds.has(result.held.reason) ? false : null, validUntil };
   };
 }
 

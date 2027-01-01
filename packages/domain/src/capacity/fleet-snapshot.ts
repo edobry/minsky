@@ -664,7 +664,9 @@ function projection(
           return false;
         }
         expires = Math.min(expires, match.validUntil);
-        if (!match.eligible || paused.has(name)) return false;
+        if (paused.has(name)) return false;
+        if (match.eligible === null) matched = false;
+        if (!match.eligible) return false;
         const rate = match.windows && placementRate(prices.get(route.resourceId), match.windows);
         if (!rate) {
           matched = false;
@@ -681,7 +683,25 @@ function projection(
   // A claimed zero still has to pass the normal mix, time and evidence checks.
   // A missing contributor leaves this workload's applied total unverified.
   // A missing price alone need not invalidate a separate setting.
-  const applied = missing.length ? null : interval.setting;
+  const verifiedProviders = new Set(
+    work.routes
+      .filter(
+        ({ resourceId }) =>
+          prices.has(resourceId) &&
+          resources.some((r) => r.resourceId === resourceId && r.windowCoverage === "complete")
+      )
+      .map((r) => r.route)
+  );
+  const proof = interval.setting?.evidence;
+  const supported =
+    !proof ||
+    (Array.isArray(proof.exceptions) &&
+      [proof, ...proof.exceptions].every(
+        (entry) =>
+          Array.isArray(entry.dependsOn) &&
+          entry.dependsOn.every((name: FleetRoute["route"]) => verifiedProviders.has(name))
+      ));
+  const applied = missing.length || !supported ? null : interval.setting;
   const allPaused = work.queue.pace === "paused" || paused.size === work.routes.length;
   const setting =
     allPaused && !(applied?.kind === "applied" && applied.upper === 0) ? null : applied;

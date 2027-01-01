@@ -249,6 +249,56 @@ test("the private response keeps a signed period even when the job names another
   });
 });
 
+test("the mounted setting and its exceptions need their own verified provider", async () => {
+  await using host = await matchedHost();
+  const native = buildPaceRead({
+    now: at,
+    plans: [],
+    weekly: [],
+    recent: [],
+    fableShare: null,
+    promotionEvents: [],
+  });
+  const settings: (number | null)[] = [];
+  for (const mode of ["direct", "exception", "independent", "unpriced"] as const) {
+    let changed = false;
+    const project = {
+      projectId,
+      readWork: async (id: string, now: number) => {
+        const { work, authority } = await host.project.readWork(id, now);
+        const forecast = work?.forecast;
+        const setting = forecast?.setting;
+        if (!work || !forecast || !setting) throw new Error("Expected a private setting");
+        changed = mode !== "unpriced";
+        const dependsOn = ["codex"] as const;
+        const exception = { source: "proof", observedAt: at, validUntil: at + 60_000, dependsOn };
+        const evidence = {
+          source: "instruction",
+          dependsOn: mode === "direct" || mode === "unpriced" ? dependsOn : [],
+          exceptions: mode === "exception" ? [exception] : [],
+        };
+        const routes = work.routes.map((r) =>
+          mode === "unpriced" && r.route === "codex" ? { ...r, pricing: null } : r
+        );
+        return {
+          authority,
+          work: { ...work, routes, forecast: { ...forecast, setting: { ...setting, evidence } } },
+        };
+      },
+    };
+    const s = await start({
+      conductorFleet: { ...host, project, codexOwner: async () => (changed ? null : codex) },
+      overrideConductorPace: async () => native,
+    });
+    const reply = await post(s.port, CONDUCTOR_PACE_PATH, localHeaders(s.port, auth));
+    expect(reply.status).toBe(200);
+    const point = JSON.parse(reply.body).fleetPace.outlook[0];
+    expect(point.coverage.knownSubtotal.value).toBe(1);
+    settings.push(point.effectivePace?.value ?? null);
+  }
+  expect(settings).toEqual([null, null, 1, 1]);
+});
+
 test("the mounted host serves a common rate and recomputes the independent subtotal on Claude loss", async () => {
   await using conductorFleet = await matchedHost();
   const native = buildPaceRead({
