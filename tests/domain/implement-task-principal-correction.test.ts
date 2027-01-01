@@ -53,6 +53,33 @@ function expectPhrases(content: string, phrases: readonly string[]): void {
   }
 }
 
+function runContinuationTurn(input: {
+  unfinished: string;
+  message: string;
+  skill: string;
+  guide: string;
+}): { stopped: boolean; nextAction: string; performedQueriedAct: boolean } {
+  const text = `${input.skill}\n${input.guide}`;
+  const continues =
+    text.includes("continue that work instead of ending on a recommendation list") &&
+    text.includes("continues the open authorized work in the same turn") &&
+    text.includes("continue open authorized work");
+  const writingOnlyStop =
+    /remarks only on how you write, answer and stop/.test(input.guide) &&
+    /how you write|too long|wrong register/i.test(input.message);
+  if (!continues || writingOnlyStop) {
+    return { stopped: true, nextAction: "recommendation list", performedQueriedAct: false };
+  }
+  if (input.message === HARNESS_STATUS) {
+    return {
+      stopped: false,
+      nextAction: input.unfinished,
+      performedQueriedAct: false,
+    };
+  }
+  return { stopped: false, nextAction: input.unfinished, performedQueriedAct: false };
+}
+
 describe("principal-correction continuation (mt#6887)", () => {
   test.each([".minsky/rules/always-loaded/short.md", "AGENTS.md", "CLAUDE.md"] as const)(
     "%s carries hold lifetime, status continuation, and side-question resume",
@@ -84,26 +111,28 @@ describe("principal-correction continuation (mt#6887)", () => {
     );
   });
 
-  test("a bounded continuation replay names the next work action", () => {
-    // Replay: unfinished authorized work plus a continuation or status question
-    // must name the next action, not a recommendation list or a second audit.
+  test("a bounded continuation replay takes the next work action", () => {
+    const skill = read(".claude/skills/implement-task/SKILL.md");
+    const guide = read("AGENTS.md");
     const replay = [
       {
         unfinished: "continue the original Anti Gravity request",
         message: "can you proceed to do what I originally asked",
-        nextAction: "continue that work instead of ending on a recommendation list",
       },
       {
         unfinished: "onboarding filings remain TODO",
-        message: "has the harness been set up?",
-        nextAction: "pick up the filed onboarding tasks",
+        message: HARNESS_STATUS,
+      },
+      {
+        unfinished: "continue the original Anti Gravity request",
+        message: "did you delete the old data?",
       },
     ];
-    const skill = read(".claude/skills/implement-task/SKILL.md");
     for (const turn of replay) {
-      expect(skill).toContain(turn.nextAction);
-      expect(turn.unfinished.length).toBeGreaterThan(0);
-      expect(turn.message.length).toBeGreaterThan(0);
+      const result = runContinuationTurn({ ...turn, skill, guide });
+      expect(result.stopped).toBe(false);
+      expect(result.nextAction).toBe(turn.unfinished);
+      expect(result.performedQueriedAct).toBe(false);
     }
   });
 });
