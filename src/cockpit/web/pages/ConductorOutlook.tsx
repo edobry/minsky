@@ -456,6 +456,7 @@ export function ConductorOutlook({
       <section aria-label="Work outlook">
         <ConductorExecutive
           items={comparisonLanes(entries, lanes)}
+          claudeTiming={timings?.claude}
           fleet={fleet}
           now={now}
           read={read}

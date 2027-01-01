@@ -153,7 +153,7 @@ Both take `--json` and `--repo <path>`. The command exists on the command line o
 | registered         | `.claude/settings.json` holds the hook's script as a command on the event the rule-to-check list records for the hook, and hooks are not switched off in that file. | That the hook has refused anything.                                                                                          |
 | listed, not listed | The generated `.codex/hooks.json` holds the hook's script on that event, or does not.                                                                               | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
 
-For a guard of a guard dispatcher, "registered" and "listed" each need two things: the file holds the dispatcher's script on the guard's event, and the dispatcher's table in that client's hook folder names the guard. The Codex hook list of this repository does not hold the dispatcher, so both such guards read "not listed" there.
+For a guard of a guard dispatcher, "registered" and "listed" each need two things: the file holds the dispatcher's script on the guard's event, and the dispatcher's table in that client's hook folder names the guard. The Codex pre-tool entrypoint selects [seven checks](hooks/codex-hook-list.md#what-the-pre-tool-entries-can-refuse) from the shared table. The table lookup alone does not verify the selection or the person's trust.
 
 For a step of the pre-commit pipeline the line reads `pre-commit: registered` or `pre-commit: not registered`, and no client is named: a commit starts the pipeline whichever client made it.
 
@@ -170,7 +170,7 @@ Behavior files exist in Minsky's own repository. In a project that only uses Min
 
 ## Not built
 
-- Switching the dispatcher's guards on for Codex. The status reports them as not listed there.
+- Checking the runtime selection of individual dispatcher guards or the trust of each entry in Codex.
 - A measurement of four of the five later behaviors.
 - A committed export, or a compile target that writes one.
 - Reading the behavior files from `rule-bundles.ts`.

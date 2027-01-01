@@ -321,6 +321,7 @@ export function readChats(chats: Iterable<ChatLines>): {
 
     /** What his last turn left open: all of the chat's current turn, and older questions. */
     let unanswered: AuditMessage[] = [];
+    const pendingCards = new Set<AuditMessage>();
     const codex = isCodexRollout(lines[0]);
     for (const line of codex ? codexRolloutLines(lines) : lines) {
       if (line === null) leaveOut("unreadable_line");
@@ -328,7 +329,19 @@ export function readChats(chats: Iterable<ChatLines>): {
       if (type === "custom-title") summary.title = asText(readField(line, "customTitle"));
       if (type === "assistant") {
         const text = saidToHim(line).trim();
-        if (text) unanswered.push(toMessage(line, "chat", { text }));
+        if (text) {
+          const message = toMessage(line, "chat", { text });
+          unanswered.push(message);
+          const blocks = readField(messageOf(line), "content");
+          if (
+            codex &&
+            Array.isArray(blocks) &&
+            blocks.some((block) => readField(block, "name") === QUESTION_TOOL)
+          ) {
+            // A structured question can use an imperative title with no question mark.
+            pendingCards.add(message);
+          }
+        }
         continue;
       }
 
@@ -347,7 +360,9 @@ export function readChats(chats: Iterable<ChatLines>): {
       if (!words?.text || drafted) {
         leaveOut(drafted ? "compact_command" : personal ? "app_text" : writer);
         if (!personal && !WITHIN_A_TURN.includes(writer)) {
-          unanswered = unanswered.filter((said) => holdsQuestion(said.text));
+          unanswered = unanswered.filter(
+            (said) => pendingCards.has(said) || holdsQuestion(said.text)
+          );
         }
         continue;
       }
@@ -359,6 +374,7 @@ export function readChats(chats: Iterable<ChatLines>): {
       const message = toMessage(line, "him", words);
       if (unanswered.length > 0) message.replyTo = unanswered.map((m) => m.text).join("\n\n");
       unanswered = [];
+      pendingCards.clear();
       if (add(message)) summary.his += 1;
       else leaveOut("copy");
     }
