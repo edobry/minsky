@@ -151,6 +151,23 @@ export async function waitForBlockingAsk(
     if (original.metadata[BLOCKING_WAIT_KEY] !== digest) {
       return unarmed("Receipt absent, already consumed or scope changed");
     }
+    const readyOrUnarmed = (ask: Ask): BlockingWait => {
+      if (
+        !owns(ask) ||
+        ask.metadata[BLOCKING_WAIT_KEY] !== digest ||
+        blockingWaitDigest(waiterId, ask) !== digest
+      ) {
+        return unarmed("Owner, receipt or scope changed");
+      }
+      if (ask.response?.responder !== "operator") return unarmed("Non-operator response");
+      return {
+        id,
+        status: "ready",
+        approved: false,
+        waiterId,
+        next: "Immediately call asks_wait_for_response with this id, waiterId and claim:true. Only the returned decision counts.",
+      };
+    };
     // A transport can abandon a poll at any point. Only a separate, immediate
     // claim may remove the receipt. Even a late answer cannot turn a cancelled
     // create or renewal into a consumer.
@@ -191,17 +208,27 @@ export async function waitForBlockingAsk(
         }
         return unarmed("Unexpected terminal state");
       }
-      if (!owns(result.ask) || blockingWaitDigest(waiterId, result.ask) !== digest) {
-        return unarmed("Owner or scope changed");
-      }
-      if (result.response.responder !== "operator") return unarmed("Non-operator response");
+      return readyOrUnarmed(result.ask);
+    }
+    // Reconcile the final sleep interval against the live record before returning
+    // pending. A state change arriving after this read is caught on the next renewal or claim.
+    const latest = await deps.repo.getById(id);
+    if (!latest || !owns(latest)) return unarmed("Missing Ask or wrong owner or route");
+    if (endedUnanswered(latest.state)) {
       return {
         id,
-        status: "ready",
+        status: latest.state,
         approved: false,
-        waiterId,
-        next: "Immediately call asks_wait_for_response with this id, waiterId and claim:true. Only the returned decision counts.",
+        reason: "Ended without a decision",
       };
+    }
+    if (isResponseBearing(latest.state)) return readyOrUnarmed(latest);
+    if (isTerminal(latest.state)) return unarmed("Unexpected terminal state");
+    if (
+      latest.metadata[BLOCKING_WAIT_KEY] !== digest ||
+      blockingWaitDigest(waiterId, latest) !== digest
+    ) {
+      return unarmed("Receipt absent, already consumed or scope changed");
     }
     return pending();
   } catch (error) {
