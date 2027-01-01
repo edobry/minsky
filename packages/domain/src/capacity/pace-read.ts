@@ -211,9 +211,10 @@ function readLevel(
 
 export function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): ForecastOffer[] {
   const changes = offers.some((o) => o.changesForecast);
+  const unresolved = overlappingOffers(offers) || unmodelledPeaks(offers);
   const basisOf = (offer: MeterOffer): ForecastOffer["basis"] => {
+    if (unresolved) return "unknown";
     if (!changes) return "measured-pace";
-    if (overlappingOffers(offers) || unmodelledPeaks(offers)) return "unknown";
     return offer.proven === null ? "conditional-range" : "proven-discount";
   };
   return offers.map((offer) => ({

@@ -28,6 +28,7 @@ const term = z.object({
   // Older checkpoints contain presentation fields alone.
   coverage: z
     .object({
+      pools: z.array(z.string()).optional(),
       models: z.array(z.string()).nullable(),
       surfaces: z.array(z.string()).nullable(),
     })

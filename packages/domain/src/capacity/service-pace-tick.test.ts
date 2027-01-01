@@ -506,6 +506,22 @@ test.each([
   expect(checkStoredPace(restarted, changed).view?.rateReview).toBeNull();
 });
 
+test("changing only the eligible pool prompts one shared review through restart", () => {
+  using db = new Database(":memory:");
+  const tick = (...pools: string[]) => pricedTick(confirmedBoost({ models: null, pools }));
+  const initial = tick("model:opus");
+  const changed = tick("model:sonnet");
+  expect(checkStoredPace(db, initial).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, changed).view?.rateReview?.levels).toEqual(["shared-week"]);
+  expect(checkStoredPace(db, changed).view?.rateReview).toBeNull();
+  using restarted = Database.deserialize(db.serialize());
+  expect(checkStoredPace(restarted, changed).view?.rateReview).toBeNull();
+  const both = tick("model:opus", "model:sonnet");
+  expect(checkStoredPace(restarted, both).view?.rateReview?.levels).toEqual(["shared-week"]);
+  const reordered = tick("model:sonnet", "model:opus");
+  expect(checkStoredPace(restarted, reordered).view?.rateReview).toBeNull();
+});
+
 test("reordering coverage or adding an API surface does not affect subscription terms", () => {
   using db = new Database(":memory:");
   const initial = confirmedBoost({ models: ["opus", "sonnet"], surfaces: ["cli", "ide"] });

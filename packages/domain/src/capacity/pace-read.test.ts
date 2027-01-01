@@ -308,7 +308,33 @@ describe("measured Claude subscription use across a promotion", () => {
     expect(ordinary.forecast.measured.withoutReset.empty.state).toBe("at");
   });
 
-  test("conflicting shared terms cannot give first place to a timed Fable week", () => {
+  test("a possible start at the forecast boundary sets the latest stop", () => {
+    const events = offer().map(({ change, seq }) => ({
+      seq,
+      appliedAt: beforeExpiry,
+      change: promotionChangeSchema.parse(
+        change.action === "record"
+          ? {
+              ...change,
+              record: {
+                ...change.record,
+                observedAt: beforeExpiry,
+                start: { exact: null, notBefore: from(-2), notAfter: from(2) },
+              },
+            }
+          : { ...change, confirmedAt: beforeExpiry }
+      ),
+    }));
+    const result = forecast(beforeExpiry, undefined, events);
+    // Ordinary cost in the measured hour, then four half-price hours and eight ordinary ones.
+    expect(result.forecast.measured.withoutReset.newWorkStops).toMatchObject({
+      state: "at",
+      earliest: from(7),
+      latest: from(12),
+    });
+  });
+
+  function overlappingSharedOffers() {
     const sharedOnly = offer({ models: ["opus"], pools: ["all"] });
     const second = sharedOnly.map(({ change, ...event }) => ({
       ...event,
@@ -319,7 +345,43 @@ describe("measured Claude subscription use across a promotion", () => {
           : { ...change, id: "second-winter" }
       ),
     }));
-    const evidence = [...offer(), ...second];
+    return [...offer(), ...second];
+  }
+
+  test("overlaps stay unknown even when neither offer changes before renewal", () => {
+    const result: PaceReadResult = forecast(
+      beforeExpiry,
+      undefined,
+      overlappingSharedOffers(),
+      from(3)
+    );
+    if (result.kind !== "pace") throw new Error("Missing private pace read");
+    expect(levelOf(result, SHARED_WEEK)).toMatchObject({
+      emptyAt: { state: "unknown", reason: "offers-overlap" },
+    });
+    expect(result.forecastOffers?.filter((offer) => offer.level === SHARED_WEEK)).toMatchObject([
+      { basis: "unknown", changesForecast: false },
+      { basis: "unknown", changesForecast: false },
+    ]);
+  });
+
+  test("overlaps on a single shared reading prevent naming Fable first", () => {
+    const weekly = [
+      reading(SHARED, 99, beforeExpiry, from(24)),
+      ...[85, 85.5, 86].map((level, i) => reading(FABLE, level, from(i / 2 - 1), from(24))),
+    ];
+    const result = read({
+      now: beforeExpiry,
+      weekly,
+      recent: weekly,
+      promotionEvents: overlappingSharedOffers(),
+    });
+    expect(levelOf(result, FABLE_WEEK)).toMatchObject({ emptyAt: { state: "at" } });
+    expect(result.endsFirst).toEqual(unknown("offers-overlap"));
+  });
+
+  test("conflicting shared terms cannot give first place to a timed Fable week", () => {
+    const evidence = overlappingSharedOffers();
     const result = forecast(beforeExpiry, undefined, evidence, undefined, [85, 85.5, 86]);
     expect(levelOf(result, SHARED_WEEK)).toMatchObject({
       emptyAt: { state: "unknown", reason: "offers-overlap" },

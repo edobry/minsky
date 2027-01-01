@@ -129,6 +129,7 @@ export function paceRange(
   // Even one current reading can be closer to the limit than another meter.
   // Preserve this ambiguity for ordering before looking for a measured rate.
   if (unmodelledPeaks(offers)) return { reason: PEAK_RATE_UNAVAILABLE };
+  if (overlappingOffers(offers)) return { reason: OFFERS_OVERLAP };
   const measured = measures.flatMap((m) => (m.known ? [m] : []));
   if (measured.length === 0) {
     const [first] = measures;
@@ -144,7 +145,6 @@ export function paceRange(
     return discounts.length ? { ...range, discounts } : range;
   };
   if (!offers.some((o) => o.changesForecast)) return { value: under([]) };
-  if (overlappingOffers(offers)) return { reason: OFFERS_OVERLAP };
   const past = [...offers].sort((a, b) => a.endsAt - b.endsAt);
   const last = past.pop();
   if (!last) return { value: under([]) };

@@ -549,7 +549,11 @@ describe("claudeMeterOffers", () => {
   test("an unknown start matters only to a measurement from before the offer was seen", () => {
     const over = { start: { exact: null, notBefore: null, notAfter: null } };
     expect(offers({}, { over })).toMatchObject([
-      { uncertain: ["start-unknown"], hypothetical: [{ startsAt: NOW }, { startsAt: -Infinity }] },
+      {
+        uncertain: ["start-unknown"],
+        // Keep both possible endpoints and the boundary of the measured interval.
+        hypothetical: [{ startsAt: NOW }, { startsAt: -Infinity }, { startsAt: span.from }],
+      },
     ]);
     const given = { ...span, now: NOW + 2 * HOUR, from: NOW + HOUR };
     expect(offers({}, { over, given })).toMatchObject([{ uncertain: [], proven: { factor: 2 } }]);

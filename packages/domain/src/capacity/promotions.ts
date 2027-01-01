@@ -478,11 +478,15 @@ interface ScopedMeterOffer extends MeterOffer {
   readonly coverage: ReturnType<typeof meterCoverage>;
 }
 
-function meterCoverage({ models, surfaces }: z.infer<typeof boostTerms>, scope: string) {
+function meterCoverage({ models, pools, surfaces }: z.infer<typeof boostTerms>, scope: string) {
   // Model-specific meters count just that model, irrespective of which other
   // models are named. Unknown coverage remains different from explicit coverage.
   const counted = scope.startsWith(MODEL_SCOPE) ? scope.slice(MODEL_SCOPE.length) : null;
+  // Unknown pools already have a distinct reason. All pools and an explicit
+  // match cover this entire meter. Only a partial list needs its own identity.
+  const partial = pools !== null && !pools.includes(ALL_POOLS) && !pools.includes(scope);
   return {
+    ...(partial ? { pools: [...pools].sort() } : {}),
     models:
       models === null
         ? null
@@ -567,16 +571,22 @@ export function claudeMeterOffers(
       if (earliest < latestStart && from < latestStart) uncertain.push("start-unknown");
       const mostFactor = terms.provenFactor ?? terms.maxFactor;
       const at = (startsAt: number): MeterDiscount => ({ startsAt, endsAt, factor: mostFactor });
+      // The cost inferred from the measurement and the cost of future work move
+      // in opposite directions. A start exactly now can outlast both endpoints.
+      const starts = new Set([latestStart]);
+      if (uncertain.includes("start-unknown")) {
+        starts.add(earliest);
+        for (const boundary of [from, now]) {
+          if (earliest < boundary && boundary < latestStart) starts.add(boundary);
+        }
+      }
       return [
         {
           endsAt,
           coverage: meterCoverage(terms, scope),
           mostFactor,
           proven: uncertain.length === 0 ? at(latestStart) : null,
-          hypothetical:
-            uncertain.length === 0
-              ? []
-              : [at(latestStart), ...(uncertain.includes("start-unknown") ? [at(earliest)] : [])],
+          hypothetical: uncertain.length === 0 ? [] : [...starts].map(at),
           uncertain,
           // Even before expiry, a peak interval can change the cost relative to
           // the measurement. A calendar-free discount is not a bound in that case.
