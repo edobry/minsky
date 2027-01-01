@@ -269,6 +269,33 @@ describe("closeRecovered", () => {
       expect(alert(runs, [3], { 3: failedNightly, 4: nightly, 6: manual })?.action).toBe("closed");
     });
 
+    it("a failure below a green run counts before the alert names it", () => {
+      // Run 5 started later than run 4 and finished first; run 4 is not reported yet.
+      const runs = [run(5, "success"), run(4, "failure"), run(3, "failure")];
+      const jobs = { 3: { Integration: "failure", [NIGHTLY]: "skipped" }, 4: failedNightly };
+
+      expect(alert(runs, [3], { ...jobs, 5: manual })).toMatchObject({
+        action: "not-run-since",
+        reason: NIGHTLY,
+      });
+    });
+
+    it("a failure from before the alert was filed does not count", () => {
+      const runs = [run(5, "success"), run(4, "failure"), run(3, "success"), run(2, "failure")];
+      const jobs = { 2: failedNightly, 3: nightly, 4: { Integration: "failure" }, 5: manual };
+
+      expect(alert(runs, [4], jobs)?.action).toBe("closed");
+    });
+
+    it("an alert that names no failed run stays open while a job has not passed", () => {
+      const runs = [run(5, "success"), run(4, "failure")];
+
+      expect(alert(runs, [], { 4: failedNightly, 5: manual })).toMatchObject({
+        action: "unknown",
+        reason: "names no failed run",
+      });
+    });
+
     it("reads no failed run when every job of the newest run passed", () => {
       const failedRuns = Array.from({ length: 40 }, (_, index) => index + 1);
       const { gh, calls } = fakeGh(
@@ -365,6 +392,18 @@ describe("closeRecovered", () => {
 
       expect(outcome?.action).toBe("fails");
       expect(issue).toMatchObject({ state: "open", comments: [] });
+    });
+
+    it("a failure of an older run in the meantime leaves it for the next hour", () => {
+      const runs = [run(6, "success"), running(5), run(4, "failure")];
+      const { gh, issues } = fakeGh(
+        [issueTitle(WORKFLOW)],
+        { [WORKFLOW]: runs },
+        { failedRuns: [4], duringJobs: () => runs.splice(1, 1, run(5, "failure")) }
+      );
+
+      expect(closeRecovered(REPO, gh, true)[0]?.action).toBe("unknown");
+      expect(issues[0]).toMatchObject({ state: "open", comments: [] });
     });
 
     it("a failure and a pass in the meantime leave it for the next hour", () => {
