@@ -329,17 +329,20 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         };
         if (!after) initialize(db);
         if (changes.length) {
-          const proof = prefix
-            ? [
-                ...archives,
-                {
-                  index: next.page,
-                  offset: next.offset,
-                  prefix,
-                  sealed: false,
-                },
-              ]
-            : [];
+          // Both readers can verify a saved prefix. Only an explicitly scheduled
+          // scan files its new changes for the grant-checked sender.
+          const proof =
+            input.scheduled && prefix
+              ? [
+                  ...archives,
+                  {
+                    index: next.page,
+                    offset: next.offset,
+                    prefix,
+                    sealed: false,
+                  },
+                ]
+              : [];
           file(db, changes, input, now, proof);
         }
         const moved = !Bun.deepEquals(saved?.weeklyAfter ?? null, weeklyAfter);

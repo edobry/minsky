@@ -242,6 +242,43 @@ test("a raw scan on a reopened outbox cannot release a scheduled notice", async 
   expect(reopened.codex.since(0)).toMatchObject([{ requestId, personal: "sent" }]);
 });
 
+test("a raw reader can claim its own new change after reopening a scheduled checkpoint", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps, requests } = channel(delivered);
+  const ungranted = { ...source, allowsPersonal: () => false };
+  await sendNotices(box, deps, now, ungranted);
+  records.push(sample(NOW + MINUTE, 1));
+  await sendNotices(box, deps, now, ungranted);
+  const scheduled = box.codex.since(0);
+  expect(scheduled).toMatchObject([{ requestId, personal: null }]);
+
+  using copy = Database.deserialize(db.serialize());
+  const reopened = noticeOutbox(copy);
+  records.push(sample(NOW + 2 * MINUTE, 0));
+  const rawId = crypto.randomUUID();
+  const raw = { ...source, now, maxPages: 3, requestId: () => rawId };
+  expect(await reopened.codex.record(raw)).toMatchObject({ state: "current", recorded: 1 });
+  const next = reopened.claim(now());
+  expect(next?.key).toBe(`codex:${NOW + MINUTE}:${now()}`);
+  if (!next) throw new Error("Expected the new raw change");
+  reopened.settle(next.key, "sent");
+  expect(await reopened.codex.record(raw)).toMatchObject({ state: "current", recorded: 0 });
+  expect(reopened.claim(now())).toBeNull();
+  expect(reopened.codex.since(0)).toMatchObject([
+    ...scheduled,
+    { requestId: rawId, personal: "sent" },
+  ]);
+  expect(requests).toHaveLength(0);
+  await sendNotices(reopened, deps, now, source);
+  expect(requests).toHaveLength(1);
+  expect(reopened.codex.since(0)).toMatchObject([
+    { requestId, personal: "sent" },
+    { requestId: rawId, personal: "sent" },
+  ]);
+});
+
 test("a pending raw notice without its original pages does not block a later Claude notice", async () => {
   using db = new Database(":memory:");
   const initial = noticeOutbox(db);
