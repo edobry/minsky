@@ -953,8 +953,10 @@ failures cause the sweeper to give up on a commit, it also reports the stop thro
 
 The webhook and startup recovery record `failed_at_reviewer` through `recordReviewFailure` in
 `failure-alert.ts`. When a confirmed size refusal has no saved size circuit, these paths and the
-sweeper use the same fallback `coordination.notify` Ask. A sweep has no webhook delivery to update. Once the size
-circuit is saved, Path A owns its notification.
+sweeper use the same fallback `coordination.notify` Ask. A sweep has no webhook delivery to update.
+The running sweeper remembers each successful fallback for the same repository, PR and commit for
+60 minutes. A failed Ask leaves the next sweep free to try again. Restarting Reviewer clears these
+in-memory receipts. Once the size circuit is saved, Path A owns its notification.
 
 **What you get, and how to read it:**
 

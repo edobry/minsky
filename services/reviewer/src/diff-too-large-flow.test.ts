@@ -31,7 +31,7 @@ import {
   shouldWriteSizeSkippedNotice,
   updateSizeSkippedStatusCommentSafe,
 } from "./diff-too-large-notice";
-import { recordReviewFailure } from "./failure-alert";
+import { alertReviewFailure, recordReviewFailure, SUPPRESSION_WINDOW_MS } from "./failure-alert";
 import { submissionFailuresTable } from "./db/schemas/submission-failures-schema";
 import type { WebhookEventRecord } from "./db/schemas/webhook-events-schema";
 
@@ -750,6 +750,42 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     expect(dispatchedHeads).toEqual([HEAD_B, HEAD_C]);
   });
 
+  test("only a delivered sweep alert suppresses the same head within the existing window", async () => {
+    const { db, outcomes } = createRecordingDb();
+    const alerts: string[] = [];
+    const askEmitter: AskEmitter = {
+      emitOperatorIncidentAlert: async () => "created",
+      emitCircuitBreakerAlert: async () => "created",
+      emitReviewFailureAlert: async ({ headSha }) => {
+        alerts.push(headSha);
+        return alerts.length === 1 ? "failed" : "created";
+      },
+    };
+    const notify = (headSha: string, nowMs: number) =>
+      alertReviewFailure(
+        db,
+        {
+          owner: "edobry",
+          repo: "minsky",
+          prNumber: 42,
+          stage: "sweeper",
+          sizeRefusal: true,
+          deliveryId: `sweep-${nowMs}`,
+          message: UnavailableDiffError.advice,
+          headSha,
+        },
+        { askEmitter, nowMs }
+      );
+
+    expect(await notify(HEAD_A, 0)).toBe("failed");
+    expect(await notify(HEAD_A, 1)).toBe("emitted");
+    expect(await notify(HEAD_B, 2)).toBe("emitted");
+    expect(await notify(HEAD_A, SUPPRESSION_WINDOW_MS)).toBe("suppressed_duplicate");
+    expect(await notify(HEAD_A, SUPPRESSION_WINDOW_MS + 1)).toBe("emitted");
+    expect(alerts).toEqual([HEAD_A, HEAD_A, HEAD_B, HEAD_A]);
+    expect(outcomes).toEqual([]);
+  });
+
   test("a rejected size write falls back to one alert for the examined head", async () => {
     // The sweep found A. The worker read B, where a posting failure had already
     // raised an alert. That receipt cannot stand in for a size refusal.
@@ -809,6 +845,16 @@ describe("Sweeper entry path — suppression, new HEAD eligibility, and single a
     expect(comments).toEqual([]); // The final snapshot still names A.
     expect(checks).toHaveLength(1);
     expect(checks[0]).toMatchObject({ kind: "failure", headSha: HEAD_B });
+
+    // Neither attempt can persist the circuit. The second sweep still runs
+    // and reports the failed check, but the operator already has this Ask.
+    const nextDrain = new ReviewDrain();
+    const next = await runSweep(BASE_CONFIG, SWEEPER_CFG, deps, nextDrain);
+    await nextDrain.close(5_000);
+    expect(next.retriggeredCount).toBe(1);
+    expect(checks).toHaveLength(2);
+    expect(outcomes).toEqual([]);
+    expect(alerts).toHaveLength(1);
   });
 
   test("failed Ask emit leaves circuit unalerted and retries without re-running review; skipped Ask marks alerted", async () => {

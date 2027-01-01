@@ -49,7 +49,7 @@
 
 import { and, eq, gt, ne, notInArray } from "drizzle-orm";
 import { FAILED_REVIEW_CLASSES } from "./failed-review";
-import { isDiffTooLargeCircuit } from "./submission-failure-tracker";
+import { isDiffTooLargeCircuit, submissionFailureKey } from "./submission-failure-tracker";
 import { log } from "./logger";
 import type { ReviewerDb } from "./db/client";
 import { webhookEventsTable } from "./db/schemas/webhook-events-schema";
@@ -561,6 +561,25 @@ export async function recordReviewFailure(
   return alertReviewFailure(db, ctx, deps);
 }
 
+// A sweep has no webhook row in the failure history. Keep successful fallback
+// receipts on the lifetime of its emitter, using the same window as that history.
+// Restarting the process loses these receipts, unlike a saved circuit.
+const sweepReceipts = new WeakMap<AskEmitter, Map<string, number>>();
+
+function sweepReceipt(ctx: ReviewFailureContext, emitter: AskEmitter, nowMs: number) {
+  if (ctx.stage !== "sweeper" || !ctx.sizeRefusal) return undefined;
+  const receipts = sweepReceipts.get(emitter) ?? new Map<string, number>();
+  sweepReceipts.set(emitter, receipts);
+  for (const [key, expiry] of receipts) {
+    if (expiry <= nowMs) receipts.delete(key);
+  }
+  const key = submissionFailureKey(ctx.owner, ctx.repo, ctx.prNumber, ctx.headSha);
+  return {
+    delivered: receipts.has(key),
+    markDelivered: () => receipts.set(key, nowMs + SUPPRESSION_WINDOW_MS),
+  };
+}
+
 /** Sweeps share the alert and deduplication rules but have no webhook row to update. */
 export async function alertReviewFailure(
   db: ReviewerDb,
@@ -663,6 +682,8 @@ export async function alertReviewFailure(
       return "no_emitter";
     }
 
+    const receipt = sweepReceipt(ctx, deps.askEmitter, nowMs);
+    if (receipt?.delivered) return "suppressed_duplicate";
     const emitted = await deps.askEmitter.emitReviewFailureAlert({
       owner: ctx.owner,
       repo: ctx.repo,
@@ -678,7 +699,9 @@ export async function alertReviewFailure(
       windowMinutes: SUPPRESSION_WINDOW_MS / 60_000,
     });
 
-    return emitted === "created" ? "emitted" : "failed";
+    if (emitted !== "created") return "failed";
+    receipt?.markDelivered();
+    return "emitted";
   } catch (err: unknown) {
     // Fail-open: alerting is best-effort and must never affect the review path.
     log.error("review_failure_alert.failed", {
