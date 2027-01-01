@@ -83,8 +83,12 @@ A valid nonempty projection can also match zero rows.
 
 Allow the Mac publisher to read the token and submit projections. Keep the
 private owner's reserve and confirm operations separate from both publishers.
-Require the expected prior revision and increment by one under the token lock
-when reserving. Confirmation may only complete that reserved revision.
+Under the token lock, `capacity_reserve_promotion(expected, private_floor)` requires
+the current promotion revision to equal `expected`, then advances to
+`greatest(promotion_revision, private_floor) + 1` and clears the confirmed
+checksum. Confirmation may only complete that reserved revision while
+`reserved_at_boot` matches the running postmaster; a physical restart therefore
+closes publication until the private owner reserves and confirms again.
 Give quota writers only their own write path with mandatory revision updates.
 Allow the scheduler to advance the cutoff. Give calibration read access to the
 snapshot and permission to submit only a conditional aggregate. Keep direct

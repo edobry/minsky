@@ -28,8 +28,6 @@ import {
   startThrowawayPostgres,
 } from "../../scripts/lib/throwaway-postgres";
 const ROOT = resolve(import.meta.dir, "../..");
-/** Throwaway clusters never install client pass files; set one password after logins.sql. */
-const FIXTURE_LOGIN_PASSWORD = "calibration-fixture-test-only";
 const folder = join(ROOT, MINSKY_MIGRATIONS.sourceDir);
 const purpose = "capacity-calibration";
 const image = "pgvector/pgvector:pg17";
@@ -79,7 +77,7 @@ function connect(port: number, database: string, username = admin) {
     port,
     database,
     username,
-    password: username === admin ? undefined : FIXTURE_LOGIN_PASSWORD,
+    password: username === admin ? undefined : "",
     ssl: false,
     max: 1,
     connect_timeout: 5,
@@ -188,9 +186,6 @@ async function install(sql: postgres.Sql, upgrade: boolean) {
     await assertPrivate(sql);
   }
   await sql.unsafe(logins).simple();
-  for (const login of writers) {
-    await sql.unsafe(`alter role ${login} password '${FIXTURE_LOGIN_PASSWORD}'`);
-  }
   await assertPrivate(sql);
 }
 
