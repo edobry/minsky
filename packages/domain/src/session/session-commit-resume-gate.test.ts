@@ -129,7 +129,12 @@ async function prepareBranchFromMain(fileCount: number) {
 function privateCheckouts(prepare: () => Promise<{ repo: string; bare: string }>) {
   let initial: ReturnType<typeof prepare> | undefined;
   return async () => {
-    const seed = await (initial ??= prepare());
+    // Share this attempt, including its failure, but let a later caller prepare a new history.
+    initial ??= prepare().catch((error: unknown) => {
+      initial = undefined;
+      throw error;
+    });
+    const seed = await initial;
     const root = await fixtureRoot();
     const repo = join(root, "checkout");
     const bare = join(root, "origin.git");
@@ -216,25 +221,44 @@ const localHead = (repo: string) => git(repo, "rev-parse HEAD");
 describe("copies of the initial Git history", () => {
   test("one history per factory supplies private checkouts and private push targets", async () => {
     let builds = 0;
+    let attempts = 0;
+    const failure = new Error("first history preparation failed");
     const fresh = privateCheckouts(() => {
+      attempts++;
+      if (attempts === 1) return Promise.reject(failure);
       builds++;
       return prepareBranchFromMain(1);
     });
-    const [first, second] = await Promise.all([fresh(), fresh()]);
+    const failed = await Promise.allSettled([fresh(), fresh()]);
+    for (const result of failed) {
+      if (result.status === "fulfilled") throw new Error("Expected the shared attempt to fail");
+      expect(result.reason).toBe(failure);
+    }
+    expect(attempts).toBe(1);
+
+    const requests = [fresh(), fresh()] as const;
+    // Finish both copies before a failure can send the fixture to teardown.
+    await Promise.allSettled(requests);
+    const [first, second] = await Promise.all(requests);
     expect(builds).toBe(1);
     expect(first).not.toBe(second);
     const initial = localHead(second);
-    for (const repo of [first, second]) {
+    const checkOrigin = (repo: string) => {
       const origin = join(repo, "..", "origin.git");
       expect(git(repo, "remote get-url --all origin")).toBe(origin);
       expect(git(repo, "remote get-url --push --all origin")).toBe(origin);
-    }
+    };
+    checkOrigin(first);
+    checkOrigin(second);
 
     await commitOwnWork(first);
     git(first, `push origin ${BRANCH}`);
     git(first, "config user.name Changed");
     expect(remoteHead(first)).toBe(localHead(first));
-    for (const repo of [second, await fresh()]) {
+    const later = await fresh();
+    expect(new Set([first, second, later].map((repo) => join(repo, ".."))).size).toBe(3);
+    checkOrigin(later);
+    for (const repo of [second, later]) {
       expect(localHead(repo)).toBe(initial);
       expect(remoteHead(repo)).toBe("");
       expect(git(repo, "config --local user.name")).toBe("Test");
