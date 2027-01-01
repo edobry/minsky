@@ -7,6 +7,7 @@
  * payloads they were chosen for.
  */
 import { describe, expect, test } from "bun:test";
+import { memorySearchModelView } from "./memory";
 import {
   ARRAY_BOUNDING_BUDGET_BYTES,
   BOUNDED_COMMANDS,
@@ -33,6 +34,55 @@ function bigChecks(n: number) {
 }
 
 describe("boundWireResult — only enrolled commands have their contract changed", () => {
+  test("large memory replies stay full by default and shrink only for explicit discovery", () => {
+    const search = "memory.search";
+    const results = Array.from({ length: 4 }, (_, rank) => ({
+      score: 1 / (1 + rank),
+      record: {
+        id: `12345678-9abc-4def-8123-${String(rank).padStart(12, "0")}`,
+        name: `Map ${rank}`,
+        description: "A map of the footpaths",
+        content: "A footpath crosses the stream. ".repeat(100),
+        type: "reference",
+        scope: "user",
+        projectId: null,
+        tags: [],
+        sourceAgentId: null,
+        sourceSessionId: null,
+        confidence: null,
+        supersededBy: null,
+        metadata: null,
+        associations: {},
+        createdAt: "2026-12-15T00:00:00.000Z",
+        updatedAt: "2026-12-16T00:00:00.000Z",
+        lastAccessedAt: null,
+        accessCount: 1,
+      },
+    }));
+    const raw = { results, backend: "embeddings", degraded: false };
+    expect(JSON.stringify(raw).length).toBeGreaterThan(ARRAY_BOUNDING_BUDGET_BYTES);
+    expect(BOUNDED_COMMANDS.has(search)).toBe(false);
+    const unchanged = boundWireResult(raw, {}, search);
+    expect(unchanged).toBe(raw);
+    const discovery = memorySearchModelView(unchanged, {});
+    expect(JSON.stringify(discovery).length).toBeLessThan(ARRAY_BOUNDING_BUDGET_BYTES);
+    expect(discovery).toMatchObject({
+      results: [
+        results[0],
+        ...results.slice(1).map(({ record }) => ({
+          record: { id: record.id, updatedAt: record.updatedAt, contentOmitted: true },
+        })),
+      ],
+    });
+    // No size guarantee. Even one indispensable body can exceed the budget.
+    const first = { ...results[0], record: { ...results[0]?.record, content: PR_BODY.repeat(3) } };
+    const oversized = memorySearchModelView({ ...raw, results: [first, ...results.slice(1)] }, {});
+    expect(JSON.stringify(oversized).length).toBeGreaterThan(ARRAY_BOUNDING_BUDGET_BYTES);
+    expect(oversized).toMatchObject({
+      results: [first, ...results.slice(1).map(() => ({ record: { contentOmitted: true } }))],
+    });
+  });
+
   test("an unenrolled command is returned by the SAME reference, whatever its payload", () => {
     const result = { success: true, body: PR_BODY, checks: bigChecks(200) };
 
