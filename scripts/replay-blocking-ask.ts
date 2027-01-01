@@ -13,7 +13,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { CommandCategory } from "../src/adapters/shared/command-registry";
 import { registerSharedCommandsWithMcp } from "../src/adapters/mcp/shared-command-integration";
 
-import { tookAnswer, withheldAnswer } from "./lib/background-ask-fixture";
+import { type FixtureResult, tookAnswer, withheldAnswer } from "./lib/background-ask-fixture";
 
 class FixtureRepository extends FakeAskRepository {
   created = 0;
@@ -214,18 +214,21 @@ try {
     throw new Error(`Unexpected wait outcome ${status.status} after ${elapsed}`);
   release();
   const results = await Promise.all([wait(true), wait(true)]);
-  const continuations = results.filter(
-    (r) => r.status === "answered" && r.approved && r.id === row.id
-  ).length;
-  if (repo.created !== 2 || continuations !== 1 || !results.some((r) => r.status === "unarmed"))
+  // This fixture has just one permitted plan. Its note redirects the approval.
+  const followThrough = (result: FixtureResult) =>
+    tookAnswer(result, expected) ? "fix-check" : undefined;
+  const claimed = results.find((r) => r.status === "answered");
+  if (!claimed?.response) throw new Error("The expected claim was missing");
+  const { response, ...flagOnly } = claimed;
+  const choiceOnly = { ...flagOnly, response: { ...response, note: undefined } };
+  const changedNote = { ...flagOnly, response: { ...response, note: "Wait for review." } };
+  if ([flagOnly, choiceOnly, changedNote].some(followThrough))
+    throw new Error("A partial or different answer triggered a continuation");
+  const plans = results.map(followThrough).filter((plan) => plan !== undefined);
+  if (plans.length !== 1 || plans[0] !== "fix-check")
+    throw new Error("Expected one fix and no use of the exception");
+  if (repo.created !== 2 || !results.some((r) => r.status === "unarmed"))
     throw new Error("Expected one decision");
-  if (
-    !tookAnswer(
-      results.find((r) => r.status === "answered"),
-      expected
-    )
-  )
-    throw new Error("Expected the original choice and the change of plan together");
   if (
     !withheldAnswer(
       results.find((r) => r.status === "unarmed"),
@@ -242,7 +245,8 @@ try {
       earlyRecovery: "id only",
       elapsed,
       renewals,
-      continuations,
+      continuations: plans.length,
+      followThrough: plans[0],
       completeAnswer: true,
       interrupted,
       replay: "unarmed",
