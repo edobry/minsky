@@ -63,6 +63,7 @@
  */
 
 import { stoppedByFailedReviews } from "./failed-review";
+import { isDiffTooLargeCircuit } from "./submission-failure-tracker";
 import { log } from "./logger";
 import type { AskRepository, CreateAskInput } from "@minsky/domain/ask/repository";
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
@@ -541,6 +542,15 @@ export class DomainAskEmitter implements AskEmitter {
 export function circuitBreakerAskText(
   ctx: CircuitBreakerAlertContext
 ): Pick<CreateAskInput, "title" | "question"> {
+  if (isDiffTooLargeCircuit(ctx)) {
+    return {
+      title: `Reviewer skipped PR #${ctx.prNumber} — diff too large`,
+      question:
+        `${ctx.owner}/${ctx.repo} PR #${ctx.prNumber} @ ${ctx.headSha} is too large for GitHub ` +
+        `to serve a reviewable diff, so the sweeper will not retrigger this commit. ` +
+        `Split the PR or review it locally; a new commit is reviewed as usual.`,
+    };
+  }
   if (stoppedByFailedReviews(ctx)) {
     return {
       title: `Reviewer stopped trying to review PR #${ctx.prNumber}`,

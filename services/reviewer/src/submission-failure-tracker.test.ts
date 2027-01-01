@@ -13,6 +13,9 @@ import {
   shouldOpenCircuit,
   submissionFailureKey,
   recordSubmissionFailure,
+  recordDiffTooLargeFailure,
+  isDiffTooLargeCircuit,
+  DIFF_TOO_LARGE_ERROR_CLASS,
   clearSubmissionFailures,
   listOpenCircuitsForPRs,
   markCircuitAlerted,
@@ -247,5 +250,43 @@ describe("best-effort persistence (never throws)", () => {
       message: "Line could not be resolved",
     });
     expect(executed).toBe(true);
+  });
+
+  test("recordDiffTooLargeFailure opens circuit on first insert AND on mixed-class conflict (mt#4955)", async () => {
+    expect(isDiffTooLargeCircuit({ errorClass: DIFF_TOO_LARGE_ERROR_CLASS })).toBe(true);
+    expect(isDiffTooLargeCircuit({ errorClass: NON_RETRYABLE_4XX })).toBe(false);
+
+    const capturedQueries: Array<{ chunks: string[]; params: unknown[] }> = [];
+    const db = {
+      execute: (query: { queryChunks?: unknown[] }) => {
+        const chunks: string[] = [];
+        const params: unknown[] = [];
+        for (const chunk of query.queryChunks ?? []) {
+          if (chunk && typeof chunk === "object" && "value" in chunk) {
+            chunks.push(String((chunk as { value: unknown }).value));
+          } else {
+            params.push(chunk);
+          }
+        }
+        capturedQueries.push({ chunks, params });
+        return Promise.resolve([]);
+      },
+    } as unknown as ReviewerDb;
+
+    await recordDiffTooLargeFailure(db, {
+      ...coords,
+      message: "too large to review",
+    });
+
+    expect(capturedQueries).toHaveLength(1);
+    const firstQuery = capturedQueries[0];
+    expect(firstQuery).toBeDefined();
+    const sqlText = firstQuery?.chunks.join("") ?? "";
+    // First insert passes initialOpen=true (limit 1) AND conflict update uses
+    // OR EXCLUDED.circuit_open so a prior different error_class still opens the circuit.
+    expect(firstQuery?.params).toContain(DIFF_TOO_LARGE_ERROR_CLASS);
+    expect(firstQuery?.params).toContain(true);
+    expect(sqlText).toContain("ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE SET");
+    expect(sqlText).toContain("OR EXCLUDED.circuit_open");
   });
 });

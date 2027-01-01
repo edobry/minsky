@@ -63,6 +63,7 @@ import {
   REVIEW_TRIGGER_ACTIONS,
   readPullRequestState,
   staleReviewReason,
+  type PullRequestLookup,
   type PullRequestState,
   recoverPendingReviews,
   loadBootRecoveryConfig,
@@ -71,6 +72,8 @@ import {
   retryPullRequestRead,
   PR_READ_RETRY_BASE_MS,
 } from "./boot-recovery";
+import { UnavailableDiffError } from "./diff-reconstruction";
+import { updateSizeSkippedNoticeFromConfig } from "./diff-too-large-notice";
 import {
   bootDomainContainer,
   buildReviewDomainDeps,
@@ -337,9 +340,11 @@ export function createApp(
   {
     skipLogger = log,
     writeStatusComment,
+    lookupPullRequest,
   }: {
     skipLogger?: Pick<typeof log, "info">;
     writeStatusComment?: (owner: string, repo: string, pr: number, body: string) => Promise<void>;
+    lookupPullRequest?: PullRequestLookup;
   } = {}
 ): {
   server: ReturnType<typeof Bun.serve>;
@@ -645,7 +650,8 @@ export function createApp(
     }
     settleRequest(requestRow, "reviewer_called");
 
-    work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody()));
+    const inProgressComment = updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody());
+    work.follow(inProgressComment);
 
     const reviewStartMs = Date.now();
     const promise = work
@@ -683,22 +689,20 @@ export function createApp(
         if (result.reason !== "concurrent_inflight") {
           settleRequest(requestRow, result.status === "reviewed" ? "review_submitted" : "skipped");
         }
-        if (result.status === "reviewed") {
-          work.follow(
-            updateStatusCommentSafe(owner, repo, prNumber, buildCompletedBody(result, durationMs))
-          );
-        } else if (result.status === "skipped") {
-          work.follow(
-            updateStatusCommentSafe(owner, repo, prNumber, buildSkippedBody(result.reason))
-          );
-          // mt#4271: and the durable half. Without this the skip sets no
-          // check-run conclusion, so `reviewerCheckRunState` reads `absent` —
-          // indistinguishable from reviewer silence, which is a bypass condition.
+        const finalBody =
+          result.status === "reviewed"
+            ? buildCompletedBody(result, durationMs)
+            : result.status === "skipped"
+              ? buildSkippedBody(result.reason)
+              : buildErrorBody(result);
+        work.follow(
+          inProgressComment.then(() => updateStatusCommentSafe(owner, repo, prNumber, finalBody))
+        );
+        if (result.status === "skipped") {
+          // mt#4271: set a check-run conclusion so reviewerCheckRunState does not read `absent`.
           work.follow(
             publishSkipCheckRunSafe(owner, repo, prNumber, headSha, result.reason ?? "unspecified")
           );
-        } else {
-          work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result)));
         }
 
         // Persist final outcome: review_submitted on success, failed_at_reviewer otherwise.
@@ -733,15 +737,30 @@ export function createApp(
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
+        const isSizeRefusal = err instanceof UnavailableDiffError;
+        const examinedHeadSha = isSizeRefusal && err.headSha ? err.headSha : headSha;
 
         const failure = buildThrownFailure(err);
-        work.follow(updateStatusCommentSafe(owner, repo, prNumber, failure.body));
+        const writeFinalNotice: () => Promise<unknown> = isSizeRefusal
+          ? () =>
+              updateSizeSkippedNoticeFromConfig({
+                config: cfg,
+                owner,
+                repo,
+                prNumber,
+                examinedHeadSha,
+                lookupPullRequest,
+                defaultLookup: () => createGithubPullRequestLookup(cfg),
+                writeStatusComment,
+              })
+          : () => updateStatusCommentSafe(owner, repo, prNumber, failure.body);
+        work.follow(inProgressComment.then(writeFinalNotice));
         settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
           event: "review_error",
           delivery_id: deliveryId,
-          sha: headSha,
+          sha: examinedHeadSha,
           pr: prNumber,
           owner,
           repo,
@@ -764,7 +783,16 @@ export function createApp(
           work.follow(
             recordReviewFailure(
               db,
-              { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message, stack },
+              {
+                owner,
+                repo,
+                prNumber,
+                headSha: examinedHeadSha,
+                deliveryId,
+                stage: "reviewer",
+                message,
+                stack,
+              },
               { askEmitter }
             )
           );
@@ -779,14 +807,14 @@ export function createApp(
             owner,
             repo,
             prNumber,
-            headSha,
+            headSha: examinedHeadSha,
             detail: failure.detail,
           })
         );
         log.error("webhook_processing_failed", {
           event: "webhook_processing_failed",
           delivery_id: deliveryId,
-          sha: headSha,
+          sha: examinedHeadSha,
           pr: prNumber,
           owner,
           repo,

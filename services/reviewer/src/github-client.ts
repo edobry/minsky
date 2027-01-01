@@ -156,6 +156,72 @@ export interface PrFileEntry {
   previousFilename?: string;
 }
 
+type FetchListFilesResult =
+  | { status: "ok"; entries: PrFileEntry[] }
+  | { status: "cap_exceeded"; fileCount: number }
+  | { status: "error"; error: unknown };
+
+async function fetchListFilesDetailed(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS
+): Promise<FetchListFilesResult> {
+  let allFiles: Array<{
+    filename: string;
+    status: string;
+    additions: number;
+    deletions: number;
+    patch?: string;
+    previous_filename?: string;
+  }>;
+  try {
+    allFiles = await withTimeout("github.pulls.listFiles", timeoutMs, (signal) =>
+      octokit.paginate(octokit.rest.pulls.listFiles, {
+        owner,
+        repo,
+        pull_number: prNumber,
+        per_page: 100,
+        request: { signal },
+      })
+    );
+  } catch (err: unknown) {
+    log.info("pr_scope_listfiles_error", {
+      event: "pr_scope_listfiles_error",
+      owner,
+      repo,
+      pr: prNumber,
+      error: getLoggableErrorSummary(err),
+    });
+    return { status: "error", error: err };
+  }
+
+  if (allFiles.length > MAX_FILES_FETCHED) {
+    log.info("pr_scope_files_cap_exceeded", {
+      event: "pr_scope_files_cap_exceeded",
+      owner,
+      repo,
+      pr: prNumber,
+      fileCount: allFiles.length,
+      cap: MAX_FILES_FETCHED,
+    });
+    return { status: "cap_exceeded", fileCount: allFiles.length };
+  }
+
+  return {
+    status: "ok",
+    entries: allFiles.map((f) => ({
+      filename: f.filename,
+      status: f.status,
+      additions: f.additions,
+      deletions: f.deletions,
+      patch: f.patch,
+      ...(f.previous_filename ? { previousFilename: f.previous_filename } : {}),
+    })),
+  };
+}
+
 /**
  * Fetch the list of files changed by a PR, following Link headers via
  * octokit.paginate. Returns per-file entries with patch, additions,
@@ -176,56 +242,8 @@ export async function fetchListFiles(
   prNumber: number,
   timeoutMs: number = DEFAULT_GITHUB_TIMEOUT_MS
 ): Promise<PrFileEntry[]> {
-  let allFiles: Array<{
-    filename: string;
-    status: string;
-    additions: number;
-    deletions: number;
-    patch?: string;
-    previous_filename?: string;
-  }>;
-  try {
-    allFiles = await withTimeout("github.pulls.listFiles", timeoutMs, (signal) =>
-      octokit.paginate(octokit.rest.pulls.listFiles, {
-        owner,
-        repo,
-        pull_number: prNumber,
-        per_page: 100,
-        request: { signal },
-      })
-    );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    log.info("pr_scope_listfiles_error", {
-      event: "pr_scope_listfiles_error",
-      owner,
-      repo,
-      pr: prNumber,
-      error: message,
-    });
-    return [];
-  }
-
-  if (allFiles.length > MAX_FILES_FETCHED) {
-    log.info("pr_scope_files_cap_exceeded", {
-      event: "pr_scope_files_cap_exceeded",
-      owner,
-      repo,
-      pr: prNumber,
-      fileCount: allFiles.length,
-      cap: MAX_FILES_FETCHED,
-    });
-    return [];
-  }
-
-  return allFiles.map((f) => ({
-    filename: f.filename,
-    status: f.status,
-    additions: f.additions,
-    deletions: f.deletions,
-    patch: f.patch,
-    ...(f.previous_filename ? { previousFilename: f.previous_filename } : {}),
-  }));
+  const result = await fetchListFilesDetailed(octokit, owner, repo, prNumber, timeoutMs);
+  return result.status === "ok" ? result.entries : [];
 }
 
 /**
@@ -298,11 +316,12 @@ export async function fetchPullRequestContext(
   // one head's diff with another head's approval marker on a concurrent push.
   const initial = readMetadata();
   if (isReviewedRepository(owner, repo)) await initial;
-  const [prResponse, wholeDiff, fileEntries] = await Promise.all([
+  const [prResponse, wholeDiff, fileListResult] = await Promise.all([
     initial,
     fetchWholeDiff(octokit, owner, repo, prNumber, timeoutMs),
-    fetchListFiles(octokit, owner, repo, prNumber, timeoutMs),
+    fetchListFilesDetailed(octokit, owner, repo, prNumber, timeoutMs),
   ]);
+  const fileEntries = fileListResult.status === "ok" ? fileListResult.entries : [];
 
   const pr = prResponse.data;
   if (requiresReviewerApproval(owner, repo, pr.base.ref)) {
@@ -316,30 +335,32 @@ export async function fetchPullRequestContext(
     }
   }
 
-  // mt#4434: when GitHub refuses the whole diff as too large, rebuild it from
-  // the per-file patches already fetched beside it. Before this, the refusal
-  // rejected the whole `Promise.all` — destroying the successful per-file
-  // result too — and surfaced as an opaque "internal error" with retry advice
-  // that could never succeed, because the cap is deterministic in the PR's size.
+  // mt#4434 / mt#4955: when GitHub refuses the whole diff as too large, rebuild
+  // it from the per-file patches already fetched beside it. Distinguish a
+  // transient listFiles failure (ordinary retryable error) from a confirmed cap
+  // or patchless listing (deterministic UnavailableDiffError carrying the
+  // authoritative examined head SHA).
   let diff: string;
   if (wholeDiff !== null) {
     diff = wholeDiff;
+  } else if (fileListResult.status === "error") {
+    throw new Error(
+      `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and listing PR files failed`,
+      { cause: fileListResult.error }
+    );
   } else {
     const reconstructed = reconstructDiff(fileEntries);
     diff = reconstructed.diff;
 
     if (reconstructed.filesWithPatch === 0) {
-      // Both paths are unavailable: the diff was refused AND no per-file patch
-      // came back. `fetchListFiles` returns [] both on error and above its
-      // MAX_FILES_FETCHED cap, so this is reachable for a PR larger than that
-      // bound. Failing loudly is the honest outcome — an empty diff would reach
-      // the model as a PR with no changes, which reads as "nothing to review"
-      // rather than "I was shown nothing".
+      const detail =
+        fileListResult.status === "cap_exceeded"
+          ? `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and the file list ` +
+            `exceeded the ${MAX_FILES_FETCHED}-file cap (${fileListResult.fileCount} files).`
+          : `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and no per-file ` +
+            `patches are available (${fileEntries.length} file entries).`;
       // Only the type selects public guidance. Keep diagnostic text out of the check.
-      throw new UnavailableDiffError(
-        `GitHub refused the whole-PR diff for ${owner}/${repo}#${prNumber} and no per-file ` +
-          `patches are available (${fileEntries.length} file entries).`
-      );
+      throw new UnavailableDiffError(detail, pr.head.sha);
     }
 
     log.info(

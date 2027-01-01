@@ -195,7 +195,7 @@ const CLASSIFICATION_RULES: readonly ClassificationRule[] = [
   },
   {
     errorClass: "github_diff_too_large",
-    pattern: /diff exceeded the maximum number of/i,
+    pattern: /diff exceeded the maximum number of|too large to review/i,
     summary: "GitHub refused to serve the PR diff as too large (cause owned by mt#4434).",
   },
   {

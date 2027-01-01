@@ -115,9 +115,16 @@ import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
-import { readPullRequestState, staleReviewReason } from "./boot-recovery";
+import { readPullRequestSnapshot, readPullRequestState, staleReviewReason } from "./boot-recovery";
 import { withTimeout } from "./with-timeout";
+import { UnavailableDiffError } from "./diff-reconstruction";
 import {
+  publishDiffTooLargeFailureCheckSafe,
+  updateSizeSkippedStatusCommentSafe,
+  writeStatusCommentWithConfig,
+} from "./diff-too-large-notice";
+import {
+  isDiffTooLargeCircuit,
   listOpenCircuitsForPRs,
   markCircuitAlerted,
   submissionFailureKey,
@@ -421,6 +428,25 @@ const MISSING_DOMAIN_DEP_KEYS = [
  * selected — bounded by how many reviews are actually missing (typically 0-2),
  * against a review that itself runs for minutes. The two answer different questions and have different budgets.
  */
+export interface RetriggerNoticeDeps {
+  octokit?: Octokit;
+  botLogin?: string;
+  writeStatusComment?: (
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string
+  ) => Promise<void>;
+  publishTerminalCheckRun?: (p: {
+    kind: "skip" | "failure";
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha: string;
+    detail: string;
+  }) => Promise<void>;
+}
+
 export async function retriggerViaRunReview(
   config: ReviewerConfig,
   owner: string,
@@ -428,7 +454,8 @@ export async function retriggerViaRunReview(
   pr: MissingReviewPR,
   runReviewFn: RunReviewFn = runReview,
   db?: ReviewerDb,
-  reviewDomainDeps?: ReviewDomainDeps
+  reviewDomainDeps?: ReviewDomainDeps,
+  noticeDeps?: RetriggerNoticeDeps
 ): Promise<void> {
   const deliveryId = `sweeper-${Date.now()}-${pr.number}`;
   log.info("sweeper.retrigger_start", {
@@ -514,6 +541,42 @@ export async function retriggerViaRunReview(
       headSha: pr.headSha,
       ...extractPgErrorContext(err),
     });
+    if (err instanceof UnavailableDiffError) {
+      const examinedHeadSha = err.headSha || pr.headSha;
+      const octokit = noticeDeps?.octokit;
+      const botLogin = noticeDeps?.botLogin;
+      const lookupSnapshot =
+        octokit && botLogin
+          ? (targetPr: { owner: string; repo: string; prNumber: number }, signal?: AbortSignal) =>
+              readPullRequestSnapshot(octokit, botLogin, targetPr, signal)
+          : undefined;
+      const writeComment =
+        noticeDeps?.writeStatusComment ??
+        (octokit && botLogin
+          ? async (o: string, r: string, p: number, b: string) => {
+              await upsertStatusComment(octokit, o, r, p, b, botLogin, config.githubTimeoutMs);
+            }
+          : (o: string, r: string, p: number, b: string) =>
+              writeStatusCommentWithConfig(config, o, r, p, b));
+      await updateSizeSkippedStatusCommentSafe({
+        owner,
+        repo,
+        prNumber: pr.number,
+        examinedHeadSha,
+        timeoutMs: config.githubTimeoutMs,
+        lookupSnapshot,
+        writeComment,
+      });
+      await publishDiffTooLargeFailureCheckSafe({
+        owner,
+        repo,
+        prNumber: pr.number,
+        headSha: examinedHeadSha,
+        config,
+        octokit,
+        publishOverride: noticeDeps?.publishTerminalCheckRun,
+      });
+    }
   }
 }
 
@@ -579,6 +642,22 @@ export interface SweeperDeps {
    * `selection: "all"`, and coverage-call-failure branches hermetically.
    */
   getInstallationCoverage?: GetInstallationCoverageFn;
+  /** Optional status-comment writer override for tests. */
+  writeStatusComment?: (
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string
+  ) => Promise<void>;
+  /** Optional terminal check-run publisher override for tests. */
+  publishTerminalCheckRun?: (p: {
+    kind: "skip" | "failure";
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha: string;
+    detail: string;
+  }) => Promise<void>;
 }
 
 /**
@@ -908,6 +987,11 @@ async function startMissingReviews(
           consecutiveCount: open.consecutiveCount,
         });
 
+        if (isDiffTooLargeCircuit(open)) {
+          await reportDiffTooLargeCircuit(deps, db, m, open);
+          continue;
+        }
+
         if (stoppedByFailedReviews(open)) {
           await reportStoppedReview(config, deps, db, m, open);
           continue;
@@ -1017,7 +1101,12 @@ async function startMissingReviews(
       if (work && !work.startsReviews) return false;
 
       const dispatch = () =>
-        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
+        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps, {
+          octokit,
+          botLogin,
+          writeStatusComment: deps.writeStatusComment,
+          publishTerminalCheckRun: deps.publishTerminalCheckRun,
+        });
       // Not awaited. It reports its own errors and never throws.
       void (work ? work.review(dispatch) : dispatch());
       return true;
@@ -1029,6 +1118,62 @@ async function startMissingReviews(
     blocked,
     retriggeredCount: starts.filter(Boolean).length,
   };
+}
+
+/**
+ * Report a head whose diff was confirmed too large for GitHub to serve (mt#4955).
+ *
+ * Uses the existing circuit-breaker Ask emitter and `alerted` guard, without
+ * posting the separate generic review-stopped comment (the status comment already
+ * surfaces the skipped-for-size notice).
+ */
+async function reportDiffTooLargeCircuit(
+  deps: SweeperDeps,
+  db: ReviewerDb,
+  pr: MissingReviewPR,
+  open: OpenCircuit
+): Promise<void> {
+  if (open.alerted) return;
+
+  const alert = {
+    owner: pr.owner,
+    repo: pr.repo,
+    prNumber: pr.number,
+    headSha: pr.headSha,
+    errorClass: open.errorClass,
+    lastStatus: open.lastStatus,
+    lastMessage: open.lastMessage,
+    consecutiveCount: open.consecutiveCount,
+    circuitId: open.id,
+  };
+  const emitOutcome = deps.askEmitter
+    ? await deps.askEmitter.emitCircuitBreakerAlert(alert)
+    : "skipped";
+  if (emitOutcome === "failed") return;
+  await (deps.markCircuitAlertedFn ?? markCircuitAlerted)(db, open.id);
+
+  const { title, question } = circuitBreakerAskText(alert);
+  log.error("sweeper.circuit_breaker_tripped", {
+    event: "sweeper.circuit_breaker_tripped",
+    message: question,
+    owner: pr.owner,
+    repo: pr.repo,
+    pr: pr.number,
+    headSha: pr.headSha,
+    errorClass: open.errorClass,
+    lastStatus: open.lastStatus,
+    consecutiveCount: open.consecutiveCount,
+  });
+  void Promise.resolve(deps.alertSink?.notify("error", title, question)).catch(
+    (sinkErr: unknown) => {
+      log.warn("sweeper.alert_sink_unhandled", {
+        event: "sweeper.alert_sink_unhandled",
+        pr: pr.number,
+        headSha: pr.headSha,
+        error: getLoggableErrorSummary(sinkErr),
+      });
+    }
+  );
 }
 
 /**

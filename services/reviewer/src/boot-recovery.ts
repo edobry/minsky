@@ -94,6 +94,12 @@ import type { AskEmitter } from "./ask-emitter";
 import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
 import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
+import { UnavailableDiffError } from "./diff-reconstruction";
+import {
+  publishDiffTooLargeFailureCheckSafe,
+  updateSizeSkippedStatusCommentSafe,
+  writeStatusCommentWithConfig,
+} from "./diff-too-large-notice";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -348,6 +354,22 @@ export interface RecoveryChecks {
   readRetryBaseMs?: number;
   /** Called once per skipped event. For tests and diagnostics. */
   onSkip?: (skip: RecoverySkip) => void;
+  /** Optional status-comment writer override for tests. */
+  writeStatusComment?: (
+    owner: string,
+    repo: string,
+    prNumber: number,
+    body: string
+  ) => Promise<void>;
+  /** Optional terminal check-run publisher override for tests. */
+  publishTerminalCheckRun?: (p: {
+    kind: "skip" | "failure";
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha: string;
+    detail: string;
+  }) => Promise<void>;
 }
 
 export function staleReviewReason(snapshot: PullRequestState, headSha: string) {
@@ -793,11 +815,13 @@ export async function recoverPendingReviews(
       })
       .catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
+        const isSizeRefusal = err instanceof UnavailableDiffError;
+        const examinedHeadSha = isSizeRefusal && err.headSha ? err.headSha : target.headSha;
         log.error("boot_recovery.error", {
           event: "boot_recovery.error",
           delivery_id: recoveredDeliveryId,
           original_delivery_id: row.deliveryId,
-          error: message,
+          error: getLoggableErrorSummary(err),
         });
         // mt#4881: the thrown half of the boot-recovery path.
         await recordReviewFailure(
@@ -806,13 +830,34 @@ export async function recoverPendingReviews(
             owner: target.owner,
             repo: target.repo,
             prNumber: target.prNumber,
-            headSha: target.headSha,
+            headSha: examinedHeadSha,
             deliveryId: row.deliveryId,
             stage: "boot_recovery",
             message,
           },
           { askEmitter }
         );
+        if (isSizeRefusal) {
+          await updateSizeSkippedStatusCommentSafe({
+            owner: target.owner,
+            repo: target.repo,
+            prNumber: target.prNumber,
+            examinedHeadSha,
+            timeoutMs: config.githubTimeoutMs,
+            lookupSnapshot: checks.lookupPullRequest,
+            writeComment:
+              checks.writeStatusComment ??
+              ((o, r, p, b) => writeStatusCommentWithConfig(config, o, r, p, b)),
+          });
+          await publishDiffTooLargeFailureCheckSafe({
+            owner: target.owner,
+            repo: target.repo,
+            prNumber: target.prNumber,
+            headSha: examinedHeadSha,
+            config,
+            publishOverride: checks.publishTerminalCheckRun,
+          });
+        }
       });
 
     work?.follow(completion);
