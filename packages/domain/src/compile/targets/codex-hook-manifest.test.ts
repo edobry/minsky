@@ -82,6 +82,17 @@ describe("over Claude's real list", () => {
     );
   });
 
+  test("the generated notes distinguish selected denials from the rest of the dispatcher", () => {
+    // The app focus check joins the six original dispatcher denials.
+    expect(real.withheld).toContain("seven reviewed checks");
+    expect(real.withheld).toContain("worker identity");
+    expect(real.withheld).not.toContain("None of those checks");
+    expect(real.withheld).toContain(`${groups.length} registrations`);
+    expect(real.withheld).toContain("twelve hexadecimal digits");
+    const fixture = build({ [PRE]: [GUARD_GROUP] });
+    expect(fixture.withheld).not.toContain("seven reviewed checks");
+  });
+
   test("every emitted entry is classified as firing", () => {
     for (const entry of real.entries.filter((e) => e.class === "emitted")) {
       expect(classifyClaudeMatcher(entry.claudeMatcher)).toBe("fires");
@@ -229,6 +240,28 @@ describe("fields", () => {
       result.diagnostics.some((d) => d.text.includes("timeout") && d.text.includes("99"))
     ).toBe(true);
     expect(result.diagnostics.some((d) => d.text.includes("Reworded"))).toBe(true);
+  });
+
+  test("a split registration reports each distinct drift once", () => {
+    const claudeMatcher = "Bash|mcp__minsky__tasks_create";
+    const key = { ...GUARD, claudeMatcher };
+    const hooks = {
+      [PRE]: [group("guard", claudeMatcher, { timeout: 99, statusMessage: "Changed" })],
+    };
+    const split = [
+      { ...key, leaveOut: ["Bash"] },
+      { ...key, leaveOut: ["mcp__minsky__tasks_create"] },
+    ];
+    const same = build(hooks, split);
+    expect(same.diagnostics.filter((d) => d.kind === "differs-from-claude")).toHaveLength(2);
+
+    // Distinct Codex timeouts must both be visible even for a single Claude key.
+    const different = build(
+      hooks,
+      split.map((part, i) => ({ ...part, timeout: 30 + i }))
+    );
+    expect(different.diagnostics.filter((d) => d.text.includes("timeout"))).toHaveLength(2);
+    expect(different.diagnostics.filter((d) => d.text.includes("Changed"))).toHaveLength(1);
   });
 
   test("a SessionEnd entry is cut to 3 seconds, and refused unless marked as that fast", () => {
