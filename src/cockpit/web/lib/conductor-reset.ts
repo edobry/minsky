@@ -41,12 +41,14 @@ const coverage = z.object({
 });
 const postUrl = z.string().regex(/^https:\/\/x\.com\/thsottiaux\/status\/[0-9]+$/);
 
-/** A reset announced for a day. The author gave no hour, so there is no deadline to plan with. */
+/** A reset announced for a day, with the hour once stated. It is never a deadline to plan with. */
 export const resetDaySchema = z.object({
   date: z.iso.date(),
   endsAt: instant,
   announcedAt: instant,
   sourceUrl: postUrl,
+  // The announced time. An unreadable one leaves the day without an hour.
+  at: instant.optional().catch(undefined),
 });
 export type ResetDay = z.infer<typeof resetDaySchema>;
 /** When the current week was first seen, for a day after a refill. */

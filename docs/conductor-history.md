@@ -454,7 +454,10 @@ that was cut off does not (see above). A client that changed at the same path to
 an accepted version does not stop them either. One result is not unexpected at first: a usage command
 killed at its deadline without any output is a failed check with that backoff,
 and only the third in a row stops them
-([below](#diagnosing-an-unexpected-command-result)). While enabled and halted, every scheduled Ops tick fails
+([below](#diagnosing-an-unexpected-command-result)). A sign-in check that gives no
+answer within its five seconds is a failed check too, however many follow each
+other: no usage command starts after it. Only an answer that shows no login, or
+one that cannot be read, stops the checks as `auth`. While enabled and halted, every scheduled Ops tick fails
 without launching anything, so `/health` shows a fresh `lastErrorAt` for
 `capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
 Verify the signed-in account and client and resolve the cause before explicitly running

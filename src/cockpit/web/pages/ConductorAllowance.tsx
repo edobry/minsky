@@ -9,7 +9,13 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { ChevronDown, TriangleAlert, CirclePause } from "lucide-react";
 import type { AntigravityPlan } from "@minsky/domain/capacity/antigravity";
-import { isAged, provisionalHorizon, type PlanRow, type Snapshot } from "../lib/conductor";
+import {
+  isAged,
+  provisionalHorizon,
+  type Alert,
+  type PlanRow,
+  type Snapshot,
+} from "../lib/conductor";
 import {
   localDateTime as stamp,
   clockOptions,
@@ -405,6 +411,8 @@ export function ConductorAllowance({
   codexLoading,
   claudeNotice,
   codexNotice,
+  claudeAlerts,
+  codexAlerts,
   resetOutlook,
   resetDay,
   refilledAt,
@@ -430,6 +438,8 @@ export function ConductorAllowance({
   refreshMs?: number;
   claudeNotice?: ReactNode;
   codexNotice?: ReactNode;
+  claudeAlerts?: Alert[];
+  codexAlerts?: Alert[];
   claudeLoading: boolean;
   codexLoading: boolean;
 }) {
@@ -474,6 +484,7 @@ export function ConductorAllowance({
       rows: prior ? prior.rows.map((row) => ({ ...row, expiresAt: 0 })) : (current?.rows ?? []),
       pending: name === "Claude" ? claudeLoading : codexLoading,
       notice: name === "Claude" ? claudeNotice : codexNotice,
+      alerts: name === "Claude" ? claudeAlerts : codexAlerts,
       stamped: name === "Claude" && !!current && !!claudeNotice,
     };
     return { entry, balance: allowance(entry.rows, nowMs) };
@@ -485,6 +496,10 @@ export function ConductorAllowance({
     const group = observed?.groups.find(
       (g) => g.models === (i === 0 ? "Gemini" : "Claude and GPT")
     );
+    const missed =
+      i === 0 && load && !query.isPending && !reading
+        ? "Antigravity didn’t update. It will try again when you return."
+        : null;
     return {
       name,
       rows:
@@ -504,10 +519,8 @@ export function ConductorAllowance({
         !!group.weekly?.resetsAt &&
         !!group.fiveHour?.resetsAt,
       pending: !!load && query.isPending,
-      notice:
-        i === 0 && load && !query.isPending && !reading
-          ? "Antigravity didn’t update. It will try again when you return."
-          : null,
+      notice: missed,
+      alerts: missed ? [{ label: "No update", detail: missed }] : [],
     };
   });
   return (

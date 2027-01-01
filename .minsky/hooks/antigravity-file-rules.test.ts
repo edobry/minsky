@@ -210,6 +210,8 @@ describe("the rules of a file", () => {
 
     test("a lock that stays is told, and the rules come later", async () => {
       write(scratch(LOCK), "another call");
+      // A file's own time is the machine's; the lock's age is judged on this process's clock.
+      utimesSync(scratch(LOCK), new Date(), new Date());
       await expect(rulesFor(call(), places)).rejects.toThrow("lock");
       expect(String(readFileSync(scratch(LOCK)))).toBe("another call");
       rmSync(scratch(LOCK));

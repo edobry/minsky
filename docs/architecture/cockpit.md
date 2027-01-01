@@ -187,9 +187,12 @@ Where some data remains available, the list returns 200 with the missing sources
 `project` slug, omitted or `all` for all projects. Invalid parameters return 400.
 A repository must match the selected project before any checks or threads are requested.
 
-The dated response carries `rows` and an `unavailable` list. Each refresh reads a single page
-of up to 50 recently updated PRs in each of up to eight repositories, including the last
-20 reviews per PR. A partial list cannot establish that the queue is empty. Select a project
+The dated response carries `rows` and an `unavailable` list. Each refresh reads the open PRs
+of up to eight repositories, newest first in pages of 50, including the last 20 reviews per
+PR. All repositories share eight further pages per refresh, read within its first five seconds.
+If they run out, or a page fails or takes too long, the PRs already read are kept and
+`unavailable` lists "pull requests".
+A partial list cannot establish that the queue is empty. Select a project
 to see its repository directly. Incomplete review history leaves the verdict unknown.
 A standing decision needs the bot's identity, its original head marker and the commit
 associated with the review. A new push can make an approval stale. A failure on a later
@@ -197,8 +200,11 @@ attempt can coexist with an earlier decision on the same commit.
 
 Activity joins leases, deliveries, submission failures and recorded finding locations by
 repository, PR and full commit. The delivery lookup uses the received-time index and the
-same 24-hour window as the service summary. Older PRs carry `deliverySince` and report
-earlier deliveries as unavailable. Delivery totals include concurrent duplicates, which
+same 24-hour window as the service summary. Older PRs carry `deliverySince`. A posted review
+keeps its verdict at any age, because leases and submission failures have no time limit. An
+older attempt on the same commit that was skipped or failed before submission stays unseen.
+Only a PR with no review and no delivery in the window reports earlier deliveries as
+unavailable. Delivery totals include concurrent duplicates, which
 also have their own count. Only a real attempt can supersede the prior attempt.
 An active lease gives elapsed time. Findings and optional pass evidence require a unique
 matching round. A complete incremental pass covers only the incremental diff. The service
@@ -308,8 +314,11 @@ returns the base history with passes unavailable and holds the slot until the qu
 A unique match on repository, PR, SHA and iteration combines timing and post evidence.
 Ambiguous records stay separate, so row counts can exceed distinct runs. Verdicts and findings
 use post time. Execution milliseconds, recorded model, token samples and `estimatedUsd` use
-timing time. The estimate uses prices recorded at execution. Missing prices are unknown,
-zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
+timing time. The estimate is the cost stored at execution. A review without one, such as a
+review on a subscription plan, is priced on read from its stored token counts at API list
+prices (`src/cockpit/reviewer-history/list-price.ts`). It is not a charge and runs low, because
+cache writes and long-request rates are not recorded. An unlisted model, a missing token count or
+a Claude total above that model's long-prompt threshold stays unknown, zero is measured, and `billedUsd` and request-to-post latency are unavailable. Iteration zero
 marks skipped work. Only the latest retained failure per head has a usable timestamp.
 Successful submission clears it, so historical failure totals remain unknown.
 

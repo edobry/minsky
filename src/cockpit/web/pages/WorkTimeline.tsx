@@ -19,7 +19,7 @@ import {
 import type { upcomingReset } from "./CodexResetOutlook";
 import { useId, useState, type ReactNode } from "react";
 import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as dated,
   FIVE_HOURS,
@@ -51,6 +51,14 @@ export type Comparison = {
   message?: ReactNode;
   /** A small sign beside the name. Unlike a message, it does not stand in for an estimate. */
   mark?: ReactNode;
+  /** Marks for the first screen. The message states the same in full. */
+  alerts?: Alert[];
+  /** Added to the limit mark when a confirmed limit outlives the counter. */
+  limitNote?: string;
+  /** Suggested for compatible work while others have room too. */
+  recommended?: string;
+  /** End of the day for which a reset is announced without an hour. */
+  dueUntil?: number;
   /** The current week was refilled within the last day. */
   refilledAt?: number;
   checking?: boolean;

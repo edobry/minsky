@@ -509,6 +509,23 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
+The first screen draws each provider in one row. The bar and its number say how much of the
+week is left, and a thin bar below it shows the five-hour limit. A broken bar is an old
+reading, with its age under the number. An empty dashed outline means that there is no
+reading. A dark notch in Claude’s bar marks the points your plan keeps in reserve.
+
+The line covers the next seven days. The round arrow marks the next weekly renewal. A filled
+part is time measured at the current pace, up to a limit or to a renewal that needs a new
+reading. A dashed box is the day of an announced reset without an hour, and a dashed line is
+one with a time.
+
+Short marks under the name say what needs a look, such as “Checks stopped”, “Check billing”,
+“5h used up”, “Paused”, “Plan expired”, “Boost offered” or “Reset today”. A week that is used up
+or nearly so has an icon beside its number instead. A dashed outline without a mark is only
+waiting for a reading. The provider’s name and the marks open History and planning, which states
+everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
+and times from the bars.
+
 The opening comparison answers how long Minsky can keep its current pace.
 The headline gives the first sustained shortfall when the service can
 estimate it. An earlier limit on one provider may leave enough capacity
@@ -542,8 +559,9 @@ limits. The percentages cannot be added across providers or periods.
 
 Claude’s weekly reading remains useful without an hourly target. For
 example, with 99.7% left and 5 points reserved, 94.7 points remain before
-the worker limit. That alone gives no duration. A dated reading can also
-show an estimate if recent rates still apply to that same period and plan.
+the worker limit. That alone gives no duration. For a dated reading, History
+and planning can also show an estimate if recent rates still apply to that
+same period and plan.
 The range shows what those rates imply. It carries no probability and
 cannot authorize more work.
 
@@ -591,8 +609,8 @@ Gaps shorter than a minute show as **<1 min**.
 If the five-hour limit renews first, check it again at the time shown.
 A new reading is needed to tell whether Codex can keep going through the
 deadline. There is no dashed extension in this case. When a comparison
-expires, the extension disappears. If the ordinary end time stays the same,
-the overview keeps its time scale so the solid bar does not grow. The
+expires, the extension disappears. The first screen always covers seven days,
+so the solid bar does not grow. The
 ordinary forecast still uses the regular weekly renewal. New readings
 supersede the comparison.
 
