@@ -8,6 +8,20 @@ import { parseLsofCwdOutput, detectLiveSessionProcesses } from "./attachment-lso
 const SESSIONS_DIR = "/Users/edobry/.local/state/minsky/sessions";
 
 describe("parseLsofCwdOutput", () => {
+  test("associates a live mounted subdirectory only after checking the owner", () => {
+    const id = "d018b4e1-cc44-4a7e-bdc7-f4f41a6cf711";
+    const physical = `/Users/edobry/.local/state/minsky/clove/mounts/${id}/repo`;
+    const cwd = `${SESSIONS_DIR}/${id}/src`;
+    const raw = ["p103", "fcwd", `n${physical}/src`, "p104", "fcwd", `n${physical}-old`].join("\n");
+
+    expect(
+      parseLsofCwdOutput(raw, SESSIONS_DIR, (path) =>
+        path === `${physical}/src` ? cwd : undefined
+      )
+    ).toEqual([{ pid: 103, sessionId: id, cwd }]);
+    expect(parseLsofCwdOutput(raw, SESSIONS_DIR, () => undefined)).toEqual([]);
+  });
+
   test("parses a real-shaped lsof -Fpn field-mode block into live session processes", () => {
     const raw = [
       "p10242",

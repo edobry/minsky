@@ -5,6 +5,7 @@
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { ValidationError } from "@minsky/domain/errors/index";
+import type { SessionService as SessionOperations } from "@minsky/domain/session/session-service";
 import type { deleteSessionImpl } from "@minsky/domain/session/session-lifecycle-operations";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { type LazySessionDeps, withErrorLogging } from "./types";
@@ -80,7 +81,10 @@ export function createSessionDeleteCommand(
   };
 }
 
-export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDefinition {
+export function createSessionUpdateCommand(
+  getDeps: LazySessionDeps,
+  updater?: Pick<SessionOperations, "update">
+): CommandDefinition {
   return {
     id: "session.update",
     category: CommandCategory.SESSION,
@@ -97,7 +101,7 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
           sessionId: params.sessionId as string | undefined,
           task: params.task as string | undefined,
         });
-        const service = new SessionService(deps);
+        const service = updater ?? new SessionService(deps);
 
         const updateResult = await service.update(
           {
@@ -123,8 +127,9 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
         );
 
         const payload: Record<string, unknown> = {
-          success: true,
+          success: updateResult.setup?.ready ?? true,
           session: params.sessionId || params.task,
+          ...(updateResult.setup && { setup: updateResult.setup }),
         };
 
         // Surface the stash lifecycle so parked work is never silent (mt#2325).

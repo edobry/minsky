@@ -16,6 +16,7 @@ import { describe, test, expect } from "bun:test";
 import {
   buildAdvisory,
   decideMutation,
+  defaultListDirs,
   hasSessionWorkspace,
   parseModifiedTracked,
 } from "./warn-main-workspace-mutation";
@@ -135,6 +136,14 @@ describe("decideMutation — the baseline diff", () => {
 describe("hasSessionWorkspace — the no-session narrowing (PR #3354 R1)", () => {
   const SESSION_ROOT = "/Users/x/.local/state/minsky/sessions";
 
+  test("a logical workspace link keeps the warning active without claiming an owner", () => {
+    const list = () => [
+      { name: "candidate", isDirectory: () => false, isSymbolicLink: () => true },
+      { name: "notes", isDirectory: () => false, isSymbolicLink: () => false },
+    ];
+    expect(defaultListDirs(SESSION_ROOT, list)).toEqual(["candidate"]);
+  });
+
   test("an empty session root means no session is open", () => {
     expect(hasSessionWorkspace(SESSION_ROOT, () => [])).toBe(false);
   });
@@ -157,9 +166,8 @@ describe("hasSessionWorkspace — the no-session narrowing (PR #3354 R1)", () =>
     ).toBe(true);
   });
 
-  test("the lister returns DIRECTORIES only, so a stray file is not a session", () => {
-    // `defaultListDirs` filters on isDirectory(); this pins the contract the
-    // injected lister must honour.
+  test("a stray regular file is not a workspace", () => {
+    // The lister filters out regular files before the advisory sees the result.
     expect(hasSessionWorkspace(SESSION_ROOT, () => [])).toBe(false);
   });
 });

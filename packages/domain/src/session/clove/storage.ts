@@ -25,6 +25,7 @@ import {
   read,
   replaceOwner,
   sync,
+  type CloveControls,
 } from "./host";
 import {
   checkIdle,
@@ -54,7 +55,14 @@ import {
   safePath,
   type GenerationPaths,
 } from "./seed";
-import { commitId, identifyBacking, ownerPath, volumePaths, workspaceId } from "./volume";
+import {
+  commitId,
+  identifyBacking,
+  ownerPath,
+  volumePaths,
+  workspaceId,
+  type CloveVolume,
+} from "./volume";
 
 import {
   CLOVE,
@@ -660,6 +668,24 @@ function localLifecycle(
       }
     },
   };
+}
+
+/** Caller holds the profile lock. A detached new copy is a refusal, never a remount. */
+export async function verifyMountedCopy(
+  root: string,
+  volume: CloveVolume,
+  controls: CloveControls
+) {
+  const { id, repoPath } = volume;
+  const owner = checkOwner(decode(read(ownerPath(root, id))), root, id);
+  const logicalPath = join(dirname(root), SESSIONS, id);
+  if (!Bun.deepEquals(owner, { ...controls, logicalPath, ...volume })) {
+    throw new Error("Unexpected Clove checkout owner");
+  }
+  const observed = await localLifecycle(owner, root).check();
+  if (observed !== volume.device) throw new Error("Missing or changed Clove device");
+  await verifyConfig(repoPath, controls.trustedRepository);
+  return { repo: repoPath, device: owned(repoPath, "dir").dev };
 }
 
 async function access(

@@ -44,6 +44,7 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { getSessionsDir } from "@minsky/shared/paths";
+import { workspaceAt, type WorkspacePathMapper } from "../session/clove/workspace-path";
 import { log } from "@minsky/shared/logger";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
@@ -63,7 +64,7 @@ export interface CwdMatchDetection {
 }
 
 /**
- * Pure detector: given a transcript's captured `cwd`, determine whether it
+ * Given a transcript's captured `cwd`, determine whether it
  * falls under `<stateDir>/sessions/<id>` and, if so, extract the Minsky
  * workspace session id and a confidence score.
  *
@@ -72,29 +73,21 @@ export interface CwdMatchDetection {
  * - `cwd` absent, or not under `sessionsDir` at all -> `null` (no match; the
  *   expected common case per mt#2749 — not an error).
  *
- * `sessionsDir` is injectable for tests; defaults to the live
- * `getSessionsDir()` (`<stateDir>/sessions`).
+ * Mounted cwd values require an independently verified owner at lookup time.
  */
 export function detectCwdMatch(
   cwd: string | null | undefined,
-  sessionsDir: string = getSessionsDir()
+  sessionsDir: string = getSessionsDir(),
+  map?: WorkspacePathMapper
 ): CwdMatchDetection | null {
   if (!cwd) return null;
-
-  const normalizedRoot = sessionsDir.endsWith("/") ? sessionsDir.slice(0, -1) : sessionsDir;
-  const prefix = `${normalizedRoot}/`;
-  if (!cwd.startsWith(prefix)) return null;
-
-  const rest = cwd.slice(prefix.length);
-  if (rest.length === 0) return null; // cwd === sessionsDir itself; no session-id segment
-
-  const firstSlash = rest.indexOf("/");
-  const minskySessionId = firstSlash === -1 ? rest : rest.slice(0, firstSlash);
-  if (!minskySessionId) return null;
-
+  const workspace = workspaceAt(cwd, sessionsDir, map);
+  if (!workspace) return null;
   const confidence =
-    firstSlash === -1 ? CWD_MATCH_EXACT_CONFIDENCE : CWD_MATCH_DESCENDANT_CONFIDENCE;
-  return { minskySessionId, confidence };
+    workspace.path === workspace.root
+      ? CWD_MATCH_EXACT_CONFIDENCE
+      : CWD_MATCH_DESCENDANT_CONFIDENCE;
+  return { minskySessionId: workspace.id, confidence };
 }
 
 /**

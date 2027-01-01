@@ -16,6 +16,14 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createTasksDispatchCommand, getTrackerForDispatch } from "./dispatch-command";
 import { clock, pass } from "@minsky/shared/test-support/fake-clock";
+import { FakeGitService } from "@minsky/domain/git/fake-git-service";
+import { RepositoryBackendType } from "@minsky/domain/repository";
+import { SessionStartParametersSchema } from "@minsky/domain/schemas/session-schemas";
+import type { FallbackFiles } from "@minsky/domain/session/clove/fallback";
+import { startSessionImpl } from "@minsky/domain/session/start-session-operations";
+import { FakeWorkspaceUtils } from "@minsky/domain/workspace/fake-workspace-utils";
+import { verifyWorkerSetup } from "../session/local-clove";
+import { CloveStartError } from "@minsky/domain/session/clove/workspace";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -408,6 +416,160 @@ describe("tasks_dispatch existing-task mode: type default + crash-safety resume 
     expect((await sessionProvider.listSessions()).length).toBe(1);
   });
 
+  test.each(["compile", "nested"])(
+    "cannot resume an opted-in ordinary fallback after a failed %s step",
+    async (failure) => {
+      const taskId = "mt#9102";
+      const { taskService, sessionProvider } = makeResumeFixtures(taskId, TASK_STATUS.READY);
+      const path = "/mock/ordinary-copy";
+      sessionProvider.getRepoPath = async () => path;
+      const files = new Map<string, string>();
+      const fallbackFiles: FallbackFiles = {
+        read: (name) => files.get(name),
+        create: (name, text) => {
+          files.set(name, text);
+        },
+        replace: (name, _expected, next) => {
+          files.set(name, JSON.stringify(next));
+        },
+      };
+      let starts = 0;
+      const start: DispatchSessionStarter = async ({ taskId: task, clove }) => {
+        starts++;
+        if (!clove) throw new Error("Expected initial opt-in");
+        return startSessionImpl(
+          SessionStartParametersSchema.parse({ task, quiet: true, packageManager: "bun" }),
+          {
+            taskService,
+            sessionDB: sessionProvider,
+            gitService: new FakeGitService(),
+            workspaceUtils: new FakeWorkspaceUtils(),
+            workspacePath: () => path,
+            getRepositoryBackend: async () => ({
+              repoUrl: "https://github.com/other/repo.git",
+              backendType: RepositoryBackendType.GITHUB,
+            }),
+            db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) },
+            clove: {
+              ...clove,
+              checkout: async () => ({ status: "ordinary", reason: "unsupported-repository" }),
+            },
+            isManaged: () => false,
+            fs: { exists: (file) => file.endsWith("package.json"), rm: async () => {} },
+            fallbackFiles,
+            snapshotWorktree: async () => new Map(),
+            installDependencies: async () => ({ success: true }),
+            installNestedDependencies: async () => {
+              if (failure === "nested") throw new Error("nested installation failed");
+              return { attempted: 0, succeeded: 0, failed: 0, results: [] };
+            },
+            compileCheckout: async () =>
+              failure === "compile"
+                ? { status: "failed", warning: "compile failed" }
+                : { status: "compiled", changedFiles: [] },
+          }
+        );
+      };
+      const dispatch = (cloveBinary?: string) => {
+        // Recreate the adapter on each call. Only the workspace files and records survive.
+        const command = createTasksDispatchCommand(
+          () => new FakePersistenceProvider(),
+          async () => sessionProvider,
+          throwingDep,
+          () => taskService,
+          undefined,
+          start,
+          undefined,
+          (id, dir, setup) =>
+            verifyWorkerSetup(id, dir, setup, {
+              managed: () => false,
+              verify: throwingDep,
+              fallbackFiles,
+            })
+        );
+        return command.execute(
+          {
+            taskId,
+            instructions: "work",
+            type: "implementation",
+            cloveBinary,
+            ...validPremise,
+          } as Parameters<typeof command.execute>[0],
+          { interface: "cli" }
+        );
+      };
+
+      const binary = "/opt/clove";
+      const first = await dispatch(binary);
+      const record = await sessionProvider.getSessionByTaskId(taskId);
+      expect(record?.status).toBe(SessionStatus.CREATED);
+      expect(await taskService.getTaskStatus(taskId)).toBe(TASK_STATUS.IN_PROGRESS);
+      const blocked = {
+        success: false,
+        sessionId: record?.sessionId,
+        setup: { source: "ordinary", ready: false, reason: failure },
+      };
+      expect(first).toMatchObject(blocked);
+      expect(first).not.toHaveProperty("prompt");
+      for (const flag of [undefined, binary]) {
+        const retry = await dispatch(flag);
+        expect(retry).toMatchObject(blocked);
+        expect(retry).not.toHaveProperty("prompt");
+      }
+      expect(starts).toBe(1);
+    }
+  );
+
+  test("a failed resume identifies a missing directory without disclosing provider text", async () => {
+    const taskId = "mt#9102";
+    const { taskService, sessionProvider, sessionRecord } = makeResumeFixtures(
+      taskId,
+      TASK_STATUS.IN_PROGRESS,
+      {}
+    );
+    sessionProvider.getRepoPath = async () => {
+      throw Object.assign(new Error("private provider path"), { code: "ENOENT" });
+    };
+    const cmd = makeCommandWithFixtures(taskService, sessionProvider);
+    const result = await cmd.execute({ taskId, instructions: "work", ...validPremise } as never);
+    expect(result).toMatchObject({
+      success: false,
+      sessionId: sessionRecord?.sessionId,
+      taskId,
+      reason: "workspace-directory",
+      detail: "Workspace directory was not found.",
+    });
+    expect(JSON.stringify(result)).not.toContain("private provider path");
+    expect(result).not.toHaveProperty("prompt");
+  });
+
+  test("checks the managed checkout again before resuming a stranded dispatch", async () => {
+    const taskId = "mt#9102";
+    const { taskService, sessionProvider, sessionRecord } = makeResumeFixtures(
+      taskId,
+      TASK_STATUS.IN_PROGRESS,
+      { status: SessionStatus.CREATED }
+    );
+    const setup = { source: "clove", ready: false, reason: "verification" } as const;
+    const command = createTasksDispatchCommand(
+      () => new FakePersistenceProvider(),
+      async () => sessionProvider,
+      throwingDep as never,
+      () => taskService,
+      undefined,
+      throwingDep as never,
+      undefined,
+      async () => setup
+    );
+    const result = await command.execute({
+      taskId,
+      instructions: "work",
+      ...validPremise,
+    } as never);
+    expect(result).toMatchObject({ success: false, sessionId: sessionRecord?.sessionId, setup });
+    expect(result).not.toHaveProperty("prompt");
+  });
+
   test("IN-PROGRESS with an ACTIVE (committed-work) session is refused, not resumed", async () => {
     const { taskService, sessionProvider } = makeResumeFixtures(
       "mt#9103",
@@ -464,6 +626,17 @@ describe("getTrackerForDispatch", () => {
       50 // generous relative to the instant-resolving fake
     );
     expect(result).toBe(fakeTracker as never);
+  });
+
+  test("releases its deadline when the tracker finishes early", async () => {
+    clock.useFakeTimers();
+    try {
+      const before = clock.getTimerCount();
+      await getTrackerForDispatch(async () => null);
+      expect(clock.getTimerCount()).toBe(before);
+    } finally {
+      clock.useRealTimers();
+    }
   });
 
   test("getTracker resolves to null -> returns null (tracker genuinely unavailable)", async () => {
@@ -841,6 +1014,106 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
     });
     return { taskService, sessionProvider, dispatch, specWrites, events, provider };
   }
+
+  const localStart = {
+    title: "Start",
+    instructions: "work",
+    ...validPremise,
+    cloveBinary: "/opt/clove",
+  };
+  const cli = { interface: "cli" };
+
+  test("refuses a raw remote Clove request before creating the task", async () => {
+    const { dispatch, taskService } = makeFixtures();
+    await expect(dispatch(localStart)).rejects.toThrow(/local CLI/);
+    expect(await taskService.listTasks()).toHaveLength(0);
+  });
+
+  test("keeps a minted task open when the provider retains its reservation", async () => {
+    const { taskService, provider, sessionProvider } = makeFixtures();
+    const command = createTasksDispatchCommand(
+      () => provider,
+      async () => sessionProvider,
+      throwingDep as never,
+      () => taskService,
+      undefined,
+      async ({ clove }) => {
+        if (!clove) throw new Error("Missing local pilot");
+        throw new CloveStartError("reserved", "retained", "registration");
+      }
+    );
+    const result = await command.execute(localStart as never, cli);
+    const [created] = await taskService.listTasks();
+    expect(created?.status).toBe(TASK_STATUS.READY);
+    expect(result).toMatchObject({
+      success: false,
+      taskId: created?.id,
+      sessionId: "reserved",
+      reason: "registration",
+      status: "retained",
+    });
+    expect(result).not.toHaveProperty("prompt");
+  });
+
+  test.each(["install", "nested", "compile"])(
+    "a failed %s in a fresh pilot start keeps the new task without a prompt",
+    async (reason) => {
+      const { taskService, sessionProvider, provider } = makeFixtures();
+      const setup = { source: "ordinary", ready: false, reason } as const;
+      const cmd = createTasksDispatchCommand(
+        () => provider,
+        async () => sessionProvider,
+        throwingDep as never,
+        () => taskService,
+        undefined,
+        async () => ({ sessionId: "incomplete", setup })
+      );
+      const result = await cmd.execute(localStart as never, cli);
+      const [created] = await taskService.listTasks();
+      expect(created?.status).toBe(TASK_STATUS.READY);
+      expect(result).toMatchObject({
+        success: false,
+        setup,
+        taskId: created?.id,
+        sessionId: "incomplete",
+      });
+      expect(result).not.toHaveProperty("prompt");
+    }
+  );
+
+  test("returns a fresh managed prompt only after checking the actual checkout", async () => {
+    const { taskService, sessionProvider, provider } = makeFixtures();
+    const setup = { source: "clove", ready: true, reason: "prepared" } as const;
+    const sessionId = "fresh-workspace";
+    const checked: string[] = [];
+    const command = createTasksDispatchCommand(
+      () => provider,
+      async () => sessionProvider,
+      throwingDep as never,
+      () => taskService,
+      undefined,
+      async ({ taskId, clove }) => {
+        if (!clove) throw new Error("Missing local pilot");
+        await sessionProvider.addSession({
+          sessionId,
+          taskId,
+          repoName: "minsky",
+          repoUrl: "https://github.com/edobry/minsky.git",
+          createdAt: "2026-12-20T00:00:00Z",
+          status: SessionStatus.CREATED,
+        });
+        return { sessionId, setup };
+      },
+      undefined,
+      async (id, _dir, reported) => {
+        checked.push(id);
+        return reported;
+      }
+    );
+    const result = await command.execute(localStart as never, cli);
+    expect(checked).toEqual([sessionId]);
+    expect(result).toMatchObject({ success: true, setup, sessionId, prompt: expect.any(String) });
+  });
 
   test("records one workspace that another conversation sees without a claim", async () => {
     const { dispatch, events, sessionProvider, provider } = makeFixtures();

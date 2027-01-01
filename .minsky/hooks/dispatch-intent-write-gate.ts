@@ -117,6 +117,13 @@ import {
 import { MCP_COMMAND_EFFECTS } from "@minsky/shared/tool-effect";
 import { workspaceEditToolName } from "./edited-file-paths";
 import { SESSION_DIR_RE } from "./check-guessed-session-path";
+import { dirname, join, resolve } from "node:path";
+import { CLOVE, workspaceId } from "@minsky/domain/utils/managed-workspace-path";
+import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  mapWorkspacePath,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
@@ -197,14 +204,22 @@ export function cloneSessionDirRegex(): RegExp {
  * guard treats this as "no declaration can match" (allow), NOT as a read
  * error.
  */
-export function resolveSessionIdFromInput(input: ToolHookInput): string | null {
+export function resolveSessionIdFromInput(
+  input: ToolHookInput,
+  map: WorkspacePathMapper = mapWorkspacePath
+): string | null {
   const fromToolInput = input.tool_input?.["sessionId"];
   if (typeof fromToolInput === "string" && fromToolInput.trim().length > 0) {
     return fromToolInput.trim();
   }
 
-  const cwd = input.cwd;
+  if (!input.cwd) return null;
+  const sessions = getSessionsDir();
+  const cwd = map(input.cwd, sessions);
   if (!cwd) return null;
+  if (cwd.startsWith(`${sessions}/`)) {
+    return cwd.slice(sessions.length + 1).split("/")[0] || null;
+  }
 
   // Fresh regex per call to avoid shared lastIndex state across invocations
   // (SESSION_DIR_RE is a `g`-flagged module-level constant) — cloned with its
@@ -224,7 +239,10 @@ export function resolveSessionIdFromInput(input: ToolHookInput): string | null {
  * as the task too, because a task id is accepted there), the workspace the caller stands in, the
  * `task` input.
  */
-export function resolveCallTarget(input: ToolHookInput): {
+export function resolveCallTarget(
+  input: ToolHookInput,
+  map?: WorkspacePathMapper
+): {
   sessionId: string | null;
   task: string | null;
 } {
@@ -232,7 +250,7 @@ export function resolveCallTarget(input: ToolHookInput): {
     typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   const named = text(input.tool_input?.["sessionId"]);
   if (named) return { sessionId: named, task: named };
-  const folder = resolveSessionIdFromInput(input);
+  const folder = resolveSessionIdFromInput(input, map);
   if (folder) return { sessionId: folder, task: null };
   return { sessionId: null, task: text(input.tool_input?.["task"]) };
 }
@@ -258,7 +276,8 @@ export function resolveCallTarget(input: ToolHookInput): {
 export function decideFromPayload(
   input: ToolHookInput,
   declarations: DispatchIntentDeclaration[],
-  nowMs: number
+  nowMs: number,
+  map?: WorkspacePathMapper
 ): DispatchIntentGateDecision {
   if (!isGatedTool(input.tool_name)) {
     return { decision: "allow", reason: "tool is not gated by dispatch-intent-write-gate" };
@@ -267,7 +286,23 @@ export function decideFromPayload(
     // Main-thread calls are unaffected by this guard.
     return { decision: "allow", reason: "not a subagent context" };
   }
-  const { sessionId, task } = resolveCallTarget(input);
+  const { sessionId, task } = resolveCallTarget(input, map);
+  // Without proof neither spelling establishes identity. Both still carry a
+  // matching restriction, in addition to any restriction on the named task.
+  const cwd = input.cwd?.replace(/\/+$/, "");
+  if (!sessionId && cwd && resolve(cwd) === cwd) {
+    const sessions = getSessionsDir();
+    const logical = `${sessions}/`;
+    const mounts = `${join(dirname(sessions), CLOVE, "mounts")}/`;
+    const physical = cwd.startsWith(mounts);
+    if (physical || cwd.startsWith(logical)) {
+      const [candidate, folder] = cwd.slice(physical ? mounts.length : logical.length).split("/");
+      const id = workspaceId.safeParse(candidate);
+      if (id.success && (!physical || folder === "repo")) {
+        return decideDispatchIntentGate(id.data, declarations, nowMs, task);
+      }
+    }
+  }
   return decideDispatchIntentGate(sessionId, declarations, nowMs, task);
 }
 

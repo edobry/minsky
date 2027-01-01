@@ -23,9 +23,9 @@ import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
  * in-process. See that hook's `resolveTargetTaskId` for the DISPATCH_TOOL branch.
  *
  * Title mode (mt#6105): the call creates its own task, so it walks it to READY like an
- * existing one, and if anything after the creation throws it CLOSES that task and names it in
- * the error (`dispatch-minted-task.ts`). It does not leave it for a resume: the caller never
- * had its id. A session already started is named too and left in place.
+ * existing one. An ordinary exception closes that task and names it in the error
+ * (`dispatch-minted-task.ts`). A retained allocation keeps the task open for reconciliation.
+ * Return both ids for a setup failure so a caller can inspect the existing workspace.
  *
  * Crash-safety (mt#2695): a `taskId` dispatch that fails mid-pipeline — after the status walk +
  * session_start but before prompt generation completes — is made re-dispatchable by RESUME,
@@ -69,6 +69,14 @@ import {
   ENFORCEMENT_ENABLED as BARE_PROHIBITION_ENFORCEMENT_ENABLED,
 } from "@minsky/domain/validation/negative-constraint";
 import { emitSessionStartedEvent, workspaceActor } from "../session/workspace-events.ts";
+import {
+  cloveBinaryParam,
+  cloveFailure,
+  requestedClovePilot,
+  verifyWorkerSetup,
+  workerSetupFailure,
+} from "../session/local-clove";
+import type { WorkspaceSetup } from "@minsky/domain/session/clove/workspace";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 import { closingMintedTask, walkTaskToReady } from "./dispatch-minted-task";
 import type { MintedTask } from "./dispatch-minted-task";
@@ -88,12 +96,13 @@ import {
 
 const tasksDispatchParams = {
   ...workerParameters,
+  cloveBinary: cloveBinaryParam,
   title: {
     schema: z.string().optional(),
     description:
       "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). " +
-      "The new task is walked to READY and dispatched; if anything fails after it is created, " +
-      "it is closed and the error names it.",
+      "The new task is walked to READY. An ordinary dispatch error closes and names it. " +
+      "On a pilot setup failure, inspect the reported task and workspace before retrying.",
     required: false,
   },
   taskId: {
@@ -391,7 +400,9 @@ export function createTasksDispatchCommand(
    */
   getTracker?: () => Promise<SubagentDispatchTracker | null>,
   startSession: DispatchSessionStarter = startDispatchSession,
-  authorPathKind?: AuthorPathKind
+  authorPathKind?: AuthorPathKind,
+  verifySetup: typeof verifyWorkerSetup = verifyWorkerSetup,
+  preparePlan: typeof planWorker = planWorker
 ) {
   const taskDeps = () => ({
     persistenceProvider: getPersistenceProvider(),
@@ -411,6 +422,7 @@ export function createTasksDispatchCommand(
       minted: MintedTask = {}
     ) => {
       const p = params;
+      const clove = requestedClovePilot(p.cloveBinary, context);
 
       // Defensive default (mt#2695): `defaultValue: "implementation"` on the `type` param def
       // above is what actually applies the default at the MCP/CLI boundaries — the Zod
@@ -458,7 +470,7 @@ export function createTasksDispatchCommand(
         principalHoldQuote: p.principalHoldQuote,
       });
       const isExistingTaskMode = Boolean(p.taskId);
-      const plan = explicitWorker(p) ? await planWorker(p, context?.interface) : undefined;
+      const plan = explicitWorker(p) ? await preparePlan(p, context?.interface) : undefined;
       // Validate before walking task status, creating a task, or starting a workspace.
       if (plan || !isExistingTaskMode) parseScopeFileList(p.scope, "/");
       // A process can identify the client without identifying a conversation.
@@ -644,6 +656,7 @@ export function createTasksDispatchCommand(
       // stale/orphaned liveness), so a resumed dispatch reuses the existing sessionId directly
       // instead of calling `.start()` at all.
       let sessionId: string;
+      let setup: WorkspaceSetup | undefined;
       if (resumedSessionId) {
         sessionId = resumedSessionId;
         log.debug("[tasks.dispatch] Resuming stranded dispatch — reusing session", {
@@ -652,13 +665,19 @@ export function createTasksDispatchCommand(
         });
       } else {
         log.debug("[tasks.dispatch] Starting session", { taskId });
-        const sessionResult = await startSession({
-          taskId,
-          // mt#5417: CLI-only caller location; see sessionStartCallerDir.
-          callerDir: sessionStartCallerDir(context),
-          sessionProvider: dispatchSessionProvider,
-          taskService: getTaskService(),
-        });
+        let sessionResult: Awaited<ReturnType<DispatchSessionStarter>>;
+        try {
+          sessionResult = await startSession({
+            taskId,
+            clove,
+            callerDir: sessionStartCallerDir(context),
+            sessionProvider: dispatchSessionProvider,
+            taskService: getTaskService(),
+          });
+        } catch (error) {
+          // A reservation can outlive a failed start, even without a workspace row.
+          return { ...cloveFailure(error), taskId, harness };
+        }
 
         if (!sessionResult?.sessionId) {
           if (!isExistingTaskMode) throw new Error("session start returned no session");
@@ -672,6 +691,8 @@ export function createTasksDispatchCommand(
 
         sessionId = sessionResult.sessionId;
         minted.sessionId = sessionId;
+        setup = sessionResult.setup;
+        minted.managed = setup?.source === "clove" || (Boolean(clove) && !setup);
         await emitSessionStartedEvent(
           getPersistenceProvider,
           { sessionId, taskId },
@@ -687,6 +708,7 @@ export function createTasksDispatchCommand(
         if (plan.target.workerContext === "synthetic") {
           return {
             ...preparedWorker(plan, p, taskId, sessionId),
+            ...(setup && { setup }),
             premise,
             statusWalk,
             mode: "existing",
@@ -700,7 +722,42 @@ export function createTasksDispatchCommand(
       );
 
       const sessionProvider = dispatchSessionProvider;
-      const sessionDir = await resolveSessionDirectory(sessionId, sessionProvider);
+      const unavailable = (reason: string) => ({
+        ...workerSetupFailure(sessionId, taskId, reason, setup),
+        harness,
+      });
+      if (setup && !setup.ready) return unavailable(setup.reason);
+      if (clove && !resumedSessionId && !setup) return unavailable("missing-setup");
+
+      let sessionDir: string;
+      try {
+        sessionDir = await resolveSessionDirectory(sessionId, sessionProvider);
+      } catch (error) {
+        if (!resumedSessionId && !setup) throw error;
+        if (setup) setup = { ...setup, ready: false, reason: "verification" };
+        // A provider can include a private mount path or credentials in the original error.
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        const detail =
+          code === "ENOENT"
+            ? "Workspace directory was not found."
+            : code === "EACCES" || code === "EPERM"
+              ? "Workspace directory access was denied."
+              : "Could not resolve the workspace directory. Check the workspace record and path.";
+        return { ...unavailable("workspace-directory"), detail };
+      }
+      try {
+        const verified = await verifySetup(sessionId, sessionDir, setup);
+        if (setup?.source === "clove" && verified?.source !== "clove") {
+          setup = { ...setup, ready: false, reason: "verification" };
+        } else {
+          setup = verified ?? setup;
+        }
+      } catch (error) {
+        if (!resumedSessionId && !setup) throw error;
+        if (setup) setup = { ...setup, ready: false, reason: "verification" };
+        return unavailable("verification");
+      }
+      if (setup && !setup.ready) return unavailable(setup.reason);
       const plainTaskId = taskId.replace(/^mt#/, "").replace(/^#/, "");
 
       // mt#1279: shared with session.generate_prompt — one split, one prose
@@ -772,6 +829,7 @@ export function createTasksDispatchCommand(
       if (plan) {
         return {
           ...preparedWorker(plan, p, taskId, sessionId, promptResult),
+          ...(setup && { setup }),
           premise,
           statusWalk,
           mode: "existing",
@@ -881,6 +939,7 @@ export function createTasksDispatchCommand(
         // that crashed after session creation but before prompt generation, rather than
         // creating a new session.
         resumed: Boolean(resumedSessionId),
+        ...(setup && { setup }),
         sessionId,
         sessionDir,
         harness,

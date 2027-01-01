@@ -52,6 +52,8 @@ export interface StashRestoreOutcome {
  */
 export interface SessionUpdateResult {
   session: Session;
+  /** Verified state of a managed checkout after the merge and stash restoration. */
+  setup?: import("./clove/workspace").WorkspaceSetup;
   /** Present only when a stash was created during this update. */
   stashRestore?: StashRestoreOutcome;
   /**

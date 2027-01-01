@@ -123,6 +123,14 @@ describe("state dir resolution", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveWorkspaceKey", () => {
+  test("a verified mounted checkout uses its own key and cannot replace main state", () => {
+    const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+    const physical = `/state/minsky/clove/mounts/${id}/repo`;
+    const logical = `${getSessionsDir()}/${id}`;
+    expect(resolveWorkspaceKey(physical, () => logical)).toBe(id);
+    expect(() => resolveWorkspaceKey(physical, () => undefined)).toThrow("workspace");
+  });
+
   test('returns "main" for paths outside the sessions dir', () => {
     expect(resolveWorkspaceKey("/Users/edobry/Projects/minsky")).toBe(MAIN_WORKSPACE_KEY);
     expect(resolveWorkspaceKey("/tmp/whatever")).toBe(MAIN_WORKSPACE_KEY);
@@ -322,6 +330,17 @@ describe("writeCurrentCockpitState / readCurrentCockpitState / removeCurrentCock
     expect(readCurrentCockpitState(cwd)?.port).toBe(3838);
   });
 
+  test("records the resolved logical path instead of the caller's spelling", () => {
+    const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const root = path.join(getSessionsDir(), id);
+    const state = writeCurrentCockpitState(
+      { pid: 22, port: 3838, url: "http://localhost:3838" },
+      `${root}/packages/../web`
+    );
+    expect(state.workspaceId).toBe(id);
+    expect(readCockpitState(id)?.workspacePath).toBe(path.join(root, "web"));
+  });
+
   test("write fills startedAt with an ISO timestamp by default", () => {
     const cwd = FAKE_MAIN_CWD;
     const before = new Date().toISOString();
@@ -333,6 +352,40 @@ describe("writeCurrentCockpitState / readCurrentCockpitState / removeCurrentCock
     // Lexicographic comparison is valid for ISO-8601 strings.
     expect(state.startedAt >= before).toBe(true);
     expect(state.startedAt <= after).toBe(true);
+  });
+
+  test("an unverifiable location has no port authority, even if main owns the port", () => {
+    const mount = path.join(path.dirname(getSessionsDir()), "clove", "mounts", "missing", "repo");
+    const main = sampleState();
+    writeCockpitState(main);
+    expect(readCurrentCockpitState(mount)).toBeNull();
+    expect(() => writeCurrentCockpitState(main, mount)).toThrow("workspace path");
+    expect(readCockpitState(MAIN_WORKSPACE_KEY)).toEqual(main);
+  });
+
+  test("shutdown uses the recorded workspace even after the mount disappears", () => {
+    const id = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const root = path.dirname(getSessionsDir());
+    const mount = path.join(root, "clove", "mounts", id, "repo");
+    const state = sampleState({ workspaceId: id, workspacePath: path.join(getSessionsDir(), id) });
+    const main = sampleState();
+    writeCockpitState(main);
+    writeCockpitState(state);
+
+    expect(() => resolveWorkspaceKey(mount)).toThrow("workspace path");
+    expect(() => removeCurrentCockpitState(mount)).not.toThrow();
+    expect(readCockpitState(id)).toEqual(state);
+    expect(() => removeCurrentCockpitState(state)).not.toThrow();
+    expect(readCockpitState(id)).toBeNull();
+    expect(readCockpitState(MAIN_WORKSPACE_KEY)).toEqual(main);
+  });
+
+  test("an older daemon never removes the state of its replacement", () => {
+    const previous = sampleState();
+    const replacement = sampleState({ startedAt: "2026-05-18T18:05:00.000Z" });
+    writeCockpitState(replacement);
+    removeCurrentCockpitState(previous);
+    expect(readCockpitState(previous.workspaceId)).toEqual(replacement);
   });
 
   test("remove clears the current workspace's file", () => {

@@ -2,8 +2,11 @@ import { expect, test } from "bun:test";
 import { isolatedMinsky } from "../../../../utils/test-utils/isolated-environment";
 import { createPartialMock } from "../../../../utils/test-utils/mocking";
 import { buildAgyInput, type preparedWorker } from "../session/worker-handoff";
+import type { verifyWorkerSetup } from "../session/local-clove";
 import { createSessionGeneratePromptCommand } from "../session/prompt-command";
 import type { SessionCommandDependencies } from "../session/types";
+import type { AuthorPathKind } from "@minsky/domain/session/parent-publication";
+import { selectWorker } from "@minsky/domain/session/worker-preparation";
 import { checkWorkerReceipt, prepareIdentity } from "@minsky/domain/session/worker-receipt";
 import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -89,11 +92,17 @@ test("a busy native launch retries through the original workspace with zero invo
   expect(await taskService.listTasks()).toHaveLength(1);
 });
 
-function projectHandlers() {
+const checkout = "/mock/isolated-copy";
+
+function projectHandlers(
+  verifySetup: typeof verifyWorkerSetup = async () => undefined,
+  authorPathKind?: AuthorPathKind
+) {
   const taskService = new FakeTaskService({
     initialTasks: [{ id: taskId, title: "Existing", status: TASK_STATUS.IN_PROGRESS }],
   });
   const sessionProvider = new FakeSessionProvider({
+    repoPath: checkout,
     initialSessions: [
       {
         sessionId: workspaceId,
@@ -108,8 +117,11 @@ function projectHandlers() {
   const unexpected = (): never => {
     throw new Error("Preparation attempted a write");
   };
-  const direct = createSessionGeneratePromptCommand(async () =>
-    createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService })
+  const direct = createSessionGeneratePromptCommand(
+    async () => createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService }),
+    undefined,
+    authorPathKind,
+    verifySetup
   );
   const dispatch = createTasksDispatchCommand(
     () => new FakePersistenceProvider(),
@@ -117,7 +129,9 @@ function projectHandlers() {
     unexpected,
     () => taskService,
     unexpected,
-    unexpected
+    unexpected,
+    authorPathKind,
+    verifySetup
   );
   return [
     (args: Record<string, unknown>) =>
@@ -136,6 +150,151 @@ const project = {
   model,
   workerCatalog: JSON.stringify([{ model, efforts: [] }]),
 };
+
+for (const setup of [
+  { source: "clove", ready: false, reason: "verification" },
+  { source: "ordinary", ready: false, reason: "install" },
+] as const) {
+  test(`both project handoffs refuse an unready ${setup.source} copy before returning a prompt`, async () => {
+    for (const prepare of projectHandlers(async (id, path) => {
+      if (id !== workspaceId || path !== checkout) throw new Error("Wrong workspace");
+      return setup;
+    })) {
+      const result = await prepare({
+        ...project,
+        type: "implementation",
+        intent: "implementation",
+      });
+      expect(result).toMatchObject({ success: false, sessionId: workspaceId, taskId, setup });
+      expect(result).not.toHaveProperty("prompt");
+      expect(result).not.toHaveProperty("handoff");
+    }
+  });
+}
+
+test("both project handoffs report the verified setup when retrying the same copy", async () => {
+  const verified = { source: "clove", ready: true, reason: "verified" } as const;
+  let ready = false;
+  const handlers = projectHandlers(async () =>
+    ready ? verified : { source: "clove", ready: false, reason: "verification" }
+  );
+  for (const prepare of handlers) {
+    ready = false;
+    const request = { ...project, intent: "read-only" };
+    expect(await prepare(request)).toMatchObject({ success: false, sessionId: workspaceId });
+    ready = true;
+    expect(await prepare(request)).toMatchObject({
+      status: "prepared",
+      sessionId: workspaceId,
+      setup: verified,
+    });
+  }
+});
+
+test("both project handoffs check readiness before inspecting files for parent publication", async () => {
+  const file = "src/owned.ts";
+  const paths: string[] = [];
+  let ready = false;
+  const setup = { source: "clove", ready: true, reason: "verified" } as const;
+  const handlers = projectHandlers(
+    async () => (ready ? setup : { ...setup, ready: false, reason: "verification" }),
+    (root, path) => {
+      paths.push(path);
+      return root === checkout && path === file ? "file" : "invalid";
+    }
+  );
+  const request = {
+    ...project,
+    type: "implementation",
+    intent: "parent-publishes",
+    scope: file,
+    workerContext: "project",
+    billingRoute: "subscription",
+  };
+
+  for (const prepare of handlers) {
+    ready = false;
+    paths.length = 0;
+    const refusal = await prepare(request);
+    expect(refusal).toMatchObject({ success: false, setup: { ready: false } });
+    expect(refusal).not.toHaveProperty("handoff");
+    expect(paths).toEqual([]);
+
+    ready = true;
+    expect(await prepare(request)).toMatchObject({
+      status: "prepared",
+      setup,
+      handoff: { prepared: { publication: { intent: request.intent, files: [file] } } },
+    });
+    expect(paths).toContain(file);
+  }
+});
+
+test("synthetic preparation reports a failed setup without granting project access", async () => {
+  const taskService = new FakeTaskService({
+    initialTasks: [{ id: taskId, title: "Existing", status: TASK_STATUS.READY }],
+  });
+  const sessionProvider = new FakeSessionProvider();
+  const setup = { source: "clove", ready: false, reason: "verification" } as const;
+  const unexpected = (): never => {
+    throw new Error("Unexpected project dependency read");
+  };
+  const dispatch = createTasksDispatchCommand(
+    () => new FakePersistenceProvider(),
+    async () => sessionProvider,
+    unexpected,
+    () => taskService,
+    undefined,
+    async ({ taskId: requested, clove }) => {
+      if (!clove) throw new Error("The original pilot request was lost");
+      await taskService.setTaskStatus(requested, TASK_STATUS.IN_PROGRESS);
+      await sessionProvider.addSession({
+        taskId: requested,
+        sessionId: workspaceId,
+        createdAt: "2026-01-01T12:00:00Z",
+        status: SessionStatus.CREATED,
+        repoName: "fixture",
+        repoUrl: "https://example.com/fixture",
+      });
+      return { sessionId: workspaceId, setup };
+    },
+    undefined,
+    unexpected,
+    // Only a trusted local picker can allocate on a fresh task. No client is run here.
+    async (request) => ({
+      target: selectWorker(request, [{ model, efforts: [] }]),
+      parentClient: "claude-code",
+      catalogSource: "local",
+    })
+  );
+  const result = await dispatch.execute(
+    {
+      taskId,
+      ...premise,
+      instructions,
+      callerActorId: "com.anthropic.claude-code:conv:3568db31-b8f0-4615-95b7-3ce92f04bfdb",
+      targetClient: "antigravity",
+      model,
+      type: "review",
+      cloveBinary: "/opt/clove",
+      workerContext: "synthetic",
+      intent: "read-only",
+    } as never,
+    { interface: "cli" }
+  );
+  expect(result).toMatchObject({ status: "prepared", prompt: instructions, setup });
+  expect(result).not.toHaveProperty("sessionDir");
+});
+
+test("synthetic handoffs never touch the project's dependency tree", async () => {
+  const failOnAccess = async (): Promise<never> => {
+    throw new Error("Unexpected project access");
+  };
+  for (const prepare of projectHandlers(failOnAccess)) {
+    const result = await prepare({ ...project, workerContext: "synthetic", intent: "read-only" });
+    expect(result).toMatchObject({ status: "prepared", prompt: instructions });
+  }
+});
 
 test("preparing with an unknown caller and reported list writes no workspace declarations", async () => {
   const prev = process.env.MINSKY_STATE_DIR;

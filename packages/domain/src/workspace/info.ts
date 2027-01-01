@@ -7,7 +7,12 @@
  */
 
 import { existsSync } from "fs";
-import { join, resolve, sep, relative, isAbsolute } from "path";
+import { join, resolve } from "path";
+import {
+  mapWorkspacePath,
+  workspaceAt,
+  type WorkspacePathMapper,
+} from "../session/clove/workspace-path";
 import { parseYamlText } from "../configuration/parse-config-text";
 import { readFileSync } from "fs";
 import { getSessionsDir } from "@minsky/shared/paths";
@@ -49,6 +54,7 @@ export interface WorkspaceInfo {
  * test callers inject mocks to avoid real-filesystem and real-DB access.
  */
 export interface WorkspaceInfoDeps {
+  mapWorkspacePath?: WorkspacePathMapper;
   /** Session provider used to resolve taskId from sessionId. */
   sessionProvider?: SessionProviderInterface;
   /** File-system shim — production uses node:fs; tests inject fakes. */
@@ -71,33 +77,15 @@ export interface WorkspaceInfoDeps {
  * We check the actual sessions dir (respecting XDG_STATE_HOME overrides) so
  * tests can inject a custom path via the environment variable.
  */
-export function detectSessionWorkspace(cwd: string): {
+export function detectSessionWorkspace(
+  cwd: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+): {
   isSession: boolean;
   sessionId?: string;
 } {
-  const sessionsDir = getSessionsDir();
-  const normalizedCwd = resolve(cwd);
-  const normalizedSessionsDir = resolve(sessionsDir);
-
-  // Use path.relative for separator-agnostic membership check.
-  // If `relative` starts with ".." or is absolute, cwd is outside the sessions dir.
-  const rel = relative(normalizedSessionsDir, normalizedCwd);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
-    return { isSession: false };
-  }
-
-  // Empty rel means cwd === sessionsDir — that's the root, not a session workspace.
-  if (rel === "") {
-    return { isSession: false };
-  }
-
-  // Extract first segment as sessionId using the platform path separator.
-  const sessionId = rel.split(sep)[0];
-  if (!sessionId) {
-    return { isSession: false };
-  }
-
-  return { isSession: true, sessionId };
+  const workspace = workspaceAt(cwd, getSessionsDir(), map);
+  return workspace ? { isSession: true, sessionId: workspace.id } : { isSession: false };
 }
 
 /**
@@ -162,13 +150,18 @@ export async function getWorkspaceInfo(
   cwd?: string,
   deps?: WorkspaceInfoDeps
 ): Promise<WorkspaceInfo> {
-  const resolvedCwd = resolve(cwd ?? process.cwd());
+  const raw = cwd ?? process.cwd();
+  const input = raw.startsWith("/") ? raw : resolve(raw);
+  const logical = (deps?.mapWorkspacePath ?? mapWorkspacePath)(input, getSessionsDir());
+  const resolvedCwd = resolve(logical ?? input);
+  if (!logical) return { cwd: resolvedCwd, isMainWorkspace: false, isSessionWorkspace: false };
 
   // --- File-system shim ---
   const fs = deps?.fileSystem ?? { existsSync, readFileSync };
 
   // --- Session detection ---
-  const { isSession, sessionId } = detectSessionWorkspace(resolvedCwd);
+  // Use the same proof for the reported cwd and identity.
+  const { isSession, sessionId } = detectSessionWorkspace(resolvedCwd, (path) => path);
 
   // --- Config path ---
   const configPath = join(resolvedCwd, ".minsky", "config.yaml");

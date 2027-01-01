@@ -2363,8 +2363,13 @@
               "values": ["subscription"]
             },
             {
+              "flags": ["--clove-binary"],
+              "description": "Local macOS CLI only. Try the Clove pilot for this start using the absolute path to the pinned executable. The ordinary checkout remains the default.",
+              "takesValue": true
+            },
+            {
               "flags": ["--title"],
-              "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). The new task is walked to READY and dispatched; if anything fails after it is created, it is closed and the error names it.",
+              "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). The new task is walked to READY. An ordinary dispatch error closes and names it. On a pilot setup failure, inspect the reported task and workspace before retrying.",
               "takesValue": true
             },
             {
@@ -2441,6 +2446,11 @@
           "name": "prepare-claude-handoff",
           "description": "Prepare (never run) a Claude worker handoff for a Codex supervisor: a validated task session, a bounded lean prompt and launch steps. Starts no model, changes no task status and is idempotent per task. For a caller already inside Claude Code, use tasks_dispatch instead.",
           "options": [
+            {
+              "flags": ["--clove-binary"],
+              "description": "Local macOS CLI only. Try the Clove pilot for this start using the absolute path to the pinned executable. The ordinary checkout remains the default.",
+              "takesValue": true
+            },
             {
               "flags": ["--instructions"],
               "description": "Work instructions for the Claude worker. Keep it short and point at the task spec; an over-long body is refused rather than truncated.",
@@ -3174,6 +3184,11 @@
           "name": "start",
           "description": "Start a new session",
           "options": [
+            {
+              "flags": ["--clove-binary"],
+              "description": "Local macOS CLI only. Try the Clove pilot for this start using the absolute path to the pinned executable. The ordinary checkout remains the default.",
+              "takesValue": true
+            },
             {
               "flags": ["-t", "--task"],
               "description": "Task ID to associate with the session (required if --description not provided)",

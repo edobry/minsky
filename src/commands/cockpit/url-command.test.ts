@@ -28,6 +28,17 @@ function deps(states: Record<string, CockpitState>, alivePids: number[]): Resolv
 }
 
 describe("resolveRunningCockpit (mt#3800)", () => {
+  test("an unverified mount can only fall back to a live main cockpit", () => {
+    const cwd = path.join(path.dirname(getSessionsDir()), "clove", "mounts", SESSION_ID, "repo");
+    const main = stateFor("main", 222, 3737);
+    const states = { main, [SESSION_ID]: stateFor(SESSION_ID, 111, 3901) };
+    expect(resolveRunningCockpit(cwd, deps(states, [111, 222]))).toEqual({
+      state: main,
+      source: "main",
+    });
+    expect(resolveRunningCockpit(cwd, deps(states, [111]))).toBeNull();
+  });
+
   test("prefers a live cockpit started in this workspace", () => {
     const own = stateFor(SESSION_ID, 111, 3901);
     const main = stateFor("main", 222, 3737);

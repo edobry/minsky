@@ -12,12 +12,14 @@ import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provide
 import { SessionStatus } from "@minsky/domain/session/types";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { verifyWorkerSetup } from "../session/local-clove";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import {
   CLAUDE_HANDOFF_COMMAND_ID,
   createPrepareClaudeHandoffCommand,
 } from "./prepare-claude-handoff-command";
 
+const CALLER_ACTOR = "com.openai.codex:conv:abc";
 const WORKSPACE_ID = "11111111-2222-4333-8444-555555555555";
 
 const validPremise = {
@@ -39,6 +41,128 @@ describe("tasks.prepare-claude-handoff adapter", () => {
     expect(classifyTool(CLAUDE_HANDOFF_COMMAND_ID)).toBe("mutates");
   });
 
+  test("refuses a raw remote request to select a host executable", async () => {
+    await expect(
+      makeCommand().execute(
+        {
+          taskId: "mt#9001",
+          instructions: "work",
+          ...validPremise,
+          cloveBinary: "/opt/clove",
+        } as never,
+        { interface: "mcp" } as never
+      )
+    ).rejects.toThrow(/local CLI/);
+  });
+
+  test("withholds a failed start and rechecks managed readiness on every retry", async () => {
+    const sessions = new FakeSessionProvider({ initialSessions: [] });
+    const taskId = "mt#9001";
+    const tasks = new FakeTaskService({
+      initialTasks: [{ id: taskId, title: "Paint", status: "READY" }] as never,
+    });
+    const failed = { source: "clove", ready: false, reason: "compile" } as const;
+    let ready = false;
+    let optedIn = false;
+    const command = createPrepareClaudeHandoffCommand(
+      async () => sessions,
+      () => tasks,
+      undefined,
+      undefined,
+      {
+        startSession: async (id, pilot) => {
+          optedIn = Boolean(pilot);
+          await sessions.addSession({
+            sessionId: WORKSPACE_ID,
+            taskId: id,
+            repoName: "r",
+            repoUrl: "u",
+            createdAt: "2026-12-20T00:00:00Z",
+            status: SessionStatus.CREATED,
+          });
+          return { sessionId: WORKSPACE_ID, setup: failed };
+        },
+        resolveSessionDir: async () => "/mock/workspace",
+        workspaceReady: async () => true,
+        dependenciesReady: async () => true,
+        verifyWorkerSetup: async () => ({ source: "clove", ready, reason: "verification" }),
+      }
+    );
+    const prepare = (cloveBinary?: string) =>
+      command.execute(
+        {
+          taskId,
+          cloveBinary,
+          instructions: "work",
+          callerActorId: CALLER_ACTOR,
+          ...validPremise,
+        } as never,
+        { interface: "cli" } as never
+      );
+    const first = await prepare("/opt/clove");
+    expect(optedIn).toBe(true);
+    expect(first).toMatchObject({ status: "blocked", sessionId: WORKSPACE_ID, setup: failed });
+    expect(first).not.toHaveProperty("prompt");
+    const retry = await prepare();
+    expect(retry).toMatchObject({ status: "blocked", setup: { ready: false } });
+    expect(retry).not.toHaveProperty("prompt");
+    ready = true;
+    expect(await prepare()).toMatchObject({ status: "prepared", reused: true, setup: { ready } });
+  });
+
+  test.each(["compile", "nested", "pending"])(
+    "withholds a reused ordinary fallback when its recorded setup is %s",
+    async (reason) => {
+      const taskId = "mt#9001";
+      const sessions = new FakeSessionProvider({
+        initialSessions: [
+          {
+            sessionId: WORKSPACE_ID,
+            taskId,
+            repoName: "r",
+            repoUrl: "u",
+            createdAt: "2026-12-20T00:00:00Z",
+            status: SessionStatus.CREATED,
+          },
+        ],
+      });
+      const tasks = new FakeTaskService({
+        initialTasks: [{ id: taskId, title: "Paint", status: "READY" }],
+      });
+      const setup = { source: "ordinary", ready: false, reason };
+      const command = createPrepareClaudeHandoffCommand(
+        async () => sessions,
+        () => tasks,
+        undefined,
+        undefined,
+        {
+          resolveSessionDir: async () => "/mock/workspace",
+          workspaceReady: async () => true,
+          dependenciesReady: async () => true,
+          verifyWorkerSetup: (id, dir, fresh) =>
+            verifyWorkerSetup(id, dir, fresh, {
+              managed: () => false,
+              verify: async () => {
+                throw new Error("Not a mounted copy");
+              },
+              fallbackFiles: { read: () => JSON.stringify({ id: WORKSPACE_ID, ...setup }) },
+            }),
+        }
+      );
+      const result = await command.execute(
+        {
+          taskId,
+          instructions: "work",
+          callerActorId: CALLER_ACTOR,
+          ...validPremise,
+        } as never,
+        { interface: "cli" } as never
+      );
+      expect(result).toMatchObject({ status: "blocked", sessionId: WORKSPACE_ID, setup });
+      expect(result).not.toHaveProperty("prompt");
+    }
+  );
+
   test("the premise gate rejects a thin premise before any lookup", async () => {
     const cmd = makeCommand();
     await expect(
@@ -50,7 +174,7 @@ describe("tasks.prepare-claude-handoff adapter", () => {
           premiseClaim: "ok",
           premiseFalsifier: "ok",
           premiseEvidence: "ok",
-          callerActorId: "com.openai.codex:conv:abc",
+          callerActorId: CALLER_ACTOR,
         } as never,
         { interface: "mcp" } as never
       )
@@ -83,7 +207,7 @@ describe("tasks.prepare-claude-handoff adapter", () => {
         instructions: "do the work",
         type: "implementation",
         ...validPremise,
-        callerActorId: "com.openai.codex:conv:abc",
+        callerActorId: CALLER_ACTOR,
       } as never,
       { interface: "mcp" } as never
     )) as { status: string; reason?: string };

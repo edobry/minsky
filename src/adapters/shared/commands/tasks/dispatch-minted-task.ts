@@ -18,6 +18,8 @@ export interface MintedTask {
   taskId?: string;
   spec?: string;
   sessionId?: string;
+  /** A managed checkout must be reconciled before anyone recommends removal. */
+  managed?: boolean;
 }
 
 export async function walkTaskToReady(
@@ -91,6 +93,12 @@ export function closingMintedTask<P, C, R>(
       return await run(params, context, minted);
     } catch (error) {
       if (!minted.taskId) throw error;
+      if (minted.managed) {
+        throw new Error(
+          `Dispatch failed for ${minted.taskId}. Verify retained workspace ${minted.sessionId} before retrying.`,
+          { cause: error }
+        );
+      }
       throw await closeMintedTask(minted.taskId, minted, error, deps());
     }
   };

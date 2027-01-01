@@ -19,6 +19,10 @@
 import fs from "fs";
 import path from "path";
 import { getMinskyStateDirWithOverride, getSessionsDir } from "@minsky/shared/paths";
+import {
+  mapWorkspacePath,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 
 // ---------------------------------------------------------------------------
 // State directory
@@ -46,11 +50,7 @@ export function getCockpitStateDir(): string {
 // ---------------------------------------------------------------------------
 // Workspace key resolution
 //
-// Mirrors `isSessionWorkspace(...)` at src/domain/workspace.ts:51 +
-// session-ID extraction at src/domain/workspace.ts:85-87. Duplicated locally
-// to avoid pulling tsyringe / SessionProviderInterface into the cockpit
-// module (cockpit is intentionally standalone per src/cockpit/CLAUDE.md
-// "DI: None (standalone Express, no tsyringe)").
+// Share workspace path recognition without loading the session provider.
 // ---------------------------------------------------------------------------
 
 export const MAIN_WORKSPACE_KEY = "main";
@@ -59,16 +59,36 @@ export const MAIN_WORKSPACE_KEY = "main";
  * Returns the workspace key for `cwd`:
  *   - When inside a session workspace (path under `getSessionsDir()`), the
  *     session ID (first path segment after the sessions dir).
- *   - Otherwise, the literal string `"main"`.
+ *   - Outside a workspace, the literal string `"main"`.
+ * An unverified managed location throws. Read-only callers use lookupWorkspaceKey.
  */
-export function resolveWorkspaceKey(cwd: string): string {
-  const sessionsDir = getSessionsDir();
-  if (!cwd.startsWith(sessionsDir + path.sep) && cwd !== sessionsDir) {
-    return MAIN_WORKSPACE_KEY;
-  }
-  const rel = cwd.substring(sessionsDir.length + 1);
-  const sessionId = rel.split(path.sep)[0];
-  return sessionId && sessionId.length > 0 ? sessionId : MAIN_WORKSPACE_KEY;
+export function resolveWorkspaceKey(
+  cwd: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+): string {
+  return cockpitLocation(cwd, map).key;
+}
+
+function cockpitLocation(cwd: string, map: WorkspacePathMapper) {
+  const location = findCockpitLocation(cwd, map);
+  // An ambiguous mount must never select main's state for writes or removal.
+  if (!location) throw new Error("Cannot verify cockpit workspace path");
+  return location;
+}
+
+/** An unavailable mount has no local state. Only URL discovery may fall back to main. */
+export function lookupWorkspaceKey(cwd: string): string | undefined {
+  return findCockpitLocation(cwd, mapWorkspacePath)?.key;
+}
+
+function findCockpitLocation(cwd: string, map: WorkspacePathMapper) {
+  const sessions = getSessionsDir();
+  const logical = map(cwd, sessions);
+  if (!logical) return;
+  const key = logical.startsWith(sessions + path.sep)
+    ? logical.slice(sessions.length + 1).split(path.sep)[0]
+    : undefined;
+  return { key: key || MAIN_WORKSPACE_KEY, logical };
 }
 
 // ---------------------------------------------------------------------------
@@ -236,13 +256,13 @@ export function writeCurrentCockpitState(
   args: WriteCurrentArgs,
   cwd: string = process.cwd()
 ): CockpitState {
-  const workspaceKey = resolveWorkspaceKey(cwd);
+  const { key: workspaceKey, logical } = cockpitLocation(cwd, mapWorkspacePath);
   const state: CockpitState = {
     pid: args.pid,
     port: args.port,
     url: args.url,
     workspaceId: workspaceKey,
-    workspacePath: cwd,
+    workspacePath: logical,
     startedAt: args.startedAt ?? new Date().toISOString(),
     ...(args.devChromiumPid !== undefined ? { devChromiumPid: args.devChromiumPid } : {}),
   };
@@ -250,12 +270,30 @@ export function writeCurrentCockpitState(
   return state;
 }
 
-/** Remove the cockpit state file for the current workspace. */
-export function removeCurrentCockpitState(cwd: string = process.cwd()): void {
-  removeCockpitState(resolveWorkspaceKey(cwd));
+/** Shutdown can outlive the mount. Prefer the identity captured by the successful write. */
+export function removeCurrentCockpitState(current?: string | CockpitState): void {
+  try {
+    if (current === undefined || typeof current === "string") {
+      removeCockpitState(resolveWorkspaceKey(current ?? process.cwd()));
+      return;
+    }
+    const { workspaceId, workspacePath, pid, startedAt } = current;
+    const published = readCockpitState(workspaceId);
+    if (
+      published?.workspaceId === workspaceId &&
+      published.workspacePath === workspacePath &&
+      published.pid === pid &&
+      published.startedAt === startedAt
+    ) {
+      removeCockpitState(workspaceId);
+    }
+  } catch {
+    // intentional-swallow: an unavailable directory cannot justify removing main or blocking exit.
+  }
 }
 
 /** Read the cockpit state file for the current workspace. */
 export function readCurrentCockpitState(cwd: string = process.cwd()): CockpitState | null {
-  return readCockpitState(resolveWorkspaceKey(cwd));
+  const key = lookupWorkspaceKey(cwd);
+  return key ? readCockpitState(key) : null;
 }

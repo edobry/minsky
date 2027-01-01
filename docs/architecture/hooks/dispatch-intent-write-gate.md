@@ -61,10 +61,16 @@ implementer. The failure modes this guard responds to:
    parent's, but both operate against the SAME session workspace, which is the shared resource
    this guard protects). No session-service DB lookup.
    - A call with `tool_input.sessionId` is judged by that value alone.
-   - A call without it, from a caller whose `input.cwd` is inside a workspace (parsed against
-     `check-guessed-session-path.ts`'s `SESSION_DIR_RE`, `.../state/minsky/sessions/<sessionId>`),
-     is judged by that workspace.
-   - A call without it from anywhere else is judged by `tool_input.task`.
+   - Without an explicit ID, the gate resolves `input.cwd` to a workspace. For
+     a Clove copy, `mapWorkspacePath` checks the owner, backing image and mounted
+     device before translating the physical path to the logical workspace.
+     A mount directory name alone cannot supply an ID. Ordinary workspace paths
+     still support the `SESSION_DIR_RE` pattern in `check-guessed-session-path.ts`.
+   - Elsewhere the gate checks `tool_input.task`. If mount verification fails,
+     it also enforces a matching read-only restriction for either spelling of
+     the configured workspace, `sessions/<uuid>` or `clove/mounts/<uuid>/repo`,
+     including their descendants. Neither name proves identity or grants access.
+     An explicit workspace ID still takes precedence.
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).

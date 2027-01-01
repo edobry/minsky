@@ -5,6 +5,7 @@
  * Extracted from session.ts as part of modularization effort.
  */
 import { z } from "zod";
+import { cloveBinaryParam } from "./local-clove";
 import { CONVENTIONAL_COMMIT_TYPES } from "@minsky/domain/git/conventional-commit-types";
 
 /**
@@ -149,6 +150,7 @@ export const sessionGetCommandParams = {
  * Session start command parameters
  */
 export const sessionStartCommandParams = {
+  cloveBinary: cloveBinaryParam,
   sessionId: {
     schema: z.string(),
     description:

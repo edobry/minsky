@@ -447,6 +447,501 @@ describe("startSessionImpl - --recover honors or refuses on every path (mt#3166)
 // guard by routing through deleteSessionImpl instead of the raw
 // sessionDB.deleteSession. deriveSessionLiveness (which classified the record
 // stale) is a pre-filter only, never the authorizer.
+describe("opted-in workspace startup", () => {
+  const repository = "https://github.com/edobry/minsky.git";
+  const branch = "task/md-999";
+  const commit = "c".repeat(40);
+  const task = "md#999";
+  const params = SessionStartParametersSchema.parse({ task, packageManager: "bun", quiet: true });
+  const prepared = "prepared";
+  const retained = "retained";
+  const ordinary = "ordinary";
+  const unsupportedRepository = "unsupported-repository";
+  const clove = "clove";
+  const nested = "nested";
+  const compile = "compile";
+  const failed = "failed";
+
+  function fixture() {
+    const deps = createDeps(repository);
+    const steps: string[] = [];
+    let allocated = false;
+    const rm = mock(async () => {});
+    const install = mock(async () => ({ success: true }));
+    deps.fs = { exists: (path) => allocated || path.endsWith("package.json"), rm };
+    deps.isManaged = () => allocated;
+    deps.gitService.execInRepository = async (_root, command) =>
+      command.includes("ls-remote") ? `${commit}\trefs/heads/${branch}\n` : repository;
+    deps.installDependencies = install;
+    deps.installNestedDependencies = async () => {
+      steps.push(nested);
+      return { attempted: 0, succeeded: 0, failed: 0, results: [] };
+    };
+    deps.snapshotWorktree = async () => {
+      steps.push("snapshot");
+      return new Map();
+    };
+    deps.compileCheckout = async () => {
+      steps.push(compile);
+      return { status: "compiled", changedFiles: ["generated.ts"] };
+    };
+    const verify = mock(async () => {
+      steps.push("verify");
+    });
+    const pilot: NonNullable<StartSessionDependencies["clove"]> = {
+      verify,
+      async publish() {
+        steps.push("publish");
+      },
+      async checkout(input) {
+        allocated = true;
+        return {
+          status: "checked-out",
+          target: {
+            ...input,
+            main: input.recoverFromRemoteBranch ? "a".repeat(40) : commit,
+            commit,
+          },
+          volume: {
+            id: input.id,
+            targetCommit: commit,
+            sourceCommit: commit,
+            generation: input.id,
+            profile: "profile",
+            recordPath: "/state/record",
+            mountPath: "/private/mount",
+            repoPath: "/private/mount/repo",
+            state: "mounted",
+            device: "device",
+            volumeUUID: input.id,
+            backingPath: "/state/backing",
+            backingId: "1:2",
+          },
+          async confirm() {
+            steps.push("confirm");
+          },
+          async prepare() {
+            steps.push(prepared);
+            return { status: prepared };
+          },
+        };
+      },
+    };
+    const records = new Map<string, string>();
+    deps.fallbackFiles = {
+      read: (path) => records.get(path),
+      create(path, contents) {
+        if (records.has(path)) throw new Error("Unexpected prior setup");
+        records.set(path, contents);
+      },
+      replace(path, expected, next) {
+        if (records.get(path) !== JSON.stringify(expected)) throw new Error("Changed setup");
+        records.set(path, JSON.stringify(next));
+      },
+    };
+    deps.clove = pilot;
+    return { deps, pilot, steps, rm, install, verify, records };
+  }
+
+  it("withholds readiness if durable publication fails", async () => {
+    const { deps, pilot } = fixture();
+    pilot.publish = async () => {
+      throw new Error("cannot persist");
+    };
+
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: "verification" });
+  });
+
+  it.each(["prepare", nested, compile, "verify", "confirm"])(
+    "never publishes after a failed %s step",
+    async (stage) => {
+      const { deps, pilot, steps } = fixture();
+      const fail = async (): Promise<never> => {
+        throw new Error(stage);
+      };
+      if (stage === nested) deps.installNestedDependencies = fail;
+      if (stage === compile) deps.compileCheckout = fail;
+      if (stage === "verify") pilot.verify = fail;
+      if (stage === "confirm" || stage === "prepare") {
+        const checkout = pilot.checkout;
+        pilot.checkout = async (request, ref) => {
+          const result = await checkout(request, ref);
+          if (result.status !== "checked-out") throw new Error("unexpected checkout");
+          result[stage] = fail;
+          return result;
+        };
+      }
+      const result = await startSessionImpl(params, deps);
+      expect(result.setup?.ready).toBe(false);
+      expect(steps).not.toContain("publish");
+    }
+  );
+
+  it("reports a partial compile without issuing a ready worker", async () => {
+    const { deps } = fixture();
+    deps.compileCheckout = async () => ({
+      status: "compiled",
+      skippedSources: [{ kind: "rule", name: "incomplete", reason: "unreadable" }],
+    });
+
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.compile.skippedSources).toHaveLength(1);
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: compile });
+  });
+
+  it("a fresh ID cannot hide a retained task allocation even with the pilot now off", async () => {
+    const { deps, install } = fixture();
+    const earlier = "850e7ec7-2bc9-4d43-bb18-ce9ca0a04d5b";
+    const pending = mock((key: string) => (key === task ? earlier : undefined));
+    deps.pendingCloveStart = pending;
+    delete deps.clove;
+    await expect(startSessionImpl(params, deps)).rejects.toThrow(earlier);
+    expect(pending).toHaveBeenCalledWith(task);
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "clears pending ownership only after registration succeeds (%s)",
+    async (fail) => {
+      const { deps, pilot } = fixture();
+      const original = pilot.checkout;
+      const events: string[] = [];
+      pilot.checkout = async (input, ref) => {
+        expect(input.taskId).toBe(task);
+        const value = await original(input, ref);
+        if (value.status !== "checked-out") throw new Error("Missing checkout");
+        return { ...value, registered: () => events.push("clear") };
+      };
+      const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+      deps.sessionDB.addSession = async (record) => {
+        events.push("insert");
+        if (fail) throw new Error("No registration");
+        return add(record);
+      };
+      if (fail) await expect(startSessionImpl(params, deps)).rejects.toThrow("registration");
+      else await startSessionImpl(params, deps);
+      expect(events).toEqual(fail ? ["insert"] : ["insert", "clear"]);
+    }
+  );
+
+  it("pins the recovered tip and prepares a private checkout exactly once", async () => {
+    const { deps, steps, install, rm, verify } = fixture();
+    const result = await startSessionImpl({ ...params, recover: true }, deps);
+
+    expect(result.setup).toMatchObject({ source: clove, ready: true });
+    expect(result.dependencies).toEqual({ status: "installed", packageManager: "bun" });
+    expect(result.compile.changedFiles).toEqual(["generated.ts"]);
+    expect(steps).toEqual(["snapshot", prepared, nested, compile, "verify", "confirm", "publish"]);
+    expect(verify).toHaveBeenCalledWith({
+      id: result.sessionId,
+      logicalPath: expect.stringContaining(`/sessions/${result.sessionId}`),
+      branchName: branch,
+      repository,
+      commit,
+    });
+    expect(JSON.stringify(result)).not.toContain("/private/mount");
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.gitService.branchWithoutSession).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["absent", "npm", "skipInstall"])("keeps %s profiles ordinary", async (profile) => {
+    const { deps, pilot, install } = fixture();
+    const checkout = mock(pilot.checkout);
+    pilot.checkout = checkout;
+    const result = await startSessionImpl(
+      {
+        ...params,
+        packageManager: profile === "npm" ? "npm" : undefined,
+        skipInstall: profile === "skipInstall",
+      },
+      deps
+    );
+
+    expect(checkout).not.toHaveBeenCalled();
+    expect(deps.gitService.clone).toHaveBeenCalledTimes(1);
+    expect(install).toHaveBeenCalledTimes(profile === "skipInstall" ? 0 : 1);
+    expect(result.setup?.source).toBe(ordinary);
+  });
+
+  it("does not issue a recovered checkout at a different advertised tip", async () => {
+    const { deps, pilot, install, rm } = fixture();
+    const checkout = pilot.checkout;
+    pilot.checkout = async (input, ref) => {
+      const result = await checkout(input, ref);
+      if (result.status !== "checked-out") throw new Error("expected private checkout");
+      const moved = "d".repeat(40);
+      result.target = { ...result.target, commit: moved };
+      result.volume = { ...result.volume, targetCommit: moved };
+      return result;
+    };
+
+    await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("identity");
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(rm).not.toHaveBeenCalled();
+  });
+
+  function fallbackFixture(recover: boolean, changed = "") {
+    const value = fixture();
+    const { deps, pilot } = value;
+    const main = recover ? "a".repeat(40) : commit;
+    const moved = "d".repeat(40);
+    pilot.checkout = async (input) => ({
+      status: ordinary,
+      reason: "image",
+      pin: {
+        target: { ...input, main, commit },
+        async confirm() {
+          if (changed === "advertisement") throw new Error("Moved target");
+        },
+      },
+    });
+    deps.gitService.execInRepository = async (_dir, command) => {
+      if (command.includes("ls-remote")) return `${commit}\trefs/heads/${branch}\n`;
+      if (command.startsWith("git remote get-url"))
+        return changed === "origin" ? "/other" : repository;
+      if (command.startsWith("git symbolic-ref")) return `refs/heads/${branch}`;
+      if (command.startsWith("git rev-parse")) {
+        if (command.includes("origin/main")) return changed === "main" ? moved : main;
+        if (command.includes(`origin/${branch}`)) return changed === "branch" ? moved : commit;
+        if (command.includes("HEAD")) return changed === "head" ? moved : commit;
+      }
+      if (/^git (fetch|checkout|branch) /.test(command)) return "";
+      throw new Error("Unexpected checkout operation");
+    };
+    return value;
+  }
+
+  it.each([false, true])("installs the checked ordinary pin (recover %s)", async (recover) => {
+    const { deps, install, records } = fallbackFixture(recover);
+    const started = await startSessionImpl({ ...params, recover }, deps);
+    expect(started.setup).toEqual({ source: ordinary, ready: true, reason: "image" });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(records.size).toBe(1);
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      id: started.sessionId,
+      ready: true,
+    });
+  });
+
+  it.each(["main", "branch", "head", "origin", "advertisement"])(
+    "refuses a moved %s between fallback selection and recovery checkout",
+    async (changed) => {
+      const { deps, install } = fallbackFixture(true, changed);
+      await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("target");
+      expect(deps.addSessionSpy).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses a fresh fallback whose cloned HEAD differs from pinned main", async () => {
+    const { deps, install } = fallbackFixture(false, "head");
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("target");
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it.each(["head", "advertisement"])(
+    "preserves a recovery tip known before the provider declines the repository (%s)",
+    async (changed) => {
+      const { deps, pilot, install } = fallbackFixture(true, changed);
+      pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+      const git = deps.gitService.execInRepository.bind(deps.gitService);
+      let advertised = false;
+      deps.gitService.execInRepository = async (dir, command) => {
+        if (command.includes("ls-remote")) {
+          if (advertised && changed === "advertisement") return "";
+          advertised = true;
+        }
+        return git(dir, command);
+      };
+      await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("target");
+      expect(install).not.toHaveBeenCalled();
+      expect(deps.addSessionSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it("withholds readiness when the advertised pin moves during ordinary setup", async () => {
+    const { deps, pilot, records } = fallbackFixture(false);
+    const checkout = pilot.checkout;
+    let moved = false;
+    pilot.checkout = async (input, ref) => {
+      const result = await checkout(input, ref);
+      if (result.status !== ordinary || !result.pin) throw new Error("Missing pin");
+      result.pin.confirm = async () => {
+        if (moved) throw new Error("Remote changed");
+      };
+      return result;
+    };
+    deps.compileCheckout = async () => {
+      moved = true;
+      return { status: "compiled" };
+    };
+    const result = await startSessionImpl(params, deps);
+    const refused = { source: ordinary, ready: false, reason: "target" } as const;
+    expect(result.setup).toEqual(refused);
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject(refused);
+  });
+
+  it("keeps the pending record if registration succeeded but its reply was lost", async () => {
+    const { deps, pilot, records, rm, install } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    let registered = false;
+    deps.fs = { exists: () => registered, rm };
+    const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+    deps.sessionDB.addSession = async (record) => {
+      await add(record);
+      registered = true;
+      throw new Error("Lost reply");
+    };
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("registration");
+    expect(rm).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      ready: false,
+      reason: "pending",
+    });
+  });
+
+  it("keeps benign ordinary skips ready on a repository without a manifest or compile target", async () => {
+    const { deps, pilot, install, rm } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+    deps.fs = { exists: () => false, rm };
+    deps.compileCheckout = async () => ({ status: "skipped", reason: "no compile target" });
+    const result = await startSessionImpl(params, deps);
+    expect(result.dependencies).toEqual({ status: "skipped", reason: "no-manifest" });
+    expect(result.setup).toEqual({
+      source: ordinary,
+      ready: true,
+      reason: unsupportedRepository,
+    });
+    expect(install).not.toHaveBeenCalled();
+  });
+
+  it("accepts a normal install with no compile target but not a missing-dependencies warning", async () => {
+    for (const warning of [undefined, "dependencies missing"]) {
+      const { deps, pilot } = fixture();
+      pilot.checkout = async () => ({ status: ordinary, reason: unsupportedRepository });
+      deps.compileCheckout = async () => ({
+        status: "skipped",
+        reason: "nothing compiled",
+        warning,
+      });
+      const result = await startSessionImpl(params, deps);
+      expect(result.setup?.ready).toBe(warning === undefined);
+    }
+  });
+
+  it("still requires positive compilation on a managed copy", async () => {
+    const { deps } = fixture();
+    deps.compileCheckout = async () => ({ status: "skipped", reason: "no compile target" });
+    const result = await startSessionImpl(params, deps);
+    expect(result.setup).toEqual({ source: clove, ready: false, reason: compile });
+  });
+
+  it("marks a fallback incomplete before registration and fails closed if publication is interrupted", async () => {
+    const { deps, pilot, records } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    const add = deps.sessionDB.addSession.bind(deps.sessionDB);
+    let atRegistration: unknown;
+    deps.sessionDB.addSession = async (record) => {
+      atRegistration = [...records.values()].map((text) => JSON.parse(text));
+      await add(record);
+    };
+    if (!deps.fallbackFiles) throw new Error("Missing receipt store");
+    deps.fallbackFiles.replace = () => {
+      throw new Error("write interrupted");
+    };
+    const result = await startSessionImpl(params, deps);
+    expect(atRegistration).toEqual([
+      expect.objectContaining({ id: result.sessionId, ready: false, reason: "pending" }),
+    ]);
+    expect(result.setup).toEqual({ source: ordinary, ready: false, reason: "verification" });
+    expect(JSON.parse([...records.values()].join(""))).toMatchObject({
+      ready: false,
+      reason: "pending",
+    });
+  });
+
+  it("preserves a pre-allocation refusal and installs normally", async () => {
+    const { deps, pilot, install } = fixture();
+    pilot.checkout = async () => ({ status: ordinary, reason: "image" });
+    const result = await startSessionImpl(params, deps);
+
+    expect(result.setup).toEqual({ source: ordinary, ready: true, reason: "image" });
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["stopped", retained, "throws", "record"])(
+    "retains uncertain state on %s",
+    async (stage) => {
+      const { deps, pilot, rm } = fixture();
+      if (stage === "record") {
+        deps.sessionDB.addSession = async () => {
+          throw new Error("write failed");
+        };
+      } else {
+        pilot.checkout = async ({ id }) => {
+          if (stage === "throws") throw new Error("private diagnostics");
+          return stage === retained
+            ? { status: retained, id, reason: "checkout" }
+            : { status: "stopped", reason: "target" };
+        };
+      }
+
+      await expect(startSessionImpl(params, deps)).rejects.toThrow(/Clove.*workspace/i);
+      expect(deps.gitService.clone).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([nested, compile, "verification", "prepare"])(
+    "withholds readiness after %s failure",
+    async (stage) => {
+      const { deps, pilot, install, rm } = fixture();
+      if (stage === nested) {
+        deps.installNestedDependencies = async () => ({
+          attempted: 1,
+          succeeded: 0,
+          failed: 1,
+          results: [{ path: "services/worker", success: false }],
+        });
+      }
+      if (stage === compile)
+        deps.compileCheckout = async () => ({ status: failed, warning: "broken" });
+      if (stage === "verification")
+        pilot.verify = async () => {
+          throw new Error("owner");
+        };
+      if (stage === "prepare") {
+        const checkout = pilot.checkout;
+        pilot.checkout = async (input, ref) => {
+          const result = await checkout(input, ref);
+          if (result.status !== "checked-out") throw new Error("expected private checkout");
+          result.prepare = async () => ({ status: retained, id: input.id, reason: stage });
+          return result;
+        };
+      }
+
+      const result = await startSessionImpl(params, deps);
+
+      expect(result.setup).toEqual({ source: clove, ready: false, reason: stage });
+      if (stage === compile) expect(result.compile.status).toBe(failed);
+      else expect(result.dependencies.status).toBe(failed);
+      expect(install).not.toHaveBeenCalled();
+      expect(rm).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe("managed workspace startup exclusion", () => {
   const params = SessionStartParametersSchema.parse({ task: "md#999" });
   const repository = "https://github.com/owner/repo.git";

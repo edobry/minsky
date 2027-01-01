@@ -26,11 +26,13 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { directionsField } from "./direction-field";
 import { emitSessionStartedEvent, workspaceActor } from "../session/workspace-events.ts";
+import { cloveBinaryParam, requestedClovePilot, verifyWorkerSetup } from "../session/local-clove";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 
 export { CLAUDE_HANDOFF_COMMAND_ID };
 
 const prepareParams = {
+  cloveBinary: cloveBinaryParam,
   taskId: {
     schema: z.string(),
     description: 'The EXISTING task to hand off (e.g. "mt#5591").',
@@ -98,6 +100,7 @@ export type HandoffReadinessChecks = Partial<
     | "resolveSessionDir"
     | "workspaceReady"
     | "dependenciesReady"
+    | "verifyWorkerSetup"
     | "lastSessionActivityMs"
     | "startSession"
   >
@@ -122,6 +125,7 @@ export function createPrepareClaudeHandoffCommand(
     parameters: prepareParams,
 
     async execute(params, context) {
+      const clove = requestedClovePilot(params.cloveBinary, context);
       const { normalizeTaskIdInput } = await import("@minsky/domain/tasks/commands/shared-helpers");
       const taskId = normalizeTaskIdInput(params.taskId);
       const sessionProvider = await getSessionProvider();
@@ -130,7 +134,7 @@ export function createPrepareClaudeHandoffCommand(
       const { startSession, ...checks } = readinessChecks;
       const createWorkspace: ClaudeHandoffDeps["startSession"] =
         startSession ??
-        (async (id) => {
+        (async (id, pilot) => {
           const { SessionService } = await import("@minsky/domain/session/session-service");
           const { createGitService } = await import("@minsky/domain/git");
           const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
@@ -149,16 +153,21 @@ export function createPrepareClaudeHandoffCommand(
             getRepositoryBackend: getRepositoryBackendFromConfig,
           });
           // noStatusUpdate: preparing a handoff must not mark the task IN-PROGRESS.
-          return service.start({
-            task: id,
-            quiet: true,
-            skipInstall: false,
-            noStatusUpdate: true,
-            callerDir: sessionStartCallerDir(context),
-          });
+          return service.start(
+            {
+              task: id,
+              quiet: true,
+              skipInstall: false,
+              noStatusUpdate: true,
+              callerDir: sessionStartCallerDir(context),
+            },
+            pilot
+          );
         });
       const deps: ClaudeHandoffDeps = {
         env: process.env,
+        clove,
+        verifyWorkerSetup,
         now: () => Date.now(),
         // mt#6168: a handoff is a hand-out, so the worker's first opening shows the lines again.
         directions: (id) =>
@@ -190,8 +199,8 @@ export function createPrepareClaudeHandoffCommand(
             ? { sessionId: record.sessionId, taskId: record.taskId, status: record.status }
             : null;
         },
-        startSession: async (id) => {
-          const started = await createWorkspace(id);
+        startSession: async (id, pilot) => {
+          const started = await createWorkspace(id, pilot);
           await emitSessionStartedEvent(
             getPersistenceProvider,
             { sessionId: started.sessionId, taskId: id },

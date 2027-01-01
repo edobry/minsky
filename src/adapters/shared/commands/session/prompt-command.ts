@@ -22,6 +22,7 @@ import {
 
 import { normalizeTaskIdInput } from "@minsky/domain/tasks/commands/shared-helpers";
 import { MinskyError } from "@minsky/domain/errors";
+import { verifyWorkerSetup, workerSetupFailure } from "./local-clove";
 import {
   DEFAULT_MODEL_NOTICE,
   checkWorkerWorkspace,
@@ -155,7 +156,8 @@ type PromptInput = InferParams<typeof promptCommandParams>;
 export function createSessionGeneratePromptCommand(
   getDeps: () => Promise<PromptDeps>,
   getTaskGraphService?: () => TaskGraphService,
-  authorPathKind?: AuthorPathKind
+  authorPathKind?: AuthorPathKind,
+  verifySetup: typeof verifyWorkerSetup = verifyWorkerSetup
 ): CommandDefinition {
   return {
     id: "session.generate_prompt",
@@ -217,6 +219,12 @@ export function createSessionGeneratePromptCommand(
         }
       }
       const sessionDir = await resolveSessionDirectory(sessionId, deps.sessionProvider);
+      // A workspace can exist while its install is changing or awaiting verification.
+      // Stop before preparing project access or recording a pending invocation.
+      const setup = await verifySetup(sessionId, sessionDir);
+      if (setup && !setup.ready) {
+        return workerSetupFailure(sessionId, session.taskId ?? qualified, setup.reason, setup);
+      }
 
       // mt#1279: one shared parser for the split + prose rejection + session-dir
       // prefixing, so this command and tasks.dispatch cannot drift.
@@ -311,6 +319,7 @@ export function createSessionGeneratePromptCommand(
       if (plan) {
         return {
           ...checkoutHandoff(preparedWorker(plan, params, qualified, sessionId, result), checkout),
+          ...(setup && { setup }),
           ...(directions && { directions }),
         };
       }

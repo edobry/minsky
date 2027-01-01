@@ -1,4 +1,11 @@
 import { describe, expect, it } from "bun:test";
+import { getMinskyStateDir, getXdgStateHome } from "@minsky/shared/paths";
+import { generationPaths } from "@minsky/domain/session/clove/seed";
+import { volumePaths } from "@minsky/domain/session/clove/volume";
+import {
+  mapWorkspacePath,
+  type WorkspacePathProbe,
+} from "@minsky/domain/session/clove/workspace-path";
 import {
   checkEditDenial,
   checkFilePathDenial,
@@ -44,6 +51,117 @@ const MAIN_WORKSPACE_BLOCKED_MSG = "Main workspace edit blocked";
 /** Injected main-workspace root shared by the injected-root tests. */
 const MOCK_MAIN_WORKSPACE = "/opt/checkouts/minsky-fork";
 const MOCK_SESSIONS_ROOT = "/opt/state/minsky/sessions";
+
+// mt#6583: redirecting hook state must leave startup's mounted workspace address intact.
+// Exercise the real mapper with in-memory disk observations, including its root selection.
+describe("mounted edits with separate hook state", () => {
+  const state = getMinskyStateDir();
+  const hookSessions = deriveSessionWorkspaceRoot({
+    XDG_STATE_HOME: getXdgStateHome(),
+    MINSKY_STATE_DIR: "/separate-hook-state",
+  });
+  const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+  const logical = `${state}/sessions/${id}`;
+  const root = `${state}/clove`;
+  const volume = volumePaths(root, id);
+  const profile = "a".repeat(32);
+  const paths = generationPaths(root, profile, id);
+  const commit = "b".repeat(40);
+  const backingId = "120:901";
+  const record = {
+    ...volume,
+    id,
+    generation: id,
+    state: "mounted",
+    kind: "clove",
+    profile,
+    sourceCommit: commit,
+    targetCommit: commit,
+    volumeUUID: "D248F8DC-523A-4819-8F47-32DADE42B0B4",
+    device: "/dev/disk11s1",
+    backingPath: `${paths.state}/clones/${id}/image.asif`,
+    backingId,
+    trustedRepository: "/trusted",
+    cloveBinary: "/tools/clove",
+    bunBinary: "/tools/bun",
+    logicalPath: logical,
+  };
+  const probe: WorkspacePathProbe = {
+    reserved: () => true,
+    directoryDevice: (path) => (path.startsWith(volume.mountPath) ? 2 : 1),
+    read(path) {
+      if (path === volume.recordPath) return JSON.stringify(record);
+      if (path === `${volume.mountPath}/.git`) {
+        return `gitdir: ${paths.carrier}/.git/worktrees/clove-${id}\n`;
+      }
+      throw new Error("Unexpected owner path");
+    },
+    imageId: () => backingId,
+    link: () => volume.repoPath,
+    device: () => 2,
+    exists: () => false,
+    canonical: (path) => path.replace(logical, volume.repoPath),
+    entryDevice: () => 2,
+  };
+
+  function check(target: string, main: string, evidence: WorkspacePathProbe) {
+    return checkFilePathDenial(
+      "Edit",
+      `${target}/src/file.ts`,
+      fakeReadFile(CLEAN_CONTENT),
+      main,
+      hookSessions,
+      (path, sessions) => mapWorkspacePath(path, sessions, evidence)
+    );
+  }
+
+  it("normalizes parent steps only inside one ordinary checkout", () => {
+    const ordinary = { ...probe, reserved: () => false, canonical: (path: string) => path };
+    const sub = `${logical}/packages/../web`;
+    expect(check(sub, logical, ordinary).denied).toBe(false);
+    expect(check(`${state}/sessions/legacy/a/..`, logical, ordinary).denied).toBe(false);
+    expect(check(sub, logical, probe).denied).toBe(true);
+    expect(check(`${volume.repoPath}/packages/../web`, logical, probe).denied).toBe(true);
+    expect(check(`${logical}/../other`, logical, ordinary).denied).toBe(true);
+    expect(check(`${logical}/../${id}`, logical, ordinary).denied).toBe(true);
+    const redirected = {
+      ...ordinary,
+      canonical: (path: string) => path.replace("/packages", "/redirected"),
+    };
+    expect(check(sub, logical, redirected).denied).toBe(true);
+    const redirectedRoot = {
+      ...ordinary,
+      canonical: (path: string) => (path === logical ? volume.repoPath : path),
+    };
+    expect(check(sub, logical, redirectedRoot).denied).toBe(true);
+  });
+
+  it.each([logical, volume.repoPath])("allows a verified checkout through %s", (target) => {
+    expect(check(target, logical, probe).denied).toBe(false);
+  });
+
+  it.each([logical, volume.repoPath])("refuses a changed backing through %s", (target) => {
+    const replaced = { ...probe, imageId: () => "120:902" };
+    expect(check(target, MOCK_MAIN_WORKSPACE, replaced).denied).toBe(true);
+  });
+
+  it("still recognizes legacy hook-state workspaces and refuses foreign mounts", () => {
+    const legacy = `${hookSessions}/task-456`;
+    expect(check(legacy, legacy, probe).denied).toBe(false);
+    const foreign = `/other/minsky/clove/mounts/${id}/repo`;
+    expect(check(foreign, MOCK_MAIN_WORKSPACE, probe).denied).toBe(true);
+  });
+});
+
+it("only permits a managed alias after proof, including when the hook lives on that mount", () => {
+  const repo = "/opt/state/minsky/clove/mounts/worker/repo";
+  const check = (target: string, map: (path: string) => string | undefined) =>
+    checkFilePathDenial("Edit", target, fakeReadFile(CLEAN_CONTENT), repo, MOCK_SESSIONS_ROOT, map);
+  const logical = `${MOCK_SESSIONS_ROOT}/worker`;
+  expect(check(`${repo}/src`, () => `${logical}/src`).denied).toBe(false);
+  expect(check(`${logical}/link-to-main`, () => undefined).denied).toBe(true);
+  expect(check(`${repo}/../repo/file`, () => undefined).denied).toBe(true);
+});
 
 /**
  * In-memory `MergeDetectFs` for `deriveMainWorkspace`/`findRepoRoot` tests —

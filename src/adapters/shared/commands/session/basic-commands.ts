@@ -5,6 +5,8 @@
  */
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
+import { cloveFailure, requestedClovePilot } from "./local-clove";
+import type { WorkspaceSetup } from "@minsky/domain/session/clove/workspace";
 import { sessionStartCallerDir } from "./session-start-caller-dir";
 import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "../tasks/peer-activity";
 import type { SessionService } from "@minsky/domain/session/session-service";
@@ -232,8 +234,9 @@ export function createSessionStartCommand(
     peerSources?: ResolvePeerSources;
     startSession?: (
       deps: ConstructorParameters<typeof SessionService>[0],
-      args: Parameters<SessionService["start"]>[0]
-    ) => Promise<{ sessionId: string; taskId?: string }>;
+      args: Parameters<SessionService["start"]>[0],
+      clove?: Parameters<SessionService["start"]>[1]
+    ) => Promise<{ sessionId: string; taskId?: string; setup?: WorkspaceSetup }>;
   } = {}
 ): CommandDefinition {
   return {
@@ -243,6 +246,7 @@ export function createSessionStartCommand(
     description: "Start a new session",
     parameters: sessionStartCommandParams,
     execute: withErrorLogging("session.start", async (params: Record<string, unknown>, context) => {
+      const clove = requestedClovePilot(params.cloveBinary, context);
       if (!params.task && !params.description) {
         throw new Error(
           'Task association is required for proper tracking.\nPlease provide one of:\n  --task <id>           Associate with existing task\n  --description <text>  Create new task automatically\n\nExamples:\n  minsky session start --task 123\n  minsky session start --description "Fix login issue" my-session'
@@ -251,7 +255,7 @@ export function createSessionStartCommand(
 
       const { SessionService } = await import("@minsky/domain/session/session-service");
       const startSession: NonNullable<typeof seams.startSession> =
-        seams.startSession ?? ((deps, args) => new SessionService(deps).start(args));
+        seams.startSession ?? ((deps, args, pilot) => new SessionService(deps).start(args, pilot));
       const baseDeps = await getDeps();
 
       // ADR-021 / mt#2416: resolve the DB so session.start can stamp project_id
@@ -276,25 +280,39 @@ export function createSessionStartCommand(
 
       const deps = resolvedDb ? { ...baseDeps, db: resolvedDb } : baseDeps;
 
-      const session = await startSession(deps, {
-        sessionId: params.sessionId as string | undefined,
-        task: params.task as string | undefined,
-        description: params.description as string | undefined,
-        branch: params.branch as string | undefined,
-        repo: params.repo as string | undefined,
-        json: (params.json as boolean | undefined) ?? false,
-        quiet: (params.quiet as boolean | undefined) ?? false,
-        noStatusUpdate: (params.noStatusUpdate as boolean | undefined) ?? false,
-        skipInstall: (params.skipInstall as boolean | undefined) ?? false,
-        packageManager: params.packageManager as "bun" | "npm" | "yarn" | "pnpm" | undefined,
-        // mt#2742: thread the declared `recover` flag to the domain — start-session-operations
-        // honors it (delete a stale/orphaned session and start fresh). It was dropped here, so
-        // `--recover` / recover:true never fired.
-        recover: (params.recover as boolean | undefined) ?? false,
-        // mt#5417: only the CLI supplies a caller location; over MCP the daemon's own
-        // PWD/cwd describe the daemon, so the inside-a-session refusal is skipped.
-        callerDir: sessionStartCallerDir(context),
-      });
+      let session: Awaited<ReturnType<typeof startSession>>;
+      try {
+        session = await startSession(
+          deps,
+          {
+            sessionId: params.sessionId as string | undefined,
+            task: params.task as string | undefined,
+            description: params.description as string | undefined,
+            branch: params.branch as string | undefined,
+            repo: params.repo as string | undefined,
+            json: (params.json as boolean | undefined) ?? false,
+            quiet: (params.quiet as boolean | undefined) ?? false,
+            noStatusUpdate: (params.noStatusUpdate as boolean | undefined) ?? false,
+            skipInstall: (params.skipInstall as boolean | undefined) ?? false,
+            packageManager: params.packageManager as "bun" | "npm" | "yarn" | "pnpm" | undefined,
+            // mt#2742: thread the declared `recover` flag to the domain — start-session-operations
+            // honors it (delete a stale/orphaned session and start fresh). It was dropped here, so
+            // `--recover` / recover:true never fired.
+            recover: (params.recover as boolean | undefined) ?? false,
+            // mt#5417: only the CLI supplies a caller location; over MCP the daemon's own
+            // PWD/cwd describe the daemon, so the inside-a-session refusal is skipped.
+            callerDir: sessionStartCallerDir(context),
+          },
+          clove
+        );
+      } catch (error) {
+        return {
+          ...cloveFailure(error),
+          taskId: params.task,
+          ...(params.json === true && { json: true }),
+          ...(params.quiet === true && { quiet: true }),
+        };
+      }
 
       // Best-effort informational event (mt#2487). Never blocks session start.
       // The actor is the server-injected `callerActorId` over MCP (mt#5086 —
@@ -334,7 +352,7 @@ export function createSessionStartCommand(
         : undefined;
 
       return {
-        success: true,
+        success: session.setup?.ready ?? !clove,
         session,
         ...(peerActivity && { peerActivity }),
         ...(directions && { directions }),

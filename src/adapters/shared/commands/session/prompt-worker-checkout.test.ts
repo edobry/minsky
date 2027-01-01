@@ -9,6 +9,7 @@ import { textDigest } from "@minsky/domain/session/worker-receipt";
 import { convertParametersToZodSchema } from "../../../mcp/shared-command-integration";
 import { createMockFilesystem, createPartialMock } from "../../../../utils/test-utils/mocking";
 import type { SessionCommandDependencies } from "./types";
+import type { verifyWorkerSetup } from "./local-clove";
 import { createSessionGeneratePromptCommand } from "./prompt-command";
 
 const publicationIntent = "parent-publishes";
@@ -24,6 +25,7 @@ const model = "gpt-test";
 const scope = "src/sample.ts,src/sample.test.ts";
 const manyFiles = Array.from({ length: 41 }, (_, i) => `src/item${i}.ts`).join(",");
 const application = "src/sample.ts";
+const workerTestFile = "checks/unit/check.test.ts";
 const instructions = "Verify the assigned change.";
 const location = { host, root: worker };
 const checkout = { ...location, runId: "assigned-worker", repository, revision };
@@ -87,7 +89,12 @@ const codex = {
   scope,
 };
 
-function command(authorPathKind?: AuthorPathKind, guides: string[] = []) {
+function command(
+  authorPathKind?: AuthorPathKind,
+  guides: string[] = [],
+  verifySetup: typeof verifyWorkerSetup = async () => undefined
+) {
+  let inspections = 0;
   const sessionProvider = new FakeSessionProvider({
     repoPath: workspace,
     sessionWorkdir: workspace,
@@ -105,26 +112,33 @@ function command(authorPathKind?: AuthorPathKind, guides: string[] = []) {
   const taskService = new FakeTaskService({
     initialTasks: [{ id: taskId, title: "Sample assignment", status: TASK_STATUS.IN_PROGRESS }],
   });
-  const direct = createSessionGeneratePromptCommand(async () => ({
-    ...createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService }),
-    inspectWorkerCheckout: authorPathKind
-      ? (selected) => {
-          expect(selected).toMatchObject(checkout);
-          const scopedRuleLoader: ScopedRuleLoader = {
-            listRuleFiles: () => null,
-            readRuleFile: () => {
-              throw new Error("A project without rules does not provide rule bodies");
-            },
-            fileExists(root, file) {
-              if (root !== worker) throw new Error("Expected the worker checkout");
-              return guides.includes(file);
-            },
-          };
-          return { authorPathKind, scopedRuleLoader };
-        }
-      : undefined,
-  }));
+  const direct = createSessionGeneratePromptCommand(
+    async () => ({
+      ...createPartialMock<SessionCommandDependencies>({ sessionProvider, taskService }),
+      inspectWorkerCheckout: authorPathKind
+        ? (selected) => {
+            inspections++;
+            expect(selected).toMatchObject(checkout);
+            const scopedRuleLoader: ScopedRuleLoader = {
+              listRuleFiles: () => null,
+              readRuleFile: () => {
+                throw new Error("A project without rules does not provide rule bodies");
+              },
+              fileExists(root, file) {
+                if (root !== worker) throw new Error("Expected the worker checkout");
+                return guides.includes(file);
+              },
+            };
+            return { authorPathKind, scopedRuleLoader };
+          }
+        : undefined,
+    }),
+    undefined,
+    undefined,
+    verifySetup
+  );
   return {
+    inspections: () => inspections,
     sessionProvider,
     schema: convertParametersToZodSchema(direct.parameters),
     checkoutHelp: direct.parameters.workerCheckout?.description,
@@ -152,6 +166,41 @@ function remote(change: Record<string, unknown> = {}, planned: Record<string, un
 }
 
 describe("preparing a Codex assignment in another checkout", () => {
+  test("verifies setup before inspecting the checkout and retains both results", async () => {
+    const author = {
+      ...codex,
+      type: "implementation",
+      intent: publicationIntent,
+      scope: application,
+      workerTestFiles: workerTestFile,
+      workerCheckout: remote(),
+    };
+    const failed = { source: "clove", ready: false, reason: "verification" } as const;
+    const unavailable = command(
+      () => "file",
+      [],
+      async () => failed
+    );
+    expect(await unavailable.execute(author)).toMatchObject({
+      success: false,
+      reason: failed.reason,
+      setup: failed,
+    });
+    expect(unavailable.inspections()).toBe(0);
+
+    const verified = { source: "clove", ready: true, reason: "verified" } as const;
+    const available = command(
+      () => "file",
+      [],
+      async () => verified
+    );
+    const prepared = await available.execute(author);
+    expect(available.inspections()).toBe(1);
+    expect(prepared).toHaveProperty("setup", verified);
+    expect(prepared.prompt).toContain(worker);
+    expect(prepared.handoff.prepared).toHaveProperty("publication");
+  });
+
   test("a tool pointing at the controller fails the same file challenge as a stale resume", async () => {
     const { execute } = command();
     const controlFile = `${workspace}/marker`;
@@ -214,7 +263,7 @@ describe("preparing a Codex assignment in another checkout", () => {
         type: "implementation",
         intent: publicationIntent,
         scope: application,
-        workerTestFiles: "checks/unit/check.test.ts",
+        workerTestFiles: workerTestFile,
         workerCheckout: remote({ routes: split }),
       })
     ).rejects.toThrow(/session_exec/);
@@ -458,7 +507,7 @@ describe("preparing a Codex assignment in another checkout", () => {
       type: "implementation",
       intent: publicationIntent,
       scope: application,
-      workerTestFiles: "checks/unit/check.test.ts",
+      workerTestFiles: workerTestFile,
       workerCheckout: remote(),
     };
     await expect(command().execute(author)).rejects.toThrow(/worker.*inspect|inspect.*worker/i);

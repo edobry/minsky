@@ -52,10 +52,29 @@ import {
   getInstallCommand,
 } from "../utils/package-manager";
 import { safeShellQuote } from "@minsky/shared/exec";
+import { isManagedPath, type ManagedPathCheck } from "../utils/managed-workspace-path";
+import { fallbackRepair, type FallbackChecks } from "./clove/fallback";
+import { resumeCloveWorkspace } from "./clove/storage";
+import { commitId } from "./clove/volume";
+import { compareLiveCloveInputs } from "./clove/completion";
+import { beginCloveUpdate, verifyCloveUpdateTarget, verifyCloveUpdateInputs } from "./clove/local";
+import type { WorkspaceSetup } from "./clove/workspace";
+
+const liveClove = {
+  resume: resumeCloveWorkspace,
+  verifyTarget: verifyCloveUpdateTarget,
+  verifyInputs: verifyCloveUpdateInputs,
+  begin: beginCloveUpdate,
+  compare: compareLiveCloveInputs,
+};
 
 const READ_HEAD = "git rev-parse HEAD";
 
 export interface UpdateSessionDependencies {
+  isManaged?: ManagedPathCheck;
+  /** Existing allocations remain managed independently of the startup opt-in. */
+  clove?: typeof liveClove;
+  fallback?: FallbackChecks;
   gitService: GitServiceInterface;
   sessionDB: SessionProviderInterface;
   getCurrentSession: (repoPath?: string) => Promise<string | undefined>;
@@ -140,36 +159,15 @@ function isDependencyManifestPath(path: string): boolean {
 }
 
 /**
- * Detect whether the commit range from `preUpdateSha` to the session's
- * current HEAD changed a dependency-lockfile-affecting file (`bun.lock` or
- * any `package.json`) and, if so, refresh `node_modules` via
- * `installDependencies` / `installNestedDependencies` — the SAME mechanism
- * `session_start` already runs (unattended) after a fresh clone (mt#1379).
+ * Refresh this workspace's dependencies after an update, including nested packages.
+ * Ordinary workspaces check bun.lock and package.json across the pulled range. Managed
+ * copies compare all image inputs against the last installed commit. An incomplete
+ * install needs repair even after returning to the old commit.
  *
- * ## mt#2821 finding: why auto-run, not a blocking notice
- *
- * Observed failure: 3 parallel sessions failed identically post-rebase with
- * `Cannot find module '@minsky/shared/logger'` until a manual `bun install`
- * (conversation c01f89af) — a merge/rebase that pulls in a lockfile or
- * package.json change leaves `node_modules` stale relative to the new
- * dependency graph, and nothing surfaced that until the next command failed
- * with a misleading module-resolution error.
- *
- * This function auto-runs the install rather than only emitting a notice,
- * because the mutation is entirely local to the SESSION's own
- * `node_modules` — not shared or production state — so the `--execute`
- * dry-run-first discipline (`operational-safety-dry-run-first.mdc`) does
- * not apply here: there is nothing to preview, and the operation is
- * idempotent and side-effect-free outside the workspace. It is exactly the
- * install `session_start` already performs unattended; running it again
- * after `session_update` closes the same gap for the update path.
- *
- * If the install itself fails (network, disk, a broken postinstall
- * script), this function does NOT throw — it returns the failure in the
- * result so the caller can emit an explicit, actionable notice instead.
- * That notice is the "blocking, actionable notice" half of the task's
- * either/or: reserved for when auto-install could not complete, not used
- * as a substitute for attempting it.
+ * Stale dependencies caused module resolution failures after updates (mt#2821). Refresh
+ * this workspace's private tree using the same unattended installers as session_start.
+ * Report an unsuccessful install to the caller so it can explain the failure and keep
+ * an incomplete managed workspace unavailable.
  */
 export async function refreshDependenciesIfLockfileChanged(
   workdir: string,
@@ -177,7 +175,9 @@ export async function refreshDependenciesIfLockfileChanged(
   preUpdateSha: string | undefined,
   installDeps: DependencyInstallDeps = defaultDependencyInstallDeps,
   /** Variables added to the environment of the root install, whose scripts may compile. */
-  installEnv?: Record<string, string>
+  installEnv?: Record<string, string>,
+  compare?: typeof compareLiveCloveInputs,
+  repairInstall = false
 ): Promise<DependencyRefreshResult> {
   if (!preUpdateSha) {
     return { checked: false, changed: false, installed: false };
@@ -194,29 +194,42 @@ export async function refreshDependenciesIfLockfileChanged(
     return { checked: false, changed: false, installed: false };
   }
 
-  if (!postUpdateSha || postUpdateSha === preUpdateSha) {
+  if (compare && !commitId.safeParse(postUpdateSha).success) {
+    return { checked: false, changed: false, installed: false };
+  }
+  if (!postUpdateSha || (postUpdateSha === preUpdateSha && !repairInstall)) {
     return { checked: true, changed: false, installed: false };
   }
 
-  let changedFiles: string[];
-  try {
-    const diffOutput = await gitService.execInRepository(
-      workdir,
-      `git diff --name-only ${safeShellQuote(preUpdateSha ?? "")} ${safeShellQuote(postUpdateSha)}`
-    );
-    changedFiles = diffOutput.trim().split("\n").filter(Boolean);
-  } catch (error) {
-    log.debug("Failed to diff pulled range for dependency-refresh check", {
-      error: getLoggableErrorSummary(error),
-      workdir,
-      preUpdateSha,
-      postUpdateSha,
-    });
-    return { checked: true, changed: false, installed: false };
-  }
+  if (compare) {
+    const reason = await compare(workdir, preUpdateSha, postUpdateSha);
+    if (reason === "matching-inputs") {
+      // A failed install can have changed the tree even if the worker restored the old commit.
+      if (!repairInstall) return { checked: true, changed: false, installed: false };
+    } else if (!["inputs-changed", "unsupported-tree", "unsupported-install"].includes(reason)) {
+      return { checked: false, changed: false, installed: false };
+    }
+  } else {
+    let changedFiles: string[];
+    try {
+      const diffOutput = await gitService.execInRepository(
+        workdir,
+        `git diff --name-only ${safeShellQuote(preUpdateSha ?? "")} ${safeShellQuote(postUpdateSha)}`
+      );
+      changedFiles = diffOutput.trim().split("\n").filter(Boolean);
+    } catch (error) {
+      log.debug("Failed to diff pulled range for dependency-refresh check", {
+        error: getLoggableErrorSummary(error),
+        workdir,
+        preUpdateSha,
+        postUpdateSha,
+      });
+      return { checked: true, changed: false, installed: false };
+    }
 
-  if (!changedFiles.some(isDependencyManifestPath)) {
-    return { checked: true, changed: false, installed: false };
+    if (!changedFiles.some(isDependencyManifestPath)) {
+      return { checked: true, changed: false, installed: false };
+    }
   }
 
   // Detect the ACTUAL package manager once, up front, and pass it explicitly
@@ -227,9 +240,11 @@ export async function refreshDependenciesIfLockfileChanged(
   const detectedManager = installDeps.detectPackageManager(workdir);
   const installCommandLabel = buildInstallCommandLabel(detectedManager);
 
+  const installReason = repairInstall
+    ? "Incomplete installation"
+    : "📦 Dependency lockfile/manifest changed in the pulled range";
   installDeps.cli(
-    `📦 Dependency lockfile/manifest changed in the pulled range — running ${installCommandLabel} ` +
-      "to keep node_modules in sync..."
+    `${installReason} — running ${installCommandLabel} to keep node_modules in sync...`
   );
 
   const { success, error } = await installDeps.installDependencies(workdir, {
@@ -343,6 +358,9 @@ export async function updateSessionImpl(
 
       // Check if we're in a session workspace
       if (currentDir.includes("/sessions/") && currentDir.includes(sessionId)) {
+        if ((deps.isManaged ?? isManagedPath)(currentDir, sessionId)) {
+          throw new MinskyError(`Cannot reconstruct managed workspace '${sessionId}'.`);
+        }
         log.debug("Detected orphaned session workspace, attempting to register", {
           sessionId,
           currentDir,
@@ -400,6 +418,30 @@ export async function updateSessionImpl(
     const workdir = await deps.sessionDB.getSessionWorkdir(sessionId);
     log.debug("Session workdir resolved", { workdir });
 
+    const mounted = (deps.isManaged ?? isManagedPath)(workdir, sessionId);
+    const managed = mounted
+      ? (deps.clove ?? liveClove)
+      : fallbackRepair(sessionId, workdir, deps.fallback);
+    const source = mounted ? "clove" : "ordinary";
+    let update: Awaited<ReturnType<typeof beginCloveUpdate>> | undefined;
+    let ownerLost = false;
+    const confirmOwner = async () => {
+      if (!managed) return;
+      try {
+        const current = update
+          ? await update.confirmOwner()
+          : await managed.resume(sessionId, workdir);
+        if (current === workdir) return;
+      } catch {
+        // intentional-swallow: avoid returning mount details. A failed check forbids all mutation.
+      }
+      ownerLost = true;
+      throw new MinskyError(
+        `Cannot confirm managed workspace '${sessionId}'. Preserve its allocation and any stash.`
+      );
+    };
+    await confirmOwner();
+
     // Get current branch
     const currentBranch = await deps.gitService.getCurrentBranch(workdir);
     log.debug("Current branch", { currentBranch });
@@ -428,6 +470,36 @@ export async function updateSessionImpl(
       });
     }
 
+    const workspaceIdentity = (sha: string | undefined) => {
+      const { branch: branchName, repoUrl: repository } = sessionRecord;
+      if (!branchName || branchName !== currentBranch || !repository) {
+        throw new MinskyError(`Unexpected branch or repository for workspace '${sessionId}'.`);
+      }
+      return {
+        id: sessionId,
+        logicalPath: workdir,
+        branchName,
+        repository,
+        commit: commitId.parse(sha),
+      };
+    };
+    const canStash = !force && !noStash;
+    if (managed) {
+      try {
+        const target = workspaceIdentity(preUpdateSha);
+        await managed.verifyTarget(target);
+        // Without a stash, dirty install inputs would be visible to the merge and installer.
+        if (!canStash) await managed.verifyInputs(target);
+      } catch {
+        throw new MinskyError(
+          `Cannot verify managed workspace '${sessionId}' before update. Check for an incomplete or active update.`
+        );
+      }
+    }
+    let setup: WorkspaceSetup | undefined;
+    let mergedHead: string | undefined;
+    let failedPhase: "unmerged" | "publication" | undefined;
+
     // Tracks whether THIS call created a stash. The pop must be gated on this,
     // not on `!noStash` alone — otherwise the restore path runs even when nothing
     // was stashed (force, clean tree), and conversely a stash created here must be
@@ -438,11 +510,15 @@ export async function updateSessionImpl(
     // a positional `stash@{0}` that another process could have shifted.
     let stashSha: string | undefined;
 
-    // Validate current state if not forced
-    if (!force) {
+    // Keep the managed stash decision inside the claim. Any attempted stash or merge may
+    // change the checkout even if the command throws, so stop allowing rollback beforehand.
+    let untouched = false;
+    const stashIfNeeded = async () => {
+      if (force) return;
       const hasUncommittedChanges = await deps.gitService.hasUncommittedChanges(workdir);
       if (hasUncommittedChanges && !noStash) {
         log.debug("Stashing uncommitted changes", { workdir });
+        untouched = false;
         const stashResult = await deps.gitService.stashChanges(workdir);
         // stashChanges is a no-op (stashed:false) when the tree is already clean.
         didStash = stashResult.stashed !== false;
@@ -457,7 +533,8 @@ export async function updateSessionImpl(
         }
         log.debug("Changes stashed", { didStash, stashSha });
       }
-    }
+    };
+    if (!managed) await stashIfNeeded();
 
     // Tracks whether a merge is currently in progress (conflict markers in working tree).
     // When true, popStash must be skipped: git stash pop during an in-progress merge
@@ -501,12 +578,73 @@ export async function updateSessionImpl(
       return outcome;
     };
 
+    // A managed update also checks the last completed install when Git has nothing to merge.
+    const refreshAfterMerge = async () => {
+      await confirmOwner();
+      try {
+        const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
+        if (managed && update) {
+          mergedHead = (
+            await deps.gitService.execInRepository(workdir, "git rev-parse HEAD")
+          ).trim();
+          const result = await refresh(
+            workdir,
+            deps.gitService,
+            update.installedCommit,
+            undefined,
+            heldEnv,
+            managed.compare,
+            ...(update.needsInstall ? [true] : [])
+          );
+          const failure = !result.checked
+            ? "comparison"
+            : (result.changed || update.needsInstall) && !result.installed
+              ? "install"
+              : result.nestedFailedPaths?.length
+                ? "nested"
+                : undefined;
+          setup = {
+            source,
+            ready: failure === undefined,
+            reason: failure ?? (result.installed ? "refreshed" : "unchanged"),
+          };
+        } else {
+          await refresh(workdir, deps.gitService, preUpdateSha, undefined, heldEnv);
+        }
+      } catch (refreshError) {
+        if (managed) setup = { source, ready: false, reason: "refresh" };
+        log.debug("Dependency-refresh check failed unexpectedly", {
+          error: getLoggableErrorSummary(refreshError),
+          workdir,
+        });
+      }
+      await confirmOwner();
+      // mt#6301: what the merge's git hook and the install changed, read before the stash comes
+      // back so that the user's own files are not counted. The compile itself is in `finalize`.
+      const beforeRestore = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
+      changedBeforeRestore =
+        baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
+    };
+
     // Restore the stash (if we made one) and fold the outcome into the result.
     // Centralizing this guarantees no return path leaves work silently parked:
     // a failed pop is REPORTED via stashRestore + a CLI warning, not swallowed.
     const finalize = async (): Promise<SessionUpdateResult> => {
       let stashRestore: StashRestoreOutcome | undefined;
+      let verifiedBeforeRestore = false;
       if (didStash && !mergeInProgress) {
+        // Prove the merged install before local inputs can obscure it. Even a failed
+        // proof must give the worker its stash back.
+        if (managed && update && setup?.ready) {
+          try {
+            await update.verify(workspaceIdentity(mergedHead));
+            verifiedBeforeRestore = true;
+          } catch {
+            // intentional-swallow: report verification below. Never restore into a lost mount.
+            await confirmOwner();
+            setup = { ...setup, ready: false, reason: "verification" };
+          }
+        }
         stashRestore = await restoreSessionStash(workdir, deps.gitService, stashSha);
         if (!stashRestore.restored) {
           const parked = (stashRestore.parkedFiles ?? []).map((f) => `     - ${f}`).join("\n");
@@ -543,11 +681,67 @@ export async function updateSessionImpl(
           );
         }
       }
-      if (merged) compile = await compileAfterRestore();
+      if (merged || update) compile = await compileAfterRestore();
+      // For a fallback the saved edits can be repaired separately. Only the owner
+      // of this exact checkout may record a mandatory reinstall on the next update.
+      if (!mounted && setup?.ready && stashRestore && !stashRestore.restored) {
+        setup = { ...setup, ready: false, reason: "stash" };
+      }
+      if (
+        managed &&
+        update &&
+        setup &&
+        mergedHead &&
+        !setup.ready &&
+        ["comparison", "install", "nested", "refresh", "verification", "stash"].includes(
+          setup.reason
+        ) &&
+        (!mounted || !stashRestore || stashRestore.restored)
+      ) {
+        try {
+          await update.finishUnready(
+            workspaceIdentity(mergedHead).commit,
+            setup.reason === "comparison" ? "preserve" : "incomplete"
+          );
+        } catch {
+          // intentional-swallow: never replace a claim when the installation target changed.
+          setup = { ...setup, reason: "verification" };
+        }
+      } else if (managed && update && setup?.ready) {
+        try {
+          const identity = workspaceIdentity(mergedHead);
+          try {
+            await update.verify(identity);
+          } catch (error) {
+            // A restored manifest can invalidate an otherwise proven installation. Without
+            // that proof, keep the previous baseline and force the next update to reinstall.
+            await confirmOwner();
+            if (verifiedBeforeRestore && stashRestore?.restored) {
+              await update.finishUnready(identity.commit);
+            } else if (!stashRestore) {
+              await update.finishUnready(identity.commit, "incomplete");
+            }
+            throw error;
+          }
+          const noCompile = !mounted && compile?.status === "skipped" && !compile.warning;
+          if (!noCompile && (compile?.status !== "compiled" || compile.skippedSources?.length)) {
+            setup = { ...setup, ready: false, reason: "compile" };
+          }
+          if (stashRestore && !stashRestore.restored) {
+            setup = { ...setup, ready: false, reason: "stash" };
+          }
+          if (setup.ready) await update.complete(identity.commit);
+          else if (setup.reason === "compile") await update.finishUnready(identity.commit);
+        } catch {
+          // intentional-swallow: preserve the stash and compile results alongside the failed check.
+          setup = { ...setup, ready: false, reason: "verification" };
+        }
+      }
       return {
         session: sessionRecord as Session,
         stashRestore,
         ...(compile ? { compile } : {}),
+        ...(setup ? { setup } : {}),
         ...(remoteState ? { remoteState } : {}),
       };
     };
@@ -705,6 +899,23 @@ export async function updateSessionImpl(
       // ConflictDetectionService expects plain branch names and adds origin/ internally
       const normalizedBaseBranch = branchToMerge;
 
+      // Fetch, upstream safety checks and previews leave the ready receipt and edits alone.
+      if (managed) {
+        try {
+          update = await managed.begin(workspaceIdentity(preUpdateSha));
+        } catch {
+          throw new MinskyError(
+            `Cannot claim managed workspace '${sessionId}'. Check for an incomplete or active update.`
+          );
+        }
+        untouched = true;
+        await stashIfNeeded();
+        // Verification and the merge's own fetch can fail before HEAD moves. Only
+        // after a successful stash decision can a handled failure permit another update.
+        failedPhase = "unmerged";
+        if (canStash) await update.verifyInputs(workspaceIdentity(preUpdateSha));
+      }
+
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
       // While the stash is held, the compile that the merge's git hook and the install's `prepare`
@@ -715,6 +926,7 @@ export async function updateSessionImpl(
         heldEnv = { [COMPILE_HELD_FOR_STASH_ENV]: "1" };
       }
 
+      untouched = false;
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
       if (!force) {
@@ -748,7 +960,11 @@ export async function updateSessionImpl(
           } else if (divergence !== "ahead" && divergence !== "none") {
             notAhead = `it could not be compared with ${baseRef}`;
           }
+          failedPhase = undefined;
+          if (update) await refreshAfterMerge();
+          failedPhase = "publication";
           await publishOrReport(askedNotToPush ?? notAhead);
+          failedPhase = undefined;
 
           // No merge happened, but a stash may exist — restore/report it.
           return await finalize();
@@ -902,30 +1118,15 @@ export async function updateSessionImpl(
         log.debug("Forced merge completed");
       }
 
-      // mt#2821: the merge/rebase above may have pulled in a bun.lock or
-      // package.json change. Detect that and refresh node_modules before
-      // returning, so the next session_exec call doesn't hit a stale
-      // dependency tree (see refreshDependenciesIfLockfileChanged's doc
-      // comment for the full finding + why this auto-runs rather than only
-      // warning). Best-effort: never fails session_update itself.
+      // Refresh dependencies after a successful merge, before attempting publication.
       merged = true;
-      try {
-        const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
-        await refresh(workdir, deps.gitService, preUpdateSha, undefined, heldEnv);
-      } catch (refreshError) {
-        log.debug("Dependency-refresh check failed unexpectedly", {
-          error: getLoggableErrorSummary(refreshError),
-          workdir,
-        });
-      }
-      // mt#6301: what the merge's git hook and the install changed, read before the stash comes
-      // back so that the user's own files are not counted. The compile itself is in `finalize`.
-      const beforeRestore = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
-      changedBeforeRestore =
-        baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
+      failedPhase = undefined;
+      await refreshAfterMerge();
 
       // Push changes if needed
+      failedPhase = "publication";
       await publishOrReport(askedNotToPush);
+      failedPhase = undefined;
 
       log.cli(`Session '${sessionId}' updated successfully`);
 
@@ -934,6 +1135,35 @@ export async function updateSessionImpl(
       // is never silent (mt#2325).
       return await finalize();
     } catch (error) {
+      // A failed owner check forbids even cleanup and compile in a potentially different tree.
+      if (ownerLost) throw error;
+      await confirmOwner();
+      if (update && failedPhase === "publication") {
+        // Local setup finished independently of the remote result. Restore and compile once.
+        const result = await finalize();
+        if (result.compile) addCompileOutcomeToError(error, result.compile);
+        throw error;
+      }
+      if (managed && update && untouched && !failedPhase) {
+        // Republish only this claim, after proving both the installed baseline and the
+        // original checkout. A failed proof keeps the interruption visible.
+        try {
+          const identity = workspaceIdentity(preUpdateSha);
+          if (update.needsInstall) {
+            await update.finishUnready(identity.commit, "preserve");
+          } else if (
+            update.installedCommit === identity.commit ||
+            (await managed.compare(workdir, update.installedCommit, identity.commit)) ===
+              "matching-inputs"
+          ) {
+            await update.verify(identity);
+            if (update.wasReady) await update.complete(identity.commit);
+            else await update.finishUnready(identity.commit);
+          }
+        } catch {
+          // intentional-swallow: preserve the original failure and leave the claim in place.
+        }
+      }
       // If there's an error during update, try to clean up any stashed changes.
       // Exception: when a merge is in-progress (conflict markers in working tree),
       // skip popStash — git refuses or corrupts the working tree when popping a
@@ -943,6 +1173,8 @@ export async function updateSessionImpl(
           await deps.gitService.popStash(workdir);
           log.debug("Restored stashed changes after error");
         } catch (stashError) {
+          // A mounted claim still requires a proven restore before retry.
+          if (mounted) failedPhase = undefined;
           log.warn("Failed to restore stashed changes after error; they remain in stash@{0}", {
             stashError: getLoggableErrorSummary(stashError),
             workdir,
@@ -961,7 +1193,18 @@ export async function updateSessionImpl(
         compile = await compileAfterRestore();
         addCompileOutcomeToError(error, compile);
       }
+      // A thrown merge can already have advanced HEAD. A known failure on the original
+      // target can be retried after repair. finishUnready rechecks it under the owner lock.
+      if (update && failedPhase === "unmerged" && !merged && !(await headMoved())) {
+        try {
+          await update.finishUnready(workspaceIdentity(preUpdateSha).commit, "preserve");
+        } catch {
+          // intentional-swallow: retain the original diagnostics and the unconfirmed claim.
+        }
+      }
       throw error;
+    } finally {
+      update?.release();
     }
   } catch (error) {
     log.error("Session update failed", {

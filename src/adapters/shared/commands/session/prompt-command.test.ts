@@ -121,6 +121,26 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     SubagentDispatchTracker.resetForTest(makeMinimalFakeDb(() => undefined));
   });
 
+  test("an unverified copy cannot produce a legacy prompt or pending invocation", async () => {
+    const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
+    const setup = { source: "clove", ready: false, reason: "verification" } as const;
+    const command = createSessionGeneratePromptCommand(
+      buildGetDeps(sessionDB),
+      undefined,
+      undefined,
+      async () => setup
+    );
+
+    const result = await command.execute(
+      { task: TASK_ID, type: "implementation", instructions: "Prepare the workspace" },
+      {}
+    );
+
+    expect(result).toMatchObject({ success: false, taskId: TASK_ID, sessionId: SESSION_ID, setup });
+    expect(result).not.toHaveProperty("prompt");
+    expect(inserted).toHaveLength(0);
+  });
+
   test("writes a pending invocation row carrying suggestedModel and agentType", async () => {
     const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
     const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB));

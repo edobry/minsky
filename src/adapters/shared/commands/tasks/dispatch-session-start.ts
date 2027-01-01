@@ -2,11 +2,13 @@
  * The session start behind `tasks.dispatch`, as a value the command is handed: it
  * builds real git services, so a test replaces it and keeps the start rule.
  */
+import type { ClovePilot, WorkspaceSetup } from "@minsky/domain/session/clove/workspace";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 
 export interface DispatchSessionStartArgs {
   taskId: string;
+  clove?: ClovePilot;
   callerDir: string | undefined;
   sessionProvider: SessionProviderInterface;
   taskService: TaskServiceInterface;
@@ -14,11 +16,12 @@ export interface DispatchSessionStartArgs {
 
 export type DispatchSessionStarter = (
   args: DispatchSessionStartArgs
-) => Promise<{ sessionId?: string } | null | undefined>;
+) => Promise<{ sessionId?: string; setup?: WorkspaceSetup } | null | undefined>;
 
 export const startDispatchSession: DispatchSessionStarter = async ({
   taskId,
   callerDir,
+  clove,
   sessionProvider,
   taskService,
 }) => {
@@ -40,11 +43,8 @@ export const startDispatchSession: DispatchSessionStarter = async ({
     getRepositoryBackend: getRepositoryBackendFromConfig,
   });
 
-  return service.start({
-    task: taskId,
-    quiet: true,
-    skipInstall: false,
-    noStatusUpdate: false,
-    callerDir,
-  });
+  return service.start(
+    { task: taskId, quiet: true, skipInstall: false, noStatusUpdate: false, callerDir },
+    clove
+  );
 };

@@ -28,6 +28,7 @@ import {
   decideFromPayload,
 } from "./dispatch-intent-write-gate";
 import { decideDispatchIntentGate } from "@minsky/domain/detectors/dispatch-intent-gate";
+import { getSessionsDir } from "@minsky/shared/paths";
 import { SESSION_DIR_RE } from "./check-guessed-session-path";
 import type { DispatchIntentDeclaration } from "./dispatch-intent-store";
 import type { ToolHookInput } from "./types";
@@ -155,6 +156,59 @@ describe("cloneSessionDirRegex", () => {
 // ---------------------------------------------------------------------------
 
 describe("resolveSessionIdFromInput", () => {
+  it("uses an unconfirmed logical folder only to enforce read-only intent", () => {
+    const cwd = `${getSessionsDir()}/${SESSION_ID}/src`;
+    const input = makeInput({ cwd, agent_id: "worker" });
+    const unknown = () => undefined;
+    const decision = (call: ToolHookInput, entry = makeDeclaration()) =>
+      decideFromPayload(call, [entry], NOW, unknown).decision;
+    // mt#6583: an incomplete mount is no proof of ownership, but cannot erase a restriction.
+    expect(resolveSessionIdFromInput(input, unknown)).toBeNull();
+    expect(decision(input)).toBe("deny");
+    expect(decision({ ...input, tool_input: { sessionId: "other" } })).toBe("allow");
+    const task = "mt#127";
+    expect(
+      decision(
+        { ...input, tool_input: { task } },
+        makeDeclaration({ sessionId: "other", taskId: task })
+      )
+    ).toBe("deny");
+    expect(decision({ ...input, cwd: `${cwd}/../../another` })).toBe("allow");
+    expect(decision({ ...input, cwd: `/a/state/minsky/clove/mounts/${SESSION_ID}/repo` })).toBe(
+      "allow"
+    );
+  });
+
+  it("retains read-only intent for the configured physical checkout without trusting its name", () => {
+    const mount = join(getSessionsDir(), "..", "clove", "mounts", SESSION_ID);
+    const cwd = join(mount, "repo", "src");
+    const input = makeInput({ cwd, agent_id: "worker" });
+    const unknown = () => undefined;
+    const decision = (call: ToolHookInput, entry = makeDeclaration()) =>
+      decideFromPayload(call, [entry], NOW, unknown).decision;
+    // An unverified alias can enforce an existing restriction, never supply authority.
+    expect(resolveSessionIdFromInput(input, unknown)).toBeNull();
+    expect(decision(input)).toBe("deny");
+    expect(decision({ ...input, cwd: join(mount, "repo") })).toBe("deny");
+    expect(decision({ ...input, tool_input: { task: "mt#999" } })).toBe("deny");
+    expect(decision({ ...input, tool_input: { sessionId: "other" } })).toBe("allow");
+    expect(decision(input, makeDeclaration({ sessionId: "other" }))).toBe("allow");
+    expect(decision({ ...input, cwd: join(mount, "repository") })).toBe("allow");
+    expect(decision({ ...input, cwd: join(mount, "repo", "..", "outside") })).toBe("allow");
+    expect(decision({ ...input, agent_id: undefined })).toBe("allow");
+  });
+
+  it("applies read-only intent to a verified mount and keeps explicit IDs", () => {
+    const cwd = `/a/state/minsky/clove/mounts/${SESSION_ID}/repo/src`;
+    const input = makeInput({ cwd, agent_id: "worker" });
+    const map = () => `/a/state/minsky/sessions/${SESSION_ID}/src`;
+    expect(decideFromPayload(input, [makeDeclaration()], NOW, map).decision).toBe("deny");
+    expect(resolveSessionIdFromInput(input, () => undefined)).toBeNull();
+    expect(
+      resolveSessionIdFromInput(makeInput({ cwd, tool_input: { sessionId: "other" } }), map)
+    ).toBe("other");
+  });
+
   it("prefers tool_input.sessionId when present", () => {
     const input = makeInput({ tool_input: { sessionId: SESSION_ID } });
     expect(resolveSessionIdFromInput(input)).toBe(SESSION_ID);

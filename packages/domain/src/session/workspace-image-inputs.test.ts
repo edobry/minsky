@@ -272,6 +272,69 @@ describe("workspace dependency inputs", () => {
     });
   });
 
+  describe("the private compiler workspace", () => {
+    const dir = "packages/tsgo";
+    const name = "@minsky/tsgo";
+    const targetFile = `${dir}/tsgo.js`;
+    const bin = { tsgo: "tsgo.js" };
+    const compiler = { name, bin };
+    const runner = entry(targetFile, BASE, "100755");
+
+    function compare(
+      file = runner,
+      declared: unknown = compiler,
+      locked: unknown = compiler,
+      next = file
+    ) {
+      const workspaces = { ...supportedLock.workspaces, [dir]: locked };
+      const packages = { ...supportedLock.packages, [name]: [`${name}@workspace:${dir}`] };
+      const lock = JSON.stringify({ ...supportedLock, workspaces, packages });
+      const inputs = `${tree}${entry(`${dir}/${MANIFEST}`, MEMBER)}`;
+      const read = history(`${inputs}${file}`, `${inputs}${next}`, ROOT, lock);
+      return compareWorkspaceImageInputs(source, target, (args, input) =>
+        args.at(-1) === MEMBER ? JSON.stringify(declared) : read(args, input)
+      );
+    }
+
+    test("accepts the locked executable on a compatible main", async () => {
+      expect(await compare()).toMatchObject({ candidate: true, reason: "matching-inputs" });
+    });
+
+    test("a changed compiler entry point invalidates reuse", async () => {
+      const changed = entry(targetFile, HEAD, "100755");
+      expect(await compare(runner, compiler, compiler, changed)).toMatchObject({
+        candidate: false,
+        reason: "inputs-changed",
+      });
+    });
+
+    test("requires the expected package, manifest and lock binding", async () => {
+      const plain = { name };
+      const redirected = { name, bin: { tsgo: "../other.js" } };
+      const shadow = { name, bin: { ...bin, bun: bin.tsgo } };
+      for (const [declared, locked] of [
+        [compiler, plain],
+        [plain, compiler],
+        [plain, plain],
+        [redirected, compiler],
+        [redirected, redirected],
+        [shadow, shadow],
+      ]) {
+        expect(await compare(runner, declared, locked)).toMatchObject(unsupportedInstall);
+      }
+    });
+
+    test("does not accept a missing or non-executable compiler", async () => {
+      for (const file of ["", entry(targetFile)]) {
+        expect(await compare(file)).toMatchObject(unsupportedInstall);
+      }
+    });
+
+    test("refuses a symlink in place of the compiler", async () => {
+      expect(await compare(entry(targetFile, BASE, "120000"))).toMatchObject({ candidate: false });
+    });
+  });
+
   test("accepts a registry transitive resolution in a commented lock", async () => {
     const metadata = { dependencies: { transitive: VERSION } };
     const packages = {

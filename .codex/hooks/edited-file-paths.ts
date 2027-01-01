@@ -29,6 +29,11 @@
 
 import { existsSync } from "node:fs";
 import path from "node:path";
+import {
+  mapWorkspacePath,
+  workspaceAt,
+  type WorkspacePathMapper,
+} from "@minsky/domain/session/clove/workspace-path";
 
 /** Codex disambiguates the edit-file and edit_file MCP names with a suffix.
  * They have the same path and write effect. Keep other tools, including other servers, distinct.
@@ -158,12 +163,11 @@ export function projectRootFor(
   filePath: string,
   sessionsDir: string,
   fallbackRoot: string,
-  hasConfig: (dir: string) => boolean = hasTsconfig
+  hasConfig: (dir: string) => boolean = hasTsconfig,
+  map?: WorkspacePathMapper
 ): string {
-  if (filePath.startsWith(sessionsDir)) {
-    const uuid = filePath.slice(sessionsDir.length).split("/")[0];
-    return `${sessionsDir}${uuid}`;
-  }
+  const workspace = workspaceAt(filePath, sessionsDir, map);
+  if (workspace) return workspace.root;
   const fallback = path.resolve(fallbackRoot);
   const absolute = path.resolve(fallback, filePath);
   if (absolute === fallback || absolute.startsWith(`${fallback}${path.sep}`)) {
@@ -191,6 +195,66 @@ export function groupByProjectRoot(
     groups.set(root, members);
   }
   return groups;
+}
+
+// A pending edit must never be interpreted as a compiler working directory.
+// JSON keeps the path on one line, including filenames with embedded newlines.
+const PENDING = "pending-edit:";
+export function pendingEdit(file: string): string {
+  return PENDING + JSON.stringify(file);
+}
+
+/** Recheck each pending alias at Stop. Only a proven workspace can supply a root. */
+export function trackedProjects(
+  lines: string[],
+  sessionsDir: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+) {
+  const tracked = new Set<string>();
+  const recovered = new Set<string>();
+  const unverified: string[] = [];
+  for (const line of new Set(lines)) {
+    if (!line.startsWith(PENDING)) {
+      tracked.add(line);
+      continue;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(line.slice(PENDING.length));
+    } catch {
+      // intentional-swallow: malformed tracking data must keep Stop blocked.
+      value = null;
+    }
+    const file = typeof value === "string" && value.length > 0 ? value : undefined;
+    const workspace = file && workspaceAt(file, sessionsDir, map);
+    if (!workspace) {
+      unverified.push(file ?? "invalid pending edit");
+      continue;
+    }
+    tracked.add(workspace.root);
+    recovered.add(workspace.root);
+  }
+  return { tracked: [...tracked], unverified, recovered };
+}
+
+/** Keep the recorded root and the diagnostic paths in the same namespace. */
+export function typecheckProjects(
+  files: string[],
+  sessionsDir: string,
+  fallbackRoot: string,
+  map: WorkspacePathMapper = mapWorkspacePath
+) {
+  const unverified: string[] = [];
+  const verified: string[] = [];
+  for (const file of files) {
+    const logical = map(file, sessionsDir);
+    if (logical) verified.push(logical);
+    else unverified.push(file);
+  }
+  const roots = groupByProjectRoot(verified, (file) =>
+    projectRootFor(file, sessionsDir, fallbackRoot, hasTsconfig, (path) => path)
+  );
+  return { roots, unverified };
 }
 
 /** Total diagnostic lines shown for the edited files, split across the files that have errors. */

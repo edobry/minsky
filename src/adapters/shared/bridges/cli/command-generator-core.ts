@@ -45,20 +45,27 @@ export interface CommandGeneratorDependencies {
   getContainer?: () => import("@minsky/domain/composition/types").AppContainerInterface | undefined;
 }
 
-/** The lint command returns findings normally. Preserve any earlier failure from the CLI. */
+const WORKSPACE_COMMANDS = new Set([
+  "session.start",
+  "session.update",
+  "session.generate_prompt",
+  "tasks.dispatch",
+  "tasks.prepare-claude-handoff",
+]);
+
+/** Lint and workspace operations can return failures. Preserve an earlier exit code. */
 export function shouldSetFailureExitCode(
   commandId: string,
   result: unknown,
   current: typeof process.exitCode
 ): boolean {
   if (current !== undefined && current !== 0 && current !== "0") return false;
-  return (
-    commandId === "validate.lint" &&
-    typeof result === "object" &&
-    result !== null &&
-    "status" in result &&
-    result.status === "fail"
-  );
+  if (typeof result !== "object" || result === null) return false;
+  if (commandId === "tasks.prepare-claude-handoff") {
+    return "status" in result && result.status === "blocked";
+  }
+  if (WORKSPACE_COMMANDS.has(commandId)) return "success" in result && result.success === false;
+  return commandId === "validate.lint" && "status" in result && result.status === "fail";
 }
 
 /**

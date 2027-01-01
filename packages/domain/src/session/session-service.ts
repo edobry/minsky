@@ -23,6 +23,7 @@ import {
   type DeleteSessionResult,
 } from "./session-lifecycle-operations";
 import { startSessionImpl } from "./start-session-operations";
+import type { ClovePilot } from "./clove/workspace";
 import { updateSessionImpl } from "./session-update-operations";
 import type { SessionUpdateResult } from "./session-stash-restore";
 import { sessionReviewImpl } from "./session-review-operations";
@@ -204,11 +205,14 @@ export class SessionService {
       launchIntent?: SessionLaunchIntent;
       /** mt#5417: the caller's directory, supplied by the CLI adapter only. */
       callerDir?: string;
-    }
+    },
+    // Only a trusted local caller can supply this capability. Never spread it from request data.
+    clove?: ClovePilot
   ): Promise<SessionStartResult> {
     const sessionStartParams = buildSessionStartParams(params);
 
     return startSessionImpl(sessionStartParams, {
+      clove,
       sessionDB: this.deps.sessionProvider,
       gitService: this.deps.gitService,
       taskService: this.deps.taskService,

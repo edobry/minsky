@@ -15,6 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { compareWorkspaceImageInputs, MINSKY_INSTALL } from "../workspace-image-inputs";
@@ -33,11 +34,11 @@ import {
   decode,
   digest,
   generationPaths,
-  runLocal,
+  runChecked,
   safePath,
   type GenerationPaths,
   cleanEnvironment,
-  type Run,
+  type AsyncRun,
 } from "./seed";
 import {
   MAX_GENERATIONS,
@@ -271,20 +272,20 @@ export function imageFile(dir: string) {
   return { path, id: `${dev}:${ino}` };
 }
 
-function checkMedia(paths: GenerationPaths, request: Reservation, run: Run) {
+async function checkMedia(paths: GenerationPaths, request: Reservation, run: AsyncRun) {
   const { state, home, carrier: cwd } = paths;
   const { mountPath, id } = request;
   const image = imageFile(join(state, "clones", id));
   const command = (executable: string, args: string[], input?: string) =>
     run({ executable, args, input, home, cwd });
-  const plist = command(SYSTEM_DISK, ["info", "-plist", mountPath]);
-  const field = (key: string) =>
-    command("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", "-"], plist).trimEnd();
-  const info = command(IMAGE_TOOL, ["info"]);
+  const plist = await command(SYSTEM_DISK, ["info", "-plist", mountPath]);
+  const field = async (key: string) =>
+    (await command("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", "-"], plist)).trimEnd();
+  const info = await command(IMAGE_TOOL, ["info"]);
   const disk = {
-    mount: field("MountPoint"),
-    device: field("DeviceNode"),
-    uuid: field("VolumeUUID"),
+    mount: await field("MountPoint"),
+    device: await field("DeviceNode"),
+    uuid: await field("VolumeUUID"),
   };
   const backing = identifyBacking(info, disk, mountPath, image.path);
   const parent = lstatSync(dirname(mountPath));
@@ -294,7 +295,7 @@ function checkMedia(paths: GenerationPaths, request: Reservation, run: Run) {
   return { ...backing, backingId: image.id };
 }
 
-function checkCheckout({ home }: GenerationPaths, request: Reservation, run: Run) {
+async function checkCheckout({ home }: GenerationPaths, request: Reservation, run: AsyncRun) {
   const { repoPath: cwd, mountPath } = request;
   const gitDir = join(cwd, GIT_DIR);
   const modules = join(cwd, "node_modules");
@@ -306,29 +307,32 @@ function checkCheckout({ home }: GenerationPaths, request: Reservation, run: Run
     }
   }
   // Find traverses the tree once. Do not descend onto other filesystems or follow links.
-  const rows = run({
-    executable: "/usr/bin/find",
-    args: ["-x", ".", "(", "-type", "l", "-o", "-type", "f", "-links", "+1", ")", "-print0"],
-    cwd,
-    home,
-  }).split("\0");
+  const rows = (
+    await run({
+      executable: "/usr/bin/find",
+      args: ["-x", ".", "(", "-type", "l", "-o", "-type", "f", "-links", "+1", ")", "-print0"],
+      cwd,
+      home,
+    })
+  ).split("\0");
   if (rows.pop() !== "") throw new Error("Incomplete Clove link audit");
   for (const row of rows) {
     const link = join(cwd, row);
-    if (!lstatSync(link).isSymbolicLink()) throw new Error("Shared file in Clove checkout");
-    checkLink(cwd, link, readlinkSync(link), realpathSync(link));
+    if (!(await lstat(link)).isSymbolicLink()) throw new Error("Shared file in Clove checkout");
+    checkLink(cwd, link, await readlink(link), await realpath(link));
   }
-  const git = (...args: string[]) => run({ executable: GIT, cwd, home, args }).trimEnd();
+  const git = async (...args: string[]) =>
+    (await run({ executable: GIT, cwd, home, args })).trimEnd();
   verifyInnerRepo(
     {
-      root: git(HEAD, "--show-toplevel"),
-      gitDir: git(HEAD, "--absolute-git-dir"),
-      head: git(HEAD, "--verify", "HEAD"),
-      commits: git("rev-list", "HEAD"),
-      reachable: git("rev-list", "--objects", "--no-object-names", "HEAD"),
-      stored: git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
-      status: git("status", "--porcelain", "--untracked-files=all"),
-      remotes: git("remote"),
+      root: await git(HEAD, "--show-toplevel"),
+      gitDir: await git(HEAD, "--absolute-git-dir"),
+      head: await git(HEAD, "--verify", "HEAD"),
+      commits: await git("rev-list", "HEAD"),
+      reachable: await git("rev-list", "--objects", "--no-object-names", "HEAD"),
+      stored: await git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+      status: await git("status", "--porcelain", "--untracked-files=all"),
+      remotes: await git("remote"),
       alternates: !absent(join(gitDir, "objects/info/alternates")),
       installed: readdirSync(modules).length > 0,
     },
@@ -344,7 +348,7 @@ export interface LocalCloveOptions {
   fixtureState?: string;
 }
 
-export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runLocal) {
+export function createLocalCloveHost(options: LocalCloveOptions, run: AsyncRun = runChecked) {
   const repo = safePath(options.trustedRepository);
   const clove = safePath(options.cloveBinary);
   const bun = safePath(realpathSync(process.execPath));
@@ -371,31 +375,31 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     arch: process.arch,
     bunVersion: BUN_VERSION,
   });
-  function preflight() {
+  async function preflight() {
     owned(repo, "dir");
     owned(join(repo, GIT_DIR), "dir");
     if (
       repo.startsWith(`${join(getMinskyStateDir(), "sessions")}/`) ||
       repo.startsWith(`${root}/`) ||
-      git([HEAD, "--show-toplevel"]).trimEnd() !== repo ||
-      git([HEAD, "--absolute-git-dir"]).trimEnd() !== join(repo, GIT_DIR)
+      (await git([HEAD, "--show-toplevel"])).trimEnd() !== repo ||
+      (await git([HEAD, "--absolute-git-dir"])).trimEnd() !== join(repo, GIT_DIR)
     ) {
       throw new Error("Expected the trusted main checkout");
     }
     owned(clove);
-    const hash = digest(readFileSync(clove));
+    const hash = digest(await readFile(clove));
     if (hash !== CLOVE_SHA256) throw new Error("Clove executable digest mismatch");
     checkToolchain({
       digest: hash,
-      version: run({ executable: clove, cwd: repo, home, args: ["--version"] }).trimEnd(),
+      version: (await run({ executable: clove, cwd: repo, home, args: ["--version"] })).trimEnd(),
       platform: process.platform,
       arch: process.arch,
       bun: Bun.version,
     });
-    return commitId.parse(git([HEAD, "--verify", "refs/heads/main^{commit}"]).trimEnd());
+    return commitId.parse((await git([HEAD, "--verify", "refs/heads/main^{commit}"])).trimEnd());
   }
 
-  function verifyCarrier(seed: Seed) {
+  async function verifyCarrier(seed: Seed) {
     const paths = pathsFor(seed);
     const { carrier, dir, home, state } = paths;
     for (const path of [dir, home, carrier]) privateDir(path);
@@ -414,8 +418,8 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     return carrierCommands(paths, clove, run).verify(expected.warm);
   }
 
-  function verifyGolden(seed: Seed) {
-    const commit = verifyCarrier(seed);
+  async function verifyGolden(seed: Seed) {
+    const commit = await verifyCarrier(seed);
     const { state } = pathsFor(seed);
     const golden = join(state, "golden");
     if (readlinkSync(join(golden, "current")) !== "gen-1") throw new Error("Clove image changed");
@@ -424,10 +428,10 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     return imageFile(dir);
   }
 
-  function observe(request: Reservation) {
+  async function observe(request: Reservation) {
     const paths = pathsFor(request);
-    const backing = checkMedia(paths, request, run);
-    checkCheckout(paths, request, run);
+    const backing = await checkMedia(paths, request, run);
+    await checkCheckout(paths, request, run);
     return backing;
   }
 
@@ -443,16 +447,17 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     },
     async inspect() {
       if (!absent(mutationPath(root, profile))) throw new Error("Unresolved Clove operation");
-      const main = preflight();
+      const main = await preflight();
       const dirs = readdirSync(namespace);
       if (dirs.length > MAX_GENERATIONS) throw new Error("Unexpected Clove generations");
-      const seeds = dirs.map((generation) => {
+      const seeds: Seed[] = [];
+      for (const generation of dirs) {
         const { dir } = generationPaths(root, profile, generation);
         const seed = seedSchema.parse(decode(read(join(dir, READY))));
         if (seed.generation !== generation) throw new Error("Clove seed identity mismatch");
-        git(["merge-base", "--is-ancestor", seed.sourceCommit, main]);
-        return seed;
-      });
+        await git(["merge-base", "--is-ancestor", seed.sourceCommit, main]);
+        seeds.push(seed);
+      }
       return { main, seeds };
     },
     async compare(source, target) {
@@ -472,10 +477,12 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
     },
     async build(seed) {
       // Revalidate the trust decision immediately before the only image-building command.
-      if (git([HEAD, "--verify", "refs/heads/main^{commit}"]).trimEnd() !== seed.sourceCommit) {
+      if (
+        (await git([HEAD, "--verify", "refs/heads/main^{commit}"])).trimEnd() !== seed.sourceCommit
+      ) {
         throw new Error("Trusted checkout advanced during image selection");
       }
-      checkTree(git(["ls-tree", "-rz", "--full-tree", seed.sourceCommit]));
+      checkTree(await git(["ls-tree", "-rz", "--full-tree", seed.sourceCommit]));
       const paths = pathsFor(seed);
       const { carrier, dir, home } = paths;
       for (const path of [dir, home, carrier]) privateDir(path, true);
@@ -483,20 +490,20 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
       create(join(carrier, CONFIG_FILE), plan(seed).toml);
       create(join(carrier, CONFIG), IGNORE);
       const tools = carrierCommands(paths, clove, run);
-      tools.initialize();
-      const commit = verifyCarrier(seed);
-      checkGolden(tools.clove("init", "--yes"), commit);
+      await tools.initialize();
+      const commit = await verifyCarrier(seed);
+      checkGolden(await tools.clove("init", "--yes"), commit);
     },
     async mount(request) {
       const { id, generation, sourceCommit, mountPath } = request;
-      const golden = verifyGolden({ generation, sourceCommit });
+      const golden = await verifyGolden({ generation, sourceCommit });
       const paths = pathsFor(request);
       if (!absent(mountPath) || !absent(join(paths.state, "clones", id))) {
         throw new Error("Occupied Clove allocation");
       }
       const tools = carrierCommands(paths, clove, run);
-      checkClone(tools.clove("new", id, "--path", mountPath, "--no-fetch"), request);
-      const backing = observe(request);
+      checkClone(await tools.clove("new", id, "--path", mountPath, "--no-fetch"), request);
+      const backing = await observe(request);
       if (backing.backingId === golden.id) throw new Error("Shared Clove image");
       return backing;
     },
@@ -506,7 +513,7 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
   };
   return {
     ...host,
-    verify(volume: CloveVolume) {
+    async verify(volume: CloveVolume) {
       if (
         volume.profile !== profile ||
         !Bun.deepEquals(decode(read(ownerPath(root, volume.id))), {
@@ -517,9 +524,9 @@ export function createLocalCloveHost(options: LocalCloveOptions, run: Run = runL
       ) {
         throw new Error("Clove owner changed");
       }
-      preflight();
-      verifyGolden({ generation: volume.generation, sourceCommit: volume.sourceCommit });
-      if (!Bun.deepEquals({ ...volume, ...observe(volume) }, volume)) {
+      await preflight();
+      await verifyGolden({ generation: volume.generation, sourceCommit: volume.sourceCommit });
+      if (!Bun.deepEquals({ ...volume, ...(await observe(volume)) }, volume)) {
         throw new Error("Clove volume changed");
       }
     },

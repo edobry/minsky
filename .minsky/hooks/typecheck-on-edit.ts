@@ -12,16 +12,16 @@
 // `tool_input.command` rather than a path field). One patch can touch several files across
 // several roots; each root is tracked and checked once.
 
-import os from "os";
+import { getSessionsDir } from "@minsky/shared/paths";
 import { appendFileSync } from "fs";
 import { readInput, writeOutput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { ToolHookInput } from "./types";
 import { checkEditedRoot, recordTypecheckRun } from "./typecheck-proof";
 import {
   extractEditedFilePaths,
-  groupByProjectRoot,
   isTypeScriptPath,
-  projectRootFor,
+  typecheckProjects,
+  pendingEdit,
   summarizeTypecheckOutput,
 } from "./edited-file-paths";
 
@@ -52,19 +52,21 @@ const agentId = input.agent_id;
 // a Minsky session dir → that session's root; inside the main project dir → that dir
 // (CLAUDE_PROJECT_DIR under Claude Code, the payload's cwd under Codex, which does not set
 // it); anywhere else → the nearest ancestor with a tsconfig.json.
-const sessionsDir = `${os.homedir()}/.local/state/minsky/sessions/`;
+const sessionsDir = getSessionsDir();
 const fallbackRoot =
   process.env.CLAUDE_PROJECT_DIR ??
   (typeof input.cwd === "string" && input.cwd.length > 0 ? input.cwd : ".");
-const roots = groupByProjectRoot(tsFiles, (filePath) =>
-  projectRootFor(filePath, sessionsDir, fallbackRoot)
-);
+const { roots, unverified } = typecheckProjects(tsFiles, sessionsDir, fallbackRoot);
 
 // Track each project root for Stop/SubagentStop to find later.
 // State file is keyed by session_id and (if subagent) agent_id.
 const stateFile = typecheckRootsStateFile(sessionId, agentId);
 for (const projectRoot of roots.keys()) {
   appendFileSync(stateFile, `${projectRoot}\n`);
+}
+
+for (const file of unverified) {
+  appendFileSync(stateFile, `${pendingEdit(file)}\n`);
 }
 
 // Run tsgo (native TypeScript compiler) with --noEmit for fast feedback, once per root.
@@ -77,7 +79,9 @@ for (const projectRoot of roots.keys()) {
 // the operator would read this hook's silence as "no type errors" when nothing ran. Skipping
 // and announcing the skip are separable, and this task's whole subject is that a checker which
 // did not run must say so.
-const messages: string[] = [];
+const messages = unverified.map(
+  (path) => `[typecheck-on-edit] No type check ran for ${path}. Cannot verify workspace ownership.`
+);
 for (const [projectRoot, editedFiles] of roots) {
   const tsgo = resolveTsgoBinary(projectRoot);
   if (!tsgo) {

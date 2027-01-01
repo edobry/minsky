@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  carrierCommands,
   carrierPlan,
+  generationPaths,
   cleanEnvironment,
   collectCommandOutput,
   checkConfig,
@@ -48,6 +50,25 @@ const TOOLS = {
 };
 
 describe("Clove seed policy", () => {
+  test("waits for carrier creation before staging any seed metadata", async () => {
+    const started: string[] = [];
+    const first = Promise.withResolvers<string>();
+    const commands = carrierCommands(
+      generationPaths(HOME, "a".repeat(32), "93a1fb52-60b6-497d-8585-5a24bab952ea"),
+      "/tools/clove",
+      async ({ args }) => {
+        started.push(args[0] ?? "");
+        return started.length === 1 ? first.promise : "";
+      }
+    );
+
+    const building = commands.initialize();
+    expect(started).toEqual(["init"]);
+    first.resolve("");
+    await building;
+    expect(started).toEqual(["init", "add", "-c"]);
+  });
+
   test("accepts only the pinned platform and release", () => {
     checkToolchain(TOOLS);
     for (const change of [

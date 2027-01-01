@@ -52,14 +52,16 @@ describe("collectMcpHiddenParamKeys", () => {
     expect(collectMcpHiddenParamKeys(plain as never)).toEqual([]);
   });
 
-  test("mt#5086 — `session.start`'s REAL params map flags callerActorId, and only it, as mcpHidden", async () => {
+  test("session.start hides only the local Clove executable and the injected caller from MCP", async () => {
     // The registration test above uses a fixture; this one reads the actual
     // `sessionStartCommandParams`, so a later edit that drops the flag (or hides
     // something else by accident) fails here rather than in a live `tools/list`.
     const { sessionStartCommandParams } = await import(
       "../adapters/shared/commands/session/session-parameters"
     );
+    // Only the local CLI may select an executable. The server still supplies caller identity.
     expect(collectMcpHiddenParamKeys(sessionStartCommandParams as never)).toEqual([
+      "cloveBinary",
       "callerActorId",
     ]);
   });

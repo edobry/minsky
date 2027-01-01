@@ -1,10 +1,13 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
 import {
   getCurrentSessionContext,
+  isSessionWorkspace,
   getSessionFromWorkspace,
   resolveMainWorkspaceFromRepoUrl,
   resolveWorkspacePath,
 } from "./workspace";
+import { getSessionsDir } from "@minsky/shared/paths";
+import { getWorkspaceInfo } from "./workspace/info";
 import { FakeSessionProvider } from "./session/fake-session-provider";
 import type { WorkspaceResolutionOptions, TestDependencies } from "./workspace";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
@@ -78,6 +81,79 @@ describe("resolveWorkspacePath", () => {
 });
 
 describe("getSessionFromWorkspace", () => {
+  const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+  const physical = `/state/minsky/clove/mounts/${id}/repo`;
+  const logical = `${getSessionsDir()}/${id}`;
+  const map = (path: string) => path.replace(physical, logical);
+  const record = {
+    sessionId: id,
+    repoName: "repo",
+    repoUrl: "https://github.com/org/repo.git",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    taskId: "mt#123",
+  };
+
+  it("refuses to classify an unverified checkout as outside a workspace", () => {
+    for (const path of [logical, physical]) {
+      expect(() => isSessionWorkspace(path, () => undefined)).toThrow("verify workspace");
+      expect(isSessionWorkspace(path, map)).toBe(true);
+    }
+    expect(isSessionWorkspace("/ordinary/project", map)).toBe(false);
+  });
+
+  it("uses the same verification for paths returned to callers and rejects an ambiguous mapping", async () => {
+    const options = { sessionWorkspace: physical };
+    expect(await resolveWorkspacePath(options, { mapWorkspacePath: map })).toBe(logical);
+    await expect(
+      resolveWorkspacePath(options, { mapWorkspacePath: () => undefined })
+    ).rejects.toThrow("verify workspace");
+  });
+
+  it("reports a logical cwd when a task operation falls back from a hosted upstream", async () => {
+    const restore = mockCurrentWorkingDirectory(() => physical);
+    try {
+      const result = await resolveWorkspacePath(
+        { forTaskOperations: true },
+        {
+          mapWorkspacePath: map,
+          getSessionFromRepo: async () => ({
+            session: id,
+            upstreamRepository: record.repoUrl,
+            gitRoot: logical,
+          }),
+        }
+      );
+      expect(result).toBe(logical);
+    } finally {
+      restore();
+    }
+  });
+
+  it("looks up the logical workspace when Git reports a verified mounted root", async () => {
+    const provider = new FakeSessionProvider({ initialSessions: [record] });
+    const git = async () => ({ stdout: physical, stderr: "" });
+    const result = await getSessionFromWorkspace(`${physical}/src`, git, provider, map);
+
+    expect(result).toEqual({ session: id, upstreamRepository: record.repoUrl, gitRoot: logical });
+    expect(await getSessionFromWorkspace(physical, git, provider, () => undefined)).toBeNull();
+  });
+
+  it("reports the same workspace and task for a verified physical cwd", async () => {
+    const info = await getWorkspaceInfo(physical, {
+      mapWorkspacePath: map,
+      sessionProvider: new FakeSessionProvider({ initialSessions: [record] }),
+      fileSystem: { existsSync: () => false, readFileSync: () => "" },
+    });
+
+    expect(info).toMatchObject({
+      cwd: logical,
+      sessionId: id,
+      taskId: record.taskId,
+      isSessionWorkspace: true,
+      isMainWorkspace: false,
+    });
+  });
+
   it("returns null when git fails", async () => {
     const failingGit = async () => {
       throw new Error("fatal: not a git repository");

@@ -21,6 +21,13 @@
 // Consolidates: typecheck-on-stop.sh, typecheck-on-subagent-stop.sh, typecheck-tracked-roots.sh
 
 import { createHash } from "node:crypto";
+import { getSessionsDir } from "@minsky/shared/paths";
+import {
+  isCloveMountContainer,
+  mapWorkspacePath,
+  workspaceWasReleased,
+} from "@minsky/domain/session/clove/workspace-path";
+import { trackedProjects } from "./edited-file-paths";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { readInput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { StopHookInput } from "./types";
@@ -183,6 +190,12 @@ export function renderBlock(
       ? `\n\nUnchanged error set — check ${decision.count} of ${bound}. On check ${bound} the turn ` +
         `ends as UNRESOLVED instead of blocking again. Change the code or explain why you cannot.`
       : "";
+  if (total === 0) {
+    return {
+      decision: "block",
+      reason: `Type checking could not complete.\n${renderPreview(failures)}${repeatLine}`,
+    };
+  }
   return {
     decision: "block",
     reason:
@@ -207,7 +220,7 @@ export function renderUnresolved(
     .flatMap((f) => failureIdentity(f.root, f.output))
     .slice(0, 5)
     .join("\n");
-  const what = total > 0 ? `${total} TypeScript error(s)` : "a TypeScript compiler failure";
+  const what = total > 0 ? `${total} TypeScript error(s)` : "failed type checks";
   const headline =
     `UNRESOLVED: ${what} remain in ${roots} after ${decision.count} ` +
     `identical checks with no change. The type check did NOT pass; the turn was ended ` +
@@ -245,9 +258,15 @@ export function selectRoots(params: {
   tracked: string[];
   retained: string[];
   fallback: string | undefined;
+  sessions?: string;
 }): { roots: string[]; fallbackOrigin: Set<string> } {
-  const fallbackOrigin = new Set(params.retained);
-  if (params.tracked.length === 0 && params.fallback) fallbackOrigin.add(params.fallback);
+  // A no-edit Stop at the mount parent has no project to check. Also retire
+  // old fallback entries for that parent, without dropping any tracked edit.
+  const sessions = params.sessions ?? getSessionsDir();
+  const project = (path: string) => !isCloveMountContainer(path, sessions);
+  const fallbackOrigin = new Set(params.retained.filter(project));
+  if (params.tracked.length === 0 && params.fallback && project(params.fallback))
+    fallbackOrigin.add(params.fallback);
   return { roots: [...new Set([...params.tracked, ...fallbackOrigin])], fallbackOrigin };
 }
 
@@ -300,8 +319,11 @@ async function main(): Promise<void> {
   const retainedFile = retainedRootsFile(stateFile);
   // Edit-tracked roots, retained failing fallback roots, and — if nothing was edit-tracked —
   // the current cwd / CLAUDE_PROJECT_DIR fallback.
+  const sessions = getSessionsDir();
+  const pending = trackedProjects(readLines(stateFile), sessions);
   const { roots, fallbackOrigin } = selectRoots({
-    tracked: [...new Set(readLines(stateFile))],
+    tracked: pending.tracked,
+    sessions,
     retained: readLines(retainedFile),
     fallback: input.cwd || process.env.CLAUDE_PROJECT_DIR,
   });
@@ -313,18 +335,32 @@ async function main(): Promise<void> {
   // Kept free per root still to check: the check itself and the fingerprints around it
   // (two of them after a wait, two git commands of at most 3 s each).
   const ROOT_RESERVE_MS = STOP_CHECK_TIMEOUT_MS + 2 * FINGERPRINT_BUDGET_MS;
-  const failures: RootFailure[] = [];
+  // Never run a compiler via an unverified alias. Keep the pending record
+  // through the usual bounded Stop retries until ownership and a check agree.
+  const ownershipError = "Cannot verify workspace ownership. No type check ran.";
+  // A verified release can retire a stale check, never supply a compiler root.
+  const failures: RootFailure[] = pending.unverified
+    .filter((file) => !workspaceWasReleased(file, sessions))
+    .map((root) => ({ root, output: ownershipError }));
   const inconclusive: string[] = [];
 
   for (const [index, root] of roots.entries()) {
-    if (!existsSync(root)) continue;
-    if (!existsSync(`${root}/tsconfig.json`)) continue;
-
-    // Use the local tsgo binary directly. mt#3657 dropped the `bunx` fallback this site used
-    // to carry: bunx fetches `@latest`, not the pinned dependency, so falling back silently
-    // reintroduced compiler drift. Nothing to run now means skip the root.
-    const localBinary = resolveTsgoBinary(root);
-    if (!localBinary) continue;
+    if (!mapWorkspacePath(root, sessions)) {
+      if (!workspaceWasReleased(root, sessions)) failures.push({ root, output: ownershipError });
+      continue;
+    }
+    // Keep ordinary non-project roots optional. A pending edit that has
+    // recovered its mapping still needs a checker before it can be cleared.
+    const localBinary = existsSync(`${root}/tsconfig.json`) ? resolveTsgoBinary(root) : undefined;
+    if (!localBinary) {
+      if (pending.recovered.has(root)) {
+        failures.push({
+          root,
+          output: "Missing tsconfig.json or pinned compiler for a pending edit.",
+        });
+      }
+      continue;
+    }
 
     // A pass for exactly this tree is reused instead of checked again, and of several turns
     // ending together one checks while the rest wait for its proof (typecheck-proof.ts).

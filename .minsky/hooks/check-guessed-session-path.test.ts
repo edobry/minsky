@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 import {
   findMissingSessionPaths,
   collectStrings,
@@ -7,9 +8,11 @@ import {
   OVERRIDE_ENV_VAR,
   run,
 } from "./check-guessed-session-path";
+import { ordinaryDeletionDirectory } from "@minsky/domain/session/clove/workspace-path";
 import type { DispatchContext } from "./registry";
 import type { ToolHookInput } from "./types";
 
+const RECOVERY_GUIDE = "docs/clove-pilot.md#ownership-and-recovery";
 const SESSION_ID = "deadbeef-0000-0000-0000-000000000000";
 const NONEXISTENT = `/Users/x/.local/state/minsky/sessions/${SESSION_ID}`;
 
@@ -18,6 +21,177 @@ const NONEXISTENT = `/Users/x/.local/state/minsky/sessions/${SESSION_ID}`;
 // ---------------------------------------------------------------------------
 
 describe("findMissingSessionPaths", () => {
+  // mt#6583: a similarly named directory in application code is not a workspace.
+  test("ignores unrelated minsky/sessions and minsky/clove/mounts directories", () => {
+    const unrelated = [
+      "/repo/fixtures/minsky/sessions/new",
+      "/repo/minsky/clove/mounts/new/repo",
+      `${getMinskyStateDir()}-copy/minsky/sessions/next`,
+    ];
+    const lookedUp: string[] = [];
+    const result = findMissingSessionPaths(`mkdir -p ${unrelated.join(" ")}`, (path) => {
+      lookedUp.push(path);
+      return false;
+    });
+    expect(result).toEqual([]);
+    expect(lookedUp).toEqual([]);
+  });
+
+  test("checks both custom XDG workspace roots and retains the legacy logical marker", () => {
+    const previous = process.env.XDG_STATE_HOME;
+    const xdg = "/custom/xdg+state";
+    process.env.XDG_STATE_HOME = xdg;
+    try {
+      const logical = `${xdg}/minsky/sessions/${SESSION_ID}`;
+      const repo = `${xdg}/minsky/clove/mounts/${SESSION_ID}/repo`;
+      const command = `cd "${logical}/src"; cd "${repo}/src"; cd ${NONEXISTENT}`;
+      expect(findMissingSessionPaths(command, () => false)).toEqual([
+        { path: logical, sessionId: SESSION_ID },
+        { path: repo, sessionId: SESSION_ID },
+        { path: NONEXISTENT, sessionId: SESSION_ID },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previous;
+    }
+  });
+
+  test("an existing mount directory alone cannot validate a guessed workspace", () => {
+    const repo = `${getMinskyStateDir()}/clove/mounts/${SESSION_ID}/repo`;
+    const command = `cd "${repo}/src"`;
+    // An existing but unverified allocation needs inspection, not another start.
+    const missing = findMissingSessionPaths(
+      command,
+      () => true,
+      () => undefined
+    );
+    expect(missing).toEqual([{ path: repo, sessionId: SESSION_ID, reason: "unverified" }]);
+    expect(
+      findMissingSessionPaths(
+        command,
+        () => true,
+        () => `${getSessionsDir()}/${SESSION_ID}`
+      )
+    ).toEqual([]);
+  });
+
+  const reservedId = "d56e2868-c98d-4806-a83e-b5886b5eefff";
+  const logicalPath = `${getSessionsDir()}/${reservedId}`;
+  const mountPath = `${getMinskyStateDir()}/clove/mounts/${reservedId}/repo`;
+
+  test("a deletion directory needs positive ownership and no managed reservation", () => {
+    const path = `${logicalPath}.deleting`;
+    const sessions = getSessionsDir();
+    const probe = {
+      directoryDevice: () => 4,
+      reserved: (candidate: string, id: string) => candidate !== logicalPath || id !== reservedId,
+      canonical: (candidate: string) => candidate,
+    };
+    expect(ordinaryDeletionDirectory(path, sessions, probe)).toBe(true);
+    expect(ordinaryDeletionDirectory(path, sessions, { ...probe, reserved: () => true })).toBe(
+      false
+    );
+    expect(
+      ordinaryDeletionDirectory(path, sessions, { ...probe, canonical: () => mountPath })
+    ).toBe(false);
+    expect(ordinaryDeletionDirectory(mountPath, sessions, probe)).toBe(false);
+  });
+
+  test("an existing ordinary deletion directory is distinct from an unresolved allocation", () => {
+    const path = `${logicalPath}.deleting`;
+    const inspect = (ordinary: boolean, exists = true) =>
+      findMissingSessionPaths(
+        `ls ${path}`,
+        () => exists,
+        (candidate) => (ordinary && candidate === logicalPath ? logicalPath : undefined),
+        () => false,
+        (candidate) => ordinary && candidate === path
+      );
+    expect(inspect(true)).toEqual([]);
+    expect(inspect(false)).toEqual([
+      { path, sessionId: `${reservedId}.deleting`, reason: "unverified" },
+    ]);
+    // An absent ordinary cleanup directory is a missing path, not a kept Clove allocation.
+    expect(inspect(true, false)).toEqual([{ path, sessionId: `${reservedId}.deleting` }]);
+  });
+
+  test.each([logicalPath, mountPath])(
+    "directs a reserved workspace with a missing checkout at %s to recovery",
+    (path) => {
+      // The owner record exists, but neither the logical link nor its target is available.
+      const refs = findMissingSessionPaths(
+        `cd ${path}`,
+        () => false,
+        (candidate) => (candidate === logicalPath ? undefined : candidate)
+      );
+      expect(refs).toEqual([{ path, sessionId: reservedId, reason: "unverified" }]);
+      const message = buildDenialReason(refs);
+      expect(message).toContain(RECOVERY_GUIDE);
+      expect(message).not.toContain("guessed id");
+      expect(message).not.toContain(OVERRIDE_ENV_VAR);
+    }
+  );
+
+  test.each([logicalPath, mountPath])(
+    "a confirmed release at %s remains unusable without sending the caller to recovery",
+    (path) => {
+      const refs = findMissingSessionPaths(
+        `cd ${path}`,
+        () => false,
+        () => undefined,
+        (candidate, sessions) => candidate === path && sessions === getSessionsDir()
+      );
+      expect(refs).toEqual([{ path, sessionId: reservedId, reason: "released" }]);
+      const message = buildDenialReason(refs);
+      expect(message).toContain("released");
+      expect(message).toContain("session_dir");
+      expect(message).not.toContain("Keep the allocation");
+      expect(message).not.toContain(RECOVERY_GUIDE);
+      expect(message).not.toContain(OVERRIDE_ENV_VAR);
+    }
+  );
+
+  test("a missing physical path without an allocation still reports a guessed id", () => {
+    const refs = findMissingSessionPaths(
+      `cd ${mountPath}`,
+      () => false,
+      (candidate) => (candidate === logicalPath ? logicalPath : undefined)
+    );
+    expect(refs).toEqual([{ path: mountPath, sessionId: reservedId }]);
+    expect(buildDenialReason(refs)).toContain("session_dir");
+  });
+
+  test("directs an unverified existing workspace to ownership recovery", () => {
+    const logical = `${getSessionsDir()}/${SESSION_ID}`;
+    const refs = findMissingSessionPaths(
+      `cd ${logical}`,
+      () => true,
+      () => undefined
+    );
+    const message = buildDenialReason(refs);
+
+    expect(message).toContain(logical);
+    expect(message).toContain(RECOVERY_GUIDE);
+    expect(message).not.toContain("does not exist");
+    expect(message).not.toContain("session_start");
+    expect(message).not.toContain(OVERRIDE_ENV_VAR);
+  });
+
+  test("keeps missing and unverified paths separate in the same denial", () => {
+    const repo = `${getMinskyStateDir()}/clove/mounts/${SESSION_ID}/repo`;
+    const refs = findMissingSessionPaths(
+      `cd ${NONEXISTENT}; cd ${repo}`,
+      (path) => path === repo,
+      () => undefined
+    );
+    const message = buildDenialReason(refs);
+    expect(message).toContain(NONEXISTENT);
+    expect(message).toContain(repo);
+    expect(message).toContain("session_dir");
+    expect(message).toContain(RECOVERY_GUIDE);
+    expect(message).not.toContain(OVERRIDE_ENV_VAR);
+  });
+
   test("absolute nonexistent session path → reported", () => {
     const cmd = `cd ${NONEXISTENT}/src && ls`;
     const missing = findMissingSessionPaths(cmd, () => false);

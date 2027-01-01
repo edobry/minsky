@@ -128,10 +128,14 @@ export function checkGolden(value: unknown, commit: string) {
 const SECRET =
   /^(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.mcp\.json|.*\.(?:pem|key)|id_rsa|id_ed25519)$/i;
 
+/** Only a completed tree inspection can establish that ordinary checkout is needed. */
+export class UnsupportedSeedTreeError extends Error {}
+
 /** Inspect the complete tree before Clove can copy files or start the installer. */
 export function checkTree(tree: string) {
   const rows = tree.split("\0");
-  if (rows.pop() !== "" || !rows.length) throw new Error("Missing or unsafe seed tree");
+  if (rows.pop() !== "" || !rows.length)
+    throw new UnsupportedSeedTreeError("Missing or unsafe seed tree");
   for (const row of rows) {
     const file = /^(?:100644|100755) blob [a-f0-9]{40}\t(.+)$/s.exec(row)?.[1];
     const name = file?.split("/").at(-1);
@@ -142,7 +146,7 @@ export function checkTree(tree: string) {
       file.includes("\uFFFD") ||
       (SECRET.test(name) && !/^\.env(?:\.\w+)*\.example$/.test(name))
     ) {
-      throw new Error("Missing or unsafe seed entry");
+      throw new UnsupportedSeedTreeError("Missing or unsafe seed entry");
     }
   }
 }
@@ -198,15 +202,28 @@ export async function runChecked({
   https,
   quiet,
 }: Command & { https?: boolean; quiet?: boolean }): Promise<string> {
-  const process = Bun.spawn({
-    cmd: [executable, ...args],
-    cwd,
-    env: {
+  return runBounded(
+    { executable, args, cwd, input },
+    {
       ...cleanEnvironment(home),
       GIT_NO_LAZY_FETCH: "1",
       GIT_OPTIONAL_LOCKS: "0",
       ...(https ? { GIT_ALLOW_PROTOCOL: "https" } : {}),
     },
+    quiet
+  );
+}
+
+/** For the authenticated remote and the private installer, never the shared image. */
+export async function runBounded(
+  { executable, args, cwd, input }: Omit<Command, "home">,
+  env: Record<string, string>,
+  quiet = false
+) {
+  const process = Bun.spawn({
+    cmd: [executable, ...args],
+    cwd,
+    env,
     stdin: input === undefined ? "ignore" : Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
@@ -318,25 +335,28 @@ export const COMMIT_ARGS = [
   "Record controlled input",
 ];
 
-export function carrierCommands(paths: GenerationPaths, executable: string, run: Run) {
+export type AsyncRun = (command: Command) => Promise<string>;
+
+export function carrierCommands(paths: GenerationPaths, executable: string, run: AsyncRun) {
   const { carrier: cwd, home } = paths;
-  const git = (...args: string[]) => run({ executable: GIT, args, cwd, home }).trimEnd();
-  const clove = (...args: string[]) =>
-    decode(run({ executable, args: [...args, "--json"], cwd, home }));
+  const git = async (...args: string[]) =>
+    (await run({ executable: GIT, args, cwd, home })).trimEnd();
+  const clove = async (...args: string[]) =>
+    decode(await run({ executable, args: [...args, "--json"], cwd, home }));
   return {
     git,
     clove,
-    initialize() {
-      git("init", "--template=", "-b", BASE);
-      git("add", "--", ".gitignore", CONFIG_FILE, SEED_FILE);
-      git(...COMMIT_ARGS);
+    async initialize() {
+      await git("init", "--template=", "-b", BASE);
+      await git("add", "--", ".gitignore", CONFIG_FILE, SEED_FILE);
+      await git(...COMMIT_ARGS);
     },
-    verify(warm: string) {
-      if (git("status", "--porcelain", "--untracked-files=all") || git("remote")) {
+    async verify(warm: string) {
+      if ((await git("status", "--porcelain", "--untracked-files=all")) || (await git("remote"))) {
         throw new Error("Unexpected files or remote in the carrier");
       }
-      checkConfig(clove("config"), warm);
-      return commitId.parse(git("rev-parse", "--verify", "refs/heads/main"));
+      checkConfig(await clove("config"), warm);
+      return commitId.parse(await git("rev-parse", "--verify", "refs/heads/main"));
     },
   };
 }

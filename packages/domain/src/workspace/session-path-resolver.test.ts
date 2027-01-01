@@ -8,6 +8,16 @@ describe("SessionPathResolver", () => {
   const sessionDir = TEST_PATHS.TEST_SESSION_WORKSPACE;
 
   describe("validateAndResolvePath", () => {
+    it("keeps file tools scoped to the logical root when supplied a physical-looking alias", () => {
+      const id = "73be0190-d906-4978-9ec6-ef409ca4e355";
+      const logical = `/state/minsky/sessions/${id}`;
+      const physical = `/state/minsky/clove/mounts/${id}/repo`;
+      expect(resolver.validateAndResolvePath(logical, "src/a.ts")).toBe(`${logical}/src/a.ts`);
+      expect(() => resolver.validateAndResolvePath(logical, `${physical}/src/a.ts`)).toThrow(
+        InvalidPathError
+      );
+    });
+
     it("should resolve relative paths within session", () => {
       const result = resolver.validateAndResolvePath(sessionDir, "src/file.ts");
       expect(result).toBe(TEST_PATHS.TEST_SESSION_WORKSPACE_FILE);

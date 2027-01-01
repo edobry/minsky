@@ -265,9 +265,16 @@ export function hasSessionWorkspace(
  * reachable — swallowing here would turn an fs error into a confident "no
  * session", which is the one answer that silences the detector.
  */
-export function defaultListDirs(root: string): string[] {
-  return readdirSync(root, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
+export function defaultListDirs(
+  root: string,
+  list: (dir: string) => { name: string; isDirectory(): boolean; isSymbolicLink(): boolean }[] = (
+    dir
+  ) => readdirSync(dir, { withFileTypes: true })
+): string[] {
+  // A link can be a mounted workspace. Even a broken one is reason to retain
+  // the advisory. This check cannot assign an identity or authorize a write.
+  return list(root)
+    .filter((e) => e.isDirectory() || e.isSymbolicLink())
     .map((e) => e.name);
 }
 
