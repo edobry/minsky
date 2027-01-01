@@ -429,6 +429,23 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
     expect(prompt).not.toContain("mcp__minsky__session_commit");
   });
 
+  test("a multi-batch authorized push hold does not instruct session_commit", () => {
+    const scope = Array.from({ length: 41 }, (_, i) => `src/file-${i}.ts`);
+    const result = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      intent: "implementation",
+      instructions: "Do not push.",
+      principalHoldQuote: "Do not push.",
+      scope,
+    });
+    expect(result.batches?.length).toBeGreaterThan(1);
+    const firstBatch = result.batches?.[0]?.prompt ?? "";
+    expect(firstBatch).toContain("## Intermediate Commit");
+    expect(firstBatch).toContain("Do not call `session_commit`");
+    expect(firstBatch).not.toContain("mcp__minsky__session_commit");
+  });
+
   test("an authorized commit hold does not leave checkpoint commit instructions", () => {
     const { prompt } = generateSubagentPrompt({
       ...BASE_PARAMS,

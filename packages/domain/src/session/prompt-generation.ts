@@ -684,12 +684,16 @@ You have a bounded tool-call budget per dispatch. Recent dispatches have cut off
   const withholdCommit = hold?.steps.includes("commit") ?? false;
   const withholdPush = hold?.steps.includes("push") ?? false;
   const publicationHeld = withholdCommit || withholdPush;
-  const checkpoint = publicationHeld
+  const checkpoint = withholdCommit
     ? `**Checkpoint cadence.** Do not commit or push. Follow the principal-authorized hold quoted below.`
-    : `**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.`;
-  const exitCommit = publicationHeld
+    : withholdPush
+      ? `**Checkpoint cadence.** Commit locally after each new file ≥150 lines OR after 3 substantive edits. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`
+      : `**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.`;
+  const exitCommit = withholdCommit
     ? `1. If code is modified, leave it uncommitted unless the hold quoted below allows a local commit without pushing`
-    : `1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)`;
+    : withholdPush
+      ? `1. If code is modified, commit locally with \`<type>(${displayId}): partial: <status>\`. Do not call \`session_commit\`: that tool also pushes.`
+      : `1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)`;
 
   return `
 ${ENVELOPE_HEADER}
@@ -921,19 +925,26 @@ For large scopes, commit after each batch of ~10 files rather than all at once.`
     sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, readOnlyIntent, hold));
   }
 
-  if (
+  const intermediateBatch =
     !readOnlyIntent &&
-    !hold?.steps.includes("commit") &&
     batchIndex !== undefined &&
     totalBatches !== undefined &&
-    batchIndex < totalBatches
-  ) {
+    batchIndex < totalBatches;
+  const withholdCommit = hold?.steps.includes("commit") ?? false;
+  const withholdPush = hold?.steps.includes("push") ?? false;
+
+  if (intermediateBatch && !withholdCommit && !withholdPush) {
     sections.push(`
 ## Intermediate Commit
 
 Commit this batch before proceeding to the next.
 - Tool: \`mcp__minsky__session_commit\`
 - Parameters: \`sessionId: "${sessionId}"\`, \`all: true\``);
+  } else if (intermediateBatch && !withholdCommit && withholdPush) {
+    sections.push(`
+## Intermediate Commit
+
+Commit this batch locally before proceeding to the next. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`);
   } else {
     if (!params.workerTools || params.workerTools.shell)
       sections.push(renderSessionExecNote(taskId));
