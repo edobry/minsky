@@ -3,8 +3,8 @@
  *
  * The Agents list marks a row when an open ask's `parentSessionId` is that
  * row's workspace session id. This reads the same `["asks"]` query with the
- * same match, so the mark and the notice cannot disagree. That is also why
- * nothing is filtered out here, and why it is not project-scoped.
+ * same match. When a conversation shows its own Asks, only the remaining
+ * workspace questions need links here.
  *
  * Renders nothing when there is nothing to show: no session, no matching ask,
  * still loading, or a fetch that never succeeded. A later refetch that fails
@@ -17,7 +17,13 @@ import { Link } from "react-router-dom";
 import { fetchAsks, type AsksListResponse } from "../widgets/AskDetail";
 import { entityToPath } from "../lib/entity-codec";
 
-export function WaitingQuestionNotice({ sessionId }: { sessionId: string | null }) {
+export function WaitingQuestionNotice({
+  sessionId,
+  shownInConversation = [],
+}: {
+  sessionId: string | null;
+  shownInConversation?: readonly string[];
+}) {
   const { data } = useQuery<AsksListResponse, Error>({
     queryKey: ["asks"],
     queryFn: fetchAsks,
@@ -27,7 +33,9 @@ export function WaitingQuestionNotice({ sessionId }: { sessionId: string | null 
   });
 
   const waiting = sessionId
-    ? (data?.asks ?? []).filter((a) => a.parentSessionId === sessionId)
+    ? (data?.asks ?? []).filter(
+        (a) => a.parentSessionId === sessionId && !shownInConversation.includes(a.id)
+      )
     : [];
   if (waiting.length === 0) return null;
 
@@ -38,11 +46,14 @@ export function WaitingQuestionNotice({ sessionId }: { sessionId: string | null 
       aria-label="Waiting questions"
       className="max-h-[35vh] overflow-y-auto rounded-md border border-warn-amber/60 bg-warn-amber/10 px-3 py-1.5"
     >
-      <p className="text-xs font-medium text-muted-foreground">
-        {waiting.length === 1
-          ? "A question is waiting on you"
-          : `${waiting.length} questions are waiting on you`}
-      </p>
+      <div className="flex items-baseline gap-2">
+        <span className="font-mono text-eyebrow uppercase text-muted-foreground">Workspace</span>
+        <p className="text-xs font-medium text-muted-foreground">
+          {waiting.length === 1
+            ? "A question is waiting on you"
+            : `${waiting.length} questions are waiting on you`}
+        </p>
+      </div>
       <ul className="flex flex-col divide-y divide-border/60">
         {waiting.map((ask) => (
           <li key={ask.id}>

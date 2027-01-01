@@ -5,6 +5,7 @@
  * page).
  *
  *   GET /api/conversation/:agentSessionId/live-tail  — conversation-keyed live-tail SSE stream
+ *   GET /api/conversation/:agentSessionId/waiting-asks — unanswered blocking Asks
  *   GET /api/conversation/:agentSessionId/overview    — conversation-keyed run overview (mt#2768)
  *
  * The workspace-keyed live tail (`GET /api/agents/:id/live-tail`, mt#2232) needs
@@ -28,6 +29,9 @@
  * @see mt#2232 — Rung-1 observe→drive ladder (workspace-keyed precursor)
  */
 import type express from "express";
+import { count, desc, eq, sql } from "drizzle-orm";
+import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { readConversationWaitingAsks } from "@minsky/domain/conversation-run-state/waiting-asks";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
 import {
@@ -172,9 +176,8 @@ export interface ConversationRoutesOptions {
   pollMs?: number;
   /**
    * Test seam (mt#3016) — overrides the cockpit-wide SQL connection getter
-   * used by BOTH routes in this file (the live-tail projectDir fast-path
-   * AND the overview route's transcript lookup). Production callers omit
-   * this, so both routes fall back to the real `getContextInspectorDb()`
+   * used by live tail, overview and waiting Asks. Production callers omit
+   * this, so all three fall back to the real `getContextInspectorDb()`
    * singleton, exactly matching pre-mt#3016 behavior. Mirrors the same DI
    * pattern already used by `routes/agent-focus.ts`'s `getDb` option.
    *
@@ -202,6 +205,52 @@ export function mountConversationRoutes(
 ): void {
   const { claudeProjectsDirOverride, fsMod, tailer, statFn, pollMs, getDb: getDbOverride } = opts;
   const getDb = getDbOverride ?? getContextInspectorDb;
+
+  // This list changes when someone else answers, independently of transcript
+  // activity. Keep it out of the overview cache and resolve the address here.
+  app.get("/api/conversation/:agentSessionId/waiting-asks", async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    const agentSessionId = req.params.agentSessionId as ConversationId;
+    if (!looksLikeConversationId(agentSessionId)) {
+      res.status(404).json({ error: "Invalid conversation id", code: "invalid_id" });
+      return;
+    }
+
+    try {
+      const db = await getDb();
+      if (!db) {
+        res.status(503).json({
+          error: `Ask status unavailable — ${await describeServerPersistenceUnavailability()}`,
+        });
+        return;
+      }
+      const [transcript] = await withBoundedTimeout(
+        db
+          .select({
+            harness: agentTranscriptsTable.harness,
+            projectId: agentTranscriptsTable.projectId,
+          })
+          .from(agentTranscriptsTable)
+          .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
+          .limit(1),
+        OVERVIEW_QUERY_TIMEOUT_MS
+      );
+      if (!transcript) {
+        res.status(404).json({ error: "Conversation not found" });
+        return;
+      }
+
+      const waiting = await withBoundedTimeout(
+        readConversationWaitingAsks(db, { agentSessionId, ...transcript }),
+        OVERVIEW_QUERY_TIMEOUT_MS
+      );
+      res.json(waiting);
+    } catch (err) {
+      if (await respondIfDatabaseUnavailable(res, err, "conversations")) return;
+      log.error(`[conversation] Failed to read waiting Asks: ${getLoggableErrorSummary(err)}`);
+      res.status(500).json({ error: "Ask status unavailable" });
+    }
+  });
 
   /**
    * GET /api/conversation/:agentSessionId/live-tail — conversation-keyed
@@ -242,10 +291,6 @@ export function mountConversationRoutes(
       try {
         const db = await getDb();
         if (db) {
-          const { agentTranscriptsTable } = await import(
-            "@minsky/domain/storage/schemas/agent-transcripts-schema"
-          );
-          const { eq, desc, sql } = await import("drizzle-orm");
           const rows = await db
             .select({ projectDir: agentTranscriptsTable.projectDir })
             .from(agentTranscriptsTable)
@@ -389,9 +434,6 @@ export function mountConversationRoutes(
         return;
       }
 
-      const { agentTranscriptsTable } = await import(
-        "@minsky/domain/storage/schemas/agent-transcripts-schema"
-      );
       const { agentTranscriptTurnsTable } = await import(
         "@minsky/domain/storage/schemas/agent-transcript-turns-schema"
       );
@@ -403,7 +445,6 @@ export function mountConversationRoutes(
       const { postgresSessions, fromPostgresSelect } = await import(
         "@minsky/domain/storage/schemas/session-schema"
       );
-      const { eq, count } = await import("drizzle-orm");
 
       // mt#3131 (D3): bound the lookup — a DB pool under contention (e.g. a
       // live conversation's own polling load) must not leave this response

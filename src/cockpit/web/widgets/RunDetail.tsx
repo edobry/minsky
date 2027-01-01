@@ -43,6 +43,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
 import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
+import { ConversationWaitingAsks } from "./ConversationWaitingAsks";
 import { cn } from "../lib/utils";
 import { ConversationView } from "./ConversationView";
 import { ContextBlockView } from "./ContextBlockView";
@@ -489,6 +490,11 @@ export function OverviewTab({
 // Main component
 // ---------------------------------------------------------------------------
 
+// Only reserve room for the 28rem inspector while it is open. Smaller
+// viewports get a bottom sheet, leaving the width of the reader unchanged.
+export const runDetailWidth =
+  "max-w-4xl xl:has-[[data-inspecting-asks]]:max-w-[84rem] xl:has-[[data-inspecting-asks]]:pr-[29rem]";
+
 export interface RunDetailProps {
   /** WorkspaceId (keySpace="workspace") or ConversationId (keySpace="conversation"). */
   id: string;
@@ -629,8 +635,7 @@ export function RunDetail({
     navigate(pathForTab(base, keySpace, value as RunTab));
   }
 
-  // mt#5808 — asks are bound to a WORKSPACE session, so a conversation-keyed
-  // arrival has a waiting question only once it resolves to a workspace.
+  // Workspace questions may belong to a different conversation.
   const workspaceSessionId: string | null =
     keySpace === "workspace"
       ? id
@@ -735,12 +740,24 @@ export function RunDetail({
             </Select>
           </div>
         )}
+        {tab === "conversation" && activeConversationId ? (
+          <ConversationWaitingAsks
+            key={activeConversationId}
+            conversationId={activeConversationId}
+            workspaceId={workspaceSessionId}
+            task={
+              keySpace === "workspace"
+                ? workspaceQuery.data?.session
+                : conversationOverviewQuery.data?.workspace?.session
+            }
+          />
+        ) : (
+          <WaitingQuestionNotice sessionId={workspaceSessionId} />
+        )}
         {/* mt#3554 — conversation-keyed chrome (the presence value). Gated on a
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}
         {activeConversationId && renderActiveConversationChrome?.(activeConversationId)}
-        {/* mt#5808 — above the tabs, so it is on every tab. */}
-        <WaitingQuestionNotice sessionId={workspaceSessionId} />
         <Tabs value={tab} onValueChange={handleTabChange}>
           <TabsList className="h-8 gap-0.5 bg-transparent p-0 border-0">
             {runTabsFor(keySpace).map((t) => (

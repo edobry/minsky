@@ -1,3 +1,5 @@
+import { log } from "@minsky/shared/logger";
+import { conversationIdFromAgentId } from "../agent-identity/format";
 import { sleep as defaultSleep } from "@minsky/shared/sleep";
 import { isApproveShapedToken } from "@minsky/shared/ask-approval";
 import {
@@ -9,7 +11,12 @@ import {
 } from "../errors/index";
 import { clientFromAgentId } from "../runtime/harness-detection";
 import { withDeadline } from "../utils/deadline";
-import { BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY } from "./edit";
+import {
+  ADOPTED_WAIT_METADATA_KEY,
+  CONVERSATION_WAIT_METADATA_KEY,
+  BLOCKING_WAIT_KEY,
+  REPLACED_RECEIPTS_METADATA_KEY,
+} from "./edit";
 import { blockingWaitDigest, receiptHash } from "./receipt-digest";
 import { isTerminal, type OpenAskState } from "./state-machine";
 import type { Ask, AskState } from "./types";
@@ -171,6 +178,23 @@ export async function waitForBlockingAsk(
       };
     }
     if (deps.claim) return unarmed("No decision ready to claim");
+    if (
+      conversationIdFromAgentId(original.filedByAgentId) &&
+      !isTerminal(original.state) &&
+      !isResponseBearing(original.state) &&
+      original.metadata[CONVERSATION_WAIT_METADATA_KEY] !== true &&
+      original.metadata[ADOPTED_WAIT_METADATA_KEY] !== true
+    ) {
+      try {
+        await deps.repo.recordConversationWait(original, digest);
+      } catch (error) {
+        // A presentation failure must never cancel a valid wait or change who can claim it.
+        log.warn("Could not record conversation wait", {
+          id,
+          error: getLoggableErrorSummary(error),
+        });
+      }
+    }
     for (let window = 0; window < WINDOWS_PER_CALL; window++) {
       const result = await askWaitForResponse(
         { id, timeoutSeconds: POLL_SECONDS, intervalSeconds: POLL_SECONDS },

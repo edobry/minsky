@@ -25,7 +25,7 @@
 import { parseAgentId } from "../agent-identity/format";
 import { ValidationError } from "../errors/index";
 import { blockingWaitDigest, receiptHash, sameReceiptScope } from "./receipt-digest";
-import type { AskRepository, EditAskFields } from "./repository";
+import type { AskRepository, CreateAskInput, EditAskFields } from "./repository";
 import type { Ask, AskOption, ContextRef } from "./types";
 
 /**
@@ -193,9 +193,28 @@ export const BLOCKING_WAIT_KEY = "blockingWaitDigest";
  */
 export const REPLACED_RECEIPTS_METADATA_KEY = "replacedBlockingWaits";
 
-export const RESERVED_PROVENANCE_METADATA_KEYS = [
+/** A receipt can exist even when the caller did not ask to wait. */
+export const CONVERSATION_WAIT_METADATA_KEY = "conversationWaitAtCreate";
+/** The original filer entered a receipt-checked foreground wait after filing. */
+export const ADOPTED_WAIT_METADATA_KEY = "conversationWaitAdopted";
+export const PROTECTED_WAIT_METADATA_KEYS = [
   BLOCKING_WAIT_KEY,
   REPLACED_RECEIPTS_METADATA_KEY,
+  CONVERSATION_WAIT_METADATA_KEY,
+  ADOPTED_WAIT_METADATA_KEY,
+] as const;
+
+export function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
+  const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
+  if (input.blockingWaitDigest) metadata[BLOCKING_WAIT_KEY] = input.blockingWaitDigest;
+  if (input.conversationWaitAtCreate !== undefined) {
+    metadata[CONVERSATION_WAIT_METADATA_KEY] = input.conversationWaitAtCreate;
+  }
+  return metadata;
+}
+
+export const RESERVED_PROVENANCE_METADATA_KEYS = [
+  ...PROTECTED_WAIT_METADATA_KEYS,
   EDIT_HISTORY_METADATA_KEY,
   ORIGINAL_CONTENT_METADATA_KEY,
   CANCELLATION_METADATA_KEY,
