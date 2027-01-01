@@ -15,7 +15,7 @@ const reading = {
   observedAt: now,
   plan: "Premium" as const,
   weekly: { remainingFraction: 0.575, resetsAt: "2027-01-01T12:00:00Z" },
-  includedOnly: true,
+  paidUsage: "off" as const,
 };
 
 function show(loadGrok: GrokLoader) {
@@ -35,8 +35,16 @@ test("shows the included week in the main Grok row and the limits disclosure", a
   expect(detail.querySelector("time")?.dateTime).toBe(new Date(now).toISOString());
 });
 
+test("counts Grok without a billing notice when no limit is set and nothing paid was used", async () => {
+  show(async () => ({ ...reading, paidUsage: "none" }));
+  await waitFor(() => expect(grok().textContent).toContain("57.5%"));
+  expect(grok().textContent).toContain("Available");
+  expect(grok().textContent).not.toContain("Check billing");
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Grok Build has room");
+});
+
 test("displays a known balance but withholds advice if billing is uncertain", async () => {
-  show(async () => ({ ...reading, includedOnly: false }));
+  show(async () => ({ ...reading, paidUsage: "unverified" }));
   await waitFor(() => expect(grok().textContent).toContain("57.5%"));
   expect(grok().textContent).toContain("Check billing");
   expect(grok().textContent).not.toContain("Available");

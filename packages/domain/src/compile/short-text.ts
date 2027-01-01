@@ -16,7 +16,11 @@ export const SHORT_TEXT_SOURCE = ".minsky/rules/always-loaded/short.md";
 export const SHORT_TEXT_MAX_BYTES = 32_768;
 
 /** The parts of the source, in the order they must appear. `BASE` is common to the platforms. */
-const PARTS = ["BASE", "CLAUDE", "CODEX"] as const;
+const PARTS = ["BASE", "CLAUDE", "CODEX", "ANTIGRAVITY"] as const;
+type Part = (typeof PARTS)[number];
+
+/** A source may do without this part, so a project that never had it still compiles. */
+const OPTIONAL_PART: Part = "ANTIGRAVITY";
 
 const PLATFORM_PART = { claude: "CLAUDE", codex: "CODEX" } as const;
 
@@ -74,10 +78,14 @@ export const readShortTextSetting: ReadShortTextSetting = async (workspacePath, 
   selected(await readShortTextMode(workspacePath, fsDeps), platform);
 
 /** The lines of each part, without the marker lines. Throws on any fault in the markers. */
-function parseShortText(source: string): Record<(typeof PARTS)[number], string> {
+function parseShortText(source: string): Record<Part, string> {
   const fault = (what: string): Error => new Error(`${SHORT_TEXT_SOURCE}: ${what}`);
   const lines = source.split("\n");
-  const markers = PARTS.flatMap((part) => [`<!-- ${part} START -->`, `<!-- ${part} END -->`]);
+  const markersOf = (part: Part) => [`<!-- ${part} START -->`, `<!-- ${part} END -->`];
+  const expected = PARTS.filter(
+    (part) => part !== OPTIONAL_PART || markersOf(part).some((marker) => lines.includes(marker))
+  );
+  const markers = expected.flatMap(markersOf);
 
   const positions = markers.map((marker) => {
     const found = lines.flatMap((line, index) => (line === marker ? [index] : []));
@@ -92,9 +100,9 @@ function parseShortText(source: string): Record<(typeof PARTS)[number], string> 
     }
   });
 
-  const parts = {} as Record<(typeof PARTS)[number], string>;
+  const parts: Record<Part, string> = { BASE: "", CLAUDE: "", CODEX: "", ANTIGRAVITY: "" };
   const marked = new Set<number>();
-  PARTS.forEach((part, index) => {
+  expected.forEach((part, index) => {
     const start = positions[2 * index] as number;
     const end = positions[2 * index + 1] as number;
     for (let line = start; line <= end; line++) marked.add(line);
@@ -120,19 +128,36 @@ export function assembleShortText(source: string, platform: ShortTextPlatform): 
   return `${MONOLITHIC_GENERATED_BANNER}\n\n${parts.BASE}${parts[PLATFORM_PART[platform]]}`;
 }
 
+async function readShortTextSource(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<string> {
+  try {
+    return String(await fsDeps.readFile(path.join(workspacePath, SHORT_TEXT_SOURCE), "utf-8"));
+  } catch (error) {
+    throw new Error(`${SHORT_TEXT_SOURCE} could not be read: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
 /** {@link assembleShortText} over the workspace's source file. */
 export async function loadShortText(
   workspacePath: string,
   platform: ShortTextPlatform,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile">
 ): Promise<string> {
-  let source: string;
-  try {
-    source = String(await fsDeps.readFile(path.join(workspacePath, SHORT_TEXT_SOURCE), "utf-8"));
-  } catch (error) {
-    throw new Error(`${SHORT_TEXT_SOURCE} could not be read: ${getErrorMessage(error)}`, {
-      cause: error,
-    });
-  }
-  return assembleShortText(source, platform);
+  return assembleShortText(await readShortTextSource(workspacePath, fsDeps), platform);
+}
+
+/**
+ * The common part and Antigravity's own, without a banner. `compile.shortText` does not decide about
+ * it: Antigravity reads no file that could hold the long text.
+ */
+export async function loadAntigravityShortText(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<string> {
+  const parts = parseShortText(await readShortTextSource(workspacePath, fsDeps));
+  return `${parts.BASE}${parts.ANTIGRAVITY}`;
 }

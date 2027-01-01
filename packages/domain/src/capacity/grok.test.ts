@@ -77,4 +77,37 @@ describe("Grok Build plan usage", () => {
     }
     expect(read({ payAsYouGo: { mode: "enabled" } }).weekly?.remainingFraction).toBe(0.575);
   });
+
+  test("counts an unset monthly limit while no paid usage is reported, without calling fallback off", () => {
+    for (const plan of ["Free", "Plus", "Premium", "Super", "Ultra"]) {
+      const result = read({ plan, payAsYouGo: { mode: "unlimited", usedCents: 0 } });
+      // includedOnly stays false: starting a worker needs paid fallback to be off.
+      expect(result).toMatchObject({ paidUsage: "none", includedOnly: false });
+      expect(result.how).toContain("No monthly limit on paid usage is set");
+      expect(result.how).not.toContain("Check billing");
+    }
+    expect(read({})).toMatchObject({ paidUsage: "off", includedOnly: true });
+  });
+
+  test("asks for a billing check once paid usage appears, or when it cannot be ruled out", () => {
+    for (const patch of [
+      { payAsYouGo: { mode: "unlimited", usedCents: 1 } },
+      { payAsYouGo: { mode: "unlimited", usedCents: -1 } },
+      { payAsYouGo: { mode: "unlimited", usedCents: "0" } },
+      { payAsYouGo: { mode: "unlimited" } },
+      { payAsYouGo: { mode: "limited", usedCents: 0, limitCents: 5000 } },
+      { payAsYouGo: { mode: "noPersonalLimit", usedCents: 0 } },
+      { payAsYouGo: { mode: "private", usedCents: 0 } },
+      { payAsYouGo: undefined },
+      // Teams share one balance. Pro and Pro+ are older plans that are billed afterwards.
+      { plan: "Teams", payAsYouGo: { mode: "unlimited", usedCents: 0 } },
+      { plan: "Pro", payAsYouGo: { mode: "unlimited", usedCents: 0 } },
+      { plan: "Pro+", payAsYouGo: { mode: "unlimited", usedCents: 0 } },
+    ]) {
+      const result = read(patch);
+      expect(result).toMatchObject({ paidUsage: "unverified", includedOnly: false });
+      expect(result.how).toContain("Check billing before assigning work.");
+    }
+    expect(grokPlan(null, now).paidUsage).toBe("unverified");
+  });
 });

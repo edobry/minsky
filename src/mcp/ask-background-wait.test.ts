@@ -83,6 +83,7 @@ function fileAsk(server: Awaited<ReturnType<typeof startServer>>) {
     question: "Choose the fix to build first.",
     whyOperator: "Only the product owner can choose the release priority.",
     whyNow: "The next build can carry only one of the two fixes.",
+    whyNotCovered: 'The request was "fix both before the release" and gives no order.',
     options: [
       { label: "Stop check", value: "stop-check" },
       { label: "Alert", value: "alert" },

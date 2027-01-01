@@ -187,7 +187,8 @@ describe("loadBehaviors", () => {
       pointers({ checks: [{ ...hookPointer(), kind: "git-hook" }] }),
       "git-hook",
     ],
-    ["an unknown key beside the pointers", pointers({ scenarios: ["a.json"] }), "scenarios"],
+    // Was `scenarios`, which is a known key now.
+    ["an unknown key beside the pointers", pointers({ runs: ["a.json"] }), "runs"],
     [
       "an unknown field in a pointer",
       pointers({ checks: [{ ...hookPointer(), severity: 1 }] }),

@@ -12,16 +12,23 @@
  * Run via: bun run test:components
  */
 import { describe, test, expect, afterEach } from "bun:test";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { interceptDrivePosts } from "../test-utils/drive-post";
 import { TaskActions, type TaskAction } from "./TaskDetail";
+
+function Destination() {
+  const { pathname, search } = useLocation();
+  return pathname.startsWith("/driven/") ? <output>{pathname + search}</output> : null;
+}
 
 function renderActions(actions: TaskAction[]) {
   const client = new QueryClient();
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
+        <Destination />
         <TaskActions taskId="mt#9999" actions={actions} />
       </MemoryRouter>
     </QueryClientProvider>
@@ -139,9 +146,31 @@ describe("TaskActions (mt#2986)", () => {
     const picker = screen.getByRole("combobox", {
       name: /Model for start session/i,
     });
+    const start = screen.getByRole("button", { name: /Start a session for mt#9999/ });
+    expect(start.title).toContain("bypassPermissions");
     fireEvent.keyDown(picker, { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "Fable 5.2" }));
     expect(picker.textContent).toContain("Fable 5.2");
+  });
+
+  test("planning with Codex sends its own skill form and no Claude model", async () => {
+    using capture = interceptDrivePosts();
+    renderActions([{ kind: "plan" }]);
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "Codex · ChatGPT" }));
+    const plan = screen.getByRole("button", { name: /Plan mt#9999/ });
+    expect(plan.title).toContain("Codex");
+    expect(plan.title).toContain("Asks");
+    expect(plan.title).not.toContain("bypassPermissions");
+    expect(plan.title).toContain("$plan-task");
+    fireEvent.click(plan);
+    await waitFor(() =>
+      // Was %2Fplan-task. Codex has no such command and opens a skill by its $ name.
+      expect(screen.getByText("/driven/demo?compose=%24plan-task%20mt%239999")).toBeDefined()
+    );
+    expect(capture.posts).toEqual([
+      { taskId: "mt#9999", harnessKind: "codex", authMode: "subscription" },
+    ]);
   });
 
   test("non-launch actions render no model picker", () => {

@@ -33,6 +33,8 @@ function providerName(harness: string | null | undefined) {
     case "codex":
     case "codex_cli":
       return "Codex";
+    case "antigravity":
+      return "Antigravity";
     default:
       return harness;
   }

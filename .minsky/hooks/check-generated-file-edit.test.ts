@@ -496,6 +496,13 @@ describe("formatDenialReason", () => {
     expect(reason).not.toContain("rules compile --target");
     expect(reason).toContain(".minsky/rules/");
   });
+
+  it("explains overwrite and silent-loss risk for gitignored outputs (mt#7032)", () => {
+    const reason = formatDenialReason(PROJECT_FILE, patternName, matchedLine, "Edit");
+    expect(reason).toContain("overwritten on the next");
+    expect(reason).toContain("gitignored outputs");
+    expect(reason).toContain("no git diff");
+  });
 });
 
 // ---------------------------------------------------------------------------
