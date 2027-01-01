@@ -1,5 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- Verify a private outbox upgrade and its separate
    read-only wait client after an actual close and reopen. */
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -907,6 +908,99 @@ describe("private Codex notice progress", () => {
       },
     ]);
     expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+  });
+
+  test("rotating one deferred batch leaves sibling batch rows intact", async () => {
+    const keptValue = "SELECT value FROM kept WHERE name = ?1";
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: { allowsPersonal: () => true } };
+    const batchJson = (n: number) =>
+      JSON.stringify({
+        changes: [
+          {
+            key: `codex:${start}:${at + n * minute}`,
+            from: start,
+            to: at + n * minute,
+            planChanged: false,
+            resetCountChanged: true,
+            periods: [],
+          },
+        ],
+        pages: [{ index: 0, offset: 1, prefix: "a".repeat(64), sealed: true }],
+      });
+    await h.sample(start);
+    await box.codex.record(scheduled);
+    db.run(`INSERT INTO kept (name, value) VALUES ('codex-deferred-queue', ?)`, [
+      JSON.stringify({ head: 0, tail: 3 }),
+    ]);
+    for (let i = 0; i < 3; i++) {
+      db.run(`INSERT INTO kept (name, value) VALUES (?, ?)`, [
+        `codex-deferred-batch:${i}`,
+        batchJson(i),
+      ]);
+    }
+    const stored = JSON.parse(
+      db.query<{ value: string }, [string]>(keptValue).get("codex-position")?.value ?? "{}"
+    );
+    const held = db.query<{ value: string }, [string]>(keptValue).get("codex-weekly-position");
+    const weekly = held ? JSON.parse(held.value) : null;
+    const extra = weekly ? `:${weekly.page}:${weekly.offset}:${weekly.observedAt}` : "";
+    const week = weekly?.end === undefined ? "" : `:${weekly.end}`;
+    const weekPrefix = weekly?.prefix ? `:${weekly.prefix}` : "";
+    const cursorTag = stored.prefix ? `:cursor:${stored.prefix}` : "";
+    const seal = createHash("sha256")
+      .update(
+        `notice:${stored.position.page}:${stored.position.offset}:${stored.position.observedAt}:${owner}${extra}${week}${weekPrefix}${cursorTag}:deferred:0:3`
+      )
+      .digest("hex");
+    db.run(`UPDATE kept SET value = ? WHERE name = ?`, [
+      JSON.stringify({ ...stored, seal }),
+      "codex-position",
+    ]);
+    const siblings = [1, 2].map(
+      (i) =>
+        db.query<{ value: string }, [string]>(keptValue).get(`codex-deferred-batch:${i}`)?.value
+    );
+    const touched = new Set<string>();
+    const measured = new Proxy(db, {
+      get(target, key) {
+        const method = Reflect.get(target, key, target);
+        if (typeof method !== "function") return method;
+        return (...args: unknown[]) => {
+          if (
+            key === "run" &&
+            typeof args[0] === "string" &&
+            args[0].includes("codex-deferred-batch")
+          ) {
+            const params = args[1];
+            const name = Array.isArray(params) ? params[0] : params;
+            if (typeof name === "string") touched.add(name);
+          }
+          return Reflect.apply(method, target, args);
+        };
+      },
+    });
+    const proxyBox = noticeOutbox(measured);
+    expect(
+      await proxyBox.codex.record({
+        ...scheduled,
+        async read(index) {
+          if (index === 0) return null;
+          return h.source.read(index);
+        },
+      })
+    ).toMatchObject({ state: "current", recorded: 0, pendingEvidence: true });
+    expect(touched.has("codex-deferred-batch:1")).toBe(false);
+    expect(touched.has("codex-deferred-batch:2")).toBe(false);
+    for (const [offset, expected] of siblings.entries()) {
+      if (!expected) throw new Error("Expected a sibling deferred batch fixture");
+      expect(
+        db.query<{ value: string }, [string]>(keptValue).get(`codex-deferred-batch:${offset + 1}`)
+          ?.value
+      ).toBe(expected);
+    }
   });
 
   test("one new change costs the same writes and statements after a long history", async () => {

@@ -14,6 +14,7 @@ import { WEEK_MINUTES } from "./reset-use";
 const POSITION = "codex-position";
 const WEEKLY_POSITION = "codex-weekly-position";
 const REVOCATION = "codex-revocation";
+const DEFERRED_QUEUE = "codex-deferred-queue";
 const revision = z.int().nonnegative();
 const stamp = z.int().positive().max(8.64e15);
 const position = z.strictObject({
@@ -79,42 +80,141 @@ type EvidencePage = z.infer<typeof evidencePage>;
 // A raw reader can see the second matching sample before the minute job.
 // Keep just the verified facts and their original page proofs in the sealed
 // checkpoint. No request or personal delivery exists until a scheduled scan.
-const deferredWeeks = z
-  .array(
-    z.strictObject({
-      changes: z.array(facts).nonempty(),
-      pages: z.array(evidencePage).nonempty(),
-    })
-  )
-  .nonempty();
+const deferredBatch = z.strictObject({
+  changes: z.array(facts).nonempty(),
+  pages: z.array(evidencePage).nonempty(),
+});
+const deferredWeeks = z.array(deferredBatch).nonempty();
+type DeferredBatch = z.infer<typeof deferredBatch>;
+const deferredQueueState = z.strictObject({
+  head: z.int().nonnegative(),
+  tail: z.int().nonnegative(),
+});
 // Pair a position with its own observation source. A replacement history can have the very
 // same times. Neither the account nor a reusable account identifier belongs in the outbox.
-const checkpoint = z.strictObject({
+const checkpointBody = z.strictObject({
   position,
   seal: digest,
   prefix: digest.optional(),
-  deferred: deferredWeeks.optional(),
 });
-type Checkpoint = z.infer<typeof checkpoint> & {
+const checkpointStored = checkpointBody.extend({ deferred: deferredWeeks.optional() });
+type Checkpoint = z.infer<typeof checkpointBody> & {
   revision: number;
   weeklyAfter: WeeklyPosition | null;
 };
+
+function deferredBatchName(id: number) {
+  return `codex-deferred-batch:${id}`;
+}
+
+function readDeferredQueue(db: Database) {
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
+    .get(DEFERRED_QUEUE);
+  return row ? deferredQueueState.parse(JSON.parse(row.value)) : { head: 0, tail: 0 };
+}
+
+function writeDeferredQueue(db: Database, state: z.infer<typeof deferredQueueState>) {
+  db.run(
+    `INSERT INTO kept (name, value) VALUES (?1, ?2)
+     ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+    [DEFERRED_QUEUE, JSON.stringify(state)]
+  );
+}
+
+function deferredQueueSeal(db: Database) {
+  const { head, tail } = readDeferredQueue(db);
+  return head === tail ? "" : `:deferred:${head}:${tail}`;
+}
+
+function loadDeferredHead(db: Database): DeferredBatch | null {
+  const queue = readDeferredQueue(db);
+  if (queue.head >= queue.tail) return null;
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
+    .get(deferredBatchName(queue.head));
+  if (!row) throw new Error("Missing deferred Codex batch");
+  return deferredBatch.parse(JSON.parse(row.value));
+}
+
+function appendDeferredBatch(db: Database, batch: DeferredBatch) {
+  const queue = readDeferredQueue(db);
+  db.run(`INSERT INTO kept (name, value) VALUES (?1, ?2)`, [
+    deferredBatchName(queue.tail),
+    JSON.stringify(batch),
+  ]);
+  writeDeferredQueue(db, { head: queue.head, tail: queue.tail + 1 });
+}
+
+function consumeDeferredHead(db: Database) {
+  const queue = readDeferredQueue(db);
+  if (queue.head >= queue.tail) return;
+  db.run("DELETE FROM kept WHERE name = ?1", [deferredBatchName(queue.head)]);
+  writeDeferredQueue(db, { head: queue.head + 1, tail: queue.tail });
+}
+
+function rotateDeferredHead(db: Database) {
+  const queue = readDeferredQueue(db);
+  if (queue.head >= queue.tail) return;
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
+    .get(deferredBatchName(queue.head));
+  if (!row) throw new Error("Missing deferred Codex batch");
+  db.run("DELETE FROM kept WHERE name = ?1", [deferredBatchName(queue.head)]);
+  db.run(`INSERT INTO kept (name, value) VALUES (?1, ?2)`, [
+    deferredBatchName(queue.tail),
+    row.value,
+  ]);
+  writeDeferredQueue(db, { head: queue.head + 1, tail: queue.tail + 1 });
+}
+
+function legacyDeferredInCheckpoint(db: Database) {
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
+    .get(POSITION);
+  if (!row) return null;
+  return checkpointStored.parse(JSON.parse(row.value)).deferred ?? null;
+}
+
+function migrateLegacyCheckpoint(
+  db: Database,
+  owner: string,
+  weeklyAfter: WeeklyPosition | null,
+  legacy: z.infer<typeof deferredWeeks>
+) {
+  for (const batch of legacy) appendDeferredBatch(db, batch);
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
+    .get(POSITION);
+  if (!row) return;
+  const stored = checkpointStored.parse(JSON.parse(row.value));
+  const { deferred: _, ...body } = stored;
+  const next = {
+    ...body,
+    seal: seal(owner, body.position, weeklyAfter, body.prefix, db),
+  };
+  db.run(
+    `INSERT INTO kept (name, value) VALUES (?1, ?2)
+     ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+    [POSITION, JSON.stringify(next)]
+  );
+}
 
 function seal(
   owner: string,
   { page, offset, observedAt }: CodexNoticePosition,
   held: WeeklyPosition | null,
-  consumed?: string,
-  deferred?: Checkpoint["deferred"]
+  consumed: string | undefined,
+  db: Database
 ) {
   const extra = held ? `:${held.page}:${held.offset}:${held.observedAt}` : "";
   const week = held?.end === undefined ? "" : `:${held.end}`;
   const prefix = held?.prefix ? `:${held.prefix}` : "";
-  const cursor = consumed ? `:cursor:${consumed}` : "";
-  const pending = deferred ? `:deferred:${JSON.stringify(deferred)}` : "";
+  const cursorTag = consumed ? `:cursor:${consumed}` : "";
+  const pending = deferredQueueSeal(db);
   return createHash("sha256")
     .update(
-      `notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}${cursor}${pending}`
+      `notice:${page}:${offset}:${observedAt}:${owner}${extra}${week}${prefix}${cursorTag}${pending}`
     )
     .digest("hex");
 }
@@ -131,12 +231,15 @@ function cursor(db: Database): Checkpoint | null {
       (SELECT value FROM kept WHERE name = ?3) AS held FROM kept WHERE name = ?1`
     )
     .get(POSITION, REVOCATION, WEEKLY_POSITION);
-  if (row)
+  if (row) {
+    const stored = checkpointStored.parse(JSON.parse(row.value));
+    const { deferred: _, ...body } = stored;
     return {
-      ...checkpoint.parse(JSON.parse(row.value)),
+      ...checkpointBody.parse(body),
       weeklyAfter: row.held === null ? null : weeklyPosition.parse(JSON.parse(row.held)),
       revision: row.revoked === null ? 0 : revision.parse(JSON.parse(row.revoked)),
     };
+  }
   // The table and initial checkpoint are committed together. Finding only one is corruption.
   if (
     db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'codex_reference'").get()
@@ -313,6 +416,13 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     let saved: Checkpoint | null = null;
     try {
       saved = cursor(db);
+      const legacy = legacyDeferredInCheckpoint(db);
+      if (legacy?.length) {
+        const owner = await input.owner();
+        if (!owner) return { state: "unavailable", reason: "changed" };
+        immediate(db, () => migrateLegacyCheckpoint(db, owner, saved?.weeklyAfter ?? null, legacy));
+        saved = cursor(db);
+      }
       const after = saved?.position ?? null;
       let binding = "";
       let mismatch = false;
@@ -341,8 +451,7 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           if (
             owner &&
             saved &&
-            seal(owner, saved.position, saved.weeklyAfter, saved.prefix, saved.deferred) !==
-              saved.seal
+            seal(owner, saved.position, saved.weeklyAfter, saved.prefix, db) !== saved.seal
           ) {
             mismatch = true;
             return null;
@@ -351,8 +460,8 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
           return owner;
         },
       });
-      const pending = saved?.deferred ?? [];
-      const batch = input.scheduled ? pending[0] : undefined;
+      const queueBefore = readDeferredQueue(db);
+      const batch = input.scheduled ? loadDeferredHead(db) : undefined;
       let ready = false;
       if (batch && evidence.state === "current") {
         ready = await supportsBatch(input, batch.pages, head);
@@ -377,20 +486,16 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
         const pages = prefix
           ? [...archives, { index: next.page, offset: next.offset, prefix, sealed: false }]
           : [];
-        let deferred = saved?.deferred;
-        if (batch && (ready || pending.length > 1)) {
+        const pendingCount = queueBefore.tail - queueBefore.head;
+        if (batch && (ready || pendingCount > 1)) {
           // Rotate missing evidence so another verified batch can progress.
-          const remaining = pending.slice(1);
-          if (!ready) remaining.push(batch);
-          deferred = remaining.length ? remaining : undefined;
+          if (ready) consumeDeferredHead(db);
+          else rotateDeferredHead(db);
         }
-        if (evidence.deferred) {
-          deferred = deferredWeeks.parse([...pending, { changes: evidence.deferred, pages }]);
-        }
+        if (evidence.deferred) appendDeferredBatch(db, { changes: evidence.deferred, pages });
         const progress = {
           position: next,
-          seal: seal(binding, next, weeklyAfter, prefix, deferred),
-          ...(deferred ? { deferred } : {}),
+          seal: seal(binding, next, weeklyAfter, prefix, db),
           ...(prefix ? { prefix } : {}),
         };
         if (!after) initialize(db);
@@ -411,9 +516,10 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
             );
           else db.run("DELETE FROM kept WHERE name = ?", [WEEKLY_POSITION]);
         }
+        const queueAfter = readDeferredQueue(db);
         if (
           moved ||
-          deferred !== saved?.deferred ||
+          !Bun.deepEquals(queueBefore, queueAfter) ||
           saved?.prefix !== prefix ||
           !Bun.deepEquals(after, next)
         ) {
