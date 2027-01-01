@@ -19,7 +19,12 @@ import { PATH_ARGUMENTS } from "./cloud-worker";
 const SPEAKS_OF_A_PLACE = /path|file|dir|repo|workspace|folder|root|cwd/i;
 
 /** `tool.argument`, with the reason why it names no place on the Mac. */
-const HARMLESS: Record<string, string> = {};
+const HARMLESS: Record<string, string> = {
+  "asks_create.homeResolutionPath":
+    "Cockpit Home metadata enum (inline | workspace), not a filesystem path.",
+  "asks_edit.homeResolutionPath":
+    "Cockpit Home metadata enum (inline | workspace), not a filesystem path.",
+};
 
 let listed: Map<string, string[]>;
 let before: ReturnType<typeof sharedCommandRegistry.getAllCommands> = [];
