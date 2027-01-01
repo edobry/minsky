@@ -1085,14 +1085,24 @@ export class MinskyMCPServer {
     return server;
   }
 
-  /**
-   * Handle HTTP requests for StreamableHTTP transport
-   * This handles both GET and POST requests on a single endpoint
-   */
+  /** A retired or unknown ID requires a fresh initialize before dispatch. */
+  private rejectExpiredTransport(res: Response): void {
+    res.status(404).json({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Session not found" },
+      id: null,
+    });
+  }
+
+  /** Handle HTTP requests for the StreamableHTTP transport. */
   async handleHttpRequest(req: Request, res: Response): Promise<void> {
     if (this.exitCommitted) {
-      // Dropped before anything runs, so a client can safely send it again. The shim does, until
-      // the next server answers (mt#5927). An error reply would be passed on as the call's result.
+      if (req.method === "POST" && req.headers["mcp-session-id"]) {
+        // The body parser finished before this handler. Reject before dispatch.
+        // One second is the shortest whole-second delay covering the 200 ms flush.
+        res.set("Connection", "close").set("Retry-After", "1");
+        return this.rejectExpiredTransport(res);
+      }
       req.socket.destroy();
       return;
     }
@@ -1168,20 +1178,7 @@ export class MinskyMCPServer {
       session = this.httpSessions.get(sessionId)!;
       session.lastActiveAt = Date.now();
     } else if (sessionId && !this.httpSessions.has(sessionId)) {
-      // Session ID provided but not found — reject with 404 JSON-RPC -32001
-      // "Session not found". This matches the MCP Streamable HTTP spec and the
-      // SDK's own webStandardStreamableHttp behavior: the session resource does
-      // not exist on this instance (e.g. stale ID after a restart). 404 tells
-      // compliant clients the condition is retryable via a fresh initialize.
-      res.status(404).json({
-        jsonrpc: "2.0",
-        error: {
-          code: -32001,
-          message: "Session not found",
-        },
-        id: null,
-      });
-      return;
+      return this.rejectExpiredTransport(res);
     } else {
       // No session ID: only accept initialize requests (or batches containing one).
       // Any other request without a session ID is a protocol violation — the client

@@ -358,22 +358,25 @@ const COMPILE_SOURCE_PATH = /^\.minsky\/(rules|skills|agents|hooks)\//;
 export const CODE_ROOT = join(import.meta.dir, "..", "..", "..", "..");
 
 /**
- * `packagesNotInstalled` for the checkout the running command line is in, for the commands that
- * compile in their own process. Only for Minsky's own package: a bundled command line runs from a
- * folder that says nothing about an install.
+ * Check the package that runs the in-process compile. The native CLI embeds its
+ * own package.json under Bun's virtual root, with no node_modules directory.
+ * An explicit checkout always needs its own check, even from a native caller.
  */
 export function codeCheckoutNotInstalled(
-  root: string = CODE_ROOT,
-  files: CheckoutFiles = realFiles
+  root?: string,
+  files: CheckoutFiles = realFiles,
+  hasEmbeddedFiles = typeof Bun !== "undefined" && !!Bun.embeddedFiles?.length
 ): boolean {
+  if (root === undefined && hasEmbeddedFiles) return false;
+  const checkout = root ?? CODE_ROOT;
   try {
-    const manifest: unknown = JSON.parse(files.read(join(root, "package.json")));
+    const manifest: unknown = JSON.parse(files.read(join(checkout, "package.json")));
     if ((manifest as { name?: unknown } | null)?.name !== MINSKY_PACKAGE_NAME) return false;
   } catch {
     // intentional-swallow: without a manifest this is not a checkout that lacks an install.
     return false;
   }
-  return packagesNotInstalled(root, files);
+  return packagesNotInstalled(checkout, files);
 }
 
 /**
