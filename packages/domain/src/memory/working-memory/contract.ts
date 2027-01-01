@@ -53,18 +53,16 @@ const prose = z
   .min(1)
   .max(TEXT_LIMIT)
   .refine((s) => s.isWellFormed() && s.trim() === s);
+// A verified absence, like an authority reminder, must point to a versioned host
+// source. A missing source or a caller's assertion cannot stand in for it.
+const pointers = ["authority", "no-constraints", "no-decisions", "no-running-work"] as const;
+const descriptions = ["goal", "constraint", "open", "observed", "next"] as const;
 const fact = z.discriminatedUnion("kind", [
-  source.extend({
-    kind: z.enum(["goal", "constraint", "open", "observed", "next"]),
-    text: prose,
-  }),
+  source.extend({ kind: z.enum(descriptions), text: prose }),
   source.extend({ kind: z.literal("decision"), text: prose, reason: prose }),
-  // A decision receipt is a pointer to check, never an approval or a bearer token.
-  source.extend({ kind: z.literal("authority") }),
+  source.extend({ kind: z.enum(pointers) }),
 ]);
-const reference = source.extend({
-  kind: z.enum(["goal", "constraint", "open", "observed", "next", "decision", "authority"]),
-});
+const reference = source.extend({ kind: z.enum([...descriptions, "decision", ...pointers]) });
 
 // Every source contains at least its 36-byte ID in the final UTF-8 payload.
 const maxSources = Math.floor(TEXT_LIMIT / 36);

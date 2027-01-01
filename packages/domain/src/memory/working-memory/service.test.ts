@@ -1,93 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { TEXT_LIMIT } from "../../compact-note/after-compaction";
-import { createWorkingMemory } from "./service";
-import type { Checkpoint, Evidence, Repository } from "./contract";
-
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const scope = {
-  principalId: id(1),
-  projectId: id(2),
-  assignmentId: id(3),
-  registerId: id(4),
-  area: "memory",
-};
-const owner = { holderId: id(5), holderApp: "codex", tenure: 1, appointmentRevision: 4 };
-const position = {
-  workspaceId: id(6),
-  workspaceRevision: 1,
-  taskId: "mt#12",
-  taskRevision: 3,
-  instructionRevision: 2,
-  verifiedThrough: id(7),
-};
-const facts: Evidence["facts"] = [
-  { kind: "goal", id: id(11), version: 1, text: "Finish the lighthouse repair." },
-  { kind: "constraint", id: id(12), version: 3, text: "Keep the lamp lit." },
-  { kind: "decision", id: id(13), version: 1, text: "Use brass.", reason: "It resists salt." },
-  { kind: "open", id: id(14), version: 1, text: "Check the hinge." },
-  { kind: "observed", id: id(15), version: 1, text: "The paint was drying." },
-  { kind: "authority", id: id(16), version: 1 },
-  { kind: "next", id: id(17), version: 2, text: "Verify the hinge moves." },
-];
-
-const save = { action: "save", expectedRevision: 0 };
-const resume = { action: "resume" };
-const transfer = { action: "transfer", expectedRevision: 1 };
-const unavailable = { state: "verify" } as const;
-
-function fixture() {
-  const rows: Checkpoint[] = [];
-  const supplied: unknown[] = facts;
-  const state = {
-    now: 100,
-    permit: {
-      scope,
-      owner,
-      actor: "parent",
-      generation: id(8),
-      expiresAtMs: 200,
-      operation: save,
-    } as Record<string, unknown>,
-    evidence: {
-      scope,
-      owner,
-      position,
-      facts: supplied,
-      complete: true,
-      visible: true,
-      active: true,
-    },
-    lookups: 0,
-    transactions: 0,
-    afterRead: () => {},
-    afterCommit: () => {},
-  };
-  const repository: Repository = {
-    async run(_permit, fresh, decide) {
-      state.transactions++;
-      const choice = await decide(rows.at(-1) ?? null, async () => {
-        state.lookups++;
-        const view = structuredClone(state.evidence);
-        state.afterRead();
-        return view;
-      });
-      if (!fresh()) throw new Error("revoked");
-      if (choice.append) rows.push(structuredClone(choice.append));
-      state.afterCommit();
-      return choice.result;
-    },
-  };
-  function call(input: object, grant: object = input) {
-    state.permit.operation = grant;
-    const run = createWorkingMemory({
-      nowMs: () => state.now,
-      current: () => state.permit,
-      repository,
-    });
-    return run(input);
-  }
-  return { rows, state, call };
-}
+import {
+  facts,
+  fixture,
+  id,
+  owner,
+  position,
+  resume,
+  save,
+  scope,
+  transfer,
+  unavailable,
+} from "./service.fixture";
 
 describe("assignment working memory", () => {
   test("a fresh reader resolves the ordered pointers, without persisting private prose", async () => {
@@ -235,6 +159,32 @@ describe("assignment working memory", () => {
     }
     state.evidence = original;
     expect(await call(resume)).toMatchObject({ state: "resumed", facts });
+  });
+
+  // mt#7231: a host asserting complete still has to account for each category.
+  test.each([
+    ["constraint", "no-constraints"],
+    ["decision", "no-decisions"],
+    ["observed", "no-running-work"],
+  ])("missing %s evidence differs from a verified absence", async (kind, absence) => {
+    const { state, rows, call } = fixture();
+    const rest = facts.filter((fact) => fact.kind !== kind);
+    const marker = { kind: absence, id: id(40), version: 1 };
+    for (const invalid of [
+      rest,
+      [...facts, marker],
+      [...rest, marker, { ...marker, id: id(41) }],
+      [...rest, { ...marker, text: "Unverified" }],
+    ]) {
+      state.evidence.facts = invalid;
+      expect(await call(save)).toEqual(unavailable);
+      expect(rows).toHaveLength(0);
+    }
+    state.evidence.facts = [...rest, marker];
+    expect(await call(save)).toEqual({ state: "saved", revision: 1 });
+    expect(await call(resume)).toMatchObject({ state: "resumed", facts: [...rest, marker] });
+    state.evidence.facts = [...rest, { ...marker, version: 2 }];
+    expect(await call(resume)).toEqual(unavailable);
   });
 
   test("invalid or over-budget snapshots never become active", async () => {

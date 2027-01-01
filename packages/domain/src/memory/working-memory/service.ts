@@ -63,11 +63,18 @@ function validHead(permit: Permission, head: Checkpoint | null) {
 
 function complete({ facts }: Evidence) {
   const kinds = facts.map((fact) => fact.kind);
+  type Kind = (typeof kinds)[number];
+  const count = (kind: Kind) => kinds.filter((value) => value === kind).length;
+  // Each category has either one or more live sources or one verified absence.
+  const covered = (kind: Kind, absence: Kind) => count(absence) === (kinds.includes(kind) ? 0 : 1);
   return (
     new Set(facts.map((fact) => fact.id)).size === facts.length &&
-    kinds.filter((kind) => kind === "goal").length === 1 &&
-    kinds.filter((kind) => kind === "next").length === 1 &&
-    kinds.includes("open")
+    count("goal") === 1 &&
+    count("next") === 1 &&
+    kinds.includes("open") &&
+    covered("constraint", "no-constraints") &&
+    covered("decision", "no-decisions") &&
+    covered("observed", "no-running-work")
   );
 }
 
