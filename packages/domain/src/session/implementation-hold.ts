@@ -65,9 +65,7 @@ export function withheldImplementationStep(instructions: string): string | undef
 }
 
 function quoteCoversStep(quote: string, step: ImplementationHoldStep): boolean {
-  if (step === "commit") return /\bcommit/i.test(quote) || /\bdirty\b/i.test(quote);
-  if (step === "push") return /\bpush/i.test(quote);
-  return /\bpull request\b/i.test(quote) || /\bprs?\b/i.test(quote);
+  return withheldImplementationSteps(quote).includes(step);
 }
 
 export function uncoveredHoldSteps(

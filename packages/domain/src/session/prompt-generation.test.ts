@@ -405,6 +405,42 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
     expect(prompt).not.toContain(PUBLICATION_KEEP);
   });
 
+  test("an affirmative principal quote does not authorize withholding publication", () => {
+    expect(() =>
+      generateSubagentPrompt({
+        ...BASE_PARAMS,
+        type: "implementation",
+        intent: "implementation",
+        instructions: "Do not commit.",
+        principalHoldQuote: "Please commit the changes",
+      })
+    ).toThrow(/principal-quoted authorization/i);
+  });
+
+  test("an authorized push hold does not instruct session_commit", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      intent: "implementation",
+      instructions: "Do not push.",
+      principalHoldQuote: "Do not push.",
+    });
+    expect(prompt).toContain("Do not call `session_commit`");
+    expect(prompt).not.toContain("mcp__minsky__session_commit");
+  });
+
+  test("an authorized commit hold does not leave checkpoint commit instructions", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "implementation",
+      intent: "implementation",
+      instructions: "Do not commit.",
+      principalHoldQuote: "Do not commit.",
+    });
+    expect(prompt).toContain("Do not commit or push");
+    expect(prompt).not.toContain("via `mcp__minsky__session_commit`");
+  });
+
   test("an unrelated or incomplete principal quote does not authorize a hold", () => {
     expect(() =>
       generateSubagentPrompt({

@@ -581,19 +581,18 @@ function renderCommitInstructions(
   const withholdPush = hold?.steps.includes("push") ?? false;
   const withholdPr = hold?.steps.includes("pull request") ?? false;
   const sections: string[] = [];
-  if (!withholdCommit) {
+  if (!withholdCommit && !withholdPush) {
     sections.push(`
 ## Committing Your Work
 
 When your changes are ready, commit using:
 - Tool: \`mcp__minsky__session_commit\`
 - Parameters: \`sessionId: "${sessionId}"\`, \`all: true\``);
-  }
-  if (!withholdPush && withholdCommit) {
+  } else if (!withholdCommit && withholdPush) {
     sections.push(`
-## Pushing Your Work
+## Committing Your Work
 
-Push committed work. Do not leave the branch unpushed.`);
+Commit locally. Do not call \`session_commit\`: that tool also pushes. Leave the branch unpushed.`);
   }
   if (!withholdPr) {
     sections.push(`
@@ -660,7 +659,8 @@ Run requested tests through mcp__minsky__session_exec when your assignment permi
 function renderSubagentOperatingEnvelope(
   sessionId: string,
   taskId: string,
-  readOnly: boolean
+  readOnly: boolean,
+  hold?: AuthorizedImplementationHold
 ): string {
   const displayId = normalizeTaskIdForDisplay(taskId);
   if (readOnly) {
@@ -681,17 +681,27 @@ You have a bounded tool-call budget per dispatch. Recent dispatches have cut off
 2. Exit early. Your final message is what the main agent reads, so it has to stand on its own.`;
   }
 
+  const withholdCommit = hold?.steps.includes("commit") ?? false;
+  const withholdPush = hold?.steps.includes("push") ?? false;
+  const publicationHeld = withholdCommit || withholdPush;
+  const checkpoint = publicationHeld
+    ? `**Checkpoint cadence.** Do not commit or push. Follow the principal-authorized hold quoted below.`
+    : `**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.`;
+  const exitCommit = publicationHeld
+    ? `1. If code is modified, leave it uncommitted unless the hold quoted below allows a local commit without pushing`
+    : `1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)`;
+
   return `
 ${ENVELOPE_HEADER}
 
 You have a bounded tool-call budget per dispatch. Recent dispatches have cut off between 24 and 65 tool uses — typically with substantial work done but uncommitted. To land softly:
 
-**Budget awareness.** Commit or hand off *before* you run out, not after. Don't save the checkpoint for the end.
+**Budget awareness.** ${publicationHeld ? "Hand off" : "Commit or hand off"} *before* you run out, not after. Don't save the checkpoint for the end.
 
-**Checkpoint cadence.** Commit after each new file ≥150 lines OR after 3 substantive edits. Use a conventional commit type matching the work (\`feat\`/\`fix\`/\`refactor\`/\`docs\`/etc.) and prefix the description with \`partial:\` to signal in-progress state — e.g., \`feat(${displayId}): partial: <what's done>\`. The commit-msg hook rejects \`wip(...)\`; status lives in the description, not the type.
+${checkpoint}
 
 **Graceful exit.** When you sense pressure (output feels constrained, compaction warnings, budget near exhaustion), stop starting new work:
-1. If code is modified, commit with \`<type>(${displayId}): partial: <status>\` via \`mcp__minsky__session_commit\` (use the type matching the work)
+${exitCommit}
 2. Write a handoff note to \`.minsky/sessions/${sessionId}/handoff.md\` with four fields:
    - **Done:** what shipped this dispatch
    - **In progress:** partial work, with file paths and line ranges
@@ -900,7 +910,7 @@ Verify the merged changes against the task spec. For each success criterion, che
 After making changes, re-read each modified file end-to-end and verify: no stale comments, no dead exports, no orphan code.`);
   }
 
-  if (type === "cleanup") {
+  if (type === "cleanup" && !hold?.steps.includes("commit") && !hold?.steps.includes("push")) {
     sections.push(`
 ## Batching Guidance
 
@@ -908,7 +918,7 @@ For large scopes, commit after each batch of ~10 files rather than all at once.`
   }
 
   if (!omitOperatingEnvelope) {
-    sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, readOnlyIntent));
+    sections.push(renderSubagentOperatingEnvelope(sessionId, taskId, readOnlyIntent, hold));
   }
 
   if (
