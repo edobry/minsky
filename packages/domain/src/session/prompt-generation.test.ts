@@ -318,6 +318,9 @@ describe("generateSubagentPrompt — waiting for a review (mt#6293)", () => {
 
 describe("generateSubagentPrompt — implementation holds on commit or PR (mt#6886)", () => {
   const HOLD = "Do not commit, push, or open a pull request. Leave the workspace dirty.";
+  const HOLD_QUOTE =
+    "Do not commit, push, or open a pull request. Leave the workspace dirty until I review.";
+  const PUBLICATION_KEEP = "Keep the generated commit, push, and pull-request steps.";
 
   test("implementation instructions that withhold commit, push, or a pull request are refused", () => {
     expect(() =>
@@ -330,6 +333,24 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
     ).toThrow(/commit|push|pull request/i);
   });
 
+  test("ordinary alternative hold phrasings are refused", () => {
+    for (const instructions of [
+      "Never commit.",
+      "do not create a PR",
+      "do not ever push",
+      "do not commit or push",
+    ]) {
+      expect(() =>
+        generateSubagentPrompt({
+          ...BASE_PARAMS,
+          type: "implementation",
+          intent: "implementation",
+          instructions,
+        })
+      ).toThrow(/commit|push|pull request/i);
+    }
+  });
+
   test("ordinary coordination notes still include session_commit and pull-request instructions", () => {
     const { prompt } = generateSubagentPrompt({
       ...BASE_PARAMS,
@@ -339,6 +360,7 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
     expect(prompt).toContain(COMMIT_SECTION_MARKER);
     expect(prompt).toContain(CREATE_PR_SECTION_MARKER);
     expect(prompt).toContain("session_commit");
+    expect(prompt).toContain(PUBLICATION_KEEP);
     expect(prompt).not.toContain(
       "Respect any narrower limits in the instructions above, including who runs checks, commits, or opens a pull request."
     );
@@ -353,6 +375,19 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
     });
     expect(prompt).not.toContain(COMMIT_SECTION_MARKER);
     expect(prompt).not.toContain(CREATE_PR_SECTION_MARKER);
+    expect(prompt).not.toContain(PUBLICATION_KEEP);
+  });
+
+  test("review and audit prompts do not receive publication-keep guidance", () => {
+    for (const type of ["review", "audit"] as const) {
+      const { prompt } = generateSubagentPrompt({
+        ...BASE_PARAMS,
+        type,
+        instructions: "Report findings only.",
+      });
+      expect(prompt).not.toContain(PUBLICATION_KEEP);
+      expect(prompt).not.toContain(COMMIT_SECTION_MARKER);
+    }
   });
 
   test("a principal-quoted hold is allowed on an implementation prompt", () => {
@@ -361,8 +396,33 @@ describe("generateSubagentPrompt — implementation holds on commit or PR (mt#68
       type: "implementation",
       intent: "implementation",
       instructions: HOLD,
-      principalHoldQuote: "Do not commit yet; I will review the diff first.",
+      principalHoldQuote: HOLD_QUOTE,
     });
-    expect(prompt).toContain(COMMIT_SECTION_MARKER);
+    expect(prompt).toContain(HOLD_QUOTE);
+    expect(prompt).toContain("Principal-authorized hold");
+    expect(prompt).not.toContain(COMMIT_SECTION_MARKER);
+    expect(prompt).not.toContain(CREATE_PR_SECTION_MARKER);
+    expect(prompt).not.toContain(PUBLICATION_KEEP);
+  });
+
+  test("an unrelated or incomplete principal quote does not authorize a hold", () => {
+    expect(() =>
+      generateSubagentPrompt({
+        ...BASE_PARAMS,
+        type: "implementation",
+        intent: "implementation",
+        instructions: HOLD,
+        principalHoldQuote: "hello",
+      })
+    ).toThrow(/principal-quoted authorization/i);
+    expect(() =>
+      generateSubagentPrompt({
+        ...BASE_PARAMS,
+        type: "implementation",
+        intent: "implementation",
+        instructions: HOLD,
+        principalHoldQuote: "Do not commit yet; I will review the diff first.",
+      })
+    ).toThrow(/push|pull request/i);
   });
 });

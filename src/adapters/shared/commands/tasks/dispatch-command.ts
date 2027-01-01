@@ -449,11 +449,16 @@ export function createTasksDispatchCommand(
       // Validated before the harness check (like the evidence gate above) so input-shape errors
       // are deterministic regardless of environment/harness capability.
       validateDispatchMode(p);
+      const { refuseUnauthorizedImplementationHold, generateSubagentPrompt, parseScopeFileList } =
+        await import("@minsky/domain/session/prompt-generation");
+      refuseUnauthorizedImplementationHold({
+        instructions: p.instructions,
+        intent: p.intent,
+        type: p.type,
+        principalHoldQuote: p.principalHoldQuote,
+      });
       const isExistingTaskMode = Boolean(p.taskId);
       const plan = explicitWorker(p) ? await planWorker(p, context?.interface) : undefined;
-      const { generateSubagentPrompt, parseScopeFileList } = await import(
-        "@minsky/domain/session/prompt-generation"
-      );
       // Validate before walking task status, creating a task, or starting a workspace.
       if (plan || !isExistingTaskMode) parseScopeFileList(p.scope, "/");
       // A process can identify the client without identifying a conversation.
