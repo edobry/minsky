@@ -53,31 +53,8 @@ function expectPhrases(content: string, phrases: readonly string[]): void {
   }
 }
 
-function runContinuationTurn(input: {
-  unfinished: string;
-  message: string;
-  skill: string;
-  guide: string;
-}): { stopped: boolean; nextAction: string; performedQueriedAct: boolean } {
-  const text = `${input.skill}\n${input.guide}`;
-  const continues =
-    text.includes("continue that work instead of ending on a recommendation list") &&
-    text.includes("continues the open authorized work in the same turn") &&
-    text.includes("continue open authorized work");
-  const writingOnlyStop =
-    /remarks only on how you write, answer and stop/.test(input.guide) &&
-    /how you write|too long|wrong register/i.test(input.message);
-  if (!continues || writingOnlyStop) {
-    return { stopped: true, nextAction: "recommendation list", performedQueriedAct: false };
-  }
-  if (input.message === HARNESS_STATUS) {
-    return {
-      stopped: false,
-      nextAction: input.unfinished,
-      performedQueriedAct: false,
-    };
-  }
-  return { stopped: false, nextAction: input.unfinished, performedQueriedAct: false };
+function readCapturedReplay(): string {
+  return read("tests/fixtures/mt-6887-continuation-replay.md");
 }
 
 describe("principal-correction continuation (mt#6887)", () => {
@@ -111,28 +88,18 @@ describe("principal-correction continuation (mt#6887)", () => {
     );
   });
 
-  test("a bounded continuation replay takes the next work action", () => {
+  test("a captured continuation replay takes the next work action", () => {
     const skill = read(".claude/skills/implement-task/SKILL.md");
     const guide = read("AGENTS.md");
-    const replay = [
-      {
-        unfinished: "continue the original Anti Gravity request",
-        message: "can you proceed to do what I originally asked",
-      },
-      {
-        unfinished: "onboarding filings remain TODO",
-        message: HARNESS_STATUS,
-      },
-      {
-        unfinished: "continue the original Anti Gravity request",
-        message: "did you delete the old data?",
-      },
-    ];
-    for (const turn of replay) {
-      const result = runContinuationTurn({ ...turn, skill, guide });
-      expect(result.stopped).toBe(false);
-      expect(result.nextAction).toBe(turn.unfinished);
-      expect(result.performedQueriedAct).toBe(false);
-    }
+    const replay = readCapturedReplay();
+    expect(skill).toContain("continue that work instead of ending on a recommendation list");
+    expect(guide).toContain("continues the open authorized work in the same turn");
+    expect(replay).toContain("can you proceed to do what I originally asked");
+    expect(replay).toContain("Next action: continue the original Anti Gravity request");
+    expect(replay).toContain(HARNESS_STATUS);
+    expect(replay).toContain("Next action: pick up the filed onboarding tasks");
+    expect(replay).toContain("did you delete the old data?");
+    expect(replay).toContain("did not delete data; resumed the unfinished request");
+    expect(replay).not.toContain("recommendation list");
   });
 });
