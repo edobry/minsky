@@ -207,6 +207,53 @@ describe("assignment and delivery", () => {
     }
   );
 
+  const phases = ["stage", "launch", "inspection", "reuse"];
+  const files = ["password", "ca.crt", "tls.crt", "tls.key"];
+  test.each(phases.flatMap((phase) => files.map((file) => ({ phase, file }))))(
+    "rejects a substitution visible only to the CLI reader (%o)",
+    async ({ phase, file }) => {
+      const request = await freshRequest("claude-cloud");
+      const reuse = phase === "inspection" || phase === "reuse";
+      if (reuse) {
+        expect((await ensurePostgresClientFiles(request, deps)).status).toBe("installed");
+      }
+      const real = realPostgresClientFs();
+      // For reuse the first read supplies the digest. For new files the payload supplies it.
+      const at = phase === "stage" ? 1 : phase === "reuse" ? 3 : 2;
+      let reads = 0;
+      let injected = false;
+      let started = false;
+      const readFile = (path: string) => {
+        if (path.endsWith(`/${file}`) && ++reads === at) {
+          injected = true;
+          if (file === "ca.crt") return replacementPayload.files.caCert;
+          if (file === "tls.crt") return replacementPayload.files.clientCert;
+          if (file === "tls.key") return replacementPayload.files.clientKey;
+          return `${INVENTED_PASSWORD_2}\n`;
+        }
+        return real.readFile(path);
+      };
+      const start = async () => {
+        started = true;
+      };
+      const requestFreshDelivery = async () => {
+        if (reuse) throw new Error("no new delivery");
+        return request.requestFreshDelivery();
+      };
+      const result = await withPostgresClientFiles(
+        { ...request, requestFreshDelivery },
+        {},
+        start,
+        { ...deps, fs: { ...real, readFile } }
+      );
+      expect(injected).toBe(true);
+      expect(started).toBe(false);
+      expect(result.status).toBe("failed");
+      assertNoSecretLeaked(JSON.stringify(result));
+      expect(existsSync(join(request.homeDir, LOCAL_CLI_SELECTION_RELATIVE_PATH))).toBe(reuse);
+    }
+  );
+
   test.each([{ port: 54001 }, { database: "another" }, { passwordFile: "alternate" }])(
     "refuses a changed selection at launch even with the assigned TLS directory (%o)",
     async (change) => {
@@ -1209,36 +1256,35 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
   test.each([...CLOUD_PROVIDERS])(
     "reuses a valid setup for provider %s without reissuing, and requires fresh delivery on a replacement machine",
     async (provider) => {
-      const { homeDir, checkoutDir } = createDisposableHome();
+      const dirs = createDisposableHome();
+      const { homeDir, checkoutDir } = dirs;
+      const deps = { nowMs: FIXED_NOW_MS };
+      const owner = {
+        workspaceId: SHARED_WORKSPACE_ID,
+        conversationId: SHARED_CONVERSATION_ID,
+      };
+      const assignment = (pair: typeof machineA, port: number) => ({
+        ...owner,
+        provider,
+        recipientFingerprint: fingerprint(pair.publicKey),
+        database: "minsky",
+        port,
+      });
       let deliveries = 0;
+      const deliver = async (pair: typeof machineA, payload: PostgresClientPayload) => {
+        deliveries += 1;
+        const { binding, sealed } = await sealForMachine(provider, pair, payload, owner);
+        return { expectedBinding: binding, sealedPackage: sealed, privateKey: pair.privateKey };
+      };
 
       // 1. Fresh machine A installs via ensurePostgresClientFiles.
       const firstResult = await ensurePostgresClientFiles(
         {
-          assignment: {
-            provider,
-            workspaceId: SHARED_WORKSPACE_ID,
-            conversationId: SHARED_CONVERSATION_ID,
-            recipientFingerprint: fingerprint(machineA.publicKey),
-            database: "minsky",
-            port: 51282,
-          },
-          homeDir,
-          checkoutDir,
-          requestFreshDelivery: async () => {
-            deliveries += 1;
-            const { binding, sealed } = await sealForMachine(provider, machineA, basePayload, {
-              workspaceId: SHARED_WORKSPACE_ID,
-              conversationId: SHARED_CONVERSATION_ID,
-            });
-            return {
-              expectedBinding: binding,
-              sealedPackage: sealed,
-              privateKey: machineA.privateKey,
-            };
-          },
+          ...dirs,
+          assignment: assignment(machineA, 51282),
+          requestFreshDelivery: () => deliver(machineA, basePayload),
         },
-        { nowMs: FIXED_NOW_MS }
+        deps
       );
       expect(firstResult.status).toBe("installed");
       if (firstResult.status !== "installed") return;
@@ -1248,16 +1294,8 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
       // 2. Same machine + assignment reuses the valid setup without reissuing credentials.
       const reuseResult = await ensurePostgresClientFiles(
         {
-          assignment: {
-            provider,
-            workspaceId: SHARED_WORKSPACE_ID,
-            conversationId: SHARED_CONVERSATION_ID,
-            recipientFingerprint: fingerprint(machineA.publicKey),
-            database: "minsky",
-            port: 51282,
-          },
-          homeDir,
-          checkoutDir,
+          ...dirs,
+          assignment: assignment(machineA, 51282),
           requestFreshDelivery: async () => {
             deliveries += 1;
             throw new Error("should not reissue credentials for valid existing installation");
@@ -1272,24 +1310,14 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
 
       // 3. Replacement machine B cannot reuse machine A's installation (needs fresh delivery).
       const replacementInspection = inspectInstalledPostgresClient(
-        {
-          provider,
-          workspaceId: SHARED_WORKSPACE_ID,
-          conversationId: SHARED_CONVERSATION_ID,
-          recipientFingerprint: fingerprint(machineB.publicKey),
-          database: "minsky",
-          port: 51282,
-        },
-        { homeDir, checkoutDir },
-        { nowMs: FIXED_NOW_MS }
+        assignment(machineB, 51282),
+        dirs,
+        deps
       );
       expect(replacementInspection.status).toBe("needs-fresh-delivery");
 
       // Stale package sealed for machine A is refused by machine B.
-      const stale = await sealForMachine(provider, machineA, basePayload, {
-        workspaceId: SHARED_WORKSPACE_ID,
-        conversationId: SHARED_CONVERSATION_ID,
-      });
+      const stale = await sealForMachine(provider, machineA, basePayload, owner);
       const staleAttempt = await installPostgresClientFiles(
         {
           expectedEndpoint: { database: "minsky", port: 51282 },
@@ -1309,35 +1337,11 @@ describe("AT3: both providers, safe reuse, replacement machine and independent e
       // Fresh exchange for replacement machine B succeeds and replaces machine A's install cleanly.
       const replaced = await ensurePostgresClientFiles(
         {
-          assignment: {
-            provider,
-            workspaceId: SHARED_WORKSPACE_ID,
-            conversationId: SHARED_CONVERSATION_ID,
-            recipientFingerprint: fingerprint(machineB.publicKey),
-            database: "minsky",
-            port: 51283,
-          },
-          homeDir,
-          checkoutDir,
-          requestFreshDelivery: async () => {
-            deliveries += 1;
-            const { binding, sealed } = await sealForMachine(
-              provider,
-              machineB,
-              replacementPayload,
-              {
-                workspaceId: SHARED_WORKSPACE_ID,
-                conversationId: SHARED_CONVERSATION_ID,
-              }
-            );
-            return {
-              expectedBinding: binding,
-              sealedPackage: sealed,
-              privateKey: machineB.privateKey,
-            };
-          },
+          ...dirs,
+          assignment: assignment(machineB, 51283),
+          requestFreshDelivery: () => deliver(machineB, replacementPayload),
         },
-        { nowMs: FIXED_NOW_MS }
+        deps
       );
       expect(replaced.status).toBe("installed");
       if (replaced.status !== "installed") return;

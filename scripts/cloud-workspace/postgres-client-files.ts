@@ -607,7 +607,8 @@ function selectAssignedLogin(
   env: Record<string, string | undefined>,
   selectionPath: string,
   sourcePath: string,
-  expected: WorkerLogin
+  expected: WorkerLogin,
+  material: ReadonlyMap<string, string>
 ): void {
   const result = applyLocalCliSelection({
     env,
@@ -616,7 +617,14 @@ function selectAssignedLogin(
     configurationInitialized: false,
     stat: (path) => fs.lstat(path === selectionPath ? sourcePath : path),
     readFile: (path) => {
-      if (path !== selectionPath) return fs.readFile(path);
+      if (path !== selectionPath) {
+        // Check the exact read the CLI consumes before it can register a password.
+        const data = fs.readFile(path);
+        if (!material.has(path) || material.get(path) !== data) {
+          throw new InstallFailure("validate", "worker login material changed");
+        }
+        return data;
+      }
       const raw = fs.readFile(sourcePath);
       const selected = selectionFileSchema.parse(JSON.parse(raw));
       if (
@@ -661,6 +669,16 @@ export function inspectInstalledPostgresClient(
   options: { homeDir: string; checkoutDir: string },
   deps: PostgresClientFilesDeps = {}
 ): PostgresClientInspectionResult {
+  return inspectForReuse(assignment, options, deps, new Map());
+}
+
+// Keep a private snapshot for the launch read. Never include it in a public result.
+function inspectForReuse(
+  assignment: PostgresClientAssignment,
+  options: { homeDir: string; checkoutDir: string },
+  deps: PostgresClientFilesDeps,
+  material: Map<string, string>
+): PostgresClientInspectionResult {
   const resolved = resolveDeps(deps);
   let paths;
   try {
@@ -703,10 +721,15 @@ export function inspectInstalledPostgresClient(
   }
 
   try {
-    const caCert = resolved.fs.readFile(`${selection.tlsDir}/ca.crt`);
-    const clientCert = resolved.fs.readFile(`${selection.tlsDir}/tls.crt`);
-    const clientKey = resolved.fs.readFile(`${selection.tlsDir}/tls.key`);
-    const rawPassword = resolved.fs.readFile(selection.passwordFile);
+    const snapshot = (path: string) => {
+      const value = resolved.fs.readFile(path);
+      material.set(path, value);
+      return value;
+    };
+    const caCert = snapshot(`${selection.tlsDir}/ca.crt`);
+    const clientCert = snapshot(`${selection.tlsDir}/tls.crt`);
+    const clientKey = snapshot(`${selection.tlsDir}/tls.key`);
+    const rawPassword = snapshot(selection.passwordFile);
     const password = rawPassword.endsWith("\n") ? rawPassword.slice(0, -1) : rawPassword;
     const payload = validatePostgresClientPayload(
       {
@@ -730,7 +753,8 @@ export function inspectInstalledPostgresClient(
       { HOME: paths.cleanHome },
       paths.selectionPath,
       paths.selectionPath,
-      selection
+      selection,
+      material
     );
   } catch {
     // intentional-swallow: invalid/expired/corrupted files require fresh delivery without echoing content.
@@ -906,6 +930,12 @@ async function installAndSelect(
     resolved.fs.writePrivate(selectionTemp, selectionContent);
     tempSelectionPath = selectionTemp;
 
+    const material = new Map<string, string>();
+    for (const [name, contents] of files) {
+      if (name !== POSTGRES_CLIENT_METADATA_FILE) {
+        material.set(`${targetInstallDir}/${name}`, contents);
+      }
+    }
     const verifyFiles = () => {
       const { fs, uid } = resolved;
       verifyOwnerDirIfExists(fs, uid, targetInstallDir, true, "client directory");
@@ -929,7 +959,8 @@ async function installAndSelect(
       { ...env, HOME: paths.cleanHome },
       paths.selectionPath,
       tempSelectionPath,
-      staged
+      staged,
+      material
     );
 
     step = "publish";
@@ -980,7 +1011,8 @@ async function installAndSelect(
         env,
         paths.selectionPath,
         paths.selectionPath,
-        staged
+        staged,
+        material
       );
       verifyFiles();
       if (!ownsSelection()) throw new InstallFailure("validate", "published selection changed");
@@ -1061,12 +1093,34 @@ async function ensureAndSelect(
   deps: PostgresClientFilesDeps,
   env: Record<string, string | undefined>
 ): Promise<PostgresClientEnsureResult> {
-  const inspected = inspectInstalledPostgresClient(
+  const material = new Map<string, string>();
+  const inspected = inspectForReuse(
     options.assignment,
     { homeDir: options.homeDir, checkoutDir: options.checkoutDir },
-    deps
+    deps,
+    material
   );
   if (inspected.status === "reusable") {
+    const resolved = resolveDeps(deps);
+    try {
+      selectAssignedLogin(
+        resolved.fs,
+        resolved.uid,
+        env,
+        inspected.selectionPath,
+        inspected.selectionPath,
+        inspected,
+        material
+      );
+    } catch {
+      // intentional-swallow: reader errors may identify an inherited controller address.
+      return {
+        status: "failed",
+        failedStep: "validate",
+        message: "the worker environment does not select the assigned login",
+        preservedPrevious: true,
+      };
+    }
     return {
       status: "reused",
       selectionPath: inspected.selectionPath,
@@ -1138,29 +1192,6 @@ export async function withPostgresClientFiles(
   const env: Record<string, string | undefined> = { ...inherited, HOME: options.homeDir };
   const ready = await ensureAndSelect(options, deps, env);
   if (ready.status === "failed") return ready;
-  // Installation already selected the login before releasing its lock. Reuse still needs
-  // the exact inherited environment checked before starting the worker.
-  if (ready.status === "reused") {
-    const resolved = resolveDeps(deps);
-    try {
-      selectAssignedLogin(
-        resolved.fs,
-        resolved.uid,
-        env,
-        ready.selectionPath,
-        ready.selectionPath,
-        ready
-      );
-    } catch {
-      // intentional-swallow: reader errors may identify an inherited controller address.
-      return {
-        status: "failed",
-        failedStep: "validate",
-        message: "the worker environment does not select the assigned login",
-        preservedPrevious: true,
-      };
-    }
-  }
   await start(env);
   return ready;
 }
