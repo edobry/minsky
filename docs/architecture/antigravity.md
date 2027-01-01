@@ -126,10 +126,13 @@ To switch the checks off in one checkout, set `"enabled": false` next to `"Sessi
 
 ### Which checks run
 
-The choice is made in `antigravity-hook-policy.ts`, in `packages/domain/src/compile/targets/`. The
-scripts turned on for Codex run here too, others are added for Antigravity, and what does not run
-is listed there with its reason. Every entry for a call (`PreToolUse`) needs a choice: a test fails
-for a new one without. For the other events the compile names what is undecided.
+Antigravity inherits the event and script pairs that Codex selects from Claude's settings.
+Registrations for tools unique to Codex stay in Codex. The same script can still run here through
+a separate entry in Claude's settings.
+
+`packages/domain/src/compile/targets/antigravity-hook-policy.ts` lists Antigravity's additions
+and the reasons for each exclusion. A test checks that every `PreToolUse` entry has an explicit
+decision. For other events the compiler lists entries that still need a decision.
 
 A guard of the dispatcher that reads the chat's own record is skipped when there is none. One that
 crashes inside the dispatcher is skipped too, as in Claude Code: the dispatcher itself ends well and
