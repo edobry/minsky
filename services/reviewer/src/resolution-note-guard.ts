@@ -45,6 +45,12 @@
  * judgment that invariant refuses; adding it there would re-open the
  * silent-downgrade hole mt#2655 closed.
  *
+ * mt#7234 is a separate, audited pre-composition pass
+ * (`bindSameReviewFindingCorrections`), not an aggregator relabel. It may
+ * downgrade a sole earlier BLOCKING finding only when a later note at the
+ * exact same site explicitly retracts that finding. `composeReviewBody` still
+ * never changes severity.
+ *
  * This guard repairs the incoherence at the emission boundary instead — the
  * OpenAI tool-use loop in `providers.ts`, the same layer where mt#2828's
  * `conclude-review-guard.ts` corrects an incoherent `conclude_review`. It does
