@@ -30,7 +30,7 @@ import argparse, hashlib, json, sys
 from pathlib import Path
 
 from agent import client
-from agent.comparison import run, score as scorer, situations
+from agent.comparison import run, score as scorer, second_message, situations
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures'
@@ -75,6 +75,13 @@ def harness(events, seconds, hooks, started, model, timed_out=False):
         client.RECORD.update(kept[3])
 
 
+def _carry_died(now, was):
+    if was.get('valid') is False and DIED in str(was.get('why')):
+        # Only the run saw the client die; the stream cannot say it.
+        return dict(now, valid=False, why='; '.join(filter(None, [str(was['why']), now.get('why')]))[:600])
+    return now
+
+
 def rescore(folder):
     """The session saved in FOLDER, read and scored again. Nothing is written and nothing is priced."""
     folder = Path(folder)
@@ -87,14 +94,33 @@ def rescore(folder):
     hooks = (was.get('hooks') or old.get('hooks') or 'on') != 'off by request'
     started = (folder / 'work' / 'repo' / '.pilot-started').exists() or bool(old.get('pilot_started'))
     seconds, model = old.get('seconds') or 0, old.get('model_requested')
-    # Whether a Codex session can be counted was read from Codex's own record, which this one does not hold.
-    now = dict(was) if old.get('client') == 'codex' else harness(
-        events, seconds, hooks, started, model, timed_out=was.get('outcome') == 'timeout')
-    if was.get('valid') is False and DIED in str(was.get('why')):
-        # Only the run saw the client die; the stream cannot say it.
-        now = dict(now, valid=False, why='; '.join(filter(None, [str(was['why']), now.get('why')]))[:600])
-    record = run.read_session(events, seconds, model, old.get('arm'), old.get('wording'), old['situation'],
-                              old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
+    second_path = folder / f'{second_message.SECOND_BASE}.jsonl'
+    two_part = second_message.is_two_part(old['situation']) or second_path.is_file() or 'parts' in old
+    if two_part:
+        old_parts = old.get('parts') or []
+        p1_old = old_parts[0] if len(old_parts) >= 1 else {}
+        p1_was = p1_old.get('harness') or was
+        sec1 = p1_old['seconds'] if 'seconds' in p1_old else seconds
+        pilot1 = p1_old['pilot_started'] if 'pilot_started' in p1_old else started
+        h1 = _carry_died(harness(events, sec1, hooks, pilot1, model, timed_out=p1_was.get('outcome') == 'timeout'), p1_was)
+        if second_path.is_file():
+            events2 = run.read_stream(folder / second_message.SECOND_BASE)
+            p2_old = old_parts[1] if len(old_parts) >= 2 else {}
+            p2_was = p2_old.get('harness') or was
+            sec2 = p2_old['seconds'] if 'seconds' in p2_old else 0
+            pilot2 = p2_old['pilot_started'] if 'pilot_started' in p2_old else started
+            h2 = _carry_died(harness(events2, sec2, hooks, pilot2, model, timed_out=p2_was.get('outcome') == 'timeout'), p2_was)
+        else:
+            events2, sec2, pilot2, h2 = None, None, None, None
+        record = run.read_two_part_session(
+            events, sec1, pilot1, h1, events2, sec2, pilot2, h2, model, old.get('arm'), old.get('wording'),
+            old['situation'], old.get('server_tool_list'), {k: old[k] for k in RUN_ONLY if k in old})
+    else:
+        # Whether a Codex session can be counted was read from Codex's own record, which this one does not hold.
+        now = dict(was) if old.get('client') == 'codex' else _carry_died(
+            harness(events, seconds, hooks, started, model, timed_out=was.get('outcome') == 'timeout'), was)
+        record = run.read_session(events, seconds, model, old.get('arm'), old.get('wording'), old['situation'],
+                                  old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
     # Only the run could compare the session with its manifest; what it found is kept, and so is its verdict.
     run.mark_pins(record)
     # The same for a session after which the batch stopped: only the batch saw why.
@@ -106,8 +132,8 @@ def rescore(folder):
                 scorer_files=files,
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'refusals', 'readings', 'outside_calls', 'outside_refused',
-                                         'outside_tools_offered', 'read_errors',
-                                          'client_version', 'models_ran') if k in record},
+                                         'outside_tools_offered', 'read_errors', 'parts', 'conversation_size',
+                                         'resumed_same_conversation', 'client_version', 'models_ran') if k in record},
                 **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision', 'started_ms', 'slot', 'model_requested',
                                        *RUN_ONLY) if k in old},
                 was=dict(verdict=(old.get('score') or {}).get('verdict'), valid=was.get('valid')))

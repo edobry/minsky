@@ -2,11 +2,16 @@
  * Join a Claude cloud machine to the private Tailnet, so that the worker on it
  * reaches live Minsky.
  *
+ * Before it joins, it asks whether the environment lets the hosts of
+ * `environment-hosts.ts` through, because a blocked one shows badly later: as a
+ * time limit at the join, or for a relay as no failure at all.
+ *
  * The repository's SessionStart hook (`.minsky/hooks/session-start.ts`) calls
  * `joinTailnet` in cloud sessions only, on every start and resume. When Minsky
  * sends this machine a one-time key in a message, `cloud-join-message.ts` calls
  * it, and when the worker asks for one through the key tool, `cloud-key-tool.ts`
- * does. The settings it needs are described in `docs/claude-cloud-environment.md`.
+ * does. `cloud-reconnect.ts` only looks, at the person's messages. The settings it
+ * needs are described in `docs/claude-cloud-environment.md`.
  *
  * One lock in the state folder covers every join, because they share the key file.
  * The start hook does not wait for it; the other two do.
@@ -30,6 +35,11 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import {
+  cockpitAddress,
+  neededHosts,
+} from "../../packages/domain/src/session/cloud/environment-hosts";
+
 const TAILSCALE_VERSION = "1.104.5";
 
 /** Read from pkgs.tailscale.com for exactly the version above. Change them together. */
@@ -39,7 +49,7 @@ export const TAILSCALE_SHA256 = {
 } as const;
 
 /** Where ordinary programs on the machine reach the Tailnet: SOCKS5 and HTTP on one port. */
-const LOCAL_PROXY = "127.0.0.1:1055";
+export const LOCAL_PROXY = "127.0.0.1:1055";
 const MINSKY_SERVICE = "minsky-cockpit";
 
 // Together with the installs that run before, these stay below the 600 seconds
@@ -48,6 +58,9 @@ const DOWNLOAD_LIMIT_MS = 90_000;
 const COMMAND_LIMIT_MS = 10_000;
 const DAEMON_LIMIT_MS = 15_000;
 const JOIN_LIMIT_SECONDS = 60;
+/** Of the call that asks the proxy about the hosts, and of each host in it. */
+const HOSTS_LIMIT_MS = 10_000;
+const HOST_REPLY_SECONDS = 8;
 const MINSKY_LIMIT_MS = 45_000;
 const MINSKY_REPLY_SECONDS = 10;
 const LOCK_POLL_MS = 500;
@@ -92,6 +105,7 @@ export interface TailnetDeps {
 
 export type TailnetStep =
   | "running"
+  | "hosts"
   | "key"
   | "download"
   | "checksum"
@@ -101,7 +115,16 @@ export type TailnetStep =
 
 export interface TailnetResult {
   /** "joining": another join holds the lock, and this call changed nothing. */
-  status: "ready" | "no-key" | "joining" | "failed";
+  status: "ready" | "no-key" | "joining" | "blocked" | "failed";
+  /** With "blocked": the hosts that the environment does not let through. */
+  blockedHosts?: string[];
+  /**
+   * True when the environment is shown to let the hosts through: every one answered the
+   * check, or the machine is or was found connected.
+   */
+  hostsAllowed?: true;
+  /** True when Tailscale refused the key as invalid, used or expired. */
+  keyRefused?: true;
   /** The steps that were done, in order. */
   steps: TailnetStep[];
   failedStep?: TailnetStep;
@@ -113,7 +136,8 @@ export interface TailnetResult {
 class StepFailure extends Error {
   constructor(
     readonly step: TailnetStep,
-    message: string
+    message: string,
+    readonly keyRefused = false
   ) {
     super(message);
   }
@@ -132,19 +156,32 @@ function childEnvironment(deps: TailnetDeps): Environment {
   return env;
 }
 
+const socketPath = (deps: TailnetDeps) => join(deps.stateDir, "tailscaled.sock");
+
 /** The installed client, talking to our own daemon. */
 function tailscaleCommand(deps: TailnetDeps): string[] {
-  return [
-    join(deps.stateDir, "bin", "tailscale"),
-    `--socket=${join(deps.stateDir, "tailscaled.sock")}`,
-  ];
+  return [join(deps.stateDir, "bin", "tailscale"), `--socket=${socketPath(deps)}`];
 }
 
 const machineName = (suffix: string) => `claude-cloud-${suffix}`;
 
-/** True when this machine's daemon is on the Tailnet. */
-export function isTailnetRunning(deps: TailnetDeps): boolean {
-  return daemonState(deps, tailscaleCommand(deps), childEnvironment(deps)) === "running";
+/**
+ * False only when the system lists its open sockets and the daemon's is not among them.
+ * The socket's file says nothing: it is still there after a sleep has ended the daemon.
+ */
+function mayDaemonListen(deps: TailnetDeps): boolean {
+  const sockets = deps.files.read("/proc/net/unix");
+  return sockets?.split("\n").some((line) => line.endsWith(` ${socketPath(deps)}`)) ?? true;
+}
+
+/**
+ * True when this machine's daemon is on the Tailnet. The client is asked only where a
+ * daemon may listen: without one it was seen to take more than 2 seconds after a wake.
+ */
+export function isTailnetRunning(deps: TailnetDeps, timeoutMs?: number): boolean {
+  if (!mayDaemonListen(deps)) return false;
+  const env = childEnvironment(deps);
+  return daemonState(deps, tailscaleCommand(deps), env, timeoutMs) === "running";
 }
 
 /**
@@ -167,8 +204,13 @@ export function nameTailnetMachine(deps: TailnetDeps, suffix: string): boolean {
 }
 
 /** "running", "waiting" (a daemon that has not joined) or "none". */
-function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
-  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs: COMMAND_LIMIT_MS });
+function daemonState(
+  deps: TailnetDeps,
+  tailscale: string[],
+  env: Environment,
+  timeoutMs: number = COMMAND_LIMIT_MS
+) {
+  const result = deps.run([...tailscale, "status", "--json"], { env, timeoutMs });
   try {
     const state = (JSON.parse(result.stdout) as { BackendState?: unknown }).BackendState;
     if (typeof state !== "string") return "none";
@@ -178,6 +220,47 @@ function daemonState(deps: TailnetDeps, tailscale: string[], env: Environment) {
     return "none";
   }
 }
+
+/**
+ * What the proxy says of `hosts`. All are asked in one call, and only its lines are
+ * read: the exit code says nothing, seen as 0 with two hosts refused. A 403 on
+ * `CONNECT` is the proxy's refusal. Anything else, no answer included, is not, and
+ * shows at its own step; only a 200 for every host shows that they are allowed.
+ */
+function askHosts(deps: TailnetDeps, hosts: readonly string[]) {
+  const { stdout } = deps.run(
+    [
+      "curl",
+      "-sS",
+      "--parallel",
+      "--max-time",
+      String(HOST_REPLY_SECONDS),
+      "-w",
+      "%{http_connect} %{url_effective}\\n",
+      ...hosts.flatMap((host) => ["-o", "/dev/null", `https://${host}/`]),
+    ],
+    { env: childEnvironment(deps), timeoutMs: HOSTS_LIMIT_MS }
+  );
+  const lines = new Set(stdout.split("\n").map((line) => line.trim()));
+  return {
+    blocked: hosts.filter((host) => lines.has(`403 https://${host}/`)),
+    allAnswered: hosts.every((host) => lines.has(`200 https://${host}/`)),
+  };
+}
+
+/** The hosts among `hosts` that the environment blocks. */
+export const blockedHostsOf = (deps: TailnetDeps, hosts: readonly string[]): string[] =>
+  askHosts(deps, hosts).blocked;
+
+const blockedResult = (steps: TailnetStep[], blockedHosts: string[]): TailnetResult => ({
+  status: "blocked",
+  steps,
+  failedStep: "hosts",
+  blockedHosts,
+  message:
+    `This cloud environment blocks ${blockedHosts.join(", ")} (its web proxy answered 403), ` +
+    `${UNAVAILABLE}`,
+});
 
 function install(deps: TailnetDeps, binDir: string, env: Environment, steps: TailnetStep[]): void {
   const { files, stateDir } = deps;
@@ -304,7 +387,8 @@ function joinWithKey(
   if (/invalid key|not valid|expired|revoked/i.test(result.stderr)) {
     throw new StepFailure(
       "join",
-      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)"
+      "Tailscale refused the key, from TS_AUTHKEY or from Minsky (invalid, expired, revoked or already used)",
+      true
     );
   }
   const timedOut = result.timedOut || /timeout|timed out|deadline/i.test(result.stderr);
@@ -326,8 +410,12 @@ function healthAddress(address: string | undefined): string | null {
   }
 }
 
-async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void> {
-  const address = healthAddress(deps.env["MINSKY_CLOUD_COCKPIT_URL"]);
+async function confirmMinsky(
+  deps: TailnetDeps,
+  env: Environment,
+  cockpitUrl: string | undefined
+): Promise<void> {
+  const address = healthAddress(deps.env["MINSKY_CLOUD_COCKPIT_URL"] ?? cockpitUrl);
   if (address === null) {
     throw new StepFailure(
       "minsky",
@@ -365,10 +453,23 @@ async function confirmMinsky(deps: TailnetDeps, env: Environment): Promise<void>
   }
 }
 
+/**
+ * Where `cloud-reconnect.ts` notes that Claude was told to connect this machine. A join
+ * removes it, so a connection that is lost after that join is told again.
+ */
+export const toldNotePath = (deps: TailnetDeps) => join(deps.stateDir, "told-to-connect");
+
 const lockPath = (deps: TailnetDeps) => join(deps.stateDir, "join.lock");
 
 /** When the lock was taken. NaN for one that is not there or has no time yet. */
 const lockedAt = (deps: TailnetDeps) => Number.parseInt(deps.files.read(lockPath(deps)) ?? "", 10);
+
+/**
+ * Whether a join holds the lock, as far as one look shows: the lock is not taken,
+ * changed or waited for. One without a time does not count.
+ */
+export const isJoinLockFresh = (deps: TailnetDeps): boolean =>
+  deps.now() - lockedAt(deps) < JOIN_LOCK_STALE_MS;
 
 /** A lock without a time is being written; one that stays so was abandoned. */
 async function lockedAtSettled(deps: TailnetDeps): Promise<number> {
@@ -432,6 +533,10 @@ export interface JoinOptions {
   installAfterWaitMs?: number;
   /** False where the caller's time limit has no room for the check that Minsky answers. */
   checkMinsky?: boolean;
+  /** The hosts that the environment has to allow. Without one, the two fixed hosts. */
+  hosts?: readonly string[];
+  /** The private Cockpit's address, used where MINSKY_CLOUD_COCKPIT_URL is not set. */
+  cockpitUrl?: string;
 }
 
 export async function joinTailnet(
@@ -443,6 +548,7 @@ export async function joinTailnet(
     lockWaitMs = Infinity,
     installAfterWaitMs = Infinity,
     checkMinsky = true,
+    hosts = neededHosts().map((needed) => needed.host),
   } = options;
   const steps: TailnetStep[] = [];
   const binDir = join(deps.stateDir, "bin");
@@ -452,8 +558,11 @@ export async function joinTailnet(
   const env = childEnvironment(deps);
 
   let current: TailnetStep = "running";
+  let hostsAllowed = false;
+  const allowed = () => (hostsAllowed ? { hostsAllowed: true as const } : {});
   try {
     if (daemonState(deps, tailscale, env) === "running") {
+      hostsAllowed = true;
       steps.push("running");
     } else {
       current = "key";
@@ -478,8 +587,13 @@ export async function joinTailnet(
         // Another join may have finished while this one waited.
         const state = daemonState(deps, tailscale, env);
         if (state === "running") {
+          hostsAllowed = true;
           steps.push("running");
         } else {
+          current = "hosts";
+          const { blocked, allAnswered } = askHosts(deps, hosts);
+          if (blocked.length > 0) return blockedResult(steps, blocked);
+          hostsAllowed = allAnswered;
           steps.push("key");
           if (state === "none") {
             current = "download";
@@ -498,7 +612,9 @@ export async function joinTailnet(
           }
           current = "join";
           joinWithKey(deps, tailscale, env, key, keyFile);
+          hostsAllowed = true;
           steps.push("join");
+          deps.files.remove(toldNotePath(deps));
         }
       } finally {
         release();
@@ -506,7 +622,7 @@ export async function joinTailnet(
     }
     if (checkMinsky) {
       current = "minsky";
-      await confirmMinsky(deps, env);
+      await confirmMinsky(deps, env, cockpitAddress(options.cockpitUrl));
       steps.push("minsky");
     }
   } catch (error) {
@@ -517,16 +633,27 @@ export async function joinTailnet(
       status: "failed",
       steps,
       failedStep: known ? error.step : current,
+      ...allowed(),
+      ...(known && error.keyRefused ? { keyRefused: true as const } : {}),
       message: `${reason}, ${UNAVAILABLE}`,
     };
   }
+  const sent = deps.env["MINSKY_CLOUD_COCKPIT_URL"]
+    ? undefined
+    : cockpitAddress(options.cockpitUrl);
+  const tools = `bun scripts/cloud-workspace/minsky.ts <tool> '<json>'`;
   return {
     status: "ready",
+    ...allowed(),
     steps,
+    // Short, because the start hook's whole text has little room (`session-start.ts`).
     message:
-      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. Programs reach the Tailnet ` +
-      `through the proxy at ${LOCAL_PROXY} (SOCKS5 and HTTP). MINSKY_CLOUD_COCKPIT_URL holds ` +
-      "the private Cockpit address.",
+      `This machine is on the private Tailnet${checkMinsky ? " and Minsky answered" : ""}. ` +
+      `Proxy: ${LOCAL_PROXY} (SOCKS5, HTTP); ${
+        sent === undefined
+          ? `Cockpit: MINSKY_CLOUD_COCKPIT_URL. Minsky's tools: \`${tools}\`.`
+          : `MINSKY_CLOUD_COCKPIT_URL is not set here. Minsky's tools: \`${tools} --cockpit ${sent}\`.`
+      }`,
   };
 }
 

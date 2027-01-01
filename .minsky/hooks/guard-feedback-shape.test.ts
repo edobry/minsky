@@ -305,6 +305,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "truncated-outcome-read",
         "check-guessed-session-path",
         "cli-mcp-substitution",
+        "cloud-reconnect",
         "code-mechanism-assertion-detector",
         "constructed-identifier-batch-detector",
         "context-fill-gauge",
@@ -494,6 +495,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "criterion-reconciliation-scan": "capped",
   "guard-health-escalation-detector": WORST_CASE_CANARY, // two capped sections + a truncated interpolation
   "inject-ask-responses": "capped", // MAX_ENUMERATED_ASKS x (MAX_TITLE_CHARS + MAX_CHOSEN_RENDER_CHARS) (mt#3564)
+  "cloud-reconnect": "fixed", // one text; only the session's id varies (mt#7045)
   "inject-current-time": "fixed",
   "inject-dispatch-watchdog": "capped", // MAX_ENUMERATED_FLAGS (mt#3485)
   "inject-git-state": "fixed",

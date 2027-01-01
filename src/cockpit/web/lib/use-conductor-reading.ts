@@ -10,6 +10,8 @@ type Receipt = {
   outlook?: ReadingResult["outlook"];
   refresh?: ReadingResult["refresh"];
   resetOutlook?: ReadingResult["resetOutlook"];
+  resetDay?: ReadingResult["resetDay"];
+  refilledAt?: number;
   paceHistory?: ReadingResult["paceHistory"];
   snapshot: Snapshot | null;
   reason: ReadingReason | null;
@@ -49,6 +51,7 @@ export function useConductorReading(
           last: prior?.snapshot ?? prior?.last,
           reason,
           refresh: result.refresh,
+          resetDay: result.resetDay,
         };
       }
       try {
@@ -59,6 +62,8 @@ export function useConductorReading(
           refresh: result.refresh,
           snapshot: parsed,
           resetOutlook: source === "Codex" ? result.resetOutlook : undefined,
+          resetDay: result.resetDay,
+          refilledAt: result.refilledAt,
           paceHistory: source === "Codex" ? result.paceHistory : undefined,
           outlook: result.outlook,
           reason: null,
@@ -95,6 +100,8 @@ export function useConductorReading(
   return {
     refresh: query.data?.refresh,
     resetOutlook: load && !query.isError ? query.data?.resetOutlook : undefined,
+    resetDay: load && !query.isError ? query.data?.resetDay : undefined,
+    refilledAt: load && !query.isError ? query.data?.refilledAt : undefined,
     paceHistory: load && !query.isError ? query.data?.paceHistory : undefined,
     outlook: load && !query.isError ? query.data?.outlook : undefined,
     last: load && !query.isError ? query.data?.last : null,
