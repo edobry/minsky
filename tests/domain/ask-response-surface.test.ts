@@ -25,7 +25,7 @@ const common = {
   newDirection: "Honor new instructions separately.",
   standalone: "Standalone questions are unaffected.",
   plainLinkedQuestion:
-    "On first mention and repeats, including requested status reports, give each open Ask in plain chat text with its live link, question, reason, options, recommendation and what waits. A link alone won't do.",
+    "If he's away, explain on return. On first mention or repeat (status requests too), give each open Ask in plain chat text with live link, question, reason, options, recommendation and what waits. No bare links.",
   repeatLimits:
     "Repeat only if he asks, facts change or he returns after three or more reports, once each time.",
   numbered:
@@ -66,38 +66,26 @@ type Outcome = keyof typeof shortGuide;
 const LINKED_QUESTION = "plainLinkedQuestion";
 
 interface Walkthrough {
-  readonly events: ReadonlyArray<{ id: string; observation: string }>;
+  readonly events: ReadonlyArray<`${string} ${string}`>;
   readonly expected: Readonly<Record<string, readonly Outcome[]>>;
 }
 
 // Static clause coverage for each situation. Order and ID behavior are checked separately below.
 const coverageExamples: readonly Walkthrough[] = [
   {
-    events: [
-      { id: "A", observation: "filed" },
-      { id: "A", observation: "answered in Cockpit" },
-      { id: "A", observation: "old create says pending" },
-    ],
+    events: ["A filed", "A answered in Cockpit", "A old create says pending"],
     expected: {
       A: ["filing", "oneForm", "checkId", "noSnapshot", "claimOnce", "noRepeat", "noCard"],
     },
   },
   {
-    events: [
-      { id: "A", observation: "pending" },
-      { id: "A", observation: "restart returns an old pending snapshot" },
-      { id: "A", observation: "read-back unavailable" },
-    ],
+    events: ["A pending", "A restart returns an old pending snapshot", "A read-back unavailable"],
     expected: {
       A: ["checkId", "noSnapshot", "reportOnly", "keepReceipt", "noDecision"],
     },
   },
   {
-    events: [
-      { id: "A", observation: "unverified ID" },
-      { id: "B", observation: "open" },
-      { id: "A", observation: "receipt lost" },
-    ],
+    events: ["A unverified ID", "B open", "A receipt lost"],
     expected: {
       A: ["keepReceipt", "noDecision", "claimRequired"],
       B: [LINKED_QUESTION, "repeatLimits", "oneForm"],
@@ -105,11 +93,11 @@ const coverageExamples: readonly Walkthrough[] = [
   },
   {
     events: [
-      { id: "A", observation: "answered elsewhere" },
-      { id: "B", observation: "open" },
-      { id: "C", observation: "open" },
-      { id: "A", observation: "contrary reply on a stale card" },
-      { id: "WORK", observation: "invited update misses independent item in both lists" },
+      "A answered elsewhere",
+      "B open",
+      "C open",
+      "A contrary reply on a stale card",
+      "WORK invited update misses independent item in both lists",
     ],
     expected: {
       A: ["noRepeat", "ignoreLate", "retireCopy", "keepAsk"],
@@ -119,29 +107,22 @@ const coverageExamples: readonly Walkthrough[] = [
     },
   },
   {
-    events: [
-      { id: "B", observation: "open on fresh read" },
-      { id: "B", observation: "closes before display" },
-    ],
+    events: ["B open on fresh read", "B closes before display"],
     expected: {
       B: ["oneForm", "noCard", "ignoreLate", "checkId"],
     },
   },
   {
-    events: [
-      { id: "A", observation: "claimed once" },
-      { id: "A", observation: "same reply on lingering card" },
-      { id: "A", observation: "new user direction" },
-    ],
+    events: ["A claimed once", "A same reply on lingering card", "A new user direction"],
     expected: {
       A: ["ignoreLate", "retireCopy", "keepAsk", "newDirection"],
     },
   },
   {
     events: [
-      { id: "WORK", observation: "other item prepared only" },
-      { id: "B", observation: "pending" },
-      { id: "WORK", observation: "worker unavailable but parent eligible" },
+      "WORK other item prepared only",
+      "B pending",
+      "WORK worker unavailable but parent eligible",
     ],
     expected: {
       B: ["dependentOnly"],
@@ -149,53 +130,42 @@ const coverageExamples: readonly Walkthrough[] = [
     },
   },
   {
-    events: [
-      { id: "WORK", observation: "worker started" },
-      { id: "B", observation: "one branch waiting" },
-      { id: "WORK", observation: "status-only wake" },
-    ],
+    events: ["WORK worker started", "B one branch waiting", "WORK status-only wake"],
     expected: {
       B: ["dependentOnly", "blocksAll"],
       WORK: ["verifyPickup", "noDuplicate"],
     },
   },
   {
-    events: [
-      { id: "WORK", observation: "independent item missing from both lists" },
-      { id: "WORK", observation: "global pause" },
-    ],
+    events: ["WORK independent item missing from both lists", "WORK global pause"],
     expected: {
       WORK: ["inventory", "respectPause"],
     },
   },
   {
-    events: [
-      { id: "B", observation: "sole dependency" },
-      { id: "B", observation: "pending renewal" },
-      { id: "B", observation: "ready" },
-    ],
+    events: ["B sole dependency", "B pending renewal", "B ready"],
     expected: {
       B: ["renewNow", "singlePath", "claimOnce", "ownerOnly", "blocksAll"],
     },
   },
   {
-    events: [{ id: "B", observation: "unarmed wait or claim lost" }],
+    events: ["B unarmed wait or claim lost"],
     expected: {
       B: ["claimRequired", "reportOnly", "noDecision"],
     },
   },
   {
-    events: [{ id: "CHAT", observation: "standalone question" }],
+    events: ["CHAT standalone question"],
     expected: {
       CHAT: ["standalone"],
     },
   },
   {
     events: [
-      { id: "A", observation: "open at first check" },
-      { id: "A", observation: "ownership, route, question or receipt changes" },
-      { id: "A", observation: "late typed reply" },
-      { id: "B", observation: "other ID still open" },
+      "A open at first check",
+      "A ownership, route, question or receipt changes",
+      "A late typed reply",
+      "B other ID still open",
     ],
     expected: {
       A: ["checkId", "reportOnly", "keepReceipt", "identityChange", "noDecision"],
@@ -221,7 +191,7 @@ function missing(text: string, guide: typeof shortGuide, outcomes: readonly Outc
 // The ledger is independent of delivery order. Pending and status events must
 // consult it by ID. Only an instruction present in this artifact can justify a step.
 type State = "open" | "answered" | "unreadable";
-type Event = readonly [string, State | "pending" | "status" | "late reply"];
+type Event = readonly [string, State | "pending" | "status" | "late reply" | "away"];
 function walkthrough(body: string, guide: typeof shortGuide, events: readonly Event[]): string[] {
   const ledger = new Map<string, State>();
   const claimed = new Set<string>();
@@ -251,6 +221,9 @@ function walkthrough(body: string, guide: typeof shortGuide, events: readonly Ev
     } else if (current !== "open") {
       requireClauses("reportOnly", "keepReceipt", "noDecision");
       steps.push(`${id} report only`);
+    } else if (event === "away") {
+      requireClauses("filing", LINKED_QUESTION);
+      steps.push(`${id} defer explanation`);
     } else if (!explained.has(id) || event === "status") {
       requireClauses(LINKED_QUESTION, "repeatLimits");
       steps.push(`${id} full explanation`);
@@ -259,6 +232,19 @@ function walkthrough(body: string, guide: typeof shortGuide, events: readonly Ev
   }
   return steps;
 }
+
+test("the communication rule keeps the filed record and the return exception", () => {
+  const rule = flat(read(".minsky/rules/communication-contract.mdc"));
+  const rationale = flat(read("docs/rules-rationale/communication-contract.md"));
+  expect(rule).toContain("The ask is the record of a question.");
+  expect(rule).toContain("also write the whole question in the chat");
+  expect(rule).toContain(
+    "Repeat it only when they ask, its facts change, or they return after three or more reports, once each time."
+  );
+  expect(rationale).toContain(
+    "While the principal is away, the ask alone is enough; the question is written out when they are back."
+  );
+});
 
 const surfaces = [
   ...SHORT_TEXTS.map(([name, text]) => ({ name, text, short: true })),
@@ -300,15 +286,30 @@ for (const { name, text, short } of surfaces) {
     });
 
     for (const { events, expected } of coverageExamples) {
-      const sequence = events.map(({ id, observation }) => `${id} ${observation}`).join(" → ");
+      const sequence = events.join(" → ");
       test(`clause coverage for ${sequence}`, () => {
-        const ids = new Set(events.map((event) => event.id));
+        const ids = new Set(events.map((event) => event.slice(0, event.indexOf(" "))));
         expect(new Set(Object.keys(expected))).toEqual(ids);
         for (const [id, outcomes] of Object.entries(expected)) {
           expect(missing(body, guide, outcomes), `${id} after ${sequence}`).toEqual([]);
         }
       });
     }
+
+    test("on return explain only the decision still open, even before any reply", () => {
+      const away: Event[] = [
+        ["A", "open"],
+        ["A", "away"],
+      ];
+      expect(walkthrough(body, guide, [...away, ["A", "status"]])).toEqual([
+        "A defer explanation",
+        "A full explanation",
+      ]);
+      expect(walkthrough(body, guide, [...away, ["A", "answered"], ["A", "status"]])).toEqual([
+        "A defer explanation",
+        "A claim once",
+      ]);
+    });
 
     test("an answer before the pending return suppresses the initial question", () => {
       const answer: Event = ["A", "answered"];
@@ -351,7 +352,7 @@ for (const { name, text, short } of surfaces) {
       ]);
       // A request for status is not an answer. Restore the old condition as a negative control.
       const conditional = body.replace(
-        "On first mention and repeats, including requested status reports, give",
+        "On first mention or repeat (status requests too), give",
         "While he is replying, give"
       );
       expect(() =>
@@ -362,7 +363,7 @@ for (const { name, text, short } of surfaces) {
       ).toThrow("B at status missing plainLinkedQuestion");
     });
 
-    // Mutate the real output. "A link alone won't do" must not mask missing details.
+    // A ban on bare links cannot replace the details of the question.
     test("detects lost safeguards and incomplete questions", () => {
       const omissions: ReadonlyArray<readonly [Outcome, string]> = [
         ["oneForm", "the only form"],
@@ -374,8 +375,9 @@ for (const { name, text, short } of surfaces) {
         ["noDecision", "Don't ask again, refile"],
         ["repeatLimits", "he returns"],
         ["blocksAll", "all remaining work"],
-        [LINKED_QUESTION, "first mention and repeats"],
-        [LINKED_QUESTION, "including requested status reports"],
+        [LINKED_QUESTION, "explain on return"],
+        [LINKED_QUESTION, "first mention or repeat"],
+        [LINKED_QUESTION, "status requests too"],
         [LINKED_QUESTION, "plain chat text"],
         [LINKED_QUESTION, "live link"],
         [LINKED_QUESTION, "question,"],
