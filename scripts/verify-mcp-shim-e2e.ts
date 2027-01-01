@@ -27,27 +27,21 @@
  * src/mcp/shim/client.ts) is what makes this an END-TO-END proof of the
  * shim binary rather than a restatement of the unit tests.
  *
- * Cases:
- *   1. active:        CLAUDE_CODE_SESSION_ID set to a UUID -> tools/call
- *                      arrives at the daemon with _meta["io.minsky/agent_id"]
- *                      === com.anthropic.claude-code:conv:<uuid> (AT1, minus
- *                      the "not the launcher's pid" discriminator, which
- *                      case 2 supplies structurally: the env var is the ONLY
- *                      source, so its absence necessarily produces no stamp
- *                      at all rather than some ambient fallback identity).
- *   2. hookless:       env var absent, isolated HOME -> tools/call carries
- *                      exactly _meta["io.minsky/process_agent_id"] =
- *                      unknown:hash:<16 lowercase hex> (mt#5446 / mt#7232).
- *   3. already-set:    an inbound tools/call already carrying agent_id in
- *                      _meta passes through UNCHANGED (AT2).
- *   4. cold-start:     daemon stopped mid-conversation, restarted on the
- *                      SAME port; a tools/call issued during the down
- *                      window succeeds once the daemon returns, with the
- *                      client never observing an error (the spec's
- *                      BLOCKING-added acceptance test / mt#3811's gap).
+ * Cases
+ *   1. The active request carries the same conversation ID in agent_id and
+ *      baggage. A live harness mapping takes precedence over the UUID in
+ *      CLAUDE_CODE_SESSION_ID.
+ *   2. The hookless request has no environment ID or live mapping. It carries
+ *      only _meta["io.minsky/process_agent_id"] = unknown:hash:<16 lowercase hex>.
+ *      A conversation ID or baggage would fail this check.
+ *   3. An existing _meta["io.minsky/agent_id"] passes through unchanged.
+ *   4. A request sent during a daemon restart succeeds when the daemon
+ *      returns on the same port.
+ *   5. A live mapping wins over a stale environment ID. The verifier skips
+ *      this case if it cannot find a harness ancestor with a mapping.
  *
- * Requires no external env vars, credentials, or network — fully hermetic.
- * Exit 0 = all cases pass; non-zero = failure, JSON summary on stdout.
+ * The verifier uses a loopback daemon. Its JSON report identifies skips.
+ * Exit 0 means every case that ran passed.
  *
  * Usage: bun scripts/verify-mcp-shim-e2e.ts
  */
