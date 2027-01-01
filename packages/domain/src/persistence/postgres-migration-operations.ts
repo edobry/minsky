@@ -34,6 +34,7 @@ import {
   type LedgerRow,
   type MigrationFile,
 } from "./guarded-migrate";
+import { reportOpsMigrationApprovalRequired } from "./migration-approval-message";
 import type { StatementFact, StatementKind } from "./migration-rule";
 import {
   MINSKY_MIGRATIONS,
@@ -507,6 +508,43 @@ export async function getPostgresMigrationsStatus(
   };
 }
 
+export interface OpsMigrationFinalizeDeps {
+  close: () => Promise<void> | void;
+  reportApprovalRequired?: (error: unknown) => void;
+}
+
+/**
+ * Run the Ops migration execute body, await bounded connection teardown, and emit missing-approval
+ * evidence only if the original error survives cleanup without being supplanted by a close failure.
+ */
+export async function runWithOpsMigrationFinalize<T>(
+  run: () => Promise<T>,
+  deps: OpsMigrationFinalizeDeps
+): Promise<T> {
+  let survivingError: unknown;
+  let hasError = false;
+  let result!: T;
+  try {
+    result = await run();
+  } catch (error) {
+    survivingError = error;
+    hasError = true;
+  } finally {
+    await deps.close();
+  }
+  if (hasError) {
+    if (deps.reportApprovalRequired) {
+      try {
+        deps.reportApprovalRequired(survivingError);
+      } catch {
+        // intentional-swallow: delivery failure must never mask the migration refusal
+      }
+    }
+    throw survivingError;
+  }
+  return result;
+}
+
 /**
  * Run PostgreSQL schema migrations (dry-run or execute)
  *
@@ -682,219 +720,232 @@ export async function runPostgresSchemaMigrations(
     { prepare: false, onnotice: logPostgresNotice, max: 10 },
     tlsDirectoryDeps(tlsDir)
   );
-  try {
-    const masked = (() => {
+  return runWithOpsMigrationFinalize(
+    async () => {
+      const masked = (() => {
+        try {
+          const u = new URL(connectionString);
+          return `${u.host}${u.pathname}`;
+        } catch {
+          return "<connection>";
+        }
+      })();
+
+      // Read and validate journal timestamps before executing
+      const journalRawExec = readFileSync(join(migrationsFolder, "meta", "_journal.json"), {
+        encoding: "utf8",
+      }) as string;
+      const journal: Journal = JSON.parse(journalRawExec);
+      validateJournalTimestamps(journal);
+      assertMigrationFilesExist(migrationsFolder, journal);
+
+      const files = (() => {
+        try {
+          return readdirSync(migrationsFolder)
+            .filter((n) => n.endsWith(".sql"))
+            .sort((a, b) => a.localeCompare(b));
+        } catch {
+          return [] as string[];
+        }
+      })();
+
+      // Pre-check applied vs files
+      let appliedCount = 0;
+      let latestHash: string | undefined;
+      let latestAt: string | undefined;
+      let schemaExists = false;
+      let metaExists = false;
+      let appliedHashes = new Set<string>();
       try {
-        const u = new URL(connectionString);
-        return `${u.host}${u.pathname}`;
+        const sch = await sql<{ exists: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM information_schema.schemata WHERE schema_name = 'drizzle'
+          ) as exists;
+        `;
+        schemaExists = Boolean(sch?.[0]?.exists);
+        const meta = await sql<{ exists: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables WHERE table_schema = 'drizzle' AND table_name = '__drizzle_migrations'
+          ) as exists;
+        `;
+        metaExists = Boolean(meta?.[0]?.exists);
+        if (metaExists) {
+          const cnt = await sql<{ count: string }[]>`
+            SELECT COUNT(*)::text as count FROM "drizzle"."__drizzle_migrations";
+          `;
+          appliedCount = parseInt(cnt?.[0]?.count || "0", 10);
+          const rows = await sql<{ hash: string | null; created_at: string | null }[]>`
+            SELECT hash, created_at::text
+            FROM "drizzle"."__drizzle_migrations"
+            ORDER BY created_at DESC LIMIT 1;
+          `;
+          latestHash = rows?.[0]?.hash || undefined;
+          latestAt = rows?.[0]?.created_at || undefined;
+          const hashRows = await sql<{ hash: string | null }[]>`
+            SELECT hash FROM "drizzle"."__drizzle_migrations";
+          `;
+          appliedHashes = new Set(
+            hashRows.map((r) => r.hash).filter((h): h is string => Boolean(h))
+          );
+        }
       } catch {
-        return "<connection>";
+        // best-effort pre-checks
       }
-    })();
 
-    // Read and validate journal timestamps before executing
-    const journalRawExec = readFileSync(join(migrationsFolder, "meta", "_journal.json"), {
-      encoding: "utf8",
-    }) as string;
-    const journal: Journal = JSON.parse(journalRawExec);
-    validateJournalTimestamps(journal);
-    assertMigrationFilesExist(migrationsFolder, journal);
+      // Pending = per-migration hash set difference (mt#2936), not a raw count
+      // subtraction — see getPostgresMigrationsStatus above for the full
+      // rationale. Reused below both for the CLI summary and for the
+      // "Running migrations (in order)" listing right before `migrate()`.
+      const pendingEntries = resolvePendingMigrations(
+        journal.entries,
+        migrationsFolder,
+        appliedHashes
+      );
 
-    const files = (() => {
+      // ── pgvector preflight (mt#5016) ────────────────────────────────────────
+      // Runs BEFORE anything is printed as "Executing", and before the bootstrap
+      // branch below, because BOTH downstream paths need it and both fail badly
+      // without it: the bootstrap snapshot dies on its own first statement with a
+      // raw `0A000`, and the numbered-migration replay dies later at `0005`'s
+      // `vector(1536)` column with a `type "vector" does not exist` that names
+      // neither the extension nor a remedy. Throws only when the server has
+      // explicitly said it cannot load pgvector; an unreadable probe proceeds.
+      await assertPgvectorAvailableForMigration(sql);
+
+      {
+        log.cli("=== Persistence Schema Migration (postgres) ===");
+        log.cli("");
+        log.cli(`Database: ${masked}`);
+        log.cli(`Migrations: ${migrationsFolder}`);
+        log.cli("");
+        log.cli(
+          `Status: schema=${schemaExists ? "present" : "missing"}, metaTable=${
+            metaExists ? "present" : "missing"
+          }`
+        );
+        if (metaExists) {
+          log.cli(
+            `Meta: applied=${appliedCount}${
+              latestHash ? `, latest=${latestHash}` : ""
+            }${latestAt ? `, last_at=${latestAt}` : ""}`
+          );
+        }
+        log.cli(
+          `Plan: ${files.length} file(s), ${appliedCount} applied, ${pendingEntries.length} pending`
+        );
+        // Show file list once below right before execution
+        log.cli("");
+        log.cli(`Executing...`);
+        log.cli("");
+      }
+
+      // Before the bootstrap below, which already changes the database and whose
+      // snapshot can include a branch's own migration.
       try {
-        return readdirSync(migrationsFolder)
-          .filter((n) => n.endsWith(".sql"))
-          .sort((a, b) => a.localeCompare(b));
-      } catch {
-        return [] as string[];
+        await refuseUnmergedMigrationsOnLiveDatabase(
+          sql,
+          migrationsFolder,
+          pendingEntries,
+          masked,
+          (line) => log.cliError(line)
+        );
+      } catch (error) {
+        // The CLI error handler shows the first line only, so print all of it here.
+        log.cli(getErrorMessage(error));
+        log.cli("");
+        throw error;
       }
-    })();
 
-    // Pre-check applied vs files
-    let appliedCount = 0;
-    let latestHash: string | undefined;
-    let latestAt: string | undefined;
-    let schemaExists = false;
-    let metaExists = false;
-    let appliedHashes = new Set<string>();
-    try {
-      const sch = await sql<{ exists: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1 FROM information_schema.schemata WHERE schema_name = 'drizzle'
-        ) as exists;
-      `;
-      schemaExists = Boolean(sch?.[0]?.exists);
-      const meta = await sql<{ exists: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1 FROM information_schema.tables WHERE table_schema = 'drizzle' AND table_name = '__drizzle_migrations'
-        ) as exists;
-      `;
-      metaExists = Boolean(meta?.[0]?.exists);
-      if (metaExists) {
-        const cnt = await sql<{ count: string }[]>`
-          SELECT COUNT(*)::text as count FROM "drizzle"."__drizzle_migrations";
-        `;
-        appliedCount = parseInt(cnt?.[0]?.count || "0", 10);
-        const rows = await sql<{ hash: string | null; created_at: string | null }[]>`
-          SELECT hash, created_at::text
-          FROM "drizzle"."__drizzle_migrations"
-          ORDER BY created_at DESC LIMIT 1;
-        `;
-        latestHash = rows?.[0]?.hash || undefined;
-        latestAt = rows?.[0]?.created_at || undefined;
-        const hashRows = await sql<{ hash: string | null }[]>`
-          SELECT hash FROM "drizzle"."__drizzle_migrations";
-        `;
-        appliedHashes = new Set(hashRows.map((r) => r.hash).filter((h): h is string => Boolean(h)));
+      // ── Fresh-DB bootstrap (mt#2439) ────────────────────────────────────────
+      // The migration tree starts at an empty baseline (0000) that assumes the
+      // pre-baseline schema already exists, so a truly empty database cannot be
+      // bootstrapped by replaying the tree. When the drizzle ledger is absent OR
+      // empty (drizzle creates the ledger table outside its apply transaction,
+      // so a previously failed replay leaves an empty ledger), apply the
+      // committed full-schema snapshot and stamp the covered journal entries as
+      // applied; migrate() below then applies only entries NEWER than the
+      // snapshot. Non-empty (already-migrated) databases never enter this branch.
+      let fromSnapshot = 0;
+      if (!metaExists || appliedCount === 0) {
+        const { bootstrapFreshPostgres } = await import("./postgres-bootstrap");
+        const bootstrap = await bootstrapFreshPostgres(sql, migrationsFolder, journal);
+        if (bootstrap) {
+          appliedCount = bootstrap.stampedCount;
+          fromSnapshot = bootstrap.stampedCount;
+          log.cli(
+            `Bootstrapped fresh database through ${bootstrap.throughTag} ` +
+              `(${bootstrap.statementCount} statement(s), ${bootstrap.stampedCount} journal ` +
+              `entrie(s) stamped). ${Math.max(
+                journal.entries.length - bootstrap.stampedCount,
+                0
+              )} newer migration(s) pending.`
+          );
+          log.cli("");
+        }
+        // bootstrap === null → no snapshot artifact (older bundle); fall through
+        // to the plain migrate path, which preserves pre-mt#2439 behavior.
       }
-    } catch {
-      // best-effort pre-checks
-    }
 
-    // Pending = per-migration hash set difference (mt#2936), not a raw count
-    // subtraction — see getPostgresMigrationsStatus above for the full
-    // rationale. Reused below both for the CLI summary and for the
-    // "Running migrations (in order)" listing right before `migrate()`.
-    const pendingEntries = resolvePendingMigrations(
-      journal.entries,
-      migrationsFolder,
-      appliedHashes
-    );
+      const start = Date.now();
+      if (files.length > 0 && pendingEntries.length > 0) {
+        for (const line of formatPendingMigrationsListing(
+          "Running migrations (in order):",
+          pendingEntries.map((e) => e.tag)
+        )) {
+          log.cli(line);
+        }
+        log.cli("");
+      }
+      // Lock, limits, the operator's yes and the comparison afterwards: guarded-migrate.ts.
+      try {
+        const result = await applyMigrationsGuarded(sql, {
+          migrationsFolder,
+          tree: MINSKY_MIGRATIONS,
+          target: masked,
+          say: (line) => log.cli(line),
+          freshAtStart: fromSnapshot > 0,
+          approvalFreeKinds: options.approvalFreeKinds,
+        });
+        log.cli(
+          formatMigrationSummary({
+            fromSnapshot,
+            ran: result.applied.length,
+            ms: Date.now() - start,
+          })
+        );
+      } catch (error) {
+        // The CLI error handler shows the first line only, so print all of it here.
+        if (error instanceof MigrationRefusedError) {
+          log.cli(error.message);
+          log.cli("");
+        }
+        throw error;
+      }
 
-    // ── pgvector preflight (mt#5016) ────────────────────────────────────────
-    // Runs BEFORE anything is printed as "Executing", and before the bootstrap
-    // branch below, because BOTH downstream paths need it and both fail badly
-    // without it: the bootstrap snapshot dies on its own first statement with a
-    // raw `0A000`, and the numbered-migration replay dies later at `0005`'s
-    // `vector(1536)` column with a `type "vector" does not exist` that names
-    // neither the extension nor a remedy. Throws only when the server has
-    // explicitly said it cannot load pgvector; an unreadable probe proceeds.
-    await assertPgvectorAvailableForMigration(sql);
-
+      const appliedPg: PostgresMigrationResult = {
+        success: true,
+        applied: true,
+        backend,
+        migrationsFolder,
+      };
+      {
+        appliedPg.printed = true;
+      }
+      return appliedPg;
+    },
     {
-      log.cli("=== Persistence Schema Migration (postgres) ===");
-      log.cli("");
-      log.cli(`Database: ${masked}`);
-      log.cli(`Migrations: ${migrationsFolder}`);
-      log.cli("");
-      log.cli(
-        `Status: schema=${schemaExists ? "present" : "missing"}, metaTable=${
-          metaExists ? "present" : "missing"
-        }`
-      );
-      if (metaExists) {
-        log.cli(
-          `Meta: applied=${appliedCount}${
-            latestHash ? `, latest=${latestHash}` : ""
-          }${latestAt ? `, last_at=${latestAt}` : ""}`
-        );
-      }
-      log.cli(
-        `Plan: ${files.length} file(s), ${appliedCount} applied, ${pendingEntries.length} pending`
-      );
-      // Show file list once below right before execution
-      log.cli("");
-      log.cli(`Executing...`);
-      log.cli("");
+      // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
+      close: () => sql.end({ timeout: CLOSE_TIMEOUT_SECONDS }),
+      reportApprovalRequired: (error) => {
+        reportOpsMigrationApprovalRequired(error, {
+          dryRun,
+          tlsDir,
+          env: process.env,
+          argv: process.argv,
+        });
+      },
     }
-
-    // Before the bootstrap below, which already changes the database and whose
-    // snapshot can include a branch's own migration.
-    try {
-      await refuseUnmergedMigrationsOnLiveDatabase(
-        sql,
-        migrationsFolder,
-        pendingEntries,
-        masked,
-        (line) => log.cliError(line)
-      );
-    } catch (error) {
-      // The CLI error handler shows the first line only, so print all of it here.
-      log.cli(getErrorMessage(error));
-      log.cli("");
-      throw error;
-    }
-
-    // ── Fresh-DB bootstrap (mt#2439) ────────────────────────────────────────
-    // The migration tree starts at an empty baseline (0000) that assumes the
-    // pre-baseline schema already exists, so a truly empty database cannot be
-    // bootstrapped by replaying the tree. When the drizzle ledger is absent OR
-    // empty (drizzle creates the ledger table outside its apply transaction,
-    // so a previously failed replay leaves an empty ledger), apply the
-    // committed full-schema snapshot and stamp the covered journal entries as
-    // applied; migrate() below then applies only entries NEWER than the
-    // snapshot. Non-empty (already-migrated) databases never enter this branch.
-    let fromSnapshot = 0;
-    if (!metaExists || appliedCount === 0) {
-      const { bootstrapFreshPostgres } = await import("./postgres-bootstrap");
-      const bootstrap = await bootstrapFreshPostgres(sql, migrationsFolder, journal);
-      if (bootstrap) {
-        appliedCount = bootstrap.stampedCount;
-        fromSnapshot = bootstrap.stampedCount;
-        log.cli(
-          `Bootstrapped fresh database through ${bootstrap.throughTag} ` +
-            `(${bootstrap.statementCount} statement(s), ${bootstrap.stampedCount} journal ` +
-            `entrie(s) stamped). ${Math.max(
-              journal.entries.length - bootstrap.stampedCount,
-              0
-            )} newer migration(s) pending.`
-        );
-        log.cli("");
-      }
-      // bootstrap === null → no snapshot artifact (older bundle); fall through
-      // to the plain migrate path, which preserves pre-mt#2439 behavior.
-    }
-
-    const start = Date.now();
-    if (files.length > 0 && pendingEntries.length > 0) {
-      for (const line of formatPendingMigrationsListing(
-        "Running migrations (in order):",
-        pendingEntries.map((e) => e.tag)
-      )) {
-        log.cli(line);
-      }
-      log.cli("");
-    }
-    // Lock, limits, the operator's yes and the comparison afterwards: guarded-migrate.ts.
-    try {
-      const result = await applyMigrationsGuarded(sql, {
-        migrationsFolder,
-        tree: MINSKY_MIGRATIONS,
-        target: masked,
-        say: (line) => log.cli(line),
-        freshAtStart: fromSnapshot > 0,
-        approvalFreeKinds: options.approvalFreeKinds,
-      });
-      log.cli(
-        formatMigrationSummary({
-          fromSnapshot,
-          ran: result.applied.length,
-          ms: Date.now() - start,
-        })
-      );
-    } catch (error) {
-      // The CLI error handler shows the first line only, so print all of it here.
-      if (error instanceof MigrationRefusedError) {
-        log.cli(error.message);
-        log.cli("");
-      }
-      throw error;
-    }
-  } finally {
-    // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
-    await sql.end({ timeout: CLOSE_TIMEOUT_SECONDS });
-  }
-
-  const appliedPg: PostgresMigrationResult = {
-    success: true,
-    applied: true,
-    backend,
-    migrationsFolder,
-  };
-  {
-    appliedPg.printed = true;
-  }
-  return appliedPg;
+  );
 }
 
 /**
