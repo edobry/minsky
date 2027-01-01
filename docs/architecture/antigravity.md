@@ -30,6 +30,15 @@ text is there twice. The budget of the target leaves room for it.
 The source may have a part between `<!-- ANTIGRAVITY START -->` and `<!-- ANTIGRAVITY END -->`, at its
 end. Only this target writes it. It is for what no check enforces here and what works differently.
 
+For hook-based startup and post-compaction delivery instead of static `.agents/rules/` files,
+`minsky prime --harness antigravity` reads the same source offline without Postgres:
+`--event session-start` emits `{ "injectSteps": [{ "systemMessage": "..." }] }` (failing closed
+above 48,000 bytes), and `--event pre-invocation` re-injects once per new `type: "CHECKPOINT"`
+entry in `transcriptPath` when `invocationNum === 0`, serialized per scratch directory through
+`<artifactDirectoryPath>/scratch/minsky-prime-checkpoint.lock` and
+`minsky-prime-checkpoint.json`. See [the short always-loaded text guide](../short-always-loaded-text.md#dynamic-hook-delivery-minsky-prime)
+for all three harness modes and flags.
+
 ## Memories and rules tied to files
 
 Claude Code does both by itself or in a place Antigravity does not have. Here the translator starts

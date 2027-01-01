@@ -104,6 +104,7 @@ import {
   isCapacityWaitInvocation,
   isBehaviorsInvocation,
   isCompileInvocation,
+  isPrimeInvocation,
   needsSharedCommands,
   NON_INTERACTIVE_FLAG,
   registrationCommand,
@@ -244,6 +245,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       return;
     }
 
+    // `minsky prime` runs inside harness SessionStart / PreInvocation hooks and reads workspace
+    // files only; skip container initialization so hooks run fast and offline (mt#7171).
+    if (isPrimeInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_prime");
+      return;
+    }
+
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
     // paths bootstrap their own lazy PersistenceService singleton). The eager
@@ -346,6 +354,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
   if (needsAll || requestedCommand === "behaviors") {
     const { createBehaviorsCommand } = await import("./commands/behaviors/index");
     cli.addCommand(createBehaviorsCommand());
+  }
+  if (needsAll || requestedCommand === "prime") {
+    const { createPrimeCommand } = await import("./commands/prime/index");
+    cli.addCommand(createPrimeCommand());
   }
 
   // Set error handler: after every command is attached, so it reaches them all.

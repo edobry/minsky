@@ -9458,6 +9458,42 @@
           ]
         }
       ]
+    },
+    {
+      "name": "prime",
+      "description": "Emit harness-tailored Minsky instructions for SessionStart and compaction-recovery hooks",
+      "options": [
+        {
+          "flags": ["--harness"],
+          "description": "Target harness (claude | codex | antigravity)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--part"],
+          "description": "Emit part k of n for chunked Claude Code SessionStart hooks",
+          "takesValue": true
+        },
+        {
+          "flags": ["--max-chars"],
+          "description": "Maximum characters per Claude Code hook part (default: 10000)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--event"],
+          "description": "Antigravity hook event (session-start | pre-invocation)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--format"],
+          "description": "Output format (json | text)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--workspace"],
+          "description": "Workspace directory containing .minsky/ (default: cwd)",
+          "takesValue": true
+        }
+      ]
     }
   ],
   "options": [
