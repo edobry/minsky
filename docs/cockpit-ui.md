@@ -197,10 +197,11 @@ drives and groups of subagents.
 
 Read a track from 90 minutes ago on the left to now on the right. Each
 vertical mark is an event linked to that workspace. The text gives the
-number of matching events and the age of the latest one. The separate
-**Last seen** marker shows the workspace’s last signal. It can be newer
-than the last event or appear on a track with no events. Neither measures
-how much work is finished.
+number of matching events and the age of the latest one. **Activity or
+creation** gives the age of the workspace’s last activity record. When
+there is no such record, the service supplies the workspace creation time
+instead. That value never draws a mark on the track. Neither reading
+measures how much work is finished.
 
 Home samples the latest 100 events across the current view. Under a project
 filter the history is partial. Only events linked to a task in that project

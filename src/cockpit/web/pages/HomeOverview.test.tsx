@@ -164,7 +164,7 @@ describe("Home decisions and workspace activity", () => {
     ).toEqual([PEEZOMBIE_PROJECT.slug]);
   });
 
-  test("announces individual event positions separately from the last-seen reading", async () => {
+  test("announces individual event positions separately from the workspace time", async () => {
     const events = [84, 6].map((age) => ({
       relatedSessionId: "1",
       createdAt: new Date(Date.now() - age * minute).toISOString(),
@@ -202,7 +202,7 @@ describe("Home decisions and workspace activity", () => {
     expect(row.textContent).toContain("Time unknown");
     expect(row.querySelector("[data-event-mark]")).toBeNull();
   });
-  test("gives a visible count and latest event time independently of last seen", async () => {
+  test("gives a visible count and latest event time independently of the workspace time", async () => {
     const events = [31, 7].map((age) => ({
       relatedSessionId: "4",
       createdAt: new Date(Date.now() - age * minute).toISOString(),
@@ -211,6 +211,31 @@ describe("Home decisions and workspace activity", () => {
     const row = await fleet().findByRole("link", { name: /Clean inventory/ });
     await within(row).findByText("2 events · 7m ago", { selector: "span" });
     expect(within(row).getByText("2m ago")).toBeDefined();
+  });
+
+  test("never plots the legacy creation fallback as a measured signal", async () => {
+    // The agents widget supplies createdAt in lastActivityAt when the
+    // workspace record has no activity. Its wire value has no source tag.
+    const record = {
+      createdAt: new Date(Date.now() - 13 * minute).toISOString(),
+      lastActivityAt: null,
+    };
+    show({
+      agents: [
+        {
+          ...run("1", "New workspace", "healthy", null),
+          lastActivityAt: record.lastActivityAt ?? record.createdAt,
+        },
+      ],
+    });
+    const row = await fleet().findByRole("link", { name: /New workspace/ });
+    await within(row).findByText("No matching events", { selector: "span" });
+    expect(row.querySelectorAll("svg[role=img] line")).toHaveLength(0);
+    expect(fleet().queryByText("Last seen")).toBeNull();
+    expect(
+      fleet().getByText("Activity or creation", { selector: "span.text-right" })
+    ).toBeDefined();
+    expect(row.getAttribute("href")).toBe("/agents/1");
   });
 
   test("uses the remount clock even if the cached reading is still fresh", async () => {

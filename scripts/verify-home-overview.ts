@@ -161,7 +161,7 @@ const measure = `(() => {
  }
  const links=e=>[...e.querySelectorAll('a')].map(l=>({to:l.getAttribute('href'),name:l.innerText.replace(/\\s+/g,' ').trim(),height:l.getBoundingClientRect().height}))
  const rect=e=>{const b=e.getBoundingClientRect();return [b.left,b.top,b.right,b.bottom]}
- return {overflow:document.documentElement.scrollWidth-innerWidth,clipped,overlaps,decisions:links(left),rows:links(right),left:rect(left),right:rect(right),agents:right.innerText,asks:left.innerText,health:band("Substrate health").innerText,marks:right.querySelectorAll('[data-event-mark]').length,alternatives:[...right.querySelectorAll('[role=img]')].map(x=>x.getAttribute("aria-label"))}
+ return {overflow:document.documentElement.scrollWidth-innerWidth,clipped,overlaps,decisions:links(left),rows:links(right),left:rect(left),right:rect(right),agents:right.innerText,asks:left.innerText,health:band("Substrate health").innerText,marks:right.querySelectorAll('svg[role=img] line').length,alternatives:[...right.querySelectorAll('[role=img]')].map(x=>x.getAttribute("aria-label"))}
 })()`;
 function validate(view: Geometry, scene: Scenario, mobile: boolean) {
   const {

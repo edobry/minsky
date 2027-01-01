@@ -16,7 +16,7 @@ export interface Work {
   name: string;
   ref: string | null;
   state: State;
-  last: number | null;
+  workspaceTime: number | null;
 }
 
 function text(value: unknown) {
@@ -49,16 +49,18 @@ function fleetReading(data: WidgetData | undefined, now: number) {
       continue;
     }
     if (agent.kind && agent.kind !== "dispatched-agent") continue;
-    const last = time(agent.lastActivityAt, now);
+    // The legacy value may be createdAt. Keep it for sorting and the
+    // existing 24h status window, never as a measured event on a track.
+    const workspaceTime = time(agent.lastActivityAt, now);
     let state: State;
     if (agent.liveness === "healthy") state = "working";
     else if (agent.liveness === "idle") state = "idle";
     else if (agent.liveness === "stale") {
-      if (last === null) {
+      if (workspaceTime === null) {
         unknown++;
         continue;
       }
-      if (now - last > STALE_RECENCY_WINDOW_MS) continue;
+      if (now - workspaceTime > STALE_RECENCY_WINDOW_MS) continue;
       state = "stale";
     } else {
       if (
@@ -82,10 +84,10 @@ function fleetReading(data: WidgetData | undefined, now: number) {
       name: text(agent.taskTitle) ?? text(agent.title) ?? ref ?? "Workspace",
       ref,
       state,
-      last,
+      workspaceTime,
     });
   }
-  rows.sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+  rows.sort((a, b) => (b.workspaceTime ?? 0) - (a.workspaceTime ?? 0));
   return { counts, rows, unknown };
 }
 
@@ -95,7 +97,7 @@ export function countFleet(data: WidgetData | undefined, now = Date.now()) {
 
 /** Percentage along the time axis only. An old or unknown observation is
  * never pinned to either end and cannot be mistaken for a recent event. */
-export function position(stamp: number | null, now: number) {
+function position(stamp: number | null, now: number) {
   if (stamp === null || stamp < now - HISTORY_MS || stamp > now) return null;
   return Math.round((1 - (now - stamp) / HISTORY_MS) * 1000) / 10;
 }
@@ -158,7 +160,6 @@ export function useHomeFleet() {
       : marks(history.data?.events, clock);
   return {
     fleet,
-    now: clock,
     events,
     loading: agents.isLoading,
     loadingHistory: history.isLoading,

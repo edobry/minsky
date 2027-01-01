@@ -10,7 +10,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { formatRelative } from "../lib/format";
-import { HISTORY_MINUTES, position, type HomeFleetReading, type Work } from "./home-activity";
+import { HISTORY_MINUTES, type HomeFleetReading, type Work } from "./home-activity";
 
 const previewCount = 5;
 const status = {
@@ -19,8 +19,10 @@ const status = {
   idle: { label: "Idle", className: "text-liveness-idle", icon: CirclePause },
 };
 
-function seen(work: Work) {
-  return work.last === null ? "Time unknown" : formatRelative(new Date(work.last).toISOString());
+function workspaceAge(work: Work) {
+  return work.workspaceTime === null
+    ? "Time unknown"
+    : formatRelative(new Date(work.workspaceTime).toISOString());
 }
 
 function eventTime(minutes: number) {
@@ -29,9 +31,8 @@ function eventTime(minutes: number) {
 }
 
 function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
-  const { events, now } = reading;
+  const { events } = reading;
   const points = events?.get(work.id) ?? [];
-  const last = position(work.last, now);
   const scope = reading.project ? "Partial history, events with a project task only. " : "";
   const count = points.length
     ? `${points.length} ${points.length === 1 ? "event" : "events"}`
@@ -75,19 +76,6 @@ function Track({ work, reading }: { work: Work; reading: HomeFleetReading }) {
             strokeWidth="1.75"
           />
         ))}
-        {last !== null && (
-          <line
-            x1={last}
-            x2={last}
-            y1="9"
-            y2="15"
-            className={work.state === "stale" ? "text-liveness-stale" : "text-foreground"}
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth="4"
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
       </svg>
       {events && (
         <span aria-hidden="true" className="block text-xs tabular-nums text-muted-foreground">
@@ -109,12 +97,9 @@ export function LinkedWork({
   const work = reading.fleet?.rows.find((w) => w.id === workspaceId);
   if (!work) return null;
   return (
-    <div className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(3rem,0.65fr)] items-center gap-3 border-l border-warn-amber/50 pl-2 text-xs">
+    <div className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(3rem,0.95fr)] items-center gap-3 border-l border-warn-amber/50 pl-2 text-xs">
       <span className="text-muted-foreground [overflow-wrap:anywhere]">{work.name}</span>
-      <span className="min-w-0">
-        <Track work={work} reading={reading} />
-        <span className="block text-right text-muted-foreground tabular-nums">{seen(work)}</span>
-      </span>
+      <Track work={work} reading={reading} />
     </div>
   );
 }
@@ -147,7 +132,10 @@ function WorkspaceRow({ work, reading }: { work: Work; reading: HomeFleetReading
           <Icon aria-hidden="true" className="size-3 sm:hidden" />
           {label}
         </span>
-        <span className="text-muted-foreground tabular-nums">{seen(work)}</span>
+        <span className="text-muted-foreground tabular-nums">
+          <span className="sr-only">Activity or creation </span>
+          {workspaceAge(work)}
+        </span>
       </span>
       {work.state === "stale" && (
         <span className="col-span-3 mt-1 inline-flex items-center gap-1 text-xs font-medium text-liveness-stale">
@@ -232,7 +220,7 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
           <span className="hidden sm:inline">−45m</span>
           <span>Now</span>
         </span>
-        <span className="text-right">Last seen</span>
+        <span className="text-right">Activity or creation</span>
       </div>
       {shown.map((work) => (
         <WorkspaceRow key={work.id} work={work} reading={reading} />
@@ -261,10 +249,6 @@ export function HomeFleet({ reading }: { reading: HomeFleetReading }) {
         ) : (
           <span>{loadingHistory ? "Loading activity…" : "Activity unavailable"}</span>
         )}
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />
-          Last seen
-        </span>
         {events && reading.project && (
           <span className="basis-full">Partial history · events with a project task only</span>
         )}
