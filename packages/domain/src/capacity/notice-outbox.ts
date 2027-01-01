@@ -113,6 +113,14 @@ CREATE TABLE IF NOT EXISTS notice (
   sent_at INTEGER,
   outcome TEXT
 ) STRICT;
+-- SQLite appends rowid to each index key, so ties can seek by insertion order.
+CREATE INDEX IF NOT EXISTS notice_pending_pick
+  ON notice ((kind = 'codex-change'), ring DESC, decided_at) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS notice_pending_time
+  ON notice (outcome, triggered_at) WHERE outcome IS NULL OR outcome = 'sending';
+CREATE INDEX IF NOT EXISTS notice_pending_expiry
+  ON notice (true_until) WHERE outcome IS NULL AND true_until IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notice_sent_window ON notice (sent_at) WHERE sent_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS judged_kind (
   kind TEXT PRIMARY KEY,
   since INTEGER NOT NULL
@@ -164,6 +172,56 @@ const ELIGIBLE = `(kind <> 'codex-change' OR ?1 = 'raw' OR
     SELECT 1 FROM kept WHERE name = 'codex-proof:' || notice.key
     AND CASE WHEN json_valid(value) THEN json_type(value) = 'array' AND json_array_length(value) > 0 ELSE 0 END
   )))`;
+
+type Candidate = Row & { ordinal: number };
+
+/** Read only the first eligible row in each competing range. A deferred
+ * change follows all fresh work of the same urgency, even across restarts. */
+function nextPending(db: Database, scope: string, deferred: string): Row | null {
+  const ordinary = db
+    .query<Candidate, []>(
+      `SELECT ${COLUMNS}, rowid AS ordinal FROM notice
+       WHERE outcome IS NULL AND (kind = 'codex-change') = 0
+       ORDER BY ring DESC, decided_at, rowid LIMIT 1`
+    )
+    .get();
+  if (scope === "none") return ordinary;
+
+  const cursor =
+    scope === "scheduled" &&
+    db
+      .query<{ decided_at: number; ordinal: number }, []>(
+        `SELECT n.decided_at, n.rowid AS ordinal FROM notice n
+       JOIN kept k ON k.name = 'codex-deferred' AND k.value = n.key
+       WHERE n.outcome IS NULL`
+      )
+      .get();
+  const first = (ring: number, wrap: boolean) => {
+    const bound = cursor ? `AND (decided_at, rowid) ${wrap ? "<=" : ">"} (?4, ?5)` : "";
+    const query = db.query<Candidate, [string, string, number, ...number[]]>(
+      `SELECT ${COLUMNS}, rowid AS ordinal FROM notice
+       WHERE outcome IS NULL AND (kind = 'codex-change') = 1 AND ring = ?3
+         ${bound} AND ${ELIGIBLE}
+       ORDER BY decided_at, rowid LIMIT 1`
+    );
+    return cursor
+      ? query.get(scope, deferred, ring, cursor.decided_at, cursor.ordinal)
+      : query.get(scope, deferred, ring);
+  };
+
+  const choose = (ring: number) => {
+    const next = first(ring, false);
+    if (
+      ordinary?.ring === ring &&
+      (!next ||
+        ordinary.decided_at < next.decided_at ||
+        (ordinary.decided_at === next.decided_at && ordinary.ordinal < next.ordinal))
+    )
+      return ordinary;
+    return next ?? (cursor ? first(ring, true) : null);
+  };
+  return choose(1) ?? choose(0);
+}
 
 const toNotice = (row: Row): StoredNotice => ({
   key: row.key,
@@ -260,27 +318,15 @@ export function noticeOutbox(db: Database): NoticeOutbox {
           .all(dayAgo, NEVER_HELD_BACK);
         const full = delivered.length >= MAX_MESSAGES_PER_DAY;
         const saidStopped = delivered.some((d) => d.kind === "stopped");
-        db.run(
-          `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND kind <> ?5 AND (?3 OR (?4 AND kind = 'stopped'))
-             AND ${ELIGIBLE}`,
-          [scope, deferred, Number(full), Number(saidStopped), NEVER_HELD_BACK]
-        );
-        // Resume after the last failed proof, even on a new connection. Keep
-        // ring priority and wrap around to older pending changes after that.
-        const next = db
-          .query<Row, [string, string]>(
-            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND ${ELIGIBLE}
-             ORDER BY ring DESC,
-               CASE WHEN ?1 = 'scheduled' AND kind = 'codex-change' AND
-                 (decided_at, rowid) <= (
-                   SELECT n.decided_at, n.rowid FROM notice n
-                   JOIN kept k ON k.name = 'codex-deferred' AND k.value = n.key
-                   WHERE n.outcome IS NULL
-                 ) THEN 1 ELSE 0 END,
-               decided_at, rowid LIMIT 1`
-          )
-          .get(scope, deferred);
+        if (full || saidStopped) {
+          db.run(
+            `UPDATE notice SET outcome = 'over-cap'
+             WHERE outcome IS NULL AND kind <> ?5 AND (?3 OR (?4 AND kind = 'stopped'))
+               AND ${ELIGIBLE}`,
+            [scope, deferred, Number(full), Number(saidStopped), NEVER_HELD_BACK]
+          );
+        }
+        const next = nextPending(db, scope, deferred);
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });

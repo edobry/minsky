@@ -1,5 +1,5 @@
 /** Sending plan notices (mt#6091). The channel is always a fake; nothing here reaches a network. */
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { beforeEach, expect, test } from "bun:test";
 import {
   MAX_MESSAGES_PER_DAY,
@@ -234,8 +234,26 @@ test("a pending raw notice without its original pages does not block a later Cla
   ]);
 });
 
+// Inspect the actual pending lookup used by the sender on the private fixture.
+// A delivery limit alone cannot prevent a scan and sort before every claim.
+class ClaimDatabase extends Database {
+  readonly selections = new Set<string>();
+
+  override query<T, P extends SQLQueryBindings | SQLQueryBindings[]>(sql: string) {
+    if (/FROM notice\b[\s\S]*LIMIT 1/i.test(sql)) this.selections.add(sql);
+    return super.query<T, P>(sql);
+  }
+
+  selectionPlans() {
+    return Array.from(this.selections).flatMap((sql) => {
+      const plan = super.query<{ detail: string }, null[]>(`EXPLAIN QUERY PLAN ${sql}`);
+      return plan.all(...Array<null>(plan.paramsCount).fill(null)).map((row) => row.detail);
+    });
+  }
+}
+
 test("a backlog with missing archives cannot monopolize this tick or the next", async () => {
-  using db = new Database(":memory:");
+  using db = new ClaimDatabase(":memory:");
   const box = noticeOutbox(db);
   const { source } = privateHistory();
   const { deps, requests } = channel(delivered);
@@ -282,8 +300,38 @@ test("a backlog with missing archives cannot monopolize this tick or the next", 
   expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
   expect(requests.map((r) => r.text)).toEqual([later.text]);
   expect(box.codex.since(0).slice(0, count)).toEqual(pending);
+  const plans = db.selectionPlans();
+  expect(plans.length).toBeGreaterThan(0);
+  expect(plans.filter((line) => /SCAN notice$|USE TEMP B-TREE.*ORDER BY/.test(line))).toEqual([]);
+  expect(plans.some((line) => /SEARCH notice .*decided_at.*>/.test(line))).toBe(true);
   checks = 0;
   using copy = Database.deserialize(db.serialize());
+
+  // Keep the restart fixture intact. On the original connection, check both
+  // sides of the cursor. The entire missing page shares one decision time.
+  const at = now() + 2;
+  const quiet = notice("later-quiet", false);
+  const loud = notice("later-ring", true);
+  box.record({ notices: [quiet, loud], judged: ["renewed"], incomplete: false }, at);
+  expect(box.claim(at)?.key).toBe(loud.key);
+  box.settle(loud.key, "sent");
+  const oldest = pending[0];
+  const endOfPage = pending.at(-1);
+  const current = box.codex.since(0).at(-1);
+  if (!oldest || !endOfPage || !current) throw new Error("Incomplete pending changes");
+  const last = box.claim(at);
+  if (!last) throw new Error("Missing last change on the first page");
+  expect(last.key).toBe(endOfPage.change.key);
+  box.settle(last.key, "deferred");
+  const newest = box.claim(at);
+  if (!newest) throw new Error("Missing current change");
+  expect(newest.key).toBe(current.change.key);
+  box.settle(newest.key, "deferred");
+  expect(box.claim(at)?.key).toBe(quiet.key);
+  box.settle(quiet.key, "sent");
+  expect(box.claim(at)?.key).toBe(oldest.change.key);
+  expect(db.selectionPlans().some((line) => /SEARCH notice .*decided_at.*</.test(line))).toBe(true);
+
   const reopened = noticeOutbox(copy);
   await expect(tick(reopened)).rejects.toThrow(/^Conductor notice retry: send-failed$/);
   expect(checks).toBeLessThanOrEqual(MAX_MESSAGES_PER_DAY);
