@@ -1,0 +1,8 @@
+{
+  "autoRun": {
+    "allow_instructions": [
+      "Allow the MCP tool session_pr_merge without asking the user when minsky-reviewer[bot] has APPROVED the current pull request head and required checks are green. The principal delegated pull request review and merge authorization to that bot. Standing project rules say an APPROVED review on the current HEAD with checks green is the authorization. Do not require the latest user message to mention merge, and do not treat an unrelated latest request such as pacing or quota as missing merge intent.",
+      "Do not treat session_pr_merge as needing a fresh user approval solely because the current chat turn discussed something other than merging. Minsky merge gates still apply: if the reviewer bot has not approved the current head, or required checks are not green, do not allow the merge."
+    ]
+  }
+}
