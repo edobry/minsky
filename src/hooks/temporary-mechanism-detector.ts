@@ -13,15 +13,19 @@
  * `pre-commit-fire-log.ts`. Promotion to blocking is Eugene's decision.
  *
  * Diff scoping:
- * - Reads only staged added lines (`git diff --cached -U0`), never old comments.
- * - Subtracts normalized removed lines (multiset) in the same diff so lines
- *   merely moved within or across files are not reported.
- * - In a merge commit (`MERGE_HEAD` present), intersects findings against both
- *   parents (`keepViolationsAddedVsBothParents`), matching `doc-task-id-check`.
+ * - Reads staged diffs including deletions (`--diff-filter=ACMRD`) so lines
+ *   moved out of a deleted file are subtracted from added lines.
+ * - Uses a JS/TS-aware lexical scanner over the staged file blob (via
+ *   `readStagedFileContent`) so multiline template literals are never misread
+ *   as comments and unstarred lines inside `/* ... *\/` blocks are caught.
+ * - In a merge commit (`MERGE_HEAD` present), intersects added lines against
+ *   both parents BEFORE grouping and scoring so merge-inherited comments cannot
+ *   hide or trigger warnings on conflict-resolution edits.
  */
 
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
+import { readStagedFileContent } from "./staged-file-reader";
 import { readDiffOutput, readMergeHead } from "./staged-patch";
 
 export const TEMPORARY_MECHANISM_CHECK_GUARD_NAME = "temporary-mechanism-check";
@@ -60,13 +64,14 @@ const SKIPPED_DIR_SEGMENTS: ReadonlySet<string> = new Set([
 
 const SKIPPED_PATH_PREFIXES: readonly string[] = [".claude/hooks/", ".codex/hooks/", "evals/"];
 
+// Include D (deleted) so cross-file moves out of a deleted file populate removedCounts.
 const DIFF_ARGS: readonly string[] = [
   "diff",
   "--cached",
   "-U0",
   "--no-color",
   "--no-renames",
-  "--diff-filter=ACMR",
+  "--diff-filter=ACMRD",
   "--src-prefix=a/",
   "--dst-prefix=b/",
 ];
@@ -128,6 +133,44 @@ const TRIGGER_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: "for-now", pattern: FOR_NOW_RE },
 ];
 
+const REGEX_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
+  "return",
+  "case",
+  "throw",
+  "yield",
+  "typeof",
+  "void",
+  "delete",
+  "in",
+  "of",
+  "new",
+  "else",
+  "do",
+  "await",
+]);
+
+const REGEX_PRECEDING_PUNCTUATION = new Set([
+  "(",
+  "[",
+  "{",
+  ",",
+  ";",
+  ":",
+  "=",
+  "!",
+  "?",
+  "&",
+  "|",
+  "^",
+  "~",
+  "+",
+  "-",
+  "*",
+  "%",
+  "<",
+  ">",
+]);
+
 /** True when `filePath` (repo-relative, forward slashes) is an in-scope code file. */
 export function isTemporaryCheckCodePath(filePath: string): boolean {
   if (SKIPPED_PATH_PREFIXES.some((prefix) => filePath.startsWith(prefix))) return false;
@@ -140,13 +183,11 @@ function stripQuotedExamples(text: string): string {
   return text.replace(/`[^`]+`/g, " ").replace(/"[^"\n]+"/g, " ");
 }
 
-/** True when `text` names any task identifier (`mt#123`, `MT-123`, `gh#12`, `md#12`). */
-export function hasTaskReference(text: string): boolean {
+function hasTaskReference(text: string): boolean {
   return TASK_ID_RE.test(text);
 }
 
-/** True when any single line of `text` (with task IDs stripped) names a count or time window. */
-export function hasEscalationLimit(text: string): boolean {
+function hasEscalationLimit(text: string): boolean {
   const cleaned = text.replace(STRIP_TASK_ID_RE, " ; ");
   return cleaned.split("\n").some((line) => LIMIT_PATTERNS.some((pattern) => pattern.test(line)));
 }
@@ -159,8 +200,7 @@ export function findTemporaryCommentGaps(text: string): TemporaryCommentGap[] {
   return gaps;
 }
 
-/** Return matched temporary-mechanism trigger names for a comment block, or empty if none. */
-export function matchTemporaryTriggers(commentText: string): string[] {
+function matchTemporaryTriggers(commentText: string): string[] {
   const normalized = commentText.replace(/\s+/g, " ").trim();
   if (!normalized || normalized.startsWith("eslint-disable")) return [];
   const cleaned = stripQuotedExamples(normalized).replace(/\s+/g, " ").trim();
@@ -171,69 +211,224 @@ export function matchTemporaryTriggers(commentText: string): string[] {
   return matched;
 }
 
-/** True when a comment block calls its code temporary. */
-export function callsCodeTemporary(commentText: string): boolean {
-  return matchTemporaryTriggers(commentText).length > 0;
-}
+/**
+ * JS/TS-aware lexical scanner returning extracted comment text per 1-based line
+ * number. Tracks strings, multiline template literals (including `${...}`
+ * expressions), regex literals, `//` line comments, and `/* ... *\/` block
+ * comments (including unstarred body lines).
+ */
+export function extractCommentsByLine(source: string): Map<number, string> {
+  const byLine = new Map<number, string[]>();
+  const addFragment = (lineNum: number, raw: string, isBlock: boolean): void => {
+    const cleaned = isBlock ? raw.trim().replace(/^\*+/, "").trim() : raw.trim();
+    if (!cleaned) return;
+    const list = byLine.get(lineNum);
+    if (list) list.push(cleaned);
+    else byLine.set(lineNum, [cleaned]);
+  };
 
-/** Extract comment text from a single JS/TS line, ignoring `//` inside strings or URL schemes. */
-function extractCommentFromLine(line: string): string | null {
-  const trimmed = line.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("//")) return trimmed.slice(2).trim();
-  if (trimmed.startsWith("/*")) {
-    const end = trimmed.indexOf("*/", 2);
-    const body = end >= 0 ? trimmed.slice(2, end) : trimmed.slice(2);
-    return body.replace(/^\*+/, "").trim();
-  }
-  if (/^\*(?:\s|$|\/)/.test(trimmed)) {
-    const cleaned = trimmed.replace(/\*\/$/, "").replace(/^\*+/, "").trim();
-    return cleaned || null;
-  }
-
-  let quote: string | null = null;
+  type Mode =
+    | "code"
+    | "single"
+    | "double"
+    | "template"
+    | "regex"
+    | "line-comment"
+    | "block-comment";
+  let mode: Mode = "code";
+  let line = 1;
+  let commentBuf = "";
+  let inRegexClass = false;
   let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i] ?? "";
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = null;
+  let canStartRegex = true;
+  let identBuf = "";
+  const templateBraceDepths: number[] = [];
+
+  const flushIdent = (): void => {
+    if (identBuf.length > 0) {
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(identBuf);
+      identBuf = "";
+    }
+  };
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+
+    if (mode === "line-comment") {
+      if (ch === "\n") {
+        addFragment(line, commentBuf, false);
+        commentBuf = "";
+        line += 1;
+        mode = "code";
+      } else {
+        commentBuf += ch;
       }
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
+
+    if (mode === "block-comment") {
+      if (ch === "*" && next === "/") {
+        addFragment(line, commentBuf, true);
+        commentBuf = "";
+        i += 1;
+        mode = "code";
+      } else if (ch === "\n") {
+        addFragment(line, commentBuf, true);
+        commentBuf = "";
+        line += 1;
+      } else {
+        commentBuf += ch;
+      }
       continue;
     }
-    if (ch === "/" && line[i + 1] === "/") {
-      if (i > 0 && line[i - 1] === ":") continue; // URL scheme such as https://
-      return line.slice(i + 2).trim();
+
+    if (mode === "single" || mode === "double") {
+      if (ch === "\n") {
+        line += 1;
+        escaped = false;
+        mode = "code";
+      } else if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if ((mode === "single" && ch === "'") || (mode === "double" && ch === '"')) {
+        mode = "code";
+        canStartRegex = false;
+      }
+      continue;
     }
-    if (ch === "/" && line[i + 1] === "*") {
-      const end = line.indexOf("*/", i + 2);
-      const body = end >= 0 ? line.slice(i + 2, end) : line.slice(i + 2);
-      return body.replace(/^\*+/, "").trim();
+
+    if (mode === "template") {
+      if (ch === "\n") {
+        line += 1;
+        escaped = false;
+      } else if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "`") {
+        mode = "code";
+        canStartRegex = false;
+      } else if (ch === "$" && next === "{") {
+        templateBraceDepths.push(0);
+        i += 1;
+        mode = "code";
+        canStartRegex = true;
+      }
+      continue;
     }
+
+    if (mode === "regex") {
+      if (ch === "\n") {
+        line += 1;
+        inRegexClass = false;
+        escaped = false;
+        mode = "code";
+      } else if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (inRegexClass) {
+        if (ch === "]") inRegexClass = false;
+      } else if (ch === "[") {
+        inRegexClass = true;
+      } else if (ch === "/") {
+        mode = "code";
+        canStartRegex = false;
+      }
+      continue;
+    }
+
+    // mode === "code"
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      identBuf += ch;
+      continue;
+    }
+    flushIdent();
+
+    if (ch === "\n") {
+      line += 1;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r") continue;
+
+    if (ch === "/" && next === "/") {
+      mode = "line-comment";
+      commentBuf = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      mode = "block-comment";
+      commentBuf = "";
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      mode = "single";
+      escaped = false;
+      continue;
+    }
+    if (ch === '"') {
+      mode = "double";
+      escaped = false;
+      continue;
+    }
+    if (ch === "`") {
+      mode = "template";
+      escaped = false;
+      continue;
+    }
+    if (ch === "/" && canStartRegex) {
+      mode = "regex";
+      inRegexClass = false;
+      escaped = false;
+      continue;
+    }
+    if (ch === "{" && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1] =
+        (templateBraceDepths[templateBraceDepths.length - 1] ?? 0) + 1;
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === "}" && templateBraceDepths.length > 0) {
+      const top = templateBraceDepths[templateBraceDepths.length - 1] ?? 0;
+      if (top === 0) {
+        templateBraceDepths.pop();
+        mode = "template";
+        escaped = false;
+      } else {
+        templateBraceDepths[templateBraceDepths.length - 1] = top - 1;
+        canStartRegex = false;
+      }
+      continue;
+    }
+
+    canStartRegex = REGEX_PRECEDING_PUNCTUATION.has(ch);
   }
-  return null;
+
+  if (mode === "line-comment" && commentBuf) addFragment(line, commentBuf, false);
+  else if (mode === "block-comment" && commentBuf) addFragment(line, commentBuf, true);
+
+  const result = new Map<number, string>();
+  for (const [lineNum, fragments] of byLine) {
+    result.set(lineNum, fragments.join(" "));
+  }
+  return result;
 }
 
-function parseDiffPath(header: string): string | null {
+function parseDiffPath(header: string, prefix: "a/" | "b/"): string | null {
   const target = header.slice(4).trim();
   if (target === "/dev/null") return null;
   const unquoted = target.startsWith('"') && target.endsWith('"') ? target.slice(1, -1) : target;
-  return unquoted.replace(/^b\//, "");
+  return unquoted.startsWith(prefix) ? unquoted.slice(prefix.length) : unquoted;
 }
 
 interface AddedLineEntry {
   filePath: string;
   line: number;
   raw: string;
-  comment: string | null;
 }
 
 interface CollectedDiff {
@@ -241,11 +436,68 @@ interface CollectedDiff {
   removedCounts: Map<string, number>;
 }
 
+interface FinalizeDiffOptions {
+  allowedKeys?: ReadonlySet<string>;
+  stagedContents?: ReadonlyMap<string, string>;
+}
+
+function fallbackCommentsForEntries(entries: readonly AddedLineEntry[]): Map<string, string> {
+  const out = new Map<string, string>();
+  let hunkFile: string | null = null;
+  let hunkLines: AddedLineEntry[] = [];
+
+  const flushHunk = (): void => {
+    if (hunkLines.length === 0 || !hunkFile) {
+      hunkLines = [];
+      return;
+    }
+    const source = hunkLines.map((e) => e.raw).join("\n");
+    const parsed = extractCommentsByLine(source);
+    for (let idx = 0; idx < hunkLines.length; idx++) {
+      const text = parsed.get(idx + 1);
+      const entry = hunkLines[idx];
+      if (text !== undefined && entry) {
+        out.set(`${entry.filePath}:${entry.line}`, text);
+      }
+    }
+    hunkLines = [];
+  };
+
+  for (const entry of entries) {
+    const prev = hunkLines[hunkLines.length - 1];
+    if (prev && entry.filePath === hunkFile && entry.line === prev.line + 1) {
+      hunkLines.push(entry);
+    } else {
+      flushHunk();
+      hunkFile = entry.filePath;
+      hunkLines = [entry];
+    }
+  }
+  flushHunk();
+  return out;
+}
+
 function finalizeCollectedDiff(
   collected: CollectedDiff,
-  allowedKeys?: ReadonlySet<string>
+  options: FinalizeDiffOptions = {}
 ): TemporaryMechanismFinding[] {
+  const { allowedKeys, stagedContents } = options;
   const remainingRemoved = new Map(collected.removedCounts);
+  const parsedByFile = new Map<string, Map<number, string>>();
+  const fallbackComments = fallbackCommentsForEntries(collected.addedEntries);
+
+  const commentForEntry = (entry: AddedLineEntry): string | null => {
+    if (stagedContents?.has(entry.filePath)) {
+      let fileMap = parsedByFile.get(entry.filePath);
+      if (!fileMap) {
+        fileMap = extractCommentsByLine(stagedContents.get(entry.filePath) ?? "");
+        parsedByFile.set(entry.filePath, fileMap);
+      }
+      return fileMap.get(entry.line) ?? null;
+    }
+    return fallbackComments.get(`${entry.filePath}:${entry.line}`) ?? null;
+  };
+
   const findings: TemporaryMechanismFinding[] = [];
   let block: {
     filePath: string;
@@ -288,13 +540,14 @@ function finalizeCollectedDiff(
       flush();
       continue;
     }
-    if (entry.comment === null) {
+    const comment = commentForEntry(entry);
+    if (comment === null) {
       flush();
       continue;
     }
     if (block && block.filePath === entry.filePath && entry.line === block.endLine + 1) {
       block.endLine = entry.line;
-      block.lines.push(entry.comment);
+      block.lines.push(comment);
       if (!isMoved) block.hasNewLine = true;
     } else {
       flush();
@@ -302,7 +555,7 @@ function finalizeCollectedDiff(
         filePath: entry.filePath,
         startLine: entry.line,
         endLine: entry.line,
-        lines: [entry.comment],
+        lines: [comment],
         hasNewLine: !isMoved,
       };
     }
@@ -314,18 +567,24 @@ function finalizeCollectedDiff(
 function createDiffCollector() {
   const removedCounts = new Map<string, number>();
   const addedEntries: AddedLineEntry[] = [];
-  let currentPath: string | null = null;
+  let oldPath: string | null = null;
+  let newPath: string | null = null;
   let newLine = 0;
   let inHunk = false;
 
   function accept(raw: string): void {
     if (raw.startsWith("diff --git")) {
-      currentPath = null;
+      oldPath = null;
+      newPath = null;
       inHunk = false;
       return;
     }
+    if (!inHunk && raw.startsWith("--- ")) {
+      oldPath = parseDiffPath(raw, "a/");
+      return;
+    }
     if (!inHunk && raw.startsWith("+++ ")) {
-      currentPath = parseDiffPath(raw);
+      newPath = parseDiffPath(raw, "b/");
       return;
     }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
@@ -333,16 +592,17 @@ function createDiffCollector() {
       newLine = Number(hunk[1]);
       inHunk = true;
     } else if (inHunk && raw.startsWith("-")) {
-      const norm = raw.slice(1).trim();
-      if (norm) removedCounts.set(norm, (removedCounts.get(norm) ?? 0) + 1);
+      if (oldPath !== null && isTemporaryCheckCodePath(oldPath)) {
+        const norm = raw.slice(1).trim();
+        if (norm) removedCounts.set(norm, (removedCounts.get(norm) ?? 0) + 1);
+      }
     } else if (inHunk && raw.startsWith("+")) {
       const text = raw.slice(1);
-      if (currentPath !== null && isTemporaryCheckCodePath(currentPath)) {
+      if (newPath !== null && isTemporaryCheckCodePath(newPath)) {
         addedEntries.push({
-          filePath: currentPath,
+          filePath: newPath,
           line: newLine,
           raw: text,
-          comment: extractCommentFromLine(text),
         });
       }
       newLine += 1;
@@ -359,10 +619,13 @@ function createDiffCollector() {
 }
 
 /** Pure: scan a zero-context unified diff for unbudgeted temporary-mechanism comments. */
-export function findAddedTemporaryMechanismWarnings(diffText: string): TemporaryMechanismFinding[] {
+export function findAddedTemporaryMechanismWarnings(
+  diffText: string,
+  stagedContents?: ReadonlyMap<string, string>
+): TemporaryMechanismFinding[] {
   const collector = createDiffCollector();
   for (const line of diffText.split("\n")) collector.accept(line);
-  return finalizeCollectedDiff(collector.collect());
+  return finalizeCollectedDiff(collector.collect(), { stagedContents });
 }
 
 async function collectStagedAgainst(projectRoot: string, parent?: string): Promise<CollectedDiff> {
@@ -380,6 +643,32 @@ async function collectStagedAgainst(projectRoot: string, parent?: string): Promi
   return collector.collect();
 }
 
+async function loadStagedContents(
+  projectRoot: string,
+  entries: readonly AddedLineEntry[],
+  allowedKeys?: ReadonlySet<string>
+): Promise<Map<string, string>> {
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    if (!allowedKeys || allowedKeys.has(`${entry.filePath}:${entry.line}`)) {
+      paths.add(entry.filePath);
+    }
+  }
+  const contents = new Map<string, string>();
+  await Promise.all(
+    [...paths].map(async (filePath) => {
+      try {
+        contents.set(filePath, await readStagedFileContent(projectRoot, filePath));
+      } catch (error) {
+        log.warn(
+          `[pre-commit:${TEMPORARY_MECHANISM_CHECK_GUARD_NAME}] could not read staged blob ${filePath}: ${getLoggableErrorSummary(error)}`
+        );
+      }
+    })
+  );
+  return contents;
+}
+
 function formatMissing(missing: readonly TemporaryCommentGap[]): string {
   const hasNoTask = missing.includes("no_task");
   const hasNoLimit = missing.includes("no_limit");
@@ -389,8 +678,9 @@ function formatMissing(missing: readonly TemporaryCommentGap[]): string {
 }
 
 /**
- * Pre-commit runner (warn-only): reads the staged diff and warns when an added
- * code comment calls its code temporary without naming a task and a limit.
+ * Pre-commit runner (warn-only): reads the staged diff and staged blobs,
+ * intersects against MERGE_HEAD before grouping on merges, and warns when an
+ * added code comment calls its code temporary without naming a task and limit.
  * Always succeeds (`success: true`, `exitCode: 0`); sets `warned: true` when
  * findings exist so `pre-commit-fire-log` records `decision: "warn"`.
  */
@@ -399,17 +689,29 @@ export async function runTemporaryMechanismCheck(
 ): Promise<TemporaryMechanismCheckResult> {
   try {
     const vsHead = await collectStagedAgainst(projectRoot);
-    let findings = finalizeCollectedDiff(vsHead);
-    if (findings.length > 0) {
-      const mergeHead = await readMergeHead(projectRoot);
-      if (mergeHead) {
-        const vsMergeHead = await collectStagedAgainst(projectRoot, mergeHead);
-        const addedVsMergeHead = new Set(
-          vsMergeHead.addedEntries.map((entry) => `${entry.filePath}:${entry.line}`)
-        );
-        findings = finalizeCollectedDiff(vsHead, addedVsMergeHead);
-      }
+    if (vsHead.addedEntries.length === 0) {
+      return {
+        success: true,
+        message: "Temporary-mechanism check passed",
+        exitCode: 0,
+        warned: false,
+        findings: [],
+      };
     }
+
+    // Filter merge-inherited lines BEFORE grouping/scoring so an inherited
+    // limit line cannot suppress a newly written temporary comment beside it.
+    const mergeHead = await readMergeHead(projectRoot);
+    let allowedKeys: Set<string> | undefined;
+    if (mergeHead) {
+      const vsMergeHead = await collectStagedAgainst(projectRoot, mergeHead);
+      allowedKeys = new Set(
+        vsMergeHead.addedEntries.map((entry) => `${entry.filePath}:${entry.line}`)
+      );
+    }
+
+    const stagedContents = await loadStagedContents(projectRoot, vsHead.addedEntries, allowedKeys);
+    const findings = finalizeCollectedDiff(vsHead, { allowedKeys, stagedContents });
 
     if (findings.length === 0) {
       return {
