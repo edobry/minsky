@@ -848,29 +848,106 @@ describe("MessagesPage with stored receipts", () => {
     expect(screen.queryByTestId("network-totals")).toBeNull();
   });
 
+  test("explains why an accepted Antigravity request alone has no arrow", async () => {
+    // mt#6729: the old explanation asserted an arrival even when only the mailbox accepted.
+    const { messages, attempts } = decodePeerHistory(manifest, PROJECT);
+    const network = projectPeerNetwork(
+      messages.map((message, i) => {
+        const attempt = attempts[i];
+        if (!attempt) throw new Error("Missing test attempt");
+        if (message.source !== "antigravity-mailbox") return { message, attempt };
+        return {
+          message,
+          attempt: {
+            ...attempt,
+            id: "accepted-only",
+            outcome: "accepted" as const,
+            receiptId: null,
+            receivedAt: null,
+          },
+        };
+      }),
+      []
+    );
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    const summary = (await screen.findByTestId("network-coverage")).textContent;
+    expect(summary).toContain(
+      "An Antigravity arrow requires a matching step in the receiving chat."
+    );
+    expect(summary).not.toContain("Each Antigravity request has a matching receiver step");
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 receipt");
+    fireEvent.click(screen.getByText("Delivery attempts by request"));
+    const field = screen.getByRole("searchbox", { name: "Find a request or attempt ID" });
+    fireEvent.change(field, { target: { value: "ACCEPTED-only" } });
+    expect(screen.getByText("Accepted only · accepted-only")).toBeDefined();
+    fireEvent.change(field, { target: { value: "no-such-attempt" } });
+    expect(screen.getByText("No matching requests.")).toBeDefined();
+    expect(screen.queryByText("Accepted only · accepted-only")).toBeNull();
+    fireEvent.change(field, { target: { value: mailbox.requestId } });
+    expect(screen.getByText("Accepted only · accepted-only")).toBeDefined();
+  });
+
+  test("keeps pending requests visible without adding receipts, even past the first page", async () => {
+    const [first] = decodePeerHistory(manifest, PROJECT).messages;
+    if (!first) throw new Error("Missing test message");
+    const rows = Array.from({ length: 21 }, (_, i) => ({
+      message: { ...first, id: "pending-" + i, source: "minsky" as const },
+      attempt: null,
+    }));
+    const network = projectPeerNetwork(rows, []);
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
+    renderPage("/messages?view=network");
+    fireEvent.click(await screen.findByText("Delivery attempts by request"));
+    expect(screen.getAllByText("No recorded attempts.")).toHaveLength(20);
+    expect(screen.queryByText(/Request ID · pending-20$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more requests" }));
+    expect(screen.getAllByText("No recorded attempts.")).toHaveLength(21);
+    expect(screen.getByText(/Request ID · pending-20$/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Show more requests" })).toBeNull();
+    expect(screen.getByTestId("network-totals").textContent).toContain("0 receipts");
+  });
+
   test("shows one message and two attempts, including a timeout with no inferred delivery", async () => {
-    const network = audit();
-    const first = network.receipts[0]!;
-    network.receipts = [
-      {
-        ...first,
-        source: "minsky",
-        evidence: "recorded",
-        requestId: "request",
-        intended: { app: "codex", id: "original-holder" },
-      },
-    ];
-    network.coverage["codex-receipt"].messages = 0;
-    network.coverage["antigravity-mailbox"].messages = 0;
-    const stats = network.coverage.minsky;
-    stats.messages = 1;
-    stats.attempts = 2;
-    stats.outcomes.received = 1;
-    stats.outcomes["timed-out"] = 1;
+    // mt#6729: totals alone previously hid the first destination and attempt.
+    const { messages, attempts } = decodePeerHistory(manifest, PROJECT);
+    const [original] = messages;
+    const [arrival] = attempts;
+    if (!original || !arrival) throw new Error("Missing test receipt");
+    const message = {
+      ...original,
+      id: "request",
+      source: "minsky" as const,
+      senderEvidence: "recorded" as const,
+      recipientId: "original-holder",
+    };
+    const retry = { ...arrival, id: "retry", messageId: message.id };
+    const timeout = {
+      ...retry,
+      id: "first",
+      outcome: "timed-out" as const,
+      targetId: "old-holder",
+      receiptId: null,
+      receivedAt: null,
+    };
+    const network = projectPeerNetwork(
+      [
+        { message, attempt: timeout },
+        { message, attempt: retry },
+      ],
+      []
+    );
     mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: COVERAGE, network } });
     renderPage("/messages?view=network");
     const coverage = (await screen.findByTestId("network-coverage")).textContent;
     expect(coverage).toContain("1 message · 2 recorded attempts · 1 received · 1 timed out");
+    fireEvent.click(screen.getByText("Delivery attempts by request"));
+    const details = screen.getByRole("region", { name: "Recorded requests" });
+    expect(details.textContent).toContain("Request ID · request");
+    expect(details.textContent).toContain("Timed out · first");
+    expect(details.textContent).toContain("Target · codex · old-holder");
+    expect(details.textContent).toContain("Received · retry");
+    expect(details.textContent).toContain(`Target · codex · ${B}`);
     expect(screen.getByTestId("network-totals").textContent).toContain(
       "1 receipt · 2 conversations"
     );

@@ -105,6 +105,15 @@ describe("audited peer message input", () => {
     }
   });
 
+  test("rejects a file that moves the audit boundary to admit a later receipt", () => {
+    // mt#6729: changing both the cutoff and the evidence used to extend the audit.
+    const later = "2026-12-26T19:52:03.001Z";
+    const receipts = [{ ...native, receivedAt: later }];
+    expect(() => decodePeerHistory({ ...manifest, cutoff: later, receipts }, PROJECT)).toThrow(
+      "Invalid peer history"
+    );
+  });
+
   test("applies the cutoff to each clock independently", () => {
     const later = "2026-12-26T20:00:00.000Z";
     for (const row of [

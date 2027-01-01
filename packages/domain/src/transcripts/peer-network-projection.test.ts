@@ -73,6 +73,55 @@ describe("peer message network evidence", () => {
     });
   });
 
+  test("keeps distinct attempts on their scoped request even when no arrow can be drawn", () => {
+    // mt#6729: the timeout was visible only as a total, without its request or destination.
+    const m = message();
+    const old = { message: m, attempt: { ...timeout(), attemptedAt: received } };
+    const pending = {
+      message: { ...m, projectId: OTHER },
+      attempt: {
+        ...timeout(),
+        projectId: OTHER,
+        outcome: "accepted" as const,
+        acceptedAt: received,
+      },
+    };
+    const result = projectPeerNetwork(
+      [
+        old,
+        pending,
+        { message: m, attempt: delivery() },
+        old,
+        { message: message("queued"), attempt: null },
+      ],
+      []
+    );
+    expect(result.requests).toMatchObject([
+      {
+        projectId: PROJECT,
+        requestId: "request",
+        intended: { app: "codex", id: "rules" },
+        attempts: [
+          {
+            id: "first",
+            outcome: "timed-out",
+            targetId: "old-holder",
+            attemptedAt: received.toISOString(),
+          },
+          { id: "second", outcome: "received", targetId: "new-holder", receiptId: "arrival" },
+        ],
+      },
+      {
+        projectId: OTHER,
+        requestId: "request",
+        attempts: [{ id: "first", outcome: "accepted", acceptedAt: received.toISOString() }],
+      },
+      { projectId: PROJECT, requestId: "queued", attempts: [] },
+    ]);
+    expect(result.receipts).toHaveLength(1);
+    expect(result.endpoints.map((e) => e.id)).toEqual(["conductor", "new-holder"]);
+  });
+
   test("separates pending, accepted and failed work, unknown senders, self traffic and unknown apps", () => {
     const m = message();
     const attempts = (["accepted", "started", "failed", "unknown"] as const).map((outcome) => ({
@@ -127,6 +176,33 @@ describe("peer message network evidence", () => {
       evidence: "native-envelope",
     });
     expect(result.coverage["codex-receipt"].undated).toBe(1);
+  });
+
+  test("keeps every scoped title when the same conversation id occurs in multiple apps and projects", () => {
+    // mt#6729: a bare-id map only linked whichever transcript the database returned last.
+    const first = { message: message(), attempt: delivery() };
+    const other = {
+      message: { ...message(), projectId: OTHER },
+      attempt: { ...delivery(), projectId: OTHER },
+    };
+    const claude = {
+      message: { ...message("third"), senderApp: "claude" },
+      attempt: { ...delivery(), messageId: "third", receiptId: "third" },
+    };
+    const codex = { id: "conductor", projectId: PROJECT, harness: "codex", title: "Local" };
+    const available = [
+      codex,
+      { ...codex, projectId: OTHER, title: "Other" },
+      { ...codex, harness: "claude_code", title: "Claude" },
+    ];
+    for (const rows of [available, [...available].reverse()]) {
+      const result = projectPeerNetwork([first, other, claude], rows);
+      expect(result.endpoints.filter((e) => e.available).map((e) => e.title)).toEqual([
+        "Local",
+        "Other",
+        "Claude",
+      ]);
+    }
   });
 
   test("only links a conversation with the same project, app and native address", () => {

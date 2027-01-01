@@ -9,10 +9,12 @@ const ANTIGRAVITY = "antigravity";
 const time = z.iso.datetime({ precision: 3 });
 const endpoints = { senderId: z.uuid(), recipientId: z.uuid(), receivedAt: time };
 
+// Version 1 covers only the frozen December audit. A file cannot extend it.
+const AUDIT_CUTOFF = "2026-12-26T19:52:03.000Z";
 const fileSchema = z.strictObject({
   version: z.literal(1),
   projectId: z.uuid(),
-  cutoff: time,
+  cutoff: z.literal(AUDIT_CUTOFF),
   receipts: z
     .array(
       z.discriminatedUnion("kind", [

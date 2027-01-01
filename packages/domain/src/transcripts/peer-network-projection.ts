@@ -56,7 +56,26 @@ function counters() {
   };
 }
 
+/** A native Codex observation has no common request id. Its evidence stays on the receipt. */
+export interface PeerNetworkRequest {
+  projectId: string;
+  source: Exclude<Source, "codex-receipt">;
+  requestId: string;
+  intended: { app: string; id: string };
+  attempts: {
+    id: string;
+    targetApp: string;
+    targetId: string;
+    outcome: Outcome;
+    attemptedAt: string | null;
+    acceptedAt: string | null;
+    receivedAt: string | null;
+    receiptId: string | null;
+  }[];
+}
+
 export interface PeerNetworkSnapshot {
+  requests: PeerNetworkRequest[];
   endpoints: PeerNetworkEndpoint[];
   receipts: PeerNetworkReceipt[];
   coverage: Record<Source, ReturnType<typeof counters>>;
@@ -79,23 +98,33 @@ export function projectPeerNetwork(
     "codex-receipt": counters(),
     "antigravity-mailbox": counters(),
   };
-  const entries = new Map(available.map((row) => [row.id, row]));
+  const address = (project: string | null, provider: string | undefined, id: string) =>
+    JSON.stringify([project, provider, id]);
+  const entries = new Map(
+    available.map((row) => [address(row.projectId, row.harness, row.id), row])
+  );
   const directory = new Map<string, number>();
   const endpoints: PeerNetworkEndpoint[] = [];
   const receipts: PeerNetworkReceipt[] = [];
 
   function endpoint(projectId: string, app: string, id: string) {
-    const key = JSON.stringify([projectId, app, id]);
+    const key = address(projectId, harness(app), id);
     const prev = directory.get(key);
     if (prev !== undefined) return prev;
-    const c = entries.get(id);
-    const known = c?.projectId === projectId && c.harness === harness(app);
+    const conversation = entries.get(key);
     const index = endpoints.length;
-    endpoints.push({ projectId, app, id, available: known, title: known ? c.title : null });
+    endpoints.push({
+      projectId,
+      app,
+      id,
+      available: conversation !== undefined,
+      title: conversation?.title ?? null,
+    });
     directory.set(key, index);
     return index;
   }
 
+  const requests = new Map<string, PeerNetworkRequest>();
   const messages = new Set<string>();
   const attempts = new Set<string>();
   for (const { message: m, attempt: a } of rows) {
@@ -106,6 +135,15 @@ export function projectPeerNetwork(
       messages.add(key);
       stats.messages++;
       if (!a) stats.withoutAttempt++;
+      if (source !== "codex-receipt") {
+        requests.set(key, {
+          projectId,
+          source,
+          requestId: m.id,
+          intended: { app: m.recipientApp, id: m.recipientId },
+          attempts: [],
+        });
+      }
     }
     if (!a) continue;
     if (a.projectId !== projectId || a.messageId !== m.id)
@@ -115,6 +153,17 @@ export function projectPeerNetwork(
     attempts.add(identity);
     stats.attempts++;
     stats.outcomes[a.outcome]++;
+    // Record attempts before checking eligibility for a receipt or a graph edge.
+    requests.get(key)?.attempts.push({
+      id: a.id,
+      targetApp: a.targetApp,
+      targetId: a.targetId,
+      outcome: a.outcome,
+      attemptedAt: a.attemptedAt?.toISOString() ?? null,
+      acceptedAt: a.acceptedAt?.toISOString() ?? null,
+      receivedAt: a.receivedAt?.toISOString() ?? null,
+      receiptId: a.receiptId,
+    });
     if (a.outcome !== "received") continue;
     // A role, a display name or a mailbox acceptance never draws an edge.
     if (
@@ -147,5 +196,5 @@ export function projectPeerNetwork(
       ...(changed ? { intended: { app: m.recipientApp, id: m.recipientId } } : {}),
     });
   }
-  return { endpoints, receipts, coverage, truncated };
+  return { endpoints, receipts, requests: [...requests.values()], coverage, truncated };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { verifyFixture } from "./smoke-peer-message-import";
+import { prepareFixture, verifyFixture } from "./smoke-peer-message-import";
 import { localPeerTarget, peerImportRequest } from "./import-peer-messages";
 
 describe("peer history import options", () => {
@@ -50,6 +50,31 @@ describe("peer history import options", () => {
 });
 
 describe("private disposable database preflight", () => {
+  test("checks an optional immutable pin before creation and records only a private owner digest", () => {
+    const image = `sha256:${"a".repeat(64)}`;
+    const handle = { name: "private-check", owner: "fixture-owner" };
+    const inspected: string[] = [];
+    const run = (args: string[]) => {
+      inspected.push(args.slice(0, 2).join(" "));
+      return { ok: true, stdout: image, stderr: "" };
+    };
+    expect(prepareFixture([], handle, run)).toEqual({ image, receipt: null });
+    const plan = prepareFixture([`--expect-image=${image}`], handle, run);
+    expect(plan.image).toBe(image);
+    expect(plan.receipt).toEqual({
+      name: handle.name,
+      ownerDigest: Bun.CryptoHasher.hash("sha256", handle.owner, "hex"),
+    });
+    expect(JSON.stringify(plan)).not.toContain(handle.owner);
+    for (const args of [
+      [`--expect-image=sha256:${"b".repeat(64)}`],
+      ["--expect-image="],
+      [`--expect-image=${image}`, "--extra"],
+    ]) {
+      expect(() => prepareFixture(args, handle, run)).toThrow("pin");
+    }
+    expect(inspected.every((command) => command === "image inspect")).toBe(true);
+  });
   const binding = { id: "container", image: "image", owner: "fixture", port: 65431 };
   const expected = [
     "container",

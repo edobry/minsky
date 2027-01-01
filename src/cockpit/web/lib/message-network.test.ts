@@ -239,6 +239,28 @@ describe("stored network history", () => {
     ).toEqual(["agent", "sender-call"]);
   });
 
+  test("does not guess which project a bare Claude feed ID belongs to", () => {
+    // The feed has no project on the individual pair. Never assign it to
+    // either endpoint when the all-projects directory has two candidates.
+    const { messages, attempts } = decodePeerHistory({ ...manifest, receipts: [mailbox] }, PROJECT);
+    const [message] = messages;
+    const [attempt] = attempts;
+    if (!message || !attempt) throw new Error("Missing fixture");
+    const projects = [PROJECT, "44444444-4444-4444-8444-444444444444"];
+    const history = projectPeerNetwork(
+      projects.map((projectId) => ({
+        message: { ...message, projectId },
+        attempt: { ...attempt, projectId },
+      })),
+      projects.map((projectId) => ({ projectId, id: A, harness: "claude_code", title: null }))
+    );
+    const graph = buildMessageNetwork(pair("original", A, B), "", history);
+    expect(graph.receipts).toHaveLength(3);
+    expect(graph.nodes).toHaveLength(6);
+    expect(graph.nodes.find((n) => n.id === A)?.sent).toBe(1);
+    expect(graph.nodes.filter((n) => n.endpoint?.app === "claude")).toHaveLength(2);
+  });
+
   test("filters receipts and directions by day and origin, even when the feed has no entries", () => {
     const entries = pair("original", A, B, "Waves");
     const history = audit();

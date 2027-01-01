@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type {
   PeerNetworkSnapshot,
   PeerNetworkReceipt,
@@ -74,6 +75,92 @@ function receiptSpan(history: PeerNetworkSnapshot, source: PeerNetworkReceipt["s
   return ` · ${first} to ${last} UTC · ${formatTrafficCount(days.size, "day")} with receipts`;
 }
 
+const REQUEST_PAGE = 20;
+const OUTCOMES = {
+  accepted: "Accepted only",
+  started: "Started",
+  "timed-out": "Timed out",
+  received: "Received",
+  failed: "Failed",
+  unknown: "Unknown outcome",
+};
+
+function RequestAttempts({ requests }: Pick<PeerNetworkSnapshot, "requests">) {
+  const [visible, setVisible] = useState(REQUEST_PAGE);
+  const [query, setQuery] = useState("");
+  if (!requests?.length) return null;
+  const term = query.trim().toLowerCase();
+  const matches = term
+    ? requests.filter(
+        (r) =>
+          r.requestId.toLowerCase().includes(term) ||
+          r.attempts.some((a) => a.id.toLowerCase().includes(term))
+      )
+    : requests;
+  return (
+    <details className="mt-2">
+      <summary className="w-fit cursor-pointer text-foreground">
+        Delivery attempts by request
+      </summary>
+      <section aria-label="Recorded requests" className="mt-2 space-y-2">
+        <p>All dates and sources. Only confirmed arrivals can draw arrows.</p>
+        <input
+          type="search"
+          aria-label="Find a request or attempt ID"
+          placeholder="Find a request or attempt ID"
+          className="w-full max-w-sm rounded-md border bg-background px-2 py-1 text-foreground"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.currentTarget.value);
+            setVisible(REQUEST_PAGE);
+          }}
+        />
+        {!matches.length && <p>No matching requests.</p>}
+        {matches.slice(0, visible).map((r) => (
+          <article
+            key={JSON.stringify([r.projectId, r.requestId])}
+            className="break-all border-t pt-2"
+          >
+            <p className="text-foreground">
+              {LABELS[r.source]} · Request ID · {r.requestId}
+            </p>
+            <p>Project · {r.projectId}</p>
+            <p>
+              Intended recipient · {r.intended.app} · {r.intended.id}
+            </p>
+            {!r.attempts.length && <p>No recorded attempts.</p>}
+            <ul className="mt-1 space-y-2 border-l pl-3">
+              {r.attempts.map((a) => (
+                <li key={a.id}>
+                  <p className="text-foreground">
+                    {OUTCOMES[a.outcome]} · {a.id}
+                  </p>
+                  <p>
+                    Target · {a.targetApp} · {a.targetId}
+                  </p>
+                  {a.attemptedAt && <p>Started · {a.attemptedAt}</p>}
+                  {a.acceptedAt && <p>Accepted · {a.acceptedAt}</p>}
+                  {a.receivedAt && <p>Received · {a.receivedAt}</p>}
+                  {a.receiptId && <p>Receipt ID · {a.receiptId}</p>}
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+        {visible < matches.length && (
+          <button
+            type="button"
+            className="text-foreground underline"
+            onClick={() => setVisible((n) => n + REQUEST_PAGE)}
+          >
+            Show more requests
+          </button>
+        )}
+      </section>
+    </details>
+  );
+}
+
 export function HistoryCoverage({ history }: { history: PeerNetworkSnapshot }) {
   const { endpoints } = history;
   const linked = endpoints.filter((endpoint) => endpoint.available).length;
@@ -133,6 +220,7 @@ export function HistoryCoverage({ history }: { history: PeerNetworkSnapshot }) {
           </p>
         );
       })}
+      <RequestAttempts requests={history.requests} />
     </div>
   );
 }

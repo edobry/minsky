@@ -57,15 +57,10 @@ const mailbox = {
 const manifest = { version: 1, projectId: PROJECT, cutoff: CUTOFF, receipts: [native, mailbox] };
 
 const file = JSON.stringify(manifest);
-function firstReceipt() {
-  const fixture = decodePeerHistory(manifest, PROJECT);
-  const [sender] = fixture.messages;
-  const [arrival] = fixture.attempts;
-  assert.ok(sender && arrival, "Expected a message and its attempt in the fixture");
-  return { sender, arrival };
-}
-
-const { sender, arrival } = firstReceipt();
+const { messages, attempts } = decodePeerHistory(manifest, PROJECT);
+assert.ok(messages[0] && attempts[0], "Expected a message and its attempt in the fixture");
+const sender = messages[0];
+const arrival = attempts[0];
 const execute = () => ({ execute: true, report: {} });
 type Client = ReturnType<typeof postgres>;
 
@@ -329,18 +324,34 @@ async function checkAuthentication(port: number) {
   throw new Error("Disposable database accepted an unauthenticated connection");
 }
 
-async function main() {
-  const handle = newHandle(PURPOSE);
-  const cached = docker(["image", "inspect", "--format", "{{.Id}}", PGVECTOR_DOCKER_IMAGE]);
+export function prepareFixture(
+  args: readonly string[],
+  handle: ReturnType<typeof newHandle>,
+  run: Docker
+) {
+  const cached = run(["image", "inspect", "--format", "{{.Id}}", PGVECTOR_DOCKER_IMAGE]);
   if (!cached.ok || !/^sha256:[a-f0-9]{64}$/.test(cached.stdout))
     throw new Error("Missing cached test image");
   const image = cached.stdout;
+  if (!args.length) return { image, receipt: null };
+  if (args.length !== 1 || args[0] !== `--expect-image=${image}`)
+    throw new Error("Disposable image pin mismatch or unexpected arguments");
+  const ownerDigest = Bun.CryptoHasher.hash("sha256", handle.owner, "hex");
+  return { image, receipt: { name: handle.name, ownerDigest } };
+}
+
+async function main() {
+  const handle = newHandle(PURPOSE);
+  const { image, receipt } = prepareFixture(process.argv.slice(2), handle, docker);
+  // A private launcher can reconcile even an interruption before startup returns.
+  if (receipt) console.error(JSON.stringify(receipt));
   const password = randomBytes(32).toString("hex");
   const { id, port } = await startThrowawayPostgres(handle, PURPOSE, USER, docker, {
     image,
     password,
   });
   try {
+    if (receipt) console.error(JSON.stringify({ id }));
     verifyFixture({ id, image, port, owner: handle.owner }, docker);
     await checkAuthentication(port);
     const endpoint = new URL(`postgresql://127.0.0.1:${port}/${USER}`);

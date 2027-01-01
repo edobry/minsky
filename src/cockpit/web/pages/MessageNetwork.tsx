@@ -168,7 +168,7 @@ export function MessageNetwork({
             {first ? ` · ${first === last ? first : first + " to " + last} UTC` : ""}.
           </strong>{" "}
           {hasHistory
-            ? "Claude pairs use matching sends and receipts. Codex and Antigravity show an imported snapshot. Each Codex item records an arrival. Its original request and earlier retries are unknown. Each Antigravity request has a matching receiver step."
+            ? "Claude pairs use matching sends and receipts. Codex and Antigravity show an imported snapshot. Each Codex item records an arrival. Its original request and earlier retries are unknown. An Antigravity arrow requires a matching step in the receiving chat."
             : "This view covers Claude receipts paired with a SendMessage call by text and time."}{" "}
           Names are recorded labels. A receipt does not establish who wrote a message or whether
           anyone read or answered it.

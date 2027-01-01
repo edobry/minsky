@@ -182,10 +182,18 @@ export function buildMessageNetwork(
   }
 
   const endpoints = new Map<string, PeerNetworkEndpoint>();
+  // A paired Claude feed row carries a bare conversation ID. Join it only
+  // when one scoped transcript can account for that ID in this response.
+  const claudeProjects = new Map<string, string | null>();
+  for (const endpoint of snapshot?.endpoints ?? []) {
+    if (endpoint.app !== "claude" || !endpoint.available) continue;
+    const prior = claudeProjects.get(endpoint.id);
+    const project = prior === undefined || prior === endpoint.projectId ? endpoint.projectId : null;
+    claudeProjects.set(endpoint.id, project);
+  }
   function register(entry: PeerNetworkEndpoint) {
-    // Only the same scoped Claude transcript can share the existing feed key.
     const id =
-      entry.app === "claude" && entry.available
+      entry.app === "claude" && entry.available && claudeProjects.get(entry.id) === entry.projectId
         ? entry.id
         : JSON.stringify([entry.projectId, entry.app, entry.id]);
     endpoints.set(id, entry);
