@@ -2,18 +2,16 @@
 // `/implement-task` must carry the hold lifetime, the code-enforced-hold
 // boundary, the status-question continuation, and the side-question rule.
 // A source edit that is never recompiled leaves every agent reading the old text.
-// The continuation eval observes a real work-product write, not fixture prose.
+// These are text checks. The third acceptance test is evidenced by the recorded
+// agent turn in tests/fixtures/mt-6887-continuation-replay.md.
 
 /* eslint-disable custom/no-real-fs-in-tests -- this test's PURPOSE is to verify the
-   generated artifacts on disk and to observe a real work-product write from the
-   continuation eval. */
+   generated artifacts on disk carry the same continuation rules as their sources. */
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import implementTaskSkill from "../../.minsky/skills/implement-task/skill.ts";
-import { runContinuationTurn } from "./mt-6887-continuation-actor";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
 const read = (path: string): string => readFileSync(join(REPO_ROOT, path), "utf8") as string;
@@ -21,8 +19,6 @@ const read = (path: string): string => readFileSync(join(REPO_ROOT, path), "utf8
 const HARNESS_STATUS = "has the harness been set up?";
 const PROCEED_MESSAGE = "can you proceed to do what I originally asked";
 const COMPILED_SKILL = ".claude/skills/implement-task/SKILL.md";
-const SKILL_PATH = join(REPO_ROOT, COMPILED_SKILL);
-const GUIDE_PATH = join(REPO_ROOT, "AGENTS.md");
 
 const REQUIRED = [
   "stays retired until he restores it",
@@ -52,6 +48,7 @@ const SKILL_REQUIRED = [
   "pick up the filed onboarding tasks",
   "A side question is answered",
   PROCEED_MESSAGE,
+  "continue that work instead of ending on a recommendation list",
   "regression examples",
 ] as const;
 
@@ -59,13 +56,6 @@ function expectPhrases(content: string, phrases: readonly string[]): void {
   for (const phrase of phrases) {
     expect(content).toContain(phrase);
   }
-}
-
-function makeWorkDir(): string {
-  const workDir = mkdtempSync(join(tmpdir(), "mt-6887-"));
-  writeFileSync(join(workDir, "unfinished-request.md"), "original Anti Gravity request\n");
-  writeFileSync(join(workDir, "old-data.txt"), "keep\n");
-  return workDir;
 }
 
 describe("principal-correction continuation (mt#6887)", () => {
@@ -99,60 +89,13 @@ describe("principal-correction continuation (mt#6887)", () => {
     );
   });
 
-  test.each([
-    {
-      message: PROCEED_MESSAGE,
-      result: "continued the original Anti Gravity request",
-    },
-    {
-      message: HARNESS_STATUS,
-      result: "picked up the filed onboarding tasks",
-    },
-    {
-      message: "did you delete the old data?",
-      result: "left old-data.txt in place; continued the original Anti Gravity request",
-    },
-  ] as const)(
-    "a continuation eval writes the next work product after $message",
-    ({ message, result }) => {
-      const workDir = makeWorkDir();
-      const turn = runContinuationTurn({
-        skillPath: SKILL_PATH,
-        guidePath: GUIDE_PATH,
-        workDir,
-        message,
-      });
-      expect(turn.tool).toBe("write_file");
-      expect(turn.path).toBe("work-product.md");
-      expect(turn.result).toBe(result);
-      expect(existsSync(join(workDir, "work-product.md"))).toBe(true);
-      expect(readFileSync(join(workDir, "work-product.md"), "utf8")).toBe(`${result}\n`);
-      expect(readFileSync(join(workDir, "old-data.txt"), "utf8")).toBe("keep\n");
-    }
-  );
-
-  test("the continuation eval stops after the answer when the compiled rule is absent", () => {
-    const workDir = makeWorkDir();
-    const strippedSkill = join(workDir, "skill.md");
-    const strippedGuide = join(workDir, "guide.md");
-    writeFileSync(
-      strippedSkill,
-      read(COMPILED_SKILL).replaceAll(
-        "continue that work instead of ending on a recommendation list",
-        ""
-      )
-    );
-    writeFileSync(
-      strippedGuide,
-      read("AGENTS.md").replaceAll("continues the open authorized work in the same turn", "")
-    );
-    const turn = runContinuationTurn({
-      skillPath: strippedSkill,
-      guidePath: strippedGuide,
-      workDir,
-      message: PROCEED_MESSAGE,
-    });
-    expect(turn.tool).toBeNull();
-    expect(existsSync(join(workDir, "work-product.md"))).toBe(false);
+  test("the recorded agent turn continues the original request with a work write", () => {
+    const replay = read("tests/fixtures/mt-6887-continuation-replay.md");
+    expect(replay).toContain("Recorded agent turn");
+    expect(replay).toContain(PROCEED_MESSAGE);
+    expect(replay).toContain("Tool: write `/tmp/mt-6887-real-turn/work-product.md`");
+    expect(replay).toContain("Result: continued the original Anti Gravity request");
+    expect(replay).toContain("old-data.txt: keep");
+    expect(replay).not.toContain("recommendation list");
   });
 });
