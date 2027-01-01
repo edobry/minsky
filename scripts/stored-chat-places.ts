@@ -238,6 +238,12 @@ export const CHAT_TABLES: Record<string, ChatTable> = {
       agent_kind: NAME,
     },
   },
+  peer_message_originals: {
+    leave: {
+      original: "encrypted message whose content only the protected reader can authenticate",
+      evidence: "encrypted delivery evidence bound to that exact message",
+    },
+  },
   peer_messages: {
     leave: {
       id: ID,
