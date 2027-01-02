@@ -24,6 +24,7 @@ import {
   HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
   normalizeToolResult,
   canonicalMinskyToolName,
+  normalizeHookToolPayload,
   findRepoRoot,
   deriveHookRepoRoot,
   readPositiveIntEnv,
@@ -663,6 +664,81 @@ describe("canonicalMinskyToolName", () => {
     const source = readFileSync(join(import.meta.dir, "types.ts"), "utf8");
     expect(withToolNameList(source)).toBe(source);
   });
+});
+
+describe("normalizeHookToolPayload (mt#7279)", () => {
+  test.each([
+    ["run_terminal_command", "Bash"],
+    ["read_file", "Read"],
+    ["search_replace", "Edit"],
+    ["write", "Write"],
+    ["grep", "Grep"],
+  ])("turns Grok name %p into %p", (from, to) => {
+    const payload: Record<string, unknown> = { tool_name: from };
+    normalizeHookToolPayload(payload);
+    expect(payload["tool_name"]).toBe(to);
+  });
+
+  test("turns <server>__<tool> into mcp__<server>__<tool>", () => {
+    const payload: Record<string, unknown> = { tool_name: "github__merge_pull_request" };
+    normalizeHookToolPayload(payload);
+    expect(payload["tool_name"]).toBe("mcp__github__merge_pull_request");
+  });
+
+  test("turns a Minsky tool under any server name into mcp__minsky__<tool>", () => {
+    const payload: Record<string, unknown> = { tool_name: "minsky__tasks_status_set" };
+    normalizeHookToolPayload(payload);
+    expect(payload["tool_name"]).toBe("mcp__minsky__tasks_status_set");
+  });
+
+  test("copies target_file onto file_path for a translated file tool", () => {
+    const payload: Record<string, unknown> = {
+      tool_name: "read_file",
+      tool_input: { target_file: "/tmp/.env.probe" },
+    };
+    normalizeHookToolPayload(payload);
+    expect(payload["tool_name"]).toBe("Read");
+    expect(payload["tool_input"]).toEqual({
+      target_file: "/tmp/.env.probe",
+      file_path: "/tmp/.env.probe",
+    });
+  });
+
+  test("copies path onto file_path for a translated file tool", () => {
+    const payload: Record<string, unknown> = {
+      tool_name: "search_replace",
+      tool_input: { path: "/tmp/main.ts" },
+    };
+    normalizeHookToolPayload(payload);
+    expect(payload["tool_name"]).toBe("Edit");
+    expect(payload["tool_input"]).toEqual({
+      path: "/tmp/main.ts",
+      file_path: "/tmp/main.ts",
+    });
+  });
+
+  test("never overwrites an existing file_path", () => {
+    const payload: Record<string, unknown> = {
+      tool_name: "read_file",
+      tool_input: { target_file: "/tmp/other", file_path: "/tmp/kept" },
+    };
+    normalizeHookToolPayload(payload);
+    expect((payload["tool_input"] as Record<string, unknown>)["file_path"]).toBe("/tmp/kept");
+    expect((payload["tool_input"] as Record<string, unknown>)["target_file"]).toBe("/tmp/other");
+  });
+
+  test.each(["Bash", "Read", "Edit", "Write", "Grep", "mcp__minsky__tasks_status_set"])(
+    "leaves Claude/Codex name %p unchanged",
+    (name) => {
+      const payload: Record<string, unknown> = {
+        tool_name: name,
+        tool_input: { file_path: "/tmp/kept", command: "echo hi" },
+      };
+      normalizeHookToolPayload(payload);
+      expect(payload["tool_name"]).toBe(name);
+      expect(payload["tool_input"]).toEqual({ file_path: "/tmp/kept", command: "echo hi" });
+    }
+  );
 });
 
 describe("deriveHookRepoRoot (mt#3393)", () => {
