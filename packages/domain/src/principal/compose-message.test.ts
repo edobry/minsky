@@ -543,4 +543,40 @@ describe("lastMessages are checked against visible assistant text (mt#7031)", ()
     });
     expect(h.requests[0]?.stdin).toBe(buildComposeInput(SHEET, LAST_MESSAGES));
   });
+
+  test("an invented Claude-labelled line is withheld from the writer", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    h.deps.readVisibleChat = async () => ({ status: "checked", texts: [VISIBLE] });
+    const result = await composeMessage(
+      {
+        sheet: SHEET,
+        lastMessages: `Claude: ${INVENTED}`,
+        conversationId: CHAT,
+      },
+      h.deps
+    );
+    expect(result).toMatchObject({
+      composed: true,
+      lastMessagesCheck: { evidence: "checked", withheldAssistantPositions: [1] },
+    });
+    expect(h.requests[0]?.stdin).not.toContain(INVENTED);
+  });
+
+  test("unlabelled lastMessages are withheld from the writer", async () => {
+    const h = harness(async () => finished(GOOD_OUTPUT));
+    h.deps.readVisibleChat = async () => ({ status: "checked", texts: [VISIBLE] });
+    const result = await composeMessage(
+      {
+        sheet: SHEET,
+        lastMessages: INVENTED,
+        conversationId: CHAT,
+      },
+      h.deps
+    );
+    expect(result.lastMessagesCheck).toEqual({
+      evidence: "checked",
+      withheldAssistantPositions: [1],
+    });
+    expect(h.requests[0]?.stdin).not.toContain(INVENTED);
+  });
 });

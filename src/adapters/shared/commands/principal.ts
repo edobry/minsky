@@ -106,8 +106,10 @@ const principalComposeParams = {
   lastMessages: {
     schema: z.string().trim().min(1),
     description:
-      "The last messages between the principal and you, word for word, oldest first. Only the " +
-      `last ${COMPOSE_LAST_MESSAGES_LIMIT} characters are used.`,
+      "The last messages between the principal and you, word for word, oldest first. Label each " +
+      "turn with Person, User, Eugene, Assistant, Agent or Claude, optionally with a timestamp " +
+      "or markdown. Unlabelled text and other speaker labels are checked as assistant lines. " +
+      `Only the last ${COMPOSE_LAST_MESSAGES_LIMIT} characters are used.`,
     required: true,
   },
   conversationId: {

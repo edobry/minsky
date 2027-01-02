@@ -27,11 +27,12 @@ import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilitie
  */
 const CROSS_CUTTING_ARG_KEYS: ReadonlySet<string> = new Set(["debug", "json"]);
 
-function argsForExecutionLog(
+/** principal.compose lastMessages can hold unverified assistant prose — never log it verbatim. */
+export function argsForExecutionLog(
   methodName: string,
   args: Record<string, unknown>
 ): Record<string, unknown> {
-  if (methodName !== "principal.compose") return args;
+  if (methodName !== "principal.compose" && methodName !== "principal_compose") return args;
   const lastMessages = args["lastMessages"];
   if (typeof lastMessages !== "string") return args;
   return { ...args, lastMessages: `[omitted ${lastMessages.length} chars]` };

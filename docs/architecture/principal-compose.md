@@ -136,9 +136,9 @@ to be stored some other way; that is not built.
 This line carries no part of the sheet, of the last messages or of the composed message.
 
 That holds for this line only. When the server's log level is debug, the MCP layer logs every
-tool call's arguments, and it masks them by key name. None of this tool's parameter names are
-masked, so at debug level the whole sheet and the last messages are written to the server's log.
-At the default level (info) they are not.
+tool call's arguments, and it masks them by key name. At debug level the sheet parts are still
+logged, but `lastMessages` is replaced by a length placeholder. At the default level (info)
+they are not.
 
 ## Limits
 

@@ -17,12 +17,28 @@ export interface LastMessageEntry {
   header: string;
 }
 
-const HEADER = /^(?:\[([^\]]+)\]\s*)?(Person|User|Eugene|Assistant|Agent)\s*:\s*(.*)$/i;
+const USER_LABELS = new Set(["person", "user", "eugene"]);
+const ASSISTANT_LABELS = new Set(["assistant", "agent", "claude"]);
+
+/**
+ * Speaker headers: optional timestamp, optional list/markdown decoration, a
+ * known label, optional timestamp in parentheses. Other `Word:` lines stay
+ * continuation text so a verified multiline answer is not split.
+ */
+const HEADER =
+  /^(?:\[([^\]]+)\]\s*)?(?:[-*]\s+)?(?:\*\*|__|\*)?(Person|User|Eugene|Assistant|Agent|Claude)(?:\*\*|__|\*)?(?:\s*\([^)]+\))?\s*:\s*(?:\*\*|__|\*)?\s*(.*)$/i;
 
 function roleOf(label: string): LastMessageRole {
-  const lower = label.toLowerCase();
-  if (lower === "assistant" || lower === "agent") return "assistant";
-  return "user";
+  return ASSISTANT_LABELS.has(label.toLowerCase()) ? "assistant" : "user";
+}
+
+function unlabelledEntry(text: string): LastMessageEntry {
+  return {
+    position: 1,
+    role: "assistant",
+    text: text.trim(),
+    header: "",
+  };
 }
 
 /** Split `lastMessages` into mixed user and assistant records. */
@@ -30,6 +46,7 @@ export function parseLastMessages(lastMessages: string): LastMessageEntry[] {
   const lines = lastMessages.replace(/\r\n/g, "\n").split("\n");
   const entries: LastMessageEntry[] = [];
   let current: { role: LastMessageRole; header: string; parts: string[] } | undefined;
+  const leading: string[] = [];
 
   const flush = () => {
     if (!current) return;
@@ -42,20 +59,42 @@ export function parseLastMessages(lastMessages: string): LastMessageEntry[] {
     current = undefined;
   };
 
+  const flushLeading = () => {
+    const text = leading.join("\n").trim();
+    leading.length = 0;
+    if (text === "") return;
+    entries.push({
+      position: entries.length + 1,
+      role: "assistant",
+      text,
+      header: "",
+    });
+  };
+
   for (const line of lines) {
     const match = HEADER.exec(line);
-    if (match) {
+    const label = match?.[2] ?? "";
+    if (
+      match &&
+      (USER_LABELS.has(label.toLowerCase()) || ASSISTANT_LABELS.has(label.toLowerCase()))
+    ) {
+      flushLeading();
       flush();
       current = {
-        role: roleOf(match[2] ?? ""),
+        role: roleOf(label),
         header: line.slice(0, line.length - (match[3] ?? "").length),
         parts: [match[3] ?? ""],
       };
       continue;
     }
     if (current) current.parts.push(line);
+    else leading.push(line);
   }
   flush();
+  flushLeading();
+  if (entries.length === 0 && lastMessages.trim() !== "") {
+    return [unlabelledEntry(lastMessages)];
+  }
   return entries;
 }
 
@@ -120,8 +159,11 @@ export function verifyLastMessages(
   const entries = parseLastMessages(lastMessages);
   if (entries.length === 0) {
     return {
-      forWriter: lastMessages,
-      check: { evidence: evidence.status, withheldAssistantPositions: [] },
+      forWriter: lastMessages.trim() === "" ? lastMessages : "(no verified last messages)",
+      check: {
+        evidence: evidence.status,
+        withheldAssistantPositions: lastMessages.trim() === "" ? [] : [1],
+      },
     };
   }
 
