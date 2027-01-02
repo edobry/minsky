@@ -86,8 +86,7 @@ export async function resolveMarks(
       ) {
         return { ...absent, ambiguousChat: true };
       }
-      if (owner?.app === "codex" || owner?.app === "grok")
-        return { ...base, owner, conversationId: owner.holder };
+      if (owner?.app === "codex") return { ...base, owner, conversationId: owner.holder };
       return { ...base, owner, conversationId: claude ?? null };
     } catch (error) {
       return { ...absent, unreadable: getLoggableErrorSummary(error) };

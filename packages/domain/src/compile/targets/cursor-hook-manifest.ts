@@ -99,17 +99,6 @@ export function buildCursorHookManifest(hooks: ClaudeHooksBlock): CursorHookMani
     }
   }
 
-  // Native Grok mail delivery: deliver.sh already speaks Agents Window I/O.
-  const deliver = {
-    command: '"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh"',
-    timeout: 15,
-  };
-  for (const event of ["postToolUse", "stop"] as const) {
-    grokHooks[event] ??= [];
-    grokHooks[event].push(deliver);
-    emitted += 1;
-  }
-
   const json = `${JSON.stringify(
     {
       version: 1,

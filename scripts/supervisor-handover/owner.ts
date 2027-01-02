@@ -64,7 +64,7 @@ function parse(args: string[]): Request {
     if (command === "enroll") throw new Error(enrollmentHelp);
     throw new Error(
       "Use status or check|prepare|cancel|release|claim AREA --by ID. " +
-        "Prepare, cancel and release need --to ID --app claude|antigravity|codex|grok. Release also needs --note FILE. " +
+        "Prepare, cancel and release need --to ID --app claude|antigravity|codex. Release also needs --note FILE. " +
         "Add --execute to apply a change. For a first appointment use enroll --help."
     );
   }

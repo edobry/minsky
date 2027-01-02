@@ -7,7 +7,7 @@ export function registerPath(home: string, override?: string): string {
   return override ?? join(home, ".local", "share", "minsky", "supervisor-handover", "owners.json");
 }
 
-export const APP = z.enum(["claude", "antigravity", "codex", "grok"]);
+export const APP = z.enum(["claude", "antigravity", "codex"]);
 export const label = z
   .string()
   .min(1)
@@ -75,7 +75,7 @@ const areas = new Map([
 
 export interface GoalOwner {
   area: string;
-  app: "codex" | "claude" | "grok";
+  app: "codex" | "claude";
   holder: string;
   since: string;
 }
@@ -96,7 +96,7 @@ export function goalOwner(
   if (
     !row ||
     row.phase !== "active" ||
-    (row.app !== "codex" && row.app !== "claude" && row.app !== "grok") ||
+    (row.app !== "codex" && row.app !== "claude") ||
     !row.holder ||
     !UUID_RE.test(row.holder) ||
     !(Date.parse(row.since) <= nowMs) ||

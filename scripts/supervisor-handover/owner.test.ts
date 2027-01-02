@@ -134,16 +134,6 @@ describe("supervisor ownership", () => {
     });
   }
 
-  test("prepare accepts a Grok successor", async () => {
-    const { execute, state } = fixture();
-    await execute([...PREPARE_BASE, TO, NEW, APP_FLAG, "grok"]);
-    expect(JSON.parse(state.contents)[AREA]).toMatchObject({
-      phase: "preparing",
-      holder: OLD,
-      next: { id: NEW, app: "grok" },
-    });
-  });
-
   test("status reports the current holder and prepared successor without locking", async () => {
     const { run, execute, state } = fixture();
     await execute(PREPARE);
