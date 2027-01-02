@@ -300,7 +300,7 @@ describe("splitModelSpec", () => {
     const result = splitModelSpec("cohere:command-r");
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected failure");
-    expect(result.error).toContain("openai|google|anthropic");
+    expect(result.error).toContain("openai|google|anthropic|grok");
   });
 
   test.each([

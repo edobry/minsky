@@ -12,6 +12,7 @@
  */
 
 import {
+  DEFAULT_CLI_PROVIDER_MODELS,
   DEFAULT_PROVIDER_MODELS,
   REVIEWER_CALLTIME_ENV_VAR_NAMES,
   type ImplementerFamily,
@@ -91,17 +92,28 @@ export function isRoutingEnabled(env: Env = process.env): boolean {
   return env[REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR] === "true";
 }
 
-const ROUTABLE: readonly ReviewerProvider[] = ["openai", "anthropic"];
+const ROUTABLE: readonly ReviewerProvider[] = ["openai", "anthropic", "google", "grok"];
 
-const MODEL_ENV: Record<"openai" | "anthropic", string> = {
+const MODEL_ENV: Record<ReviewerProvider, string> = {
   openai: REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_OPENAI,
   anthropic: REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_ANTHROPIC,
+  google: REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_GOOGLE,
+  grok: REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_GROK,
 };
 
 const API_KEY_ENV: Record<"openai" | "anthropic", string> = {
   openai: "OPENAI_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
 };
+
+const CLI_PROGRAM: Record<"google" | "grok", string> = {
+  google: "agy",
+  grok: "grok",
+};
+
+function findProgram(which: FindProgram | undefined, program: string): string | null {
+  return (which ?? Bun.which)(program);
+}
 
 /**
  * The config for running a review on `provider`, or null when that provider cannot run
@@ -114,6 +126,26 @@ function configForProvider(
   which?: FindProgram
 ): ReviewerConfig | null {
   if (provider === base.provider) return base;
+
+  if (provider === "google" || provider === "grok") {
+    const authEnv =
+      provider === "google"
+        ? REVIEWER_CALLTIME_ENV_VAR_NAMES.GOOGLE_AUTH
+        : REVIEWER_CALLTIME_ENV_VAR_NAMES.GROK_AUTH;
+    if (env[authEnv] !== "subscription") return null;
+    if (!findProgram(which, CLI_PROGRAM[provider])) return null;
+    const model = (env[MODEL_ENV[provider]] ?? "").trim() || DEFAULT_CLI_PROVIDER_MODELS[provider];
+    return {
+      ...base,
+      provider,
+      providerModel: model,
+      providerApiKey: "",
+      ...(provider === "google"
+        ? { googleAuth: "subscription" as const }
+        : { grokAuth: "subscription" as const }),
+    };
+  }
+
   if (provider !== "openai" && provider !== "anthropic") return null;
 
   const auth = provider === "openai" ? base.openaiAuth : base.anthropicAuth;

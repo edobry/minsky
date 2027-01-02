@@ -104,6 +104,14 @@ See the [pre-migrated database instructions](README.md#pre-migrated-databases-mi
        so it needs a persistent private disk and a single instance. See the README's
        "OpenAI on a ChatGPT plan".
    - Google (`GOOGLE_AI_API_KEY`) — Gemini 2.5 Pro
+     - `REVIEWER_GOOGLE_AUTH` — `api-key` (default) or `subscription`. `subscription` runs each
+       review through the signed-in `agy` CLI and needs no Google API key.
+     - `REVIEWER_MODEL_GOOGLE` — model for Gemini fallback. Default `gemini-4-neon-high` in
+       subscription mode.
+   - Grok — plan capacity through the signed-in `grok` CLI. `XAI_API_KEY` is metered and is not
+     a reviewer auth path.
+     - `REVIEWER_GROK_AUTH` — `subscription` to include Grok. Unset, Grok stays out of the route.
+     - `REVIEWER_MODEL_GROK` — model for Grok fallback. Default `grok-4.7`.
    - Anthropic (`ANTHROPIC_API_KEY`) — fallback, captures only context-isolation benefit
      - `REVIEWER_ANTHROPIC_AUTH` — `api-key` (default) or `subscription`. Leave it unset on Railway:
        `subscription` runs each review through a signed-in `claude` CLI on the host, which a

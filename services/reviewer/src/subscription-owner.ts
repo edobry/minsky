@@ -50,7 +50,10 @@ export function exclusiveSubscription(env: Environment): boolean {
     env.ANTHROPIC_API_KEY ||
     env.ANTHROPIC_AUTH_TOKEN ||
     env.GOOGLE_AI_API_KEY ||
-    env.GOOGLE_GENERATIVE_AI_API_KEY
+    env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    env.GEMINI_API_KEY ||
+    env.XAI_API_KEY ||
+    env.CURSOR_API_KEY
   ) {
     throw new Error("Invalid exclusive Reviewer subscription configuration");
   }

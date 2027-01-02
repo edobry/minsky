@@ -794,5 +794,9 @@ describe("structuredOutputActive", () => {
     );
     expect(structuredOutputActive({ provider: "anthropic" }, false)).toBe(false);
     expect(structuredOutputActive({ provider: "google" }, false)).toBe(false);
+    expect(structuredOutputActive({ provider: "google", googleAuth: "subscription" }, false)).toBe(
+      true
+    );
+    expect(structuredOutputActive({ provider: "grok" }, false)).toBe(true);
   });
 });

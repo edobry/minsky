@@ -98,6 +98,7 @@ const PROVIDER_MODEL_PREFIXES: Record<ReviewerConfig["provider"], readonly strin
   openai: ["gpt-", "o1", "o3", "o4"],
   google: ["gemini-"],
   anthropic: ["claude-"],
+  grok: ["grok-"],
 };
 
 /**

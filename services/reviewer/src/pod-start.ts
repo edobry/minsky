@@ -13,6 +13,7 @@
  */
 import { sleep } from "@minsky/shared/sleep";
 import { installClaude } from "./claude-program";
+import { installAgy, installGrok } from "./cli-programs";
 import { log } from "./logger";
 
 const PATIENCE_MS = 30_000;
@@ -52,24 +53,34 @@ export async function waitForServices(
 }
 
 /** First the network, then the program: its download would fail in the same first seconds. */
+async function installPrograms(folder: string) {
+  return {
+    claude: await installClaude(folder),
+    agy: await installAgy(folder),
+    grok: await installGrok(folder),
+  };
+}
+
 export async function prepare(
   folder: string,
   hosts: readonly string[],
-  deps: WaitDeps & { install: typeof installClaude } = { ...realDeps, install: installClaude }
+  deps: WaitDeps & { install: typeof installPrograms } = { ...realDeps, install: installPrograms }
 ) {
   const started = deps.now();
   const silent = await waitForServices(hosts, deps);
   const waitedMs = Math.round(deps.now() - started);
-  return { silent, waitedMs, program: await deps.install(folder) };
+  return { silent, waitedMs, programs: await deps.install(folder) };
 }
 
 if (import.meta.main) {
   const [folder = "", ...hosts] = process.argv.slice(2);
-  const { silent, waitedMs, program } = await prepare(folder, hosts);
+  const { silent, waitedMs, programs } = await prepare(folder, hosts);
   const event = silent.length ? "pod_start.services_silent" : "pod_start.services_answer";
   if (silent.length) log.warn(event, { event, silent, waitedMs });
   else log.info(event, { event, waitedMs });
-  if (program.event === "claude_program.failed") log.warn(program.event, program);
-  else log.info(program.event, program);
+  for (const program of Object.values(programs)) {
+    if (program.event.endsWith(".failed")) log.warn(program.event, program);
+    else log.info(program.event, program);
+  }
   process.exit(0);
 }

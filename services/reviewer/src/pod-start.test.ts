@@ -27,21 +27,31 @@ describe("before the Reviewer starts", () => {
   test("a download that is refused in the first seconds still succeeds", async () => {
     const { deps } = world({ "a.example": 6_000 });
     const install = async () => {
-      if (deps.now() < 6_000) return { event: "claude_program.failed", message: "refused" };
-      return { event: INSTALLED, message: "" };
+      if (deps.now() < 6_000)
+        return {
+          claude: { event: "claude_program.failed", message: "refused" },
+          agy: { event: "agy_program.failed", message: "refused" },
+          grok: { event: "grok_program.failed", message: "refused" },
+        };
+      return {
+        claude: { event: INSTALLED, message: "" },
+        agy: { event: "agy_program.installed", message: "" },
+        grok: { event: "grok_program.installed", message: "" },
+      };
     };
     const outcome = await prepare("/opt/claude", HOSTS, { ...deps, install });
-    expect(outcome).toMatchObject({ program: { event: INSTALLED }, silent: [] });
+    expect(outcome).toMatchObject({ programs: { claude: { event: INSTALLED } }, silent: [] });
   });
 
   test("a silent service does not keep the program away", async () => {
     const { deps } = world({ "b.example": Number.POSITIVE_INFINITY });
     const install = async (folder: string) => ({
-      event: INSTALLED,
-      message: folder,
+      claude: { event: INSTALLED, message: folder },
+      agy: { event: "agy_program.installed", message: folder },
+      grok: { event: "grok_program.installed", message: folder },
     });
     expect(await prepare("/opt/claude", HOSTS, { ...deps, install })).toMatchObject({
-      program: { message: "/opt/claude" },
+      programs: { claude: { message: "/opt/claude" } },
       silent: ["b.example"],
     });
   });

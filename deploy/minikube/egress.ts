@@ -14,6 +14,22 @@ export const REVIEWER_HOSTS = [
   // Reviews on the Claude plan, and the program for them, which may not be in a public image.
   "api.anthropic.com",
   "downloads.claude.ai",
+  // Gemini on the signed-in agy CLI, and the Linux program for it.
+  // Live probes 2027-01-02: signed-in print reached daily-cloudcode-pa, play, and www;
+  // Linux login printed accounts.google.com; unsigned print reached play.googleapis.com.
+  "daily-cloudcode-pa.googleapis.com",
+  "play.googleapis.com",
+  "www.googleapis.com",
+  "accounts.google.com",
+  "oauth2.googleapis.com",
+  "storage.googleapis.com",
+  // Grok on the signed-in grok CLI. Linux 1.0.122 device-auth reached auth.x.ai and
+  // printed accounts.x.ai. api.x.ai and cli-chat-proxy.grok.com are the chat hosts in
+  // that binary; a signed-in print was not captured because pod sign-in is after merge.
+  "auth.x.ai",
+  "accounts.x.ai",
+  "api.x.ai",
+  "cli-chat-proxy.grok.com",
   // Incidents only the principal can solve, sent to their phone.
   "api.telegram.org",
 ] as const;

@@ -32,6 +32,7 @@ import { homedir } from "node:os";
 import { createResponsesChatClient, type ReviewerChatClient } from "./openai-responses-client";
 import { isSdkRetryableStatus } from "./openai-retry-policy";
 import { runClaudeCliReview } from "./claude-cli-provider";
+import { runCliPlanReview } from "./cli-plan-provider";
 import { FILE_TOOL_DEFINITIONS } from "./file-tool-definitions";
 import {
   sharedSubscriptionTokenSource,
@@ -499,9 +500,13 @@ export async function callReviewer(
       case "openai":
         return callOpenAI(config, systemPrompt, userPrompt, tools, options);
       case "google":
-        return callGoogle(config, systemPrompt, userPrompt, tools);
+        return config.googleAuth === "subscription" || config.providerApiKey === ""
+          ? callCliPlan(config, "agy", systemPrompt, userPrompt)
+          : callGoogle(config, systemPrompt, userPrompt, tools);
       case "anthropic":
         return callAnthropic(config, systemPrompt, userPrompt, tools);
+      case "grok":
+        return callCliPlan(config, "grok", systemPrompt, userPrompt);
     }
   });
 }
@@ -2453,6 +2458,37 @@ async function callOpenAI(
     config.modelTimeoutMs
   );
   return onSubscription ? { ...output, subscriptionBilled: true } : output;
+}
+
+async function callCliPlan(
+  config: ReviewerConfig,
+  program: "agy" | "grok",
+  systemPrompt: string,
+  userPrompt: string
+): Promise<ReviewOutput> {
+  const review = await runCliPlanReview({
+    provider: config.provider === "grok" ? "grok" : "google",
+    program,
+    model: config.providerModel,
+    systemPrompt,
+    userPrompt,
+    timeoutMs: CLAUDE_CLI_REVIEW_TIMEOUT_MS,
+  });
+  return {
+    text: review.text,
+    tokensUsed: review.usage.totalTokens,
+    usage: review.usage,
+    provider: config.provider,
+    model: config.providerModel,
+    subscriptionBilled: true,
+    toolCalls: review.toolCalls,
+    concludeReviewGuard: review.concludeReviewGuard,
+    timing: {
+      roundLatenciesMs: review.runLatenciesMs,
+      timeoutCount: 0,
+      retryOutcomes: [],
+    },
+  };
 }
 
 async function callGoogle(

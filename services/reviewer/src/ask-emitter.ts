@@ -106,6 +106,7 @@ export const PROVIDER_BILLING_URLS: Readonly<Record<string, string>> = {
   openai: "https://platform.openai.com/settings/organization/billing",
   anthropic: "https://console.anthropic.com/settings/billing",
   google: "https://console.cloud.google.com/billing",
+  grok: "https://grok.com/",
 };
 
 /**

@@ -48,6 +48,11 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   REVIEWER_ANTHROPIC_AUTH: { value: "subscription" },
   // Chosen by Eugene on 2026-12-22. Written out, so that a changed default changes nothing here.
   REVIEWER_MODEL_ANTHROPIC: { value: "claude-opus-5-6" },
+  // When ChatGPT and Claude are out of usage, Gemini then Grok review on their CLI plans.
+  REVIEWER_GOOGLE_AUTH: { value: "subscription" },
+  REVIEWER_GROK_AUTH: { value: "subscription" },
+  REVIEWER_MODEL_GOOGLE: { value: "gemini-4-neon-high" },
+  REVIEWER_MODEL_GROK: { value: "grok-4.7" },
   CLAUDE_CODE_OAUTH_TOKEN: {
     secret: "Made with `claude setup-token`, valid for a year (CLAUDE-SIGN-IN.md)",
     optional: true,
@@ -79,12 +84,23 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   ...each(
     {
       unset:
+        "The agy and grok programs inherit these from the pod when they are set. Unset, each CLI uses its default under HOME.",
+    },
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME"
+  ),
+  ...each(
+    {
+      unset:
         "Metered. Reviews run on plans only, and the owner lock refuses to start beside a key.",
     },
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GOOGLE_AI_API_KEY",
-    "GOOGLE_GENERATIVE_AI_API_KEY"
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "GEMINI_API_KEY",
+    "XAI_API_KEY",
+    "CURSOR_API_KEY"
   ),
 
   // How a review works. The other flags of this family are experiments and are off, except the
