@@ -46,6 +46,7 @@
     "./cold-start-profile": "./src/cold-start-profile.ts",
     "./ask-approval": "./src/ask-approval.ts",
     "./ask-downside": "./src/ask-downside.ts",
+    "./ask-home-resolution": "./src/ask-home-resolution.ts",
     "./reserved-subjects": "./src/reserved-subjects.ts",
     "./changeset-id": "./src/changeset-id.ts",
     "./ask-closure": "./src/ask-closure.ts",

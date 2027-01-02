@@ -97,12 +97,15 @@ export interface ApproveResult {
   wasAlreadyApproved: boolean;
 }
 
-/**
- * Unified session service class.
- *
- * Holds a set of injected dependencies and delegates each operation to the
- * corresponding impl function in the session sub-modules.
- */
+type StartRequest = SessionStartParams & {
+  /** Domain-only launch intent, never supplied through the public schema. */
+  launchIntent?: SessionLaunchIntent;
+  /** Caller location from the CLI only. */
+  callerDir?: string;
+  /** Adapter-provided activity signal, never an ownership credential. */
+  callerActorId?: string;
+};
+
 /**
  * Build the parameter object `startSessionImpl` receives (mt#3955).
  *
@@ -142,9 +145,7 @@ export interface ApproveResult {
  * rather than acted on. The narrowing that matters is the TYPE, which is why the
  * cast below is the part worth being uncomfortable about — not the spread.
  */
-export function buildSessionStartParams(
-  params: SessionStartParams & { launchIntent?: SessionLaunchIntent; callerDir?: string }
-): SessionStartParametersWithIntent {
+export function buildSessionStartParams(params: StartRequest): SessionStartParametersWithIntent {
   // `satisfies`, not `as` (mt#3212). PR #2823 R1 asked for this and it did not
   // compile at the time, because `SessionStartParametersSchema` marked
   // `sessionId` and `description` REQUIRED — a contract nothing on the
@@ -160,6 +161,8 @@ export function buildSessionStartParams(
   // of shipping green. Do not reintroduce a cast to make an edit compile.
   return {
     ...params,
+    // An explicit installer is a creation option. The ordinary default is safe on reuse.
+    packageManagerDefaulted: params.packageManager === undefined,
     packageManager: params.packageManager || "bun",
     skipInstall: params.skipInstall || false,
     noStatusUpdate: params.noStatusUpdate || false,
@@ -172,6 +175,7 @@ export function buildSessionStartParams(
   } satisfies SessionStartParametersWithIntent;
 }
 
+/** Holds the injected dependencies and delegates operations to the workspace modules. */
 @injectable()
 export class SessionService {
   constructor(@inject("sessionDeps") private deps: SessionDeps) {}
@@ -198,14 +202,7 @@ export class SessionService {
    * construction and could otherwise only be observed by patching the
    * `startSessionImpl` import this method reaches itself.
    */
-  async start(
-    params: SessionStartParams & {
-      /** mt#2986: domain-only launch intent — not part of the MCP-facing schema. */
-      launchIntent?: SessionLaunchIntent;
-      /** mt#5417: the caller's directory, supplied by the CLI adapter only. */
-      callerDir?: string;
-    }
-  ): Promise<SessionStartResult> {
+  async start(params: StartRequest): Promise<SessionStartResult> {
     const sessionStartParams = buildSessionStartParams(params);
 
     return startSessionImpl(sessionStartParams, {

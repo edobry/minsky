@@ -33,10 +33,18 @@ import {
   judgeMigration,
   readTreeFacts,
   KINDS_APPLIED_WITHOUT_APPROVAL,
+  type IndexTarget,
   type MigrationJudgment,
   type StatementKind,
 } from "./migration-rule";
+import {
+  MigrationApprovalRequiredError,
+  MigrationRefusedError,
+  validateMigrationApprovalTags,
+} from "./migration-approval-message";
 import type { MigrationTree } from "./unmerged-migration-guard";
+
+export { MigrationApprovalRequiredError, MigrationRefusedError };
 
 /** Starting values (mt#6081). The Database supervisor measured the live tables against them. */
 export const MIGRATION_LIMITS = {
@@ -59,7 +67,7 @@ export const MIGRATION_RUN_LOCK_KEY = 608120261222;
 export const APPROVAL_METADATA_KEY = "migrationApproval";
 
 interface Tx {
-  unsafe(query: string, parameters?: never[]): PromiseLike<unknown>;
+  unsafe(query: string, parameters?: string[]): PromiseLike<unknown>;
 }
 /** The part of a postgres.js client this needs. */
 export interface MigrationClient extends Tx {
@@ -147,23 +155,86 @@ export function formatLedgerComparison(
   return `Ledger and files agree: ${ledgerTable} has all ${files.length} migration(s).${newer}`;
 }
 
+type IndexCheck = IndexTarget & { piece: number };
+
+const quote = (part: string) => `"${part.replaceAll('"', '""')}"`;
+const tableName = ({ schema, name }: IndexTarget) =>
+  schema ? `${quote(schema)}.${quote(name)}` : quote(name);
+
+/**
+ * Only an exact default for the actual scalar type qualifies. Postgres reserves
+ * OIDs below FirstNormalObjectId (16384) for system setup. A lookalike
+ * name, a domain, a polymorphic class or a binary-compatible cast is no proof.
+ * Bind identifiers as data, including dots and double quotes within a name.
+ */
+async function hasBuiltinComparisons(tx: Tx, target: IndexTarget): Promise<boolean> {
+  const [row] = (await tx.unsafe(
+    `SELECT pg_catalog.bool_and(EXISTS (
+       SELECT 1
+         FROM pg_catalog.pg_attribute a
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+         JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+         JOIN pg_catalog.pg_opclass op ON op.opcintype = t.oid AND op.opcdefault
+         JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod
+        WHERE a.attrelid = pg_catalog.to_regclass($1::pg_catalog.text)
+          AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+          AND a.attname::pg_catalog.text = k.column_name
+          AND t.oid < 16384 AND t.typtype = 'b' AND t.typelem = 0
+          AND op.oid < 16384 AND op.opcnamespace = 'pg_catalog'::pg_catalog.regnamespace
+          AND am.oid < 16384 AND am.amname = 'btree'
+     )) AS proven
+       FROM pg_catalog.json_array_elements_text($2::pg_catalog.text::pg_catalog.json)
+            AS k(column_name)`,
+    [tableName(target), JSON.stringify(target.columns)]
+  )) as { proven: boolean | null }[];
+  return row?.proven === true;
+}
+
 export interface JudgedMigration {
   file: MigrationFile;
   judgment: MigrationJudgment;
+  /** The automatic verdict depends on built-ins resolving before user objects. */
+  requiresCatalogFirst?: true;
+  /** Revalidate these keys under the table lock immediately before the build. */
+  indexChecks?: IndexCheck[];
+}
+
+/** Include implicit schemas, especially a temporary schema that can shadow a type. */
+export async function hasCatalogPrecedence(tx: Tx): Promise<boolean> {
+  const [row] = (await tx.unsafe(
+    "SELECT (pg_catalog.current_schemas(true))[1]::pg_catalog.text AS first_schema"
+  )) as { first_schema: string }[];
+  return row?.first_schema === "pg_catalog";
 }
 
 /** Judge `pending` with the rule. Preview and execution both call this. */
 export async function judgeMigrationFiles(
-  tree: MigrationFile[],
+  // Keep the caller signature. Another runner can change objects outside this tree.
+  _tree: MigrationFile[],
   pending: MigrationFile[],
-  allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL
+  allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL,
+  catalogFirst = false,
+  tx?: Tx
 ): Promise<JudgedMigration[]> {
-  const indexFacts = await readTreeFacts(tree.map((file) => file.text));
   const judged: JudgedMigration[] = [];
   for (const file of pending) {
+    const strict = judgeMigration(await describeMigrationFile(file.text), allowed);
+    if (!catalogFirst || !strict.needsApproval) {
+      judged.push({ file, judgment: strict });
+      continue;
+    }
+    const checks: IndexCheck[] = [];
+    const facts = await describeMigrationFile(file.text, undefined, true, async (target, piece) => {
+      if (!tx || !(await hasBuiltinComparisons(tx, target))) return false;
+      checks.push({ ...target, piece });
+      return true;
+    });
+    const judgment = judgeMigration(facts, allowed);
     judged.push({
       file,
-      judgment: judgeMigration(await describeMigrationFile(file.text, indexFacts), allowed),
+      judgment,
+      ...(!judgment.needsApproval && { requiresCatalogFirst: true }),
+      ...(!judgment.needsApproval && checks.length > 0 && { indexChecks: checks }),
     });
   }
   return judged;
@@ -205,14 +276,6 @@ export function formatHowToApprove(needing: MigrationFile[], applyCommand: strin
     "An approval may also allow a longer run, for example 300 seconds:",
     `  add "maxSeconds": 300 inside "${APPROVAL_METADATA_KEY}".`,
   ];
-}
-
-/** Thrown before anything was changed. The message says what to do. */
-export class MigrationRefusedError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "MigrationRefusedError";
-  }
 }
 
 interface Approval {
@@ -287,21 +350,39 @@ async function findApprovals(tx: Tx): Promise<FoundApprovals> {
 /**
  * The tables that the tree's files create and that the database already has.
  * With an empty ledger they tell a first installation from a lost ledger.
- * Null when the files could not be read, so that nothing is known.
+ * Null when any part of the tree could not be read, so its table list cannot prove absence.
  */
 async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<string[] | null> {
   const facts = await readTreeFacts(files.map((file) => file.text));
   if (!facts.readable) return null;
-  if (facts.tables.length === 0) return [];
-  const quoted = facts.tables.map((table) => {
-    const [schema = "", ...name] = table.split(".");
-    return `"${schema.replaceAll('"', '""')}"."${name.join(".").replaceAll('"', '""')}"`;
-  });
-  const list = quoted.map((name) => `'${name.replaceAll("'", "''")}'`).join(", ");
+  if (facts.createdTables.length === 0) return [];
+  // A lost ledger also loses the original search_path. For a bare name, a
+  // matching table in any schema rules out a provably empty installation.
+  // Send names as data, preserving quoted dots and case.
   const rows = (await tx.unsafe(
-    `SELECT name FROM unnest(ARRAY[${list}]::text[]) AS name WHERE to_regclass(name) IS NOT NULL`
-  )) as { name: string }[];
-  return rows.map((row) => row.name);
+    `SELECT DISTINCT n.nspname AS namespace, c.relname AS relation
+       FROM pg_catalog.json_to_recordset($1::pg_catalog.text::pg_catalog.json)
+            AS t("schema" pg_catalog.text, "name" pg_catalog.text)
+       JOIN pg_catalog.pg_class c ON c.relname = t.name
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE (t.schema IS NULL OR n.nspname = t.schema)
+        AND c.relkind IN ('r', 'p', 'v', 'm', 'f')`,
+    [JSON.stringify(facts.createdTables)]
+  )) as { namespace: string; relation: string }[];
+  return rows.map((row) => `${quote(row.namespace)}.${quote(row.relation)}`);
+}
+
+/** Both preview and execution must distinguish a new installation from lost history. */
+export async function inspectMigrationHistory(
+  tx: Tx,
+  files: MigrationFile[],
+  ledger: LedgerRow[],
+  freshAtStart = false
+) {
+  const empty = ledger.length === 0;
+  const treeTables = !freshAtStart && empty ? await existingTreeTables(tx, files) : [];
+  const isNew = freshAtStart || (empty && treeTables?.length === 0);
+  return { treeTables, isNew, requiresReplayApproval: empty && !isNew };
 }
 
 export interface GuardedMigrateOptions {
@@ -323,6 +404,8 @@ export interface GuardedMigrateOptions {
   limits?: Partial<MigrationLimits>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Injectable migration tree reader for fixture tests. Defaults to `readMigrationTree`. */
+  readTree?: (migrationsFolder: string) => MigrationFile[];
 }
 
 export interface GuardedMigrateResult {
@@ -378,7 +461,7 @@ export async function applyMigrationsGuarded(
   const limits = { ...MIGRATION_LIMITS, ...options.limits };
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now ?? Date.now;
-  const files = readMigrationTree(options.migrationsFolder);
+  const files = (options.readTree ?? readMigrationTree)(options.migrationsFolder);
   const ledgerName = `"drizzle"."${tree.ledgerTable}"`;
   /** When the run first held the run lock. The limit counts from here, across all tries. */
   let startedAt: number | undefined;
@@ -440,8 +523,8 @@ export async function applyMigrationsGuarded(
   const attempt = async (): Promise<GuardedMigrateResult> => {
     let waitingFor: "run lock" | "table" = "run lock";
     let totalMs = limits.totalMs;
-    const runLockWaitMs =
-      Math.max(limits.totalMs, await readLongestApprovedMs()) + limits.runLockMarginMs;
+    const longestApprovedMs = await readLongestApprovedMs();
+    const runLockWaitMs = Math.max(limits.totalMs, longestApprovedMs) + limits.runLockMarginMs;
     try {
       return (await sql.begin(async (tx) => {
         const readLedger = async () =>
@@ -501,48 +584,65 @@ export async function applyMigrationsGuarded(
           };
         }
 
-        // An empty ledger alone is no first installation: the ledger may be lost.
-        const treeTables =
-          !options.freshAtStart && before.length === 0 ? await existingTreeTables(tx, files) : [];
-        const isNew = options.freshAtStart || (before.length === 0 && treeTables?.length === 0);
+        const { treeTables, isNew, requiresReplayApproval } = await inspectMigrationHistory(
+          tx,
+          files,
+          before,
+          options.freshAtStart
+        );
         const whyLive = isNew ? null : await whyDatabaseIsLive(tx);
-        const whyNotNew =
-          before.length > 0 || isNew
-            ? ""
-            : `${tree.ledgerTable} is empty, but this is not taken for a first installation, ${
-                treeTables === null
-                  ? `because the migration files could not be read to see which tables they create.`
-                  : `because the database already has ${treeTables.length} table(s) that these ` +
-                    `migrations create (${treeTables.slice(0, 5).join(", ")}` +
-                    `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
-                    `it first: applying everything again is not the way.`
-              }\n\n`;
+        const whyNotNew = !requiresReplayApproval
+          ? ""
+          : `${tree.ledgerTable} is empty, but this is not taken for a first installation, ${
+              treeTables === null
+                ? `because the migration files could not be read to see which tables they create.`
+                : `because the database already has ${treeTables.length} table(s) that these ` +
+                  `migrations create (${treeTables.slice(0, 5).join(", ")}` +
+                  `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
+                  `it first: applying everything again is not the way.`
+            }\n\n`;
+        const checkCatalog = new Map<MigrationFile, IndexCheck[]>();
         if (whyLive !== null) {
-          const judged = await judgeMigrationFiles(files, plan.pending, options.approvalFreeKinds);
+          // A missing history beside existing tables makes even a replay of additions
+          // uncertain. Keep the previous requirement for approval of every file here.
+          const allowed = requiresReplayApproval ? [] : options.approvalFreeKinds;
+          const catalogFirst = !requiresReplayApproval && (await hasCatalogPrecedence(tx));
+          const judged = await judgeMigrationFiles(files, plan.pending, allowed, catalogFirst, tx);
+          for (const entry of judged) {
+            if (entry.requiresCatalogFirst) checkCatalog.set(entry.file, entry.indexChecks ?? []);
+          }
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
+          // The early read is only a hint. Recheck any possible extension under
+          // the run lock, even for a file that normally goes in by itself.
           const { approvals, unread } =
-            asking.length > 0 ? await findApprovals(tx) : { approvals: [], unread: [] };
+            asking.length > 0 || longestApprovedMs > limits.totalMs
+              ? await findApprovals(tx)
+              : { approvals: [], unread: [] };
           const approvalOf = (file: MigrationFile) =>
             approvals.filter((a) => a.tag === file.tag && a.hash === file.hash);
           const missing = asking.filter((entry) => approvalOf(entry.file).length === 0);
           if (missing.length > 0) {
             const needing = missing.map((entry) => entry.file);
-            throw new MigrationRefusedError(
+            const message =
               `Refused to change the database ${target}: ${nameList(needing)} ` +
-                `${needing.length === 1 ? "needs" : "need"} the operator's yes, and this counts ` +
-                `as a live database because ${whyLive}. Nothing was applied, also not the ` +
-                `migrations that need no yes: all pending ones go in together.\n\n${
-                  whyNotNew
-                }Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n${
-                  unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
-                }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
-                `A service that applies its migrations when it starts does not start its new ` +
-                `version until then.\n\n` +
-                `Only if this is a disposable test database: start its server with ` +
-                `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`
-            );
+              `${needing.length === 1 ? "needs" : "need"} the operator's yes, and this counts ` +
+              `as a live database because ${whyLive}. Nothing was applied, also not the ` +
+              `migrations that need no yes: all pending ones go in together.\n\n${
+                whyNotNew
+              }Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n${
+                unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
+              }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
+              `A service that applies its migrations when it starts does not start its new ` +
+              `version until then.\n\n` +
+              `Only if this is a disposable test database: start its server with ` +
+              `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`;
+            const validatedTags = validateMigrationApprovalTags(needing.map((file) => file.tag));
+            if (validatedTags) {
+              throw new MigrationApprovalRequiredError(message, validatedTags);
+            }
+            throw new MigrationRefusedError(message);
           }
-          for (const entry of asking) {
+          for (const entry of judged) {
             for (const approval of approvalOf(entry.file)) {
               totalMs = Math.max(totalMs, (approval.maxSeconds ?? 0) * 1000);
             }
@@ -554,11 +654,30 @@ export async function applyMigrationsGuarded(
         const deadline = (startedAt ?? now()) + totalMs;
         const outOfTime = () => Object.assign(new Error("out of time"), { code: QUERY_CANCELED });
         for (const file of plan.pending) {
-          for (const statement of file.statements) {
+          const checks = checkCatalog.get(file);
+          for (const [piece, statement] of file.statements.entries()) {
             if (statement.trim() === "") continue;
+            // An earlier file (even an approved one) or statement can change search_path.
+            // Use the very connection that will execute this piece. Refuse and roll back on drift.
+            if (checks && !(await hasCatalogPrecedence(tx))) {
+              throw new MigrationRefusedError(
+                `Refused ${file.tag}: pg_catalog is no longer first in search_path. Nothing was applied.`
+              );
+            }
             const remaining = Math.floor(deadline - now());
             if (remaining <= 0) throw outOfTime();
             await tx.unsafe(`SET LOCAL statement_timeout = ${remaining}`);
+            for (const check of checks ?? []) {
+              if (check.piece !== piece) continue;
+              // Use the same lock as a non-concurrent index build. Earlier approved
+              // DDL can replace a column or relation after the initial judgment.
+              await tx.unsafe(`LOCK TABLE ONLY ${tableName(check)} IN SHARE MODE`);
+              if (!(await hasBuiltinComparisons(tx, check))) {
+                throw new MigrationRefusedError(
+                  `Refused ${file.tag}: index comparisons are no longer proven. Nothing was applied.`
+                );
+              }
+            }
             await tx.unsafe(statement);
             // The server counts that limit for each statement of a piece by itself, so a
             // piece with several statements can end after the deadline. It is then undone.

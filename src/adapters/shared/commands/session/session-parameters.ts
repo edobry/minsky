@@ -152,13 +152,18 @@ export const sessionStartCommandParams = {
   sessionId: {
     schema: z.string(),
     description:
-      "Session ID — a custom identifier for the new session (optional; a uuid is " +
-      "generated when omitted). Also accepted for the existing-session-collision check " +
-      "against the same ws#N short id / uuid / hex-prefix / legacy-name forms " +
-      "commonSessionParams.sessionId documents (mt#2967).",
+      "Optional ID for a new workspace. Omit it to generate a UUID. To reuse a planning " +
+      "workspace, supply its full UUID and the matching qualified task ID. Short IDs, UUID " +
+      "prefixes and legacy names can detect collisions but cannot authorize reuse.",
     required: false,
   },
-  task: commonSessionParams.task,
+  task: {
+    ...commonSessionParams.task,
+    description:
+      "Task ID. To advance a READY implementation task to IN-PROGRESS in its planning " +
+      "workspace, supply its qualified ID (such as mt#123) and the full workspace UUID in " +
+      "sessionId. Omit noStatusUpdate, recover and all creation options.",
+  },
   description: {
     schema: z.string(),
     description: "Task description for auto-creation",

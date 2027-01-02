@@ -180,19 +180,65 @@ The geometry is verified in a real browser by
 `scripts/verify-peek-pane-layout.ts`, because none of it can be asserted under
 happy-dom (no layout engine — every measurement reads 0).
 
+## Home (`/`)
+
+**Needs you** lists pending Asks. Open a request to answer it. Its primary
+action, priority, age and deadline help you decide where to start. When the
+Ask carries `homeResolutionPath: workspace` in metadata and names a parent or
+cited session, the primary action is **Check workspace first**. If that path
+is set and no session is named, Home shows **Workspace visit required**
+instead of a reply action. When it carries `homeResolutionPath: inline`, the
+ordinary reply control applies (for example **Write a reply**). Without that
+metadata, Home does not infer a requirement from the wording. If a request
+names a workspace shown on Home, its activity appears inside the request.
+Tapping that card still opens the Ask. When the Ask cites a workspace as
+evidence and the path is not inline, **Inspect workspace** opens that cite
+separately from answering. Home shows the requester's instructions beside
+the reply action. Use **Read full instructions** to expand a long question in
+place. A repeated title appears once. Missing instructions show **Workspace
+requirement unknown**. If the request came from another workspace, **Open
+parent workspace** opens it without answering the Ask.
+Above ten requests, open a group to see its
+filtered list. With a project selected, the link to pending Asks elsewhere
+clears the filter.
+
+**With agents** counts working, idle and recently stale workspaces. Open a
+row to inspect that workspace. **Stale** means the last signal is old.
+The work may still be running. Stale workspaces leave this overview after
+24 hours. Use **All agents** for the full list, including conversations,
+drives and groups of subagents.
+
+Read a track from 90 minutes ago on the left to now on the right. Each
+vertical mark is an event linked to that workspace. The text gives the
+number of matching events and the age of the latest one. **Activity or
+creation** gives the age of the workspace’s last activity record. When
+there is no such record, the service supplies the workspace creation time
+instead. That value never draws a mark on the track. Neither reading
+measures how much work is finished.
+
+Home samples the latest 100 events across the current view. When that cap
+is reached, the track covers only the sampled span, not the full 90 minutes,
+so unsampled time is not drawn as silence. Under a project filter the
+history is partial. Only events linked to a task in that project qualify, so
+an event linked only to the workspace drops out. **No matching events**
+means none in that sample. **Activity unavailable** means the feed could
+not be read.
+
+On phones the decisions come first. Main goals and service health below
+the overview can still need attention when the Ask queue is empty.
+
 ## Plant Board (`/plant`)
 
 A single whole-system view: all of Minsky on one board, laid out on the VSM
 five-organ skeleton in a process-engineering (P&ID) visual language. Reached via
-the **Plant** entry in the cockpit rail, or directly at `/plant`. (The home
-page is the triage radiator — needs-you band, fleet strip,
-substrate line — not a widget grid; navigation lives in the rail.
+the **Plant** entry in the cockpit rail, or directly at `/plant`.
+
 The `/agents` fleet table defaults to **needs-me-first** ordering:
 rows needing the operator — an open bound ask, or a non-terminal PR
 on a recently-active lane — rank above working/idle/done, with recency only
 within a band; the liveness dot and the needs-me badge are two independent
 status channels, and the absence of a badge is the calm state. An explicit
-`?ag_sort=` URL param still selects any other ordering.)
+`?ag_sort=` URL param still selects any other ordering.
 
 Its purpose is comprehension and observability-in-the-felt-sense: see the system's
 structure, watch it breathe, and build an intuitive model of its rhythms over time
@@ -336,17 +382,20 @@ header ("Collapsed rendering under a narrow filter").
 
 ## Services (`/services`)
 
-The home page shows service health as one calm line when everything is fine,
-and expands a service's full status card only when something is off. **Services**
-is the page for reading a healthy service: it always renders the MCP server,
-reviewer bot, ops daemon, cockpit daemon and embeddings cards, each with its
-normal healthy or anomalous presentation. The ops daemon's card lists the
-background loops it runs: whether each is enabled, whether it would write
-(`execute`) or only log its plan (`dry-run`), its interval, when it last ran
-and how many times it has failed since the daemon started. Reach it from the **Services** entry in the rail, from the command
-palette (Cmd-K, "Services"), or from the home page: each service name in the calm
-line links to that service's card (`/services#<widget-id>`), and `details →`
-opens the page itself.
+Home lists only services with a verified healthy reading. **Checking** means
+the first reading is still pending. **Unavailable** means Home could not verify
+the current reading, even if the last check succeeded. Neither means the
+service is down. An explicit alarm expands the status card. If the card lacks
+the data it needs, the **Alarm** link still opens the service.
+
+On Home, **Reviewer** opens `/reviewer`. Other service names link to their
+cards at `/services#<widget-id>`. The `details →` link opens **Services**,
+also available in the rail and command palette (Cmd-K, "Services").
+
+**Services** shows all five cards, including healthy ones. The Ops card lists
+each background loop, whether it is enabled, whether it can write (`execute`)
+or only log its plan (`dry-run`), its interval, its last run and the number of
+failures since the daemon started.
 
 Above the cards, Services shows the Mac’s most recent completed sleep since
 boot. The start time appears in your local time zone. The duration comes from
