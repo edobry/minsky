@@ -40,6 +40,9 @@ import {
   existsSync,
   mkdirSync,
   writeFileSync,
+  lstatSync,
+  readdirSync,
+  symlinkSync,
 } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir, not a mock path, is required for the real subprocess spawns below
 import { tmpdir } from "node:os";
@@ -158,6 +161,14 @@ function git(cwd: string, ...args: string[]): void {
   if (r.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
   }
+}
+
+function gitOut(cwd: string, ...args: string[]): string {
+  const r = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe", stdout: "pipe" });
+  if (r.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
+  }
+  return r.stdout.toString().trim();
 }
 
 /** Create a throwaway repo on `branch` with one empty commit and no origin unless one is given. */
@@ -710,12 +721,140 @@ function prepareWorkspace(source: string, branch: string, workspace: string): vo
   let template = workspaceTemplates.get(branch);
   if (!template) {
     template = mkdtempSync(join(templateRoot, "repo-"));
-    cloneWorkspace(source, branch, template);
+    git(source, "clone", "-q", "--no-hardlinks", source, template);
+    git(template, "checkout", "-qb", branch);
+    git(template, "remote", "set-url", "origin", FIXTURE_REMOTE);
     workspaceTemplates.set(branch, template);
   }
   // The gate only sees its own copy, including the Git refs, index and objects.
   cpSync(template, workspace, { recursive: true });
 }
+
+const ISOLATION_MARKER = "isolation-marker.txt";
+const MUTATED_USER = "Mutated Copy";
+
+function expectPrivateGitTree(dir: string): void {
+  const gitDir = join(dir, ".git");
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- real Git metadata is the isolation contract
+  expect(lstatSync(gitDir).isDirectory()).toBe(true);
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+  expect(existsSync(join(gitDir, "commondir"))).toBe(false);
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+  expect(existsSync(join(gitDir, "objects", "info", "alternates"))).toBe(false);
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- walk the real copy for shared inodes
+  const shared = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((file) => {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+    const entry = lstatSync(join(dir, file));
+    return !entry.isDirectory() && (!entry.isFile() || entry.nlink !== 1);
+  });
+  expect(shared).toEqual([]);
+}
+
+function pinLocalUser(dir: string): void {
+  git(dir, "config", "--local", "user.name", "Test");
+}
+
+function snapshotWorkspace(dir: string): { head: string; user: string; rule: string } {
+  return {
+    head: gitOut(dir, "rev-parse", "HEAD"),
+    user: gitOut(dir, "config", "--local", "--get", "user.name"),
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the tracked fixture file
+    rule: readFileSync(join(dir, FIXTURE_RULE), "utf-8"),
+  };
+}
+
+function mutateWorkspace(dir: string): void {
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- mutates only this disposable copy
+  writeFileSync(join(dir, FIXTURE_RULE), "mutated-by-isolation-check\n");
+  // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+  writeFileSync(join(dir, ISOLATION_MARKER), "from-first-copy\n");
+  git(dir, "add", FIXTURE_RULE, ISOLATION_MARKER);
+  git(dir, "commit", "-q", "-m", "isolation mutation");
+  git(dir, "config", "user.name", MUTATED_USER);
+}
+
+describe("prepared Git workspace isolation (mt#6686)", () => {
+  test("a disposable shared worktree fails the isolation checks", () => {
+    const root = mkdtempSync(join(tmpdir(), "mt6686-shared-"));
+    try {
+      const first = join(root, "first");
+      const shared = join(root, "shared");
+      prepareWorkspace(shellRepo, CODEX_BRANCH, first);
+      pinLocalUser(first);
+      symlinkSync(first, shared);
+      const before = snapshotWorkspace(first);
+      mutateWorkspace(first);
+      expect(snapshotWorkspace(shared).head).not.toBe(before.head);
+      expect(snapshotWorkspace(shared).user).toBe(MUTATED_USER);
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- the control is a symlink on purpose
+      expect(lstatSync(shared).isSymbolicLink()).toBe(true);
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the disposable control root
+      rmSync(root, { recursive: true, force: true });
+    }
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- confirms cleanup of the control root
+    expect(existsSync(root)).toBe(false);
+  });
+
+  test("mutating one prepared copy leaves the other copy, the template and a later copy clean", () => {
+    const root = mkdtempSync(join(tmpdir(), "mt6686-private-"));
+    try {
+      const first = join(root, "first");
+      const second = join(root, "second");
+      prepareWorkspace(shellRepo, CODEX_BRANCH, first);
+      prepareWorkspace(shellRepo, CODEX_BRANCH, second);
+      pinLocalUser(first);
+      pinLocalUser(second);
+      const template = workspaceTemplates.get(CODEX_BRANCH);
+      expect(template).toBeDefined();
+      pinLocalUser(template as string);
+      const templateBefore = snapshotWorkspace(template as string);
+      const secondBefore = snapshotWorkspace(second);
+      expectPrivateGitTree(first);
+      expectPrivateGitTree(second);
+      expectPrivateGitTree(template as string);
+      expect(gitOut(first, "rev-parse", "--abbrev-ref", "HEAD")).toBe(CODEX_BRANCH);
+      expect(gitOut(second, "status", "--porcelain")).toBe("");
+
+      mutateWorkspace(first);
+
+      expect(snapshotWorkspace(first).user).toBe(MUTATED_USER);
+      expect(snapshotWorkspace(second)).toEqual(secondBefore);
+      expect(snapshotWorkspace(template as string)).toEqual(templateBefore);
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- marker must stay inside the mutated copy
+      expect(existsSync(join(second, ISOLATION_MARKER))).toBe(false);
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+      expect(existsSync(join(template as string, ISOLATION_MARKER))).toBe(false);
+
+      const later = join(root, "later");
+      prepareWorkspace(shellRepo, CODEX_BRANCH, later);
+      pinLocalUser(later);
+      expectPrivateGitTree(later);
+      expect(snapshotWorkspace(later)).toEqual(templateBefore);
+      expect(gitOut(later, "status", "--porcelain")).toBe("");
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the private isolation root
+      rmSync(root, { recursive: true, force: true });
+    }
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- confirms cleanup of the private root
+    expect(existsSync(root)).toBe(false);
+  });
+
+  test("a failed preparation leaves no private artifacts", () => {
+    const root = mkdtempSync(join(tmpdir(), "mt6686-fail-"));
+    const blocker = join(root, "not-a-directory");
+    try {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- a file in the destination path forces copy failure
+      writeFileSync(blocker, "block\n");
+      expect(() => prepareWorkspace(shellRepo, CODEX_BRANCH, blocker)).toThrow();
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the failed-preparation root
+      rmSync(root, { recursive: true, force: true });
+    }
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- confirms cleanup after the failed copy
+    expect(existsSync(root)).toBe(false);
+  });
+});
 
 /**
  * Run one gate as its own process against an isolated state dir. With `branch`, that state dir
