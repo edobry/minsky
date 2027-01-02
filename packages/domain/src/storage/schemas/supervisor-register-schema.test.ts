@@ -148,4 +148,11 @@ describe("supervisor register storage", () => {
     expect(byName.get("supervisor_actor")?.sql).toContain("'legacy'");
     expect(byName.get("supervisor_transition")?.sql).toContain("'claim'");
   });
+
+  test("schema is registered in drizzle.pg.config.ts", async () => {
+    const config = await import("../../../../../drizzle.pg.config");
+    expect(config.default.schema).toContain(
+      "./packages/domain/src/storage/schemas/supervisor-register-schema.ts"
+    );
+  });
 });
