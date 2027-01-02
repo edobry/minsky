@@ -22,11 +22,19 @@ export type BoostNotice =
   | { kind: "dated"; endsAt: number; maxFactor: number }
   | { kind: "wording"; text: string };
 
+const instant = z.int().min(0).max(8_640_000_000_000_000);
 const refreshSchema = z.object({
   state: z.enum(["current", "updating", "waiting", "unavailable"]),
-  earliestAt: z.int().min(0).max(8_640_000_000_000_000).nullable(),
+  earliestAt: instant.nullable(),
 });
 export type Refresh = z.infer<typeof refreshSchema>;
+
+// The last confirmed worker response and the renewal of the week it belongs to.
+// Whether that week is the current one depends on the clock, so the reader's hook decides it.
+const workerActivitySchema = z
+  .strictObject({ lastInferenceAt: instant, resetAt: instant })
+  .refine(({ lastInferenceAt, resetAt }) => lastInferenceAt < resetAt);
+export type WorkerActivity = z.infer<typeof workerActivitySchema>;
 
 export type ReadingResult = {
   refresh?: Refresh;
@@ -36,7 +44,13 @@ export type ReadingResult = {
   refilledAt?: number;
   paceHistory?: PaceHistory;
 } & (
-  | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
+  | {
+      status: "ok";
+      text: string;
+      checksStopped?: true;
+      notice?: BoostNotice;
+      workerActivity?: WorkerActivity;
+    }
   | { status: "unavailable"; reason: ReadingReason }
 );
 
@@ -93,6 +107,19 @@ function parseNotice(value: unknown): BoostNotice | undefined {
     maxFactor <= MAX_FACTOR
     ? { kind, endsAt, maxFactor }
     : undefined;
+}
+
+// Worker activity is evidence beside the quota sample, so it never reaches the assessment
+// text, even when it is malformed or came with another provider's reading.
+function splitReading(reading: unknown): { assessment: unknown; activity?: WorkerActivity } {
+  if (typeof reading !== "object" || reading === null || Array.isArray(reading))
+    return { assessment: reading };
+  const { workerActivity, ...assessment } = reading as Record<string, unknown>;
+  const attested = assessment.kind === "assessment" && assessment.provider === "anthropic";
+  return {
+    assessment,
+    activity: attested ? workerActivitySchema.safeParse(workerActivity).data : undefined,
+  };
 }
 
 // Cancel outstanding reads on unmount and bound stalled requests.
@@ -158,7 +185,8 @@ async function fetchReading(
         : undefined;
     const extra = { ...(refresh && { refresh }), ...(resetDay && { resetDay }) };
     if (res.ok && status === "ok" && reading !== undefined) {
-      const text = JSON.stringify(reading);
+      const { assessment, activity } = splitReading(reading);
+      const text = JSON.stringify(assessment);
       const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
       const timing = parsed?.route === provider ? { outlook: parsed } : {};
       if (provider === "codex") {
@@ -187,6 +215,7 @@ async function fetchReading(
         ...extra,
         ...(automaticChecks === "stopped" && { checksStopped: true }),
         ...(boost && { notice: boost }),
+        ...(activity && { workerActivity: activity }),
       };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {

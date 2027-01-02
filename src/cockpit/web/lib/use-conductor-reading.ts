@@ -1,9 +1,12 @@
 import { useEffect, useRef } from "react";
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { parseAssessment, type Snapshot } from "./conductor";
-import type { BoostNotice, ReadingReason, ReadingResult } from "./conductor-claude";
+import { parseAssessment, readingIssue, type Snapshot } from "./conductor";
+import { WEEK } from "./conductor-allowance";
+import type { BoostNotice, ReadingReason, ReadingResult, WorkerActivity } from "./conductor-claude";
 
 type Source = "Claude" | "Codex";
+/** A worker response with the time of the shared weekly balance from the same read. */
+export type WeekActivity = WorkerActivity & { weekObservedAt: number };
 type Receipt = {
   at: number;
   last?: Snapshot | null;
@@ -18,7 +21,28 @@ type Receipt = {
   checksStopped?: boolean;
   // Only a successful read carries one, so it never outlives the reading beside it.
   notice?: BoostNotice;
+  workerActivity?: WeekActivity;
 };
+
+const weekMs = WEEK * 60_000;
+
+// The response may be later than the quota sample, but both must fall in the shared week
+// that is current when the read arrives. A pair rejected here stays rejected as time passes.
+function matchWeek(
+  activity: WorkerActivity | undefined,
+  { rows }: Snapshot,
+  at: number
+): WeekActivity | undefined {
+  if (!activity) return undefined;
+  const { lastInferenceAt, resetAt } = activity;
+  const start = resetAt - weekMs;
+  const week = rows.find((row) => row.scope === "all" && row.durationMinutes === WEEK);
+  if (!week || week.left === null || week.observedAt == null || readingIssue(week, at))
+    return undefined;
+  const current = week.resetAt === resetAt && at >= start && at < resetAt;
+  const inWeek = week.observedAt >= start && lastInferenceAt >= start && lastInferenceAt <= at;
+  return current && inWeek ? { ...activity, weekObservedAt: week.observedAt } : undefined;
+}
 
 export function useConductorReading(
   source: Source,
@@ -69,6 +93,8 @@ export function useConductorReading(
           reason: null,
           checksStopped: source === "Claude" && result.checksStopped === true,
           ...(source === "Claude" && result.notice && { notice: result.notice }),
+          workerActivity:
+            source === "Claude" ? matchWeek(result.workerActivity, parsed, at) : undefined,
         };
       } catch {
         // intentional-swallow: a malformed response cannot supply display fields.
@@ -97,7 +123,11 @@ export function useConductorReading(
       void refetch();
     });
   }, [client, enabled, source, refetch]);
+  const activity = load && !query.isError ? query.data?.workerActivity : undefined;
+  const frame = activity ? now() : 0;
+  const inFrame = activity && activity.lastInferenceAt <= frame && frame < activity.resetAt;
   return {
+    workerActivity: inFrame ? activity : undefined,
     refresh: query.data?.refresh,
     resetOutlook: load && !query.isError ? query.data?.resetOutlook : undefined,
     resetDay: load && !query.isError ? query.data?.resetDay : undefined,

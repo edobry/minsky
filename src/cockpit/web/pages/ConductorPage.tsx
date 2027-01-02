@@ -10,7 +10,7 @@ import { fetchPaceRead } from "../lib/conductor-plan";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { useIsFetching, onlineManager } from "@tanstack/react-query";
-import { useConductorReading } from "../lib/use-conductor-reading";
+import { useConductorReading, type WeekActivity } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
 import {
   claudeReasonCopy,
@@ -700,15 +700,23 @@ export function ConductorPage({
               : []
           }
           claudeNotice={
-            (visibleStamp && (
-              <ReadingStamp
-                item={visibleStamp}
-                nowMs={time}
-                checksStopped={claude.checksStopped}
-                notice={claude.notice}
-              />
-            )) ||
-            (reason && <span className="block">{claudeReasonCopy[reason]}</span>)
+            visibleStamp || claude.workerActivity ? (
+              <>
+                {visibleStamp && (
+                  <ReadingStamp
+                    item={visibleStamp}
+                    nowMs={time}
+                    checksStopped={claude.checksStopped}
+                    notice={claude.notice}
+                  />
+                )}
+                {claude.workerActivity && (
+                  <WorkerResponse activity={claude.workerActivity} nowMs={time} />
+                )}
+              </>
+            ) : (
+              reason && <span className="block">{claudeReasonCopy[reason]}</span>
+            )
           }
           codexNotice={codexReason && <span className="block">{codexReasonCopy[codexReason]}</span>}
           claudeLoading={claude.loading}
@@ -833,6 +841,30 @@ function boostText(notice: BoostNotice, nowMs: number) {
 function BoostLine({ notice, nowMs }: { notice: BoostNotice; nowMs: number }) {
   const text = boostText(notice, nowMs);
   return text && <span className="block [overflow-wrap:anywhere]">{text}</span>;
+}
+
+function DatedAge({ at, nowMs }: { at: number; nowMs: number }) {
+  return (
+    <>
+      <time dateTime={new Date(at).toISOString()}>{stamp(at)}</time>
+      {` · ${ageOf(nowMs - at)}`}
+    </>
+  );
+}
+
+// Dates two separate observations. A response shows that a worker was answered then. It
+// says nothing about workers running now or what the response cost.
+function WorkerResponse({ activity, nowMs }: { activity: WeekActivity; nowMs: number }) {
+  return (
+    <p className={cn(small, "mt-1 flex flex-wrap gap-x-4")}>
+      <span>
+        Week read <DatedAge at={activity.weekObservedAt} nowMs={nowMs} />
+      </span>
+      <span>
+        Last worker response <DatedAge at={activity.lastInferenceAt} nowMs={nowMs} />
+      </span>
+    </p>
+  );
 }
 
 // When each reading was taken and how long ago. Once any row has aged
