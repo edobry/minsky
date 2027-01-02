@@ -9,6 +9,9 @@ import type {
   TaskStatusSnapshot,
 } from "./types";
 import type { TaskStatus } from "./taskConstants";
+import { canCreateWithoutOwner } from "./conversation-ownership";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
+import { TaskOwnershipError } from "./task-ownership-write";
 export type { TaskBackend } from "./types";
 
 /**
@@ -128,14 +131,16 @@ export interface TaskService extends TaskServiceInterface {
 // Complete implementation that supports both single-backend and multi-backend operations
 @injectable()
 export class TaskServiceImpl implements TaskService {
+  readonly conversationOwnershipEnabled: boolean;
   private readonly backends: TaskBackend[] = [];
   private readonly workspacePath: string;
   private defaultBackend: TaskBackend | null = null;
   /** Why registration failed, when it did — see `setBackendUnavailable` (mt#3636). */
   private unavailability: TaskBackendUnavailability | null = null;
 
-  constructor(options: { workspacePath: string }) {
+  constructor(options: { workspacePath: string; ownership?: TaskOwnershipConfig }) {
     this.workspacePath = options.workspacePath;
+    this.conversationOwnershipEnabled = options.ownership !== undefined;
   }
 
   registerBackend(backend: TaskBackend): void {
@@ -355,6 +360,16 @@ export class TaskServiceImpl implements TaskService {
     if (!backend) {
       throw new Error(`Backend not found for id: ${taskId}`);
     }
+    if (this.conversationOwnershipEnabled && updates.status !== undefined) {
+      throw new MultiBackendError(
+        `Cannot change the status of ${taskId} in a general update, because that would skip the ` +
+          "check of which conversation owns the task. Nothing was written. " +
+          "Use setTaskStatus or setTaskStatusIfUnchanged.",
+        "update_task",
+        backend.name,
+        taskId
+      );
+    }
 
     // Get current task to merge with updates
     const currentTask = await backend.getTask(taskId);
@@ -373,7 +388,11 @@ export class TaskServiceImpl implements TaskService {
       const metadata = {
         id: taskId,
         title: updates.title !== undefined ? updates.title : currentTask.title,
-        status: updates.status !== undefined ? updates.status : currentTask.status,
+        // With ownership on, the status read above may be stale by now. Writing it back could
+        // undo a transition and leave the recorded owner behind.
+        ...(this.conversationOwnershipEnabled
+          ? {}
+          : { status: updates.status !== undefined ? updates.status : currentTask.status }),
         spec: updates.spec,
         backend: currentTask.backend || backend.name,
         updatedAt: new Date(),
@@ -593,6 +612,7 @@ export class TaskServiceImpl implements TaskService {
 
   async setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome> {
     const backend = this.routeToBackend(id);
+    this.assertCanRecordOwner(backend, id);
     const outcome = await backend.setTaskStatus(id, status);
     // Ensure cached reads see the updated status in mocked environments.
     // mt#4457: this touch-read stays swallowed deliberately — it is a cache
@@ -605,6 +625,13 @@ export class TaskServiceImpl implements TaskService {
       // intentional-swallow: cache-refresh nudge; the write's effect is in `outcome`
     }
     return outcome;
+  }
+
+  /** With ownership on, no status may be written where its owner cannot be checked and stored. */
+  private assertCanRecordOwner(backend: TaskBackend, taskId: string): void {
+    if (this.conversationOwnershipEnabled && backend.conversationOwnershipEnabled !== true) {
+      throw new TaskOwnershipError(taskId, "unsupported-backend");
+    }
   }
 
   /** Both halves of a conditional write must address the same qualified task. */
@@ -637,6 +664,7 @@ export class TaskServiceImpl implements TaskService {
     status: TaskStatus
   ): Promise<StatusWriteOutcome> {
     const backend = this.statusChangeBackend(taskId);
+    this.assertCanRecordOwner(backend, taskId);
     if (typeof backend.setTaskStatusIfUnchanged !== "function") {
       throw new TaskRoutingError(
         taskId,
@@ -697,6 +725,19 @@ export class TaskServiceImpl implements TaskService {
         `No default task backend is selected, though backends are registered: ${available}. ` +
           "Set tasks.backend in configuration, or pass an explicit backend to this call.",
         "create_task"
+      );
+    }
+
+    if (
+      this.conversationOwnershipEnabled &&
+      options?.status &&
+      !canCreateWithoutOwner(options.status)
+    ) {
+      throw new MultiBackendError(
+        `Cannot create a task with status ${options.status}, because no conversation has claimed ` +
+          "it yet. Create it without a status, then change the status.",
+        "create_task",
+        backend.name
       );
     }
 
@@ -762,6 +803,9 @@ export class TaskServiceImpl implements TaskService {
 }
 
 // Production-ready factory function
-export function createTaskService(options: { workspacePath: string }): TaskService {
+export function createTaskService(options: {
+  workspacePath: string;
+  ownership?: TaskOwnershipConfig;
+}): TaskService {
   return new TaskServiceImpl(options);
 }

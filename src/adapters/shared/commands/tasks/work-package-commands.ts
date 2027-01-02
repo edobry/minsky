@@ -17,6 +17,7 @@ import { z } from "zod";
 import { defineCommand, CommandCategory } from "../../command-registry";
 import { requireTaskSqlDb } from "./require-task-sql-db";
 import { claimWorkPackage, releaseWorkPackage } from "@minsky/domain/tasks/work-package-claim";
+import type { TaskOwnershipConfig } from "@minsky/domain/tasks/task-conversation-identity";
 import { isQualifiedTaskId } from "@minsky/domain/tasks/task-id";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
 import { ValidationError } from "@minsky/domain/errors/index";
@@ -82,7 +83,10 @@ const tasksClaimParams = {
   callerActorId: callerActorIdParam,
 } as const;
 
-export function createTasksClaimCommand(getPersistenceProvider: () => unknown) {
+export function createTasksClaimCommand(
+  getPersistenceProvider: () => unknown,
+  ownership?: TaskOwnershipConfig
+) {
   return defineCommand({
     id: "tasks.claim",
     category: CommandCategory.TASKS,
@@ -113,7 +117,12 @@ export function createTasksClaimCommand(getPersistenceProvider: () => unknown) {
       }
 
       const db = await getDb(getPersistenceProvider);
-      const outcome = await claimWorkPackage(db, { taskId, claimedBy });
+      const outcome = await claimWorkPackage(
+        db,
+        { taskId, claimedBy },
+        ownership?.now?.(),
+        ownership
+      );
 
       if (outcome.ok) {
         return {
@@ -121,6 +130,8 @@ export function createTasksClaimCommand(getPersistenceProvider: () => unknown) {
           taskId,
           claimedBy: outcome.claimedBy,
           claimedAt: outcome.claimedAt.toISOString(),
+          ...(outcome.ownerConversationId && { ownerConversationId: outcome.ownerConversationId }),
+          ...(outcome.replayed && { replayed: true }),
           message: `Work package ${taskId} claimed by ${outcome.claimedBy}.`,
         };
       }
@@ -149,7 +160,10 @@ const tasksReleaseParams = {
   callerActorId: callerActorIdParam,
 } as const;
 
-export function createTasksReleaseCommand(getPersistenceProvider: () => unknown) {
+export function createTasksReleaseCommand(
+  getPersistenceProvider: () => unknown,
+  ownership?: TaskOwnershipConfig
+) {
   return defineCommand({
     id: "tasks.release",
     category: CommandCategory.TASKS,
@@ -166,11 +180,16 @@ export function createTasksReleaseCommand(getPersistenceProvider: () => unknown)
       const byConversation = resolveCallerActorId(params.callerActorId);
 
       const db = await getDb(getPersistenceProvider);
-      const outcome = await releaseWorkPackage(db, {
-        taskId,
-        byConversation,
-        notes: params.notes,
-      });
+      const outcome = await releaseWorkPackage(
+        db,
+        {
+          taskId,
+          byConversation,
+          notes: params.notes,
+        },
+        ownership?.now?.(),
+        { ownership }
+      );
 
       if (outcome.ok) {
         return {

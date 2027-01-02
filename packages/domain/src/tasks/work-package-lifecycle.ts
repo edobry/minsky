@@ -4,6 +4,8 @@ import { tasksTable } from "../storage/schemas/task-embeddings";
 import { workPackageTransfersTable } from "../storage/schemas/work-package-schema";
 import { emitStatusChanged, releaseWorkPackage, WORK_PACKAGE_KIND } from "./work-package-claim";
 import type { WorkPackageReleaseOutcome } from "./work-package-claim";
+import { clearTaskOwner } from "./task-ownership-store";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
 import { refreshTransfersSectionAfterWrite } from "./work-package-transfers-projection";
 
 /**
@@ -36,7 +38,8 @@ export type WorkPackageCompleteOutcome =
 export async function completeWorkPackage(
   db: PostgresJsDatabase,
   args: { taskId: string; notes: string },
-  now: Date = new Date()
+  now: Date = new Date(),
+  ownership?: TaskOwnershipConfig
 ): Promise<WorkPackageCompleteOutcome> {
   const { taskId, notes } = args;
   const outcome: WorkPackageCompleteOutcome = await db.transaction(async (tx) => {
@@ -85,6 +88,8 @@ export async function completeWorkPackage(
           "package can be completed.",
       };
     }
+
+    if (ownership) await clearTaskOwner(tx, taskId);
 
     const seqRows = await tx
       .select({
@@ -151,7 +156,8 @@ export interface ConversationReleaseResult {
 export async function releaseClaimsForConversation(
   db: PostgresJsDatabase,
   args: { conversationId: string; notes: string },
-  now: Date = new Date()
+  now: Date = new Date(),
+  ownership?: TaskOwnershipConfig
 ): Promise<ConversationReleaseResult> {
   const { conversationId, notes } = args;
   const suffix = conversationClaimSuffix(conversationId);
@@ -176,7 +182,8 @@ export async function releaseClaimsForConversation(
     const outcome: WorkPackageReleaseOutcome = await releaseWorkPackage(
       db,
       { taskId: id, byConversation: null, notes },
-      now
+      now,
+      { ownership, automatic: true }
     );
     if (outcome.ok) result.released.push(id);
     else result.refused.push({ taskId: id, reason: outcome.reason });

@@ -1,5 +1,9 @@
 import { eq, not, and, like, inArray, isNull, sql, gte, or, type SQL } from "drizzle-orm";
 import { isValidTaskStatus, TaskStatus } from "./taskConstants";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
+import { readTasksWithOwners, writeTaskStatusWithOwner } from "./task-ownership-store";
+import { TaskOwnershipError } from "./task-ownership-write";
+import { canCreateWithoutOwner } from "./conversation-ownership";
 import { DEFAULT_HIDDEN_STATUSES, isKnownKind } from "./workflows";
 // Remove configuration import - dependencies should be injected
 import {
@@ -93,6 +97,7 @@ export interface MinskyBackendDb {
 
 export interface MinskyTaskBackendConfig extends TaskBackendConfig {
   db: MinskyBackendDb;
+  ownership?: TaskOwnershipConfig;
   /**
    * Project uuid for new task rows (ADR-021, mt#2416).
    * Set to the resolved project id when the backend is created in a
@@ -134,6 +139,8 @@ export class MinskyTaskBackend implements TaskBackend {
   name = "minsky";
   prefix?: string;
   private readonly db: MinskyBackendDb;
+  private readonly ownership?: TaskOwnershipConfig;
+  readonly conversationOwnershipEnabled: boolean;
   private readonly workspacePath: string;
   /** Project uuid stamped onto new task rows (undefined = no project scoping). */
   private readonly currentProjectId: string | undefined;
@@ -142,6 +149,8 @@ export class MinskyTaskBackend implements TaskBackend {
     this.workspacePath = config.workspacePath;
     this.db = config.db; // Database connection injected as dependency
     this.currentProjectId = config.currentProjectId;
+    this.ownership = config.ownership;
+    this.conversationOwnershipEnabled = config.ownership !== undefined;
   }
 
   // Database connection is now injected - no need for createDbConnection method
@@ -198,11 +207,20 @@ export class MinskyTaskBackend implements TaskBackend {
       conditions.push(eq(tasksTable.projectId, options.projectScope));
     }
 
+    if (this.ownership) {
+      return readTasksWithOwners(this.db, and(...conditions), (row) => this.mapDbRowToTask(row));
+    }
     const query = this.db.select().from(tasksTable);
     const rows = conditions.length > 0 ? await query.where(and(...conditions)) : await query;
     return rows.map((row: (typeof rows)[number]) => this.mapDbRowToTask(row));
   }
   async getTask(id: string): Promise<Task | null> {
+    if (this.ownership) {
+      const [task] = await readTasksWithOwners(this.db, eq(tasksTable.id, id), (row) =>
+        this.mapDbRowToTask(row)
+      );
+      return task ?? null;
+    }
     const rows = await this.db.select().from(tasksTable).where(eq(tasksTable.id, id)).limit(1);
 
     if (rows.length === 0 || !rows[0]) {
@@ -214,6 +232,11 @@ export class MinskyTaskBackend implements TaskBackend {
 
   async getTasks(ids: string[]): Promise<Task[]> {
     if (ids.length === 0) return [];
+    if (this.ownership) {
+      return readTasksWithOwners(this.db, inArray(tasksTable.id, ids), (row) =>
+        this.mapDbRowToTask(row)
+      );
+    }
     const rows = await this.db.select().from(tasksTable).where(inArray(tasksTable.id, ids));
     return rows.map((row: (typeof rows)[number]) => this.mapDbRowToTask(row));
   }
@@ -235,6 +258,10 @@ export class MinskyTaskBackend implements TaskBackend {
    * driver, so this does not silently change meaning if the driver is swapped.
    */
   async setTaskStatus(id: string, status: string): Promise<StatusWriteOutcome> {
+    if (this.ownership) {
+      if (!isValidTaskStatus(status)) throw new TaskOwnershipError(id, "invalid-transition");
+      return writeTaskStatusWithOwner(this.db, this.ownership, id, status);
+    }
     const updated = await this.db
       .update(tasksTable)
       .set({
@@ -271,11 +298,14 @@ export class MinskyTaskBackend implements TaskBackend {
     taskId: string,
     expected: TaskStatusSnapshot,
     status: TaskStatus,
-    now: Date = new Date()
+    now?: Date
   ): Promise<StatusWriteOutcome> {
+    if (this.ownership) {
+      return writeTaskStatusWithOwner(this.db, this.ownership, taskId, status, expected, now);
+    }
     const updated = await this.db
       .update(tasksTable)
-      .set({ status, updatedAt: now })
+      .set({ status, updatedAt: now ?? new Date() })
       .where(
         and(
           eq(tasksTable.id, taskId),
@@ -297,6 +327,9 @@ export class MinskyTaskBackend implements TaskBackend {
     spec: string,
     options?: CreateTaskOptions
   ): Promise<Task> {
+    if (this.ownership && options?.status && !canCreateWithoutOwner(options.status)) {
+      throw new TaskOwnershipError(options.id ?? "new task", "invalid-transition");
+    }
     // If an explicit id is provided, use it directly (no retry needed).
     if (options?.id) {
       return this.insertTaskWithId(options.id, title, spec, options);
@@ -602,12 +635,15 @@ export class MinskyTaskBackend implements TaskBackend {
   }
 
   async setTaskMetadata(id: string, metadata: TaskMetadata): Promise<void> {
+    if (this.ownership && metadata.status !== undefined) {
+      throw new TaskOwnershipError(id, "invalid-transition");
+    }
     // Update task metadata
     await this.db
       .update(tasksTable)
       .set({
         title: metadata.title,
-        status: metadata.status as (typeof TaskStatus)[keyof typeof TaskStatus],
+        ...(this.ownership ? {} : { status: metadata.status as TaskStatus }),
         updatedAt: new Date(),
       })
       .where(eq(tasksTable.id, id));

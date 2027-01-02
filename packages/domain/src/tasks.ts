@@ -193,10 +193,14 @@ export async function setTaskStatusFromParams(
   // `setTaskStatusValidated` now THROWS when the underlying update matched zero
   // records. Before that check this facade reported success for a write that
   // never landed. `recordsAffected` is carried through so callers can assert on
-  // the write's actual effect rather than on this constant.
+  // the write's actual effect rather than on this constant. Zero reaches this
+  // point only with `replayed` (the owner repeated its start) or `unchanged`.
   const outcome = await setTaskStatusValidated(validParams, {
     taskService: deps?.taskService,
     persistenceProvider: deps?.persistenceProvider,
+    // A repeated start by hand comes here to be checked, so a `session` param
+    // must resolve as it does in getTaskStatusFromParams.
+    resolveRepoPath: resolveRepoOrCwd,
     taskGraphService: deps?.taskGraphService,
     byHand: deps?.byHand,
   });
@@ -205,6 +209,12 @@ export async function setTaskStatusFromParams(
     taskId: validParams.taskId,
     status: validParams.status,
     recordsAffected: outcome.recordsAffected,
+    ...(outcome.previousStatus !== undefined ? { previousStatus: outcome.previousStatus } : {}),
+    ...(outcome.ownerConversationId !== undefined
+      ? { ownerConversationId: outcome.ownerConversationId }
+      : {}),
+    ...(outcome.replayed ? { replayed: outcome.replayed } : {}),
+    ...(outcome.unchanged ? { unchanged: outcome.unchanged } : {}),
     ...(outcome.closing ? { closing: outcome.closing } : {}),
   };
 }

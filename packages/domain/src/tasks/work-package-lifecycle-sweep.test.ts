@@ -124,6 +124,25 @@ describe("planPackageLifecycleSweep — AT1's shape over loaded rows", () => {
     ...over,
   });
 
+  test("idle presence cannot propose releasing a verified conversation's package", () => {
+    const active = pkg({
+      id: "mt#103",
+      status: "IN-PROGRESS",
+      claimedAtMs: 1,
+      claimedBy: "historical audit label",
+      hasVerifiedOwner: true,
+      members: [{ id: "mt#4", status: "READY" }],
+    });
+    const plan = planPackageLifecycleSweep([active], { nowMs: NOW_MS });
+    expect(plan.release).toEqual([]);
+    expect(plan.keep).toEqual([{ id: active.id, status: active.status, reason: "verified-owner" }]);
+    const closed = planPackageLifecycleSweep(
+      [{ ...active, members: [{ id: "mt#4", status: "DONE" }] }],
+      { nowMs: NOW_MS }
+    );
+    expect(closed.close.map((row) => row.id)).toEqual([active.id]);
+  });
+
   test("closes the all-terminal package, keeps the partly-terminal one with the open member named, reports the empty one", () => {
     const plan = planPackageLifecycleSweep(
       [

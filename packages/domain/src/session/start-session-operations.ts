@@ -22,6 +22,9 @@ import {
 import { type GitServiceInterface } from "../git";
 import { normalizeRepoName } from "../repo-utils";
 import { TASK_STATUS, type TaskServiceInterface } from "../tasks";
+import type { TaskStatus } from "../tasks/taskConstants";
+import { TaskOwnershipError } from "../tasks/task-ownership-write";
+import { StatusWriteDidNotPersistError, type TaskStatusSnapshot } from "../tasks/types";
 import { type WorkspaceUtilsInterface } from "../workspace";
 import { createTaskFromDescription } from "../templates/session-templates";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
@@ -178,6 +181,103 @@ interface ValidatedSessionContext {
    * (mt#3166).
    */
   recoverFromRemoteBranch: boolean;
+  /**
+   * The task as the gate saw it. Set only when the service checks conversation ownership and this
+   * start updates the status. The status write must match it, so it is never read again.
+   */
+  checkedTask?: TaskStatusSnapshot;
+}
+
+/** Read what the gate and the conditional write both use, or refuse if either is unavailable. */
+async function readCheckedTask(
+  taskService: TaskServiceInterface,
+  taskId: string
+): Promise<TaskStatusSnapshot> {
+  if (!taskService.getTaskStatusSnapshot || !taskService.setTaskStatusIfUnchanged) {
+    throw new TaskOwnershipError(taskId, "unsupported-backend");
+  }
+  const snapshot = await taskService.getTaskStatusSnapshot(taskId);
+  if (!snapshot) {
+    throw new ResourceNotFoundError(`Task ${taskId} not found`, "task", taskId);
+  }
+  return snapshot;
+}
+
+/**
+ * The status this start writes, or null when it writes none.
+ *
+ * - implementation kind: READY → IN-PROGRESS (the planning gate is complete)
+ * - umbrella kind: PLANNING → IN-PROGRESS (there is no READY state)
+ * - IN-PROGRESS is written again, which is how ownership of a repeated start gets checked
+ * - mt#2986: a principal-driven launch on a TODO task means planning is what is now happening, so
+ *   it goes to PLANNING and no further. IN-PROGRESS is reserved for implementation starting.
+ */
+function statusWrittenByStart(
+  currentStatus: string | undefined,
+  kind: string,
+  intent: SessionLaunchIntent | undefined
+): TaskStatus | null {
+  if (intent === "principal-driven" && currentStatus === TASK_STATUS.TODO) {
+    return TASK_STATUS.PLANNING;
+  }
+  const precursor = kind === "umbrella" ? TASK_STATUS.PLANNING : TASK_STATUS.READY;
+  return currentStatus === TASK_STATUS.IN_PROGRESS || currentStatus === precursor
+    ? TASK_STATUS.IN_PROGRESS
+    : null;
+}
+
+async function warnAboutUncheckedCriteria(
+  taskService: TaskServiceInterface,
+  taskId: string
+): Promise<void> {
+  try {
+    const specResult = await taskService.getTaskSpecContent(taskId);
+    if (!specResult) return;
+    const uncheckedCriteria = specResult.content
+      .split("\n")
+      .filter((line) => /^\s*- \[ \]/.test(line))
+      .map((line) => line.trim());
+    if (uncheckedCriteria.length > 0) {
+      log.cliWarn(
+        `Warning: Task ${taskId} has ${uncheckedCriteria.length} unchecked success criteria:\n${uncheckedCriteria
+          .map((c) => `  ${c}`)
+          .join("\n")}`
+      );
+    }
+  } catch (_specError) {
+    // intentional-swallow: the warning is advice, so an unreadable spec must not stop the start
+  }
+}
+
+/**
+ * Write the start's status against the task the gate checked.
+ *
+ * @throws when the service refuses the conversation, or the task changed since the check
+ */
+async function transitionCheckedTask(
+  taskService: TaskServiceInterface,
+  taskId: string,
+  checked: TaskStatusSnapshot,
+  intent: SessionLaunchIntent | undefined
+): Promise<void> {
+  // A stored NULL status is displayed, and gated, as TODO.
+  const fromStatus = checked.status ?? TASK_STATUS.TODO;
+  const toStatus = statusWrittenByStart(fromStatus, checked.kind, intent);
+  if (!toStatus) return;
+  if (!taskService.setTaskStatusIfUnchanged) {
+    throw new TaskOwnershipError(taskId, "unsupported-backend");
+  }
+  if (fromStatus === TASK_STATUS.READY) await warnAboutUncheckedCriteria(taskService, taskId);
+
+  const outcome = await taskService.setTaskStatusIfUnchanged(taskId, checked, toStatus);
+  if (outcome.recordsAffected === 0 && outcome.replayed !== true) {
+    throw new StatusWriteDidNotPersistError({
+      taskId,
+      fromStatus,
+      toStatus,
+      recordsAffected: outcome.recordsAffected,
+    });
+  }
 }
 
 /**
@@ -475,6 +575,8 @@ Navigate to your main workspace and try again:
   // Determine the session ID using task ID if provided
   let sessionId = inputSessionId;
   let taskId: string | undefined = task;
+  const checksOwnership = deps.taskService.conversationOwnershipEnabled === true && !noStatusUpdate;
+  let checkedTask: TaskStatusSnapshot | undefined;
 
   // Auto-create task if description is provided but no task ID
   if (description && !taskId) {
@@ -518,10 +620,14 @@ Navigate to your main workspace and try again:
       throw new ResourceNotFoundError(`Task ${taskId} not found`, "task", taskId);
     }
 
+    if (checksOwnership) {
+      checkedTask = await readCheckedTask(deps.taskService, normalizedTaskId);
+    }
+
     // state-ops tasks never take a session (mt#455): they are no-code/pure-state
     // work (investigations, triage sweeps, config-only ops) with no code
     // workspace to clone. Refuse with the no-session flow spelled out.
-    const startKind = (taskObj as { kind?: string }).kind || "implementation";
+    const startKind = checkedTask?.kind ?? (taskObj.kind || "implementation");
     if (startKind === "state-ops") {
       throw new ValidationError(
         `Task ${normalizedTaskId} is kind "state-ops" — it runs without a session. ` +
@@ -564,12 +670,13 @@ Navigate to your main workspace and try again:
     // implementation, and the principal live-driving is the same engagement the
     // existing-workspace reuse exception already honors.
     if (!noStatusUpdate) {
-      const currentStatus = await deps.taskService.getTaskStatus(normalizedTaskId);
-      const taskKind = (taskObj as { kind?: string }).kind || "implementation";
+      const currentStatus = checkedTask
+        ? (checkedTask.status ?? TASK_STATUS.TODO)
+        : await deps.taskService.getTaskStatus(normalizedTaskId);
 
       const blockedReason = sessionStartBlockedReason(
         currentStatus,
-        taskKind,
+        startKind,
         params.launchIntent ?? "autonomous"
       );
       if (blockedReason) {
@@ -582,6 +689,11 @@ Navigate to your main workspace and try again:
 
   if (!sessionId) {
     throw new ValidationError("Session ID could not be determined from task ID");
+  }
+
+  // A caller that names the session id skips the task checks above, but not the ownership check.
+  if (taskId && checksOwnership && !checkedTask) {
+    checkedTask = await readCheckedTask(deps.taskService, taskId);
   }
 
   // The session's branch name is a pure function of the task (or the explicit
@@ -795,6 +907,7 @@ Navigate to your main workspace and try again:
     normalizedRepoName,
     sessionDir,
     recoverFromRemoteBranch,
+    checkedTask,
   };
 }
 
@@ -823,6 +936,7 @@ async function executeMutations(
     normalizedRepoName,
     sessionDir,
     recoverFromRemoteBranch,
+    checkedTask,
   } = ctx;
   const { noStatusUpdate, quiet, skipInstall, packageManager } = params;
 
@@ -1135,51 +1249,30 @@ Error: ${getErrorMessage(nestedError)}`
   });
   if (!quiet) describeCompileOutcome(compile).forEach((line) => log.cli(line));
 
-  // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:
-  // - implementation kind: READY (planning gate complete) or IN-PROGRESS (idempotent)
-  // - umbrella kind: PLANNING (direct transition; no READY state) or IN-PROGRESS (idempotent)
-  if (taskId && !noStatusUpdate) {
+  if (taskId && checkedTask) {
+    try {
+      await transitionCheckedTask(deps.taskService, taskId, checkedTask, params.launchIntent);
+    } catch (error) {
+      // The session record and the checkout stay, so nothing in them is lost to a refused start.
+      log.cliWarn(
+        `Task ${taskId} was not started. Its workspace was kept: session ${sessionId} at ${sessionDir}`
+      );
+      throw error;
+    }
+  } else if (taskId && !noStatusUpdate) {
     try {
       const currentStatus = await deps.taskService.getTaskStatus(taskId);
       const task = await deps.taskService.getTask(taskId);
-      const taskKind = (task as { kind?: string } | null)?.kind || "implementation";
-      const isUmbrella = taskKind === "umbrella";
-
-      // mt#2986: a principal-driven launch on a TODO task means planning is what
-      // is now happening — walk TODO → PLANNING (and no further; IN-PROGRESS is
-      // reserved for implementation actually starting, per the mt#2986 design
-      // decision). READY keeps the existing READY → IN-PROGRESS walk below.
-      if (params.launchIntent === "principal-driven" && currentStatus === TASK_STATUS.TODO) {
-        await deps.taskService.setTaskStatus(taskId, TASK_STATUS.PLANNING);
-      }
-
-      const validPrecursor =
-        currentStatus === TASK_STATUS.IN_PROGRESS ||
-        (isUmbrella ? currentStatus === TASK_STATUS.PLANNING : currentStatus === TASK_STATUS.READY);
-
-      if (validPrecursor) {
+      const nextStatus = statusWrittenByStart(
+        currentStatus,
+        task?.kind || "implementation",
+        params.launchIntent
+      );
+      if (nextStatus) {
         if (currentStatus === TASK_STATUS.READY) {
-          try {
-            const specResult = await deps.taskService.getTaskSpecContent(taskId);
-            if (specResult) {
-              const uncheckedCriteria = specResult.content
-                .split("\n")
-                .filter((line) => /^\s*- \[ \]/.test(line))
-                .map((line) => line.trim());
-              if (uncheckedCriteria.length > 0) {
-                log.cliWarn(
-                  `Warning: Task ${taskId} has ${uncheckedCriteria.length} unchecked success criteria:\n${uncheckedCriteria
-                    .map((c) => `  ${c}`)
-                    .join("\n")}`
-                );
-              }
-            }
-          } catch (_specError) {
-            // Non-fatal
-          }
+          await warnAboutUncheckedCriteria(deps.taskService, taskId);
         }
-
-        await deps.taskService.setTaskStatus(taskId, TASK_STATUS.IN_PROGRESS);
+        await deps.taskService.setTaskStatus(taskId, nextStatus);
       }
     } catch (error) {
       log.cliWarn(`Warning: Failed to update status for task ${taskId}: ${getErrorMessage(error)}`);
@@ -1227,7 +1320,11 @@ export async function startSessionImpl(
     const ctx = await validatePreconditions(params, deps);
     return await executeMutations(ctx, params, deps);
   } catch (error) {
-    if (error instanceof MinskyError) {
+    if (
+      error instanceof MinskyError ||
+      error instanceof TaskOwnershipError ||
+      error instanceof StatusWriteDidNotPersistError
+    ) {
       throw error;
     } else {
       throw new MinskyError(`Failed to start session: ${getErrorMessage(error)}`, error);

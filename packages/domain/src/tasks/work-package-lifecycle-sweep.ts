@@ -31,6 +31,8 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { tasksTable } from "../storage/schemas/task-embeddings";
+import { taskConversationOwnersTable as owners } from "../storage/schemas/task-conversation-owners";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
 import { presenceClaimsTable } from "../storage/schemas/presence-claims-schema";
 import { workPackageMembersTable } from "../storage/schemas/work-package-schema";
 import { isTerminal } from "./workflows";
@@ -57,6 +59,7 @@ export interface SweepMember {
 }
 
 export interface SweepPackage {
+  hasVerifiedOwner?: boolean;
   id: string;
   status: string;
   claimedBy: string | null;
@@ -133,6 +136,10 @@ export function planPackageLifecycleSweep(
     if (closeDecision.reason === "zero-members") plan.zeroMembers.push(pkg.id);
 
     if (pkg.status === "IN-PROGRESS") {
+      if (pkg.hasVerifiedOwner) {
+        plan.keep.push({ id: pkg.id, status: pkg.status, reason: "verified-owner" });
+        continue;
+      }
       const releaseDecision = decideClaimRelease({
         claimedAtMs: pkg.claimedAtMs,
         lastPresenceMs: pkg.lastPresenceMs,
@@ -199,7 +206,10 @@ export function conversationIdOfClaim(claimedBy: string | null): string | null {
   return m?.[1] ?? null;
 }
 
-async function loadPackages(db: PostgresJsDatabase): Promise<SweepPackage[]> {
+async function loadPackages(
+  db: PostgresJsDatabase,
+  ownership?: TaskOwnershipConfig
+): Promise<SweepPackage[]> {
   const rows = await db
     .select({
       id: tasksTable.id,
@@ -217,6 +227,10 @@ async function loadPackages(db: PostgresJsDatabase): Promise<SweepPackage[]> {
   if (rows.length === 0) return [];
 
   const ids = rows.map((r) => r.id);
+  const claimed = ownership
+    ? await db.select({ id: owners.taskId }).from(owners).where(inArray(owners.taskId, ids))
+    : [];
+  const verifiedIds = new Set(claimed.map((row) => row.id));
   const memberRows = await db
     .select({
       packageTaskId: workPackageMembersTable.packageTaskId,
@@ -278,6 +292,7 @@ async function loadPackages(db: PostgresJsDatabase): Promise<SweepPackage[]> {
       id: r.id,
       status: String(r.status ?? ""),
       claimedBy: r.claimedBy,
+      hasVerifiedOwner: verifiedIds.has(r.id),
       claimedAtMs: r.claimedAt ? new Date(r.claimedAt).getTime() : null,
       members: membersByPackage.get(r.id) ?? [],
       lastPresenceMs: candidates.length > 0 ? Math.max(...candidates) : null,
@@ -288,10 +303,11 @@ async function loadPackages(db: PostgresJsDatabase): Promise<SweepPackage[]> {
 /** The sweep: plan over the live rows, apply when asked. */
 export async function runWorkPackageLifecycleSweep(
   db: PostgresJsDatabase,
-  options: LifecycleSweepOptions
+  options: LifecycleSweepOptions,
+  ownership?: TaskOwnershipConfig
 ): Promise<LifecycleSweepResult> {
   const nowMs = options.nowMs ?? Date.now();
-  const packages = await loadPackages(db);
+  const packages = await loadPackages(db, ownership);
   const plan = planPackageLifecycleSweep(packages, { nowMs, staleMs: options.staleMs });
   const applied: LifecycleSweepResult["applied"] = { closed: [], released: [], refused: [] };
   if (options.execute !== true) return { dryRun: true, plan, applied };
@@ -306,7 +322,8 @@ export async function runWorkPackageLifecycleSweep(
           `Completed by the package-lifecycle sweep (mt#5132, via ${options.via}): every member ` +
           `terminal — ${c.memberIds.join(", ")}.`,
       },
-      now
+      now,
+      ownership
     );
     if (outcome.ok) applied.closed.push(c.id);
     else applied.refused.push({ id: c.id, op: "close", reason: outcome.reason });
@@ -325,7 +342,8 @@ export async function runWorkPackageLifecycleSweep(
               : `the claimant's last presence at ${r.lastPresenceAt}`
           }.`,
       },
-      now
+      now,
+      { ownership, automatic: true }
     );
     if (outcome.ok) applied.released.push(r.id);
     else applied.refused.push({ id: r.id, op: "release", reason: outcome.reason });

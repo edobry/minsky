@@ -11,6 +11,7 @@ import type { ProjectScope } from "../project/scope";
 import type { TaskOrigin } from "../provenance/types";
 import type { TaskStatus } from "./taskConstants";
 import type { TaskKind } from "./workflows";
+import type { TaskOwnerView } from "./task-owner-view";
 
 /** Match the stored fields exactly, including an unset legacy status or unscoped project. */
 export interface TaskStatusSnapshot {
@@ -34,10 +35,13 @@ export interface TaskStatusSnapshot {
  */
 export interface StatusWriteOutcome {
   /**
-   * Records the write affected. 0 means the write did NOT persist and the caller
-   * must treat the operation as failed, regardless of the absence of an error.
+   * Zero is a failed write unless the backend verified an idempotent replay.
    */
   recordsAffected: number;
+  /** A verified retry may succeed without writing the row or sending a second event. */
+  replayed?: true;
+  /** Assigned by the backend together with the status, when it supports task ownership. */
+  ownerConversationId?: string | null;
 }
 
 /**
@@ -116,7 +120,7 @@ export interface TaskMetadata {
 /**
  * Task interface - just title and spec, no separate description
  */
-export interface Task {
+export interface Task extends TaskOwnerView {
   id: string;
   title: string;
   status: string;
@@ -152,6 +156,7 @@ export interface Task {
  * Minimal TaskBackend interface - handles both GI and Markdown backends
  */
 export interface TaskBackend {
+  readonly conversationOwnershipEnabled?: boolean;
   // ---- Core Identity ----
   name: string;
   prefix?: string;

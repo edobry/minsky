@@ -158,17 +158,10 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
       status = (await this.promptForStatus(previousStatus ?? "")) ?? "";
     }
 
-    // If no change, return a clear no-op message and skip update
-    if (status === previousStatus) {
-      const message = `Task ${validatedTaskId} status is already ${status} (no change)`;
-      return this.formatResult(
-        this.createSuccessResult(validatedTaskId, message, {
-          previousStatus,
-          newStatus: status,
-          changed: false,
-        }),
-        params.json
-      );
+    // If no change, return a clear no-op message and skip update. A repeated
+    // start goes on, so that only the conversation that owns the task gets a success.
+    if (status === previousStatus && !this.mustCheckOwner(status)) {
+      return this.unchangedResult(validatedTaskId, status, params.json);
     }
 
     // Set the task status
@@ -190,7 +183,22 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
       }
     );
 
-    const message = `Task ${validatedTaskId} status changed from ${previousStatus} to ${status}`;
+    if (result.unchanged) {
+      return this.unchangedResult(validatedTaskId, status, params.json);
+    }
+    const isOwnerReplay =
+      status === TASK_STATUS.IN_PROGRESS &&
+      result.recordsAffected === 0 &&
+      result.replayed === true &&
+      Boolean(result.ownerConversationId);
+    if (isOwnerReplay) {
+      return this.unchangedResult(validatedTaskId, status, params.json, { result });
+    }
+
+    // The task may have changed after the read above. Report the status the write was checked
+    // against when the service returns it.
+    const replacedStatus = result.previousStatus ?? previousStatus;
+    const message = `Task ${validatedTaskId} status changed from ${replacedStatus} to ${status}`;
     const closing = (result as { closing?: ByHandOutcome }).closing;
     this.debug("Task status set successfully");
 
@@ -208,7 +216,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
     // backend reports zero without raising, or if that throw regresses.
     assertStatusWritePersisted({
       taskId: validatedTaskId,
-      previousStatus: previousStatus ?? "unknown",
+      previousStatus: replacedStatus ?? "unknown",
       newStatus: status,
       recordsAffected: result.recordsAffected,
     });
@@ -217,7 +225,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
     // noticer; hidden from the activity feed's default actionable view.
     const change = {
       taskId: validatedTaskId,
-      previousStatus: previousStatus ?? null,
+      previousStatus: replacedStatus ?? null,
       newStatus: status,
     };
     const event = await sizingAtReady(
@@ -231,7 +239,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
 
     return this.formatResult(
       this.createSuccessResult(validatedTaskId, message, {
-        previousStatus,
+        previousStatus: replacedStatus,
         newStatus: status,
         changed: result.recordsAffected > 0,
         result,
@@ -243,6 +251,34 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
         ...(closing?.notSaved ? { closingNotSaved: closing.notSaved } : {}),
       }),
       params.json
+    );
+  }
+
+  /**
+   * Whether a task already in this status still needs its owner checked. Without an injected
+   * service the domain layer builds one, and only that layer can tell whether it checks owners.
+   */
+  private mustCheckOwner(status: string): boolean {
+    if (status !== TASK_STATUS.IN_PROGRESS) return false;
+    const taskService = this.getTaskService?.();
+    return !taskService || taskService.conversationOwnershipEnabled === true;
+  }
+
+  private unchangedResult(
+    taskId: string,
+    status: string,
+    json: boolean | undefined,
+    details: Record<string, unknown> = {}
+  ): unknown {
+    const message = `Task ${taskId} status is already ${status} (no change)`;
+    return this.formatResult(
+      this.createSuccessResult(taskId, message, {
+        previousStatus: status,
+        newStatus: status,
+        changed: false,
+        ...details,
+      }),
+      json
     );
   }
 
