@@ -113,6 +113,8 @@ export interface SessionActorDeps {
 }
 
 export interface SessionActorOptions {
+  /** Restrict an activity check to this caller. Omit to consider all workspace claims. */
+  actorId?: string;
   /** Overrides {@link DEFAULT_SESSION_ACTOR_RECENCY_MS} (mt#3103 SC5: a parameter, not a literal). */
   recencyThresholdMs?: number;
 }
@@ -233,6 +235,10 @@ export async function resolveSessionActor(
       cause: "store-unavailable",
       reason: `presence read failed (${err instanceof Error ? err.message : String(err)}) — cannot establish whether an actor is live`,
     };
+  }
+
+  if (options.actorId !== undefined) {
+    claims = claims.filter((claim) => claim.actorId === options.actorId);
   }
 
   if (claims.length === 0) {

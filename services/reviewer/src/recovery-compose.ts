@@ -12,6 +12,11 @@ import { eq, and, lt, asc } from "drizzle-orm";
 import type { ReviewerDb } from "./db/client";
 import { convergenceMetricsTable } from "./db/schemas/convergence-metrics-schema";
 import { composeReviewBody, type ComposeReviewResult } from "./compose-review";
+import {
+  bindSameReviewFindingCorrections,
+  type FindingCorrectionBinding,
+  type UnboundFindingCorrection,
+} from "./finding-correction-binding";
 import type { ReviewToolCall } from "./output-tools";
 import {
   applyMonotonicityRecovery,
@@ -84,6 +89,10 @@ export interface ComposeWithRecoveryResult {
    * to see the pipeline's net effect (mt#2685 review R1).
    */
   postRecoveryBlockingCount: number;
+  /** mt#7234: sole earlier blockers retracted by a later same-site correction. */
+  findingCorrectionBindings: ReadonlyArray<FindingCorrectionBinding>;
+  /** mt#7234: correction notes that could not retract a blocker. */
+  unboundFindingCorrections: ReadonlyArray<UnboundFindingCorrection>;
   /**
    * BLOCKING findings synthesized by Step 0 (mt#2685) — 0 or 1 (at most one
    * per review). Lets log/metric consumers distinguish "the model found N"
@@ -183,6 +192,11 @@ export interface ApplyRecoveryAndComposeOptions {
    * downgrades (no author response is in context to weigh).
    */
   commitMessagesForRefutation?: ReadonlyArray<string>;
+  /**
+   * True when this review ran in chunked mode (mt#7234). Binding refuses to
+   * retract across chunks even if only one chunk emitted conclude_review.
+   */
+  chunkedReview?: boolean;
 }
 
 export function applyRecoveryAndCompose(
@@ -413,6 +427,19 @@ export function applyRecoveryAndCompose(
     }
   }
 
+  // Step 3e: same-review correction binding (mt#7234). Runs AFTER the
+  // recovery passes so those passes still see the model's original
+  // severities, and BEFORE the final blocking count and composition so
+  // provenance, the check run and the posted body share one corrected list.
+  // The aggregator itself still never downgrades a BLOCKING finding.
+  const findingCorrection = bindSameReviewFindingCorrections([...toolCallsForComposition], {
+    chunkedReview: opts.chunkedReview === true,
+  });
+  toolCallsForComposition = findingCorrection.toolCalls;
+  postRecoveryBlockingCount = toolCallsForComposition.filter(
+    (tc) => tc.name === "submit_finding" && tc.args.severity === "BLOCKING"
+  ).length;
+
   // Step 4: compose. Spread to coerce the readonly local to the mutable
   // signature expected by composeReviewBody (which only reads).
   //
@@ -428,6 +455,8 @@ export function applyRecoveryAndCompose(
   // promotes to APPROVE normally.
   const composed = composeReviewBody([...toolCallsForComposition], {
     allowApprovePromotion: !demotedRequestChangesToComment,
+    findingCorrectionBindings: findingCorrection.bindings,
+    unboundFindingCorrections: findingCorrection.unbound,
   });
 
   return {
@@ -436,6 +465,8 @@ export function applyRecoveryAndCompose(
     downgrades,
     originalBlockingCount,
     postRecoveryBlockingCount,
+    findingCorrectionBindings: findingCorrection.bindings,
+    unboundFindingCorrections: findingCorrection.unbound,
     // 1 when Step 0 synthesized a finding, 0 otherwise (mt#2685 review R1:
     // the pass only ever synthesizes at most one finding per review, so
     // `applied` boolean and this count carry identical information — this

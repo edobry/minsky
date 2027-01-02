@@ -405,6 +405,9 @@ if (import.meta.main) {
         conversationId: conversationId as import("../../packages/domain/src/ids").ConversationId,
         workspaceSessionId: workspaceSessionId as string,
         cwd: input.cwd,
+        harness: (
+          await import("../../packages/domain/src/transcripts/agent-transcript-link-stub")
+        ).linkWriterStubHarnessForHookModule(import.meta.url),
       }),
       remainingMs()
     );

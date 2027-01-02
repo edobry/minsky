@@ -3172,11 +3172,11 @@
         },
         {
           "name": "start",
-          "description": "Start a new session",
+          "description": "Start a workspace or resume a READY task with its matching workspace UUID",
           "options": [
             {
               "flags": ["-t", "--task"],
-              "description": "Task ID to associate with the session (required if --description not provided)",
+              "description": "Task ID (required without --description). With the existing workspace UUID, a qualified ID such as mt#123 advances a READY implementation task to IN-PROGRESS.",
               "takesValue": true
             },
             {
@@ -3225,7 +3225,7 @@
             {
               "name": "sessionId",
               "required": false,
-              "description": "Session ID (optional, alternative to --task)"
+              "description": "Optional ID for a new workspace. To reuse a planning workspace, pass its full UUID here with --task and the matching qualified task ID."
             }
           ],
           "commandId": "session.start"
@@ -5593,6 +5593,41 @@
       "description": "PERSISTENCE commands",
       "subcommands": [
         {
+          "name": "preview-migrations",
+          "description": "Compare committed Minsky migrations with local origin/main. Source only. Does not check the target ledger, grant approval or apply migrations.",
+          "options": [
+            {
+              "flags": ["--project-id"],
+              "description": "Expected project UUID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--base-commit"],
+              "description": "Full verified origin/main commit ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--head-commit"],
+              "description": "Full committed workspace head ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--tree"],
+              "description": "Minsky tree only",
+              "takesValue": true,
+              "values": ["minsky"]
+            }
+          ],
+          "arguments": [
+            {
+              "name": "workspaceId",
+              "required": true,
+              "description": "Full registered workspace UUID"
+            }
+          ],
+          "commandId": "persistence.preview-migrations"
+        },
+        {
           "name": "migrate",
           "description": "Migrate session database between backends, or run schema migrations when no target is provided",
           "options": [
@@ -6137,7 +6172,7 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\". Optional homeResolutionPath tells Cockpit Home whether the operator can answer inline or should check a workspace first.",
               "options": [
                 {
                   "flags": ["--waiter-id"],
@@ -6187,6 +6222,12 @@
                   "flags": ["--downside-if-wrong"],
                   "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--parent-task-id"],
@@ -6323,6 +6364,12 @@
                   "flags": ["--metadata"],
                   "description": "Metadata keys to shallow-merge over existing metadata (editHistory and originalContent are reserved — provenance and the pre-edit content capture; caller-supplied values for either are ignored)",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--editor"],
