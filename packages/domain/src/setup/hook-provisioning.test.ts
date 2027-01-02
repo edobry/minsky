@@ -280,6 +280,13 @@ describe("path resolution", () => {
     expect(dir.length).toBeGreaterThan(0);
     expect(OBSERVABILITY_BASELINE_HOOKS.length).toBe(2);
   });
+
+  test("installs grok-conversation-identity with the run-state hook", () => {
+    // CI cold-start-hooks: installed record-conversation-run-state.ts exited 1
+    // with Cannot find module './grok-conversation-identity' because init copies
+    // BASELINE_INSTALL_FILES only. The support module must ship with the hook.
+    expect(BASELINE_INSTALL_FILES).toContain("grok-conversation-identity.ts");
+  });
 });
 
 // ---------------------------------------------------------------------------

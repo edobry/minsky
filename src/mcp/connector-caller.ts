@@ -21,6 +21,11 @@ import {
 import { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
 import { KNOWN_KINDS, normalizeClientInfoNameToKind } from "@minsky/domain/agent-identity/kinds";
 import { requestMetaOf, type RequestExtras } from "@minsky/domain/agent-identity/layer2";
+import {
+  consumeGrokConversationRecord,
+  grokConversationAgentId,
+  type GrokConversationStore,
+} from "@minsky/shared/grok-conversation-record";
 
 export { SCOPED_RULE_TOOL_NAMES };
 export { offloadIfSingleLockWait } from "./single-lock-client-wait-guard";
@@ -38,9 +43,12 @@ function isCodexClient(name: string | undefined): boolean {
 /** Client names select guidance only. Never use them to change a claim or permission. */
 export function injectCaller(
   input: ConnectorCallerInput & { args: Record<string, unknown>; extras?: RequestExtras },
-  takeSkip: (call: DuplicateSkip) => boolean = consumeDuplicateSkip
+  takeSkip: (call: DuplicateSkip) => boolean = consumeDuplicateSkip,
+  grokStore: GrokConversationStore = {}
 ): string {
-  const resolved = connectorCaller(input);
+  const grok = consumeGrokConversationRecord({ tool: input.tool, args: input.args }, grokStore);
+  const grokId = grok ? grokConversationAgentId(grok.conversationId) : null;
+  const resolved = grokId ? { callerActorId: grokId, agentId: grokId } : connectorCaller(input);
   input.args.callerActorId = resolved.callerActorId;
   // Always remove a supplied marker. Only a matching single-use hook record
   // may add the advisory. The self-reported IDs never select an identity.

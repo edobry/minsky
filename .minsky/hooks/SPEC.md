@@ -44,9 +44,9 @@ consideration that is not a rule:
    what broke tier 2 below (verified: a vendored copy failed module resolution on every event).
 
 2. **The observability baseline — the one hard rule, and it is not a convention**
-   (`record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts`, and their
-   contract module `types.ts`): the transitive import closure must be node stdlib +
-   same-directory files ONLY. No `@minsky/shared` either.
+   (`record-conversation-run-state.ts`, `transcript-ingest-on-session-end.ts`, their
+   contract module `types.ts`, and `grok-conversation-identity.ts`): the transitive import
+   closure must be node stdlib + same-directory files ONLY. No `@minsky/shared` either.
 
    This is the PRODUCT tier that `minsky init` provisions for other Minsky-managed projects
    (mt#3499, `packages/domain/src/setup/hook-provisioning.ts`) — as distinct from this repo's

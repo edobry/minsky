@@ -13,6 +13,11 @@ import {
   type DuplicateSkip,
 } from "@minsky/shared/connector-call-record";
 import {
+  consumeGrokConversationRecord,
+  writeGrokConversationRecord,
+  type GrokConversationFs,
+} from "@minsky/shared/grok-conversation-record";
+import {
   CONNECTOR_CLIENT_NAME,
   CONNECTOR_PROMPT_CALLER_ID,
   CONNECTOR_REFUSAL,
@@ -321,5 +326,72 @@ describe("the server", () => {
     const { callers } = await dispatchAs(CODEX_CLIENT, { title: crypto.randomUUID() });
 
     expect(callers).toHaveLength(1);
+  });
+});
+
+describe("Grok conversation identity", () => {
+  const CONV_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const CONV_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const WAIT_TOOL = "asks.wait-for-response";
+
+  function grokFs(): GrokConversationFs {
+    const files = new Map<string, string>();
+    return {
+      mkdir: () => {},
+      readdir: (dir) =>
+        [...files.keys()]
+          .filter((f) => f.startsWith(`${dir}/`))
+          .map((f) => f.slice(dir.length + 1)),
+      readFile: (file) => {
+        const data = files.get(file);
+        if (data === undefined) throw new Error("ENOENT");
+        return data;
+      },
+      writeFile: (file, data) => void files.set(file, data),
+      rename: (from, to) => {
+        files.set(to, files.get(from) ?? "");
+        files.delete(from);
+      },
+      unlink: (file) => {
+        files.delete(file);
+      },
+    };
+  }
+
+  test("two Grok conversation records inject distinct caller ids", () => {
+    const store = { fs: grokFs(), dir: "/grok", nowMs: NOW };
+    const argsA = { id: "ask-a", waiterId: "w-a" };
+    const argsB = { id: "ask-b", waiterId: "w-b" };
+    writeGrokConversationRecord({ tool: WAIT_TOOL, args: argsA, conversationId: CONV_A }, store);
+    writeGrokConversationRecord({ tool: WAIT_TOOL, args: argsB, conversationId: CONV_B }, store);
+    const inputA = {
+      clientName: "Cursor",
+      tool: WAIT_TOOL,
+      agentId: UNKNOWN_ID,
+      args: { ...argsA, callerActorId: "forged" },
+    };
+    const inputB = {
+      clientName: "Cursor",
+      tool: WAIT_TOOL,
+      agentId: UNKNOWN_ID,
+      args: { ...argsB, callerActorId: "forged" },
+    };
+    expect(injectCaller(inputA, () => false, store)).toBe(`com.spacex.grok:conv:${CONV_A}`);
+    expect(injectCaller(inputB, () => false, store)).toBe(`com.spacex.grok:conv:${CONV_B}`);
+    expect(inputA.args.callerActorId).toBe(`com.spacex.grok:conv:${CONV_A}`);
+    expect(consumeGrokConversationRecord({ tool: WAIT_TOOL, args: argsA }, store)).toBeNull();
+  });
+
+  test("MCP overwrite still replaces a forged callerActorId when no Grok record exists", () => {
+    const input = {
+      clientName: "Cursor",
+      tool: WAIT_TOOL,
+      agentId: UNKNOWN_ID,
+      args: { id: "ask-a", callerActorId: "forged" },
+    };
+    expect(injectCaller(input, () => false, { fs: grokFs(), dir: "/empty", nowMs: NOW })).toBe(
+      UNKNOWN_ID
+    );
+    expect(input.args.callerActorId).toBe(UNKNOWN_ID);
   });
 });

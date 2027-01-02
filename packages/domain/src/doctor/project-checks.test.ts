@@ -66,6 +66,7 @@ function healthyDeps(overrides: Partial<ProjectDoctorDeps> = {}): ProjectDoctorD
     path.join(INSTALL_DIR, "record-conversation-run-state.ts"),
     path.join(INSTALL_DIR, "transcript-ingest-on-session-end.ts"),
     path.join(INSTALL_DIR, "types.ts"),
+    path.join(INSTALL_DIR, "grok-conversation-identity.ts"),
   ]);
   return {
     resolveCallerHarness: () => "claude-code",

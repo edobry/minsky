@@ -37,6 +37,7 @@ import {
   defineCommand,
   type CommandExecutionContext,
 } from "../command-registry";
+import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
@@ -1383,7 +1384,7 @@ export async function createAsk(
     requestor: params.requestor ?? "minsky.agent:unknown",
     // mt#4476: server-injected, never caller-supplied. Trimmed-empty is treated as
     // absent so a blank injection cannot become a key nothing can match.
-    filedByAgentId: params.callerActorId?.trim() ? params.callerActorId.trim() : undefined,
+    filedByAgentId: resolveCallerActorId(params.callerActorId) ?? undefined,
     title: params.title,
     question: params.question,
     options: params.options,
@@ -1623,7 +1624,11 @@ export async function createAskWithFormLint(
   if (!waiterId) return created;
   if (!params.blocking) {
     if (ask.routingTarget !== "operator") return created;
-    const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
+    const waitCommand = backgroundWaitCommand(
+      ask.id,
+      waiterId,
+      resolveCallerActorId(params.callerActorId) ?? undefined
+    );
     return {
       ...created,
       waiterId,
@@ -1633,7 +1638,7 @@ export async function createAskWithFormLint(
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
     repo,
-    callerActorId: params.callerActorId,
+    callerActorId: resolveCallerActorId(params.callerActorId) ?? undefined,
   });
   return { ...created, wait };
 }
@@ -2046,7 +2051,12 @@ export function registerAsksCommands(
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
         if (params.waiterId) {
-          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId, workflow?.sleep);
+          return recoverBlockingAsk(
+            repo,
+            params.waiterId,
+            resolveCallerActorId(params.callerActorId) ?? undefined,
+            workflow?.sleep
+          );
         }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
@@ -2202,7 +2212,7 @@ export function registerAsksCommands(
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.respond"));
         const source = resolveAnswerSource({
           interface: context?.interface,
-          callerActorId: params.callerActorId,
+          callerActorId: resolveCallerActorId(params.callerActorId) ?? undefined,
           requested: params.responder,
         });
 
@@ -2355,7 +2365,7 @@ export function registerAsksCommands(
           ),
           classifierVersion: params.classifierVersion as string | undefined,
           requestor: params.requestor as string | undefined,
-          callerActorId: params.callerActorId as string | undefined,
+          callerActorId: resolveCallerActorId(params.callerActorId) ?? undefined,
           serviceStrategy: params.serviceStrategy as
             | "asap"
             | "scheduled"
@@ -2622,12 +2632,15 @@ export function registerAsksCommands(
           contextRefs: params.contextRefs as ContextRef[] | undefined,
           metadata: mergeHomeResolutionIntoEditMetadata(params as Record<string, unknown>),
           editor: params.editor as string | undefined,
-          callerActorId: params.callerActorId as string | undefined,
+          callerActorId: resolveCallerActorId(params.callerActorId) ?? undefined,
           waiterId: params.waiterId as string | undefined,
         });
         return {
           ask: edited.ask,
-          ...editing.editedReceiptFields(edited, params.callerActorId as string | undefined),
+          ...editing.editedReceiptFields(
+            edited,
+            resolveCallerActorId(params.callerActorId) ?? undefined
+          ),
           // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
           formWarnings: computeFormWarnings({
             kind: edited.ask.kind,

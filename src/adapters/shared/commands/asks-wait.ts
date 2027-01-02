@@ -27,6 +27,7 @@ import { isTerminal } from "@minsky/domain/ask/state-machine";
 import type { Ask } from "@minsky/domain/ask/types";
 import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
+import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
 import { PENDING_PRESENTATION } from "./asks-packaging-reminder";
 
@@ -282,7 +283,7 @@ async function waitForAsk(
     const wait = await waitForBlockingAsk(id, waiterId, {
       ...deps,
       claim: params.claim,
-      callerActorId: params.callerActorId,
+      callerActorId: resolveCallerActorId(params.callerActorId) ?? undefined,
       onProgress: ctx.onProgress,
     });
     // Creation has a packaging reminder. Renewal, including after recovery,
