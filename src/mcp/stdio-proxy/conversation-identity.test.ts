@@ -191,6 +191,15 @@ describe("resolveConversationAgentId", () => {
       expect(resolveConversationAgentId({ [CLAUDE_CODE_SESSION_ID_ENV]: bad })).toBeNull();
     }
   });
+
+  test("mt#7161: suppresses inherited CLAUDE_CODE_SESSION_ID when nearest harness is antigravity", () => {
+    expect(
+      resolveConversationAgentId({ [CLAUDE_CODE_SESSION_ID_ENV]: CONV_UUID }, "antigravity")
+    ).toBeNull();
+    expect(
+      resolveConversationAgentId({ [CLAUDE_CODE_SESSION_ID_ENV]: CONV_UUID }, "claude-code")
+    ).toBe(EXPECTED_AGENT_ID);
+  });
 });
 
 describe("redactAgentId", () => {

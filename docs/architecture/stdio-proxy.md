@@ -165,30 +165,44 @@ Paths through the proxy:
      reserved `__proxy_ready_probe_` prefix is reserved by the proxy; no
      external client should ever send a request with this prefix.
 
-## Conversation-identity injection (ADR-006 Phase 2)
+## Conversation-identity injection (ADR-006 Phase 2 & Layer 3)
 
-The proxy is the sending side of ADR-006's conversation-scoped agent identity. At
-construction it resolves `CLAUDE_CODE_SESSION_ID` — the conversation UUID Claude Code sets in
-the environment of every MCP server process it spawns — into
-`com.anthropic.claude-code:conv:<uuid>` (`conversation-identity.ts`). The inbound transform
-then stamps `_meta["io.minsky/agent_id"]` into every `tools/call` request at its existing
-parse point, so the inner server's Layer-2 reader (`readLayer2`) resolves a
-conversation-scoped identity instead of falling through to the per-process Layer-1 hash.
+The proxy is one of the sending sides of ADR-006's conversation-scoped agent identity
+(sharing `@minsky/domain/agent-identity/live-conversation` with the local-daemon shim).
+At construction it walks its process ancestry once via `resolveHarness` to find the
+nearest known harness (`claude`, `agy`, `antigravity`, `Antigravity`, or
+`language_server`):
 
-Rules, all enforced by `injectAgentIdMeta`:
+- When the nearest harness is Claude Code (`claude`), the proxy caches that harness PID
+  and resolves the spawn-time fallback from `CLAUDE_CODE_SESSION_ID` into
+  `com.anthropic.claude-code:conv:<uuid>`. On each inbound `tools/call`,
+  `resolveLiveConversationAgentId` prefers the SessionStart-written
+  `<harness pid> -> conversation id` mapping (cached with a short TTL and re-walked on
+  miss so in-process conversation switches such as `/clear` take effect without a
+  respawn) and falls back to the spawn-time env value in hookless environments.
+- When the nearest harness is a non-Claude client (such as Antigravity launched from a
+  Claude Code shell), the proxy records no Claude harness PID and suppresses any
+  inherited `CLAUDE_CODE_SESSION_ID`.
+- As a defense-in-depth guard when the spawn-time ancestry walk cannot identify the
+  parent process, the inbound transform also observes `params.clientInfo.name` on
+  `initialize` and suppresses stamping an incompatible `com.anthropic.claude-code`
+  agentId onto another recognized client (for example `antigravity-client`), leaving
+  native metadata such as `_meta["antigravity.google/conversation_id"]` intact for
+  Layer 2 resolution (`com.google.antigravity:conv:<id>`).
 
-- Only `tools/call` requests are stamped; every other frame (initialize, ping,
+Rules enforced by `injectAgentIdMeta` and the inbound transform:
+
+- Only `tools/call` requests are stamped; every other frame (`initialize`, `ping`,
   notifications, responses) passes through byte-identical.
 - An already-declared `_meta["io.minsky/agent_id"]` is preserved, never overwritten —
-  forward-compatible with subagent-grain declarations that flow through the same
-  proxy.
-- Absent or non-UUID env value → no injection at all (hookless environments and manual
-  invocations keep today's Layer-1 behavior).
+  forward-compatible with subagent-grain declarations that flow through the same proxy.
+- Absent or non-UUID env value (or a suppressed non-Claude client) → no injection at all,
+  so callers with native Layer 2 metadata resolve via Layer 2 and hookless environments
+  keep Layer 1 behavior.
 
-The env value is fixed at proxy spawn: an in-process conversation switch (`/clear`,
-in-process resume) attributes calls to the pre-switch conversation until the next reconnect
-respawns the proxy. See ADR-006 §Layer 3 for the upgrade path. E2E verification:
-`scripts/verify-conv-identity-injection.ts`.
+See ADR-006 §Layer 3 for the mapping contract. E2E verification:
+`scripts/verify-conv-identity-injection.ts` and
+`scripts/verify-conversation-pid-mapping.ts`.
 
 ## `__proxy_restart_server` tool contract
 

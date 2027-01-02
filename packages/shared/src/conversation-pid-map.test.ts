@@ -17,6 +17,7 @@ import {
   processLiveness,
   pruneDeadMappings,
   readConversationMapping,
+  resolveHarness,
   resolveHarnessPid,
   writeConversationMapping,
 } from "./conversation-pid-map";
@@ -148,6 +149,116 @@ describe("resolveHarnessPid — the rule writer and reader must share (mt#3900)"
     // macOS reports a bare name, Linux may report a path. Both must match.
     const readInfo = tree({ 100: { ppid: 1, comm: "claude" } });
     expect(resolveHarnessPid(100, readInfo)).toBe(100);
+  });
+});
+
+describe("nested Antigravity under Claude Code (mt#7161)", () => {
+  function tree(entries: Record<number, { ppid: number; comm: string }>) {
+    return (pid: number) => entries[pid] ?? null;
+  }
+
+  test("stops at `agy` and never walks past it to an ancestor `claude`", () => {
+    // shell -> agy -> shell -> claude
+    const readInfo = tree({
+      10: { ppid: 20, comm: "sh" },
+      20: { ppid: 30, comm: "agy" },
+      30: { ppid: 40, comm: "zsh" },
+      40: { ppid: 1, comm: "claude" },
+    });
+    expect(resolveHarness(10, readInfo)).toEqual({ pid: 20, harness: "antigravity" });
+    expect(resolveHarnessPid(10, readInfo)).toBeNull();
+  });
+
+  test("stops at `antigravity` (the binary Homebrew `agy` execs) before `claude`", () => {
+    // Hook or shim under `agy` 1.6.4: /opt/homebrew/.../antigravity -> zsh -> claude
+    const readInfo = tree({
+      10: { ppid: 11, comm: "bun" }, // session-start.ts
+      11: { ppid: 12, comm: "bun" }, // antigravity-bridge.ts
+      12: { ppid: 20, comm: "sh" }, // minsky-hook.sh
+      20: { ppid: 30, comm: "antigravity" },
+      30: { ppid: 40, comm: "zsh" },
+      40: { ppid: 1, comm: "claude" },
+      // Claude chat's own MCP shim still resolves Claude's pid.
+      50: { ppid: 40, comm: "bun" },
+      // Worker's own MCP shim stops at `antigravity`, never reading Claude's pid.
+      60: { ppid: 20, comm: "bun" },
+    });
+    expect(resolveHarness(10, readInfo)).toEqual({ pid: 20, harness: "antigravity" });
+    expect(resolveHarness(60, readInfo)).toEqual({ pid: 20, harness: "antigravity" });
+    expect(resolveHarness(50, readInfo)).toEqual({ pid: 40, harness: "claude-code" });
+    expect(resolveHarnessPid(10, readInfo)).toBeNull();
+    expect(resolveHarnessPid(60, readInfo)).toBeNull();
+    expect(resolveHarnessPid(50, readInfo)).toBe(40);
+  });
+
+  test("stops at Antigravity desktop app (`language_server` / `Antigravity`) before `claude`", () => {
+    const readInfo = tree({
+      10: { ppid: 20, comm: "sh" },
+      20: { ppid: 21, comm: "language_server" },
+      21: { ppid: 30, comm: "Antigravity" },
+      30: { ppid: 40, comm: "zsh" },
+      40: { ppid: 1, comm: "claude" },
+    });
+    expect(resolveHarnessPid(10, readInfo)).toBeNull();
+  });
+
+  test("matches full-path `comm` values for Antigravity processes", () => {
+    const readInfo = tree({
+      10: { ppid: 20, comm: "/bin/sh" },
+      20: { ppid: 30, comm: "/opt/homebrew/Caskroom/antigravity-cli/1.6.4/antigravity" },
+      30: { ppid: 40, comm: "/bin/zsh" },
+      40: { ppid: 1, comm: "/usr/local/bin/claude" },
+    });
+    expect(resolveHarnessPid(10, readInfo)).toBeNull();
+  });
+
+  test("a Claude session started INSIDE Antigravity still resolves its own `claude` pid", () => {
+    // Opposite nesting: hook -> sh -> claude -> zsh -> language_server -> Antigravity.
+    // Nearest harness wins.
+    const readInfo = tree({
+      10: { ppid: 20, comm: "sh" },
+      20: { ppid: 30, comm: "claude" },
+      30: { ppid: 40, comm: "zsh" },
+      40: { ppid: 50, comm: "language_server" },
+      50: { ppid: 1, comm: "Antigravity" },
+    });
+    expect(resolveHarnessPid(10, readInfo)).toBe(20);
+  });
+
+  test("starting an `agy` worker under Claude leaves Claude's mapping intact (running and after exit)", () => {
+    const io = memoryIo();
+    const CLAUDE_PID = 77174;
+    const AGY_PID = 80001;
+    const readInfo = tree({
+      // Claude chat A's hook and shim
+      100: { ppid: CLAUDE_PID, comm: "sh" },
+      101: { ppid: CLAUDE_PID, comm: "bun" },
+      [CLAUDE_PID]: { ppid: 1, comm: "claude" },
+      // `agy` worker started from Claude's shell
+      200: { ppid: 201, comm: "sh" },
+      201: { ppid: AGY_PID, comm: "bun" },
+      [AGY_PID]: { ppid: 202, comm: "antigravity" },
+      202: { ppid: CLAUDE_PID, comm: "zsh" },
+    });
+
+    // Chat A records its own conversation on startup.
+    const claudePid = resolveHarnessPid(100, readInfo);
+    expect(claudePid).toBe(CLAUDE_PID);
+    writeConversationMapping(claudePid as number, CONV_A, "startup", io, STARTED_EARLIER);
+
+    // Worker starts under Claude's shell: its walk must NOT return Claude's pid.
+    const workerPid = resolveHarnessPid(200, readInfo);
+    expect(workerPid).toBeNull();
+    if (workerPid !== null) {
+      writeConversationMapping(workerPid, CONV_B, "startup", io, STARTED_LATER);
+    }
+
+    // Chat A's reader still sees CONV_A (both while worker runs and after).
+    const claudeReaderPid = resolveHarnessPid(101, readInfo);
+    expect(claudeReaderPid).toBe(CLAUDE_PID);
+    expect(
+      readConversationMapping(claudeReaderPid as number, io, () => STARTED_EARLIER, ALIVE)
+    ).toBe(CONV_A);
   });
 });
 

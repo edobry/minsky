@@ -48,6 +48,7 @@
 
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { parseAgentId, serializeAgentId } from "@minsky/domain/agent-identity/format";
+import { normalizeClientInfoNameToKind, type KnownKind } from "@minsky/domain/agent-identity/kinds";
 import {
   PROCESS_AGENT_ID_META_KEY,
   getDefaultProcessSignals,
@@ -61,22 +62,30 @@ import {
 } from "@minsky/domain/agent-identity/baggage";
 import {
   CLAUDE_CODE_SESSION_ID_ENV,
+  isAgentIdCompatibleWithClientKind,
   resolveConversationAgentIdFromEnv,
+  resolveHarness,
   resolveHarnessPid,
   resolveLiveConversationAgentId,
+  type HarnessKind,
 } from "@minsky/domain/agent-identity/live-conversation";
 import type { JsonRpcMessage } from "./protocol";
 
 export { AGENT_ID_META_KEY, BAGGAGE_META_KEY, PROCESS_AGENT_ID_META_KEY };
 
-export { CLAUDE_CODE_SESSION_ID_ENV, resolveHarnessPid, resolveLiveConversationAgentId };
+export {
+  CLAUDE_CODE_SESSION_ID_ENV,
+  resolveHarness,
+  resolveHarnessPid,
+  resolveLiveConversationAgentId,
+};
 
 /**
  * Resolve the conversation-scoped agentId from the process environment.
  *
  * Returns `com.anthropic.claude-code:conv:<uuid>` when
  * `CLAUDE_CODE_SESSION_ID` holds a UUID, or null when the var is absent,
- * empty, or not UUID-shaped.
+ * empty, not UUID-shaped, or when `harness` names a non-Claude client (mt#7161).
  *
  * This is the SPAWN-TIME value. It is the correct FALLBACK — and the only
  * source at all in a hookless environment — but it is not what a writer should
@@ -84,9 +93,10 @@ export { CLAUDE_CODE_SESSION_ID_ENV, resolveHarnessPid, resolveLiveConversationA
  * the live pid mapping and falls back to this.
  */
 export function resolveConversationAgentId(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  harness?: HarnessKind | null
 ): string | null {
-  return resolveConversationAgentIdFromEnv(env);
+  return resolveConversationAgentIdFromEnv(env, harness);
 }
 
 /**
@@ -207,6 +217,12 @@ export class ShimProcessIdentity {
     this.cachedAgentId = null;
   }
 
+  /** Normalized kind of the client observed in `initialize`, or null before handshake. */
+  clientKind(): KnownKind | null {
+    if (this.clientInfoName === undefined) return null;
+    return normalizeClientInfoNameToKind(this.clientInfoName);
+  }
+
   /** The declared process id, computed once per client name. */
   agentId(): string {
     if (this.cachedAgentId === null) {
@@ -221,6 +237,24 @@ export class ShimProcessIdentity {
     }
     return this.cachedAgentId;
   }
+}
+
+/**
+ * Whether `conversationAgentId` may be stamped for the client observed by
+ * `processIdentity` (mt#7161).
+ *
+ * When a non-Claude MCP client such as Antigravity (`antigravity-client`) is
+ * launched from a Claude Code shell, the shim can inherit Claude's environment.
+ * Stamping a `com.anthropic.claude-code` agentId onto that client's `tools/call`
+ * frames would shadow the client's own `_meta["antigravity.google/conversation_id"]`
+ * at the daemon. Refuse to stamp a Claude Code agentId when `initialize`
+ * identified a different recognized client.
+ */
+export function allowsConversationStampForClient(
+  conversationAgentId: string,
+  processIdentity: ShimProcessIdentity | undefined
+): boolean {
+  return isAgentIdCompatibleWithClientKind(conversationAgentId, processIdentity?.clientKind());
 }
 
 /**

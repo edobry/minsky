@@ -22,7 +22,13 @@ import { defaultStartTimeOf } from "../../packages/domain/src/conversation-run-s
 import type { TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
 import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import { clockShiftSource } from "../../tests/clock-shift";
-import { bootstrapCloudMachine, CLOUD_BUN, type CloudBootstrapDeps } from "./session-start";
+import {
+  bootstrapCloudMachine,
+  CLOUD_BUN,
+  recordConversationMapping,
+  type CloudBootstrapDeps,
+} from "./session-start";
+import { resolveHarness } from "../../packages/shared/src/conversation-pid-map";
 import type { ExecResult } from "./types";
 
 const HOOK = join(import.meta.dir, "session-start.ts");
@@ -403,5 +409,56 @@ describe("the packages on a cloud machine", () => {
     const packageFile = readFileSync(join(import.meta.dir, "..", "..", "package.json"), "utf8");
     const { scripts } = JSON.parse(packageFile) as { scripts: Record<string, string> };
     expect(scripts["prepare"]).toContain("bun run src/hooks/compile-after-move.ts prepare");
+  });
+});
+
+describe("recordConversationMapping (mt#7161)", () => {
+  const CLAUDE_CHAT = "cc49e097-9f80-4d90-9e13-1dc306506773";
+  const WORKER_CHAT = "7f85e127-091c-4931-af28-27efe76c2907";
+
+  test("writes nothing when the hook runs under agy/antigravity inside a Claude shell", () => {
+    const tree: Record<number, { ppid: number; comm: string }> = {
+      10: { ppid: 20, comm: "sh" },
+      20: { ppid: 30, comm: "antigravity" },
+      30: { ppid: 40, comm: "zsh" },
+      40: { ppid: 1, comm: "claude" },
+    };
+    const writes: Array<{ pid: number; id: string; source?: string }> = [];
+
+    const wrote = recordConversationMapping(
+      { session_id: WORKER_CHAT, source: "startup" },
+      {
+        resolveHarness: () => resolveHarness(10, (pid) => tree[pid] ?? null),
+        writeMapping: (pid, id, source) => {
+          writes.push({ pid, id, source });
+          return true;
+        },
+      }
+    );
+
+    expect(wrote).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
+  test("still writes the mapping when the nearest harness is Claude Code", () => {
+    const tree: Record<number, { ppid: number; comm: string }> = {
+      10: { ppid: 40, comm: "sh" },
+      40: { ppid: 1, comm: "claude" },
+    };
+    const writes: Array<{ pid: number; id: string; source?: string }> = [];
+
+    const wrote = recordConversationMapping(
+      { session_id: CLAUDE_CHAT, source: "startup" },
+      {
+        resolveHarness: () => resolveHarness(10, (pid) => tree[pid] ?? null),
+        writeMapping: (pid, id, source) => {
+          writes.push({ pid, id, source });
+          return true;
+        },
+      }
+    );
+
+    expect(wrote).toBe(true);
+    expect(writes).toEqual([{ pid: 40, id: CLAUDE_CHAT, source: "startup" }]);
   });
 });

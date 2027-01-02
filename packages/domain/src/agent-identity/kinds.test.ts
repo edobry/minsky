@@ -21,6 +21,10 @@ describe("normalizeClientInfoNameToKind", () => {
     // OpenAI Codex variants
     ["codex-tui", KNOWN_KINDS.CODEX],
     ["codex_vscode", KNOWN_KINDS.CODEX],
+    // Google Antigravity (desktop app and agy CLI — observed in daemon fallback log, mt#7161)
+    ["antigravity-client", KNOWN_KINDS.ANTIGRAVITY],
+    ["antigravity", KNOWN_KINDS.ANTIGRAVITY],
+    ["Antigravity-Client", KNOWN_KINDS.ANTIGRAVITY],
     // Other known harnesses
     ["cursor", KNOWN_KINDS.CURSOR],
     ["grok", KNOWN_KINDS.GROK],

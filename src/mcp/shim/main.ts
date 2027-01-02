@@ -19,10 +19,11 @@
 
 import {
   ShimProcessIdentity,
+  allowsConversationStampForClient,
   injectAgentIdMeta,
   injectProcessAgentIdMeta,
   resolveConversationAgentId,
-  resolveHarnessPid,
+  resolveHarness,
   resolveLiveConversationAgentId,
 } from "./identity";
 import { stripUnsupportedCapabilities } from "./capabilities";
@@ -129,6 +130,15 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
 
+  // mt#4440 + mt#7161: walk the ancestor chain ONCE at startup when the caller
+  // did not supply explicit test overrides. Knowing the nearest harness lets us
+  // both key the Claude PID map and suppress inherited `CLAUDE_CODE_SESSION_ID`
+  // when a non-Claude client (e.g. `agy`) was launched from a Claude shell.
+  const detectedHarness =
+    deps.harnessPid !== undefined || deps.conversationAgentId !== undefined
+      ? null
+      : resolveHarness();
+
   // The spawn-time env value. It is the FALLBACK, never the stamped id on its
   // own: Claude Code freezes `CLAUDE_CODE_SESSION_ID` in this process's
   // environment when it spawns us, and a `/clear` changes the conversation
@@ -137,7 +147,7 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
   const conversationAgentId =
     deps.conversationAgentId !== undefined
       ? deps.conversationAgentId
-      : resolveConversationAgentId();
+      : resolveConversationAgentId(process.env, detectedHarness?.harness);
 
   // mt#4440: the harness-pid SEED for the live mapping lookup. The ancestor walk
   // shells out to `ps`, and the pid cannot change for this process's lifetime,
@@ -154,7 +164,9 @@ export function runShim(options: ShimOptions, deps: ShimDeps = {}): DaemonClient
       ? deps.harnessPid
       : deps.conversationAgentId !== undefined
         ? null
-        : resolveHarnessPid();
+        : detectedHarness?.harness === "claude-code"
+          ? detectedHarness.pid
+          : null;
 
   // Resolved PER FRAME rather than once, which is the whole fix: the mapping a
   // SessionStart hook writes is what notices a `/clear`, and a value computed at
@@ -251,7 +263,10 @@ export async function handleLine(
   ctx.processIdentity?.observe(msg);
 
   let outgoing = msg;
-  if (ctx.conversationAgentId) {
+  if (
+    ctx.conversationAgentId &&
+    allowsConversationStampForClient(ctx.conversationAgentId, ctx.processIdentity)
+  ) {
     const injected = injectAgentIdMeta(msg, ctx.conversationAgentId);
     if (injected) outgoing = injected;
   } else if (ctx.processIdentity) {

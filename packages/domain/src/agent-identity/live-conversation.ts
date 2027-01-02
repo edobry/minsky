@@ -32,9 +32,15 @@
  * @see packages/shared/src/conversation-pid-map.ts — the mapping this reads
  */
 
-import { isValidAgentId } from "./format";
-import { KNOWN_KINDS } from "./kinds";
-import { readConversationMapping, resolveHarnessPid } from "@minsky/shared/conversation-pid-map";
+import { isValidAgentId, parseAgentId } from "./format";
+import { KNOWN_KINDS, type KnownKind } from "./kinds";
+import {
+  readConversationMapping,
+  resolveHarness,
+  resolveHarnessPid,
+  type HarnessKind,
+  type ResolvedHarness,
+} from "@minsky/shared/conversation-pid-map";
 import { UUID_RE } from "@minsky/shared/constants";
 
 /** Env var Claude Code sets on every MCP server process it spawns. */
@@ -46,16 +52,20 @@ export const CLAUDE_CODE_SESSION_ID_ENV = "CLAUDE_CODE_SESSION_ID";
  *
  * Shared by the env path and the pid-mapping path so both emit an id the
  * canonical validator accepts — a divergence here would be invisible until an
- * agentId was silently dropped downstream.
+ * agentId was silently dropped downstream. Defaults to Claude Code's kind for
+ * backward compatibility; callers with another harness pass its `KnownKind`.
  */
-export function toConversationAgentId(sessionId: string): string | null {
+export function toConversationAgentId(
+  sessionId: string,
+  kind: KnownKind = KNOWN_KINDS.CLAUDE_CODE
+): string | null {
   // Conservative on purpose: only stamp when the value is unambiguously a conversation
   // UUID; anything else falls through rather than fabricating an id. UUID_RE accepts ANY
   // RFC-4122 variant rather than gating on v4: Claude Code does not document a version
   // guarantee for its conversation ids, and a future switch (e.g. to time-ordered v7)
   // should keep working without a change here. Non-UUID shapes are still rejected.
   if (!UUID_RE.test(sessionId)) return null;
-  const agentId = `${KNOWN_KINDS.CLAUDE_CODE}:conv:${sessionId.toLowerCase()}`;
+  const agentId = `${kind}:conv:${sessionId.toLowerCase()}`;
   // Defensive round-trip through the canonical validator so a drift in the
   // format rules can never make a writer emit an id the reader rejects.
   return isValidAgentId(agentId) ? agentId : null;
@@ -66,8 +76,10 @@ export function toConversationAgentId(sessionId: string): string | null {
  *
  * Returns `com.anthropic.claude-code:conv:<uuid>` when
  * `CLAUDE_CODE_SESSION_ID` holds a UUID, or null when the var is absent,
- * empty, or not UUID-shaped (hookless environments, non-Claude-Code parents,
- * manual invocations).
+ * empty, not UUID-shaped, or when `harness` identifies a non-Claude client
+ * (mt#7161: an `agy` worker launched from Claude's shell can inherit
+ * `CLAUDE_CODE_SESSION_ID` and must not stamp Claude Code's id onto its own
+ * MCP requests, where it would shadow `antigravity.google/conversation_id`).
  *
  * This is the SPAWN-TIME value and it goes stale the moment an in-process
  * conversation switch (`/clear`, resume, fork) changes the conversation without
@@ -76,11 +88,32 @@ export function toConversationAgentId(sessionId: string): string | null {
  * {@link resolveLiveConversationAgentId} over calling this directly.
  */
 export function resolveConversationAgentIdFromEnv(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  harness?: HarnessKind | null
 ): string | null {
+  if (harness !== undefined && harness !== null && harness !== "claude-code") return null;
   const raw = env[CLAUDE_CODE_SESSION_ID_ENV];
   if (typeof raw !== "string") return null;
   return toConversationAgentId(raw.trim());
+}
+
+/**
+ * Whether `conversationAgentId` may be stamped onto `tools/call` frames for a
+ * client whose `initialize` handshake identified `observedClientKind` (mt#7161).
+ *
+ * Shared by both wire writers (the local-daemon shim and the stdio proxy) so
+ * neither stamps an inherited `com.anthropic.claude-code` agentId onto a
+ * different recognized client such as Antigravity (`antigravity-client`), even
+ * if the spawn-time `ps` ancestor walk failed.
+ */
+export function isAgentIdCompatibleWithClientKind(
+  conversationAgentId: string,
+  observedClientKind: KnownKind | null | undefined
+): boolean {
+  if (!observedClientKind || observedClientKind === KNOWN_KINDS.UNKNOWN) return true;
+  const parsed = parseAgentId(conversationAgentId);
+  if (!parsed) return true;
+  return parsed.kind === observedClientKind;
 }
 
 /**
@@ -210,4 +243,4 @@ export function resolveLiveConversationAgentId(
  * like a bigger change than it is, and this module exists precisely because
  * that adoption did not happen once already.
  */
-export { resolveHarnessPid };
+export { resolveHarness, resolveHarnessPid, type HarnessKind, type ResolvedHarness };

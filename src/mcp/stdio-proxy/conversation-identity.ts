@@ -51,6 +51,7 @@ import {
   resolveConversationAgentIdFromEnv,
   resolveLiveConversationAgentId,
   resetConversationMappingCache,
+  type HarnessKind,
 } from "@minsky/domain/agent-identity/live-conversation";
 import type { JsonRpcMessage } from "./tools";
 
@@ -68,16 +69,16 @@ export {
  *
  * Returns `com.anthropic.claude-code:conv:<uuid>` when
  * `CLAUDE_CODE_SESSION_ID` holds a UUID, or null when the var is absent,
- * empty, or not UUID-shaped (hookless environments, non-Claude-Code parents,
- * manual proxy invocations).
+ * empty, not UUID-shaped, or when `harness` names a non-Claude client (mt#7161).
  *
  * Thin wrapper over the shared implementation, kept because callers and tests
  * address it by this name.
  */
 export function resolveConversationAgentId(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  harness?: HarnessKind | null
 ): string | null {
-  return resolveConversationAgentIdFromEnv(env);
+  return resolveConversationAgentIdFromEnv(env, harness);
 }
 
 export { redactAgentId } from "@minsky/domain/agent-identity/format";

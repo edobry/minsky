@@ -51,7 +51,9 @@ import {
   injectAgentIdMeta,
   redactAgentId,
 } from "./conversation-identity";
-import { resolveHarnessPid } from "@minsky/shared/conversation-pid-map";
+import { normalizeClientInfoNameToKind, type KnownKind } from "@minsky/domain/agent-identity/kinds";
+import { isAgentIdCompatibleWithClientKind } from "@minsky/domain/agent-identity/live-conversation";
+import { resolveHarness } from "@minsky/shared/conversation-pid-map";
 import { armChildMemoryCeiling, writeChildBreachRecord } from "./child-memory-ceiling";
 import type { MemoryCeilingBreach, StoppableWatcher } from "../orphan-exit";
 
@@ -283,6 +285,15 @@ export class MinskyStdioProxy {
   private readonly harnessPid: number | null;
 
   /**
+   * Normalized client kind observed from the client's `initialize` handshake
+   * (`params.clientInfo.name`), or null before handshake (mt#7161). Used to
+   * suppress an inherited `com.anthropic.claude-code` stamp when a different
+   * recognized client (such as `antigravity-client`) connects through a proxy
+   * whose spawn-time `ps` walk returned null.
+   */
+  private observedClientKind: KnownKind | null = null;
+
+  /**
    * Bounded tail of the current child's stderr output (mt#2830). Reset on
    * each new spawn (`spawnChild()`); appended to as stderr chunks arrive;
    * truncated to `STDERR_TAIL_MAX_CHARS`. Read by `onChildClose` to attach
@@ -370,16 +381,11 @@ export class MinskyStdioProxy {
       this.childCommand = resolved.command;
       this.childArgs = resolved.args;
     }
-    this.conversationAgentId =
-      options.conversationAgentId !== undefined
-        ? options.conversationAgentId
-        : resolveConversationAgentId();
-
-    // mt#3900: the ancestor walk shells out to `ps`, and the answer cannot
-    // change for this process's lifetime — so resolve it once here, never per
-    // frame. null means "no harness ancestor found" (manual invocation, a
-    // non-Claude-Code parent, tests), in which case the per-frame resolution
-    // below degrades to the spawn-time env value exactly as before.
+    // mt#3900 + mt#7161: the ancestor walk shells out to `ps`, and the answer
+    // cannot change for this process's lifetime — so resolve it once here, never
+    // per frame. Knowing the nearest harness lets us both key the Claude PID map
+    // and suppress inherited `CLAUDE_CODE_SESSION_ID` when a non-Claude client
+    // (such as `agy`) was launched from a Claude shell.
     //
     // A caller that supplied `conversationAgentId` explicitly is CONTROLLING
     // identity — including `null` for "identity inactive" — so the mapping must
@@ -387,12 +393,24 @@ export class MinskyStdioProxy {
     // the mapping. Without this, a test asking for an inactive identity would
     // still get one from whatever mapping happens to exist on the machine
     // running the suite, which is exactly what surfaced here.
+    const detectedHarness =
+      options.harnessPid !== undefined || options.conversationAgentId !== undefined
+        ? null
+        : resolveHarness();
+
+    this.conversationAgentId =
+      options.conversationAgentId !== undefined
+        ? options.conversationAgentId
+        : resolveConversationAgentId(process.env, detectedHarness?.harness);
+
     this.harnessPid =
       options.harnessPid !== undefined
         ? options.harnessPid
         : options.conversationAgentId !== undefined
           ? null
-          : resolveHarnessPid();
+          : detectedHarness?.harness === "claude-code"
+            ? detectedHarness.pid
+            : null;
   }
 
   /**
@@ -405,6 +423,18 @@ export class MinskyStdioProxy {
    */
   private currentConversationAgentId(): string | null {
     return resolveLiveConversationAgentId(this.harnessPid, this.conversationAgentId);
+  }
+
+  /** Record the client's normalized kind from an `initialize` request. */
+  private observeInitializeClient(msg: JsonRpcMessage): void {
+    if (msg.method !== "initialize") return;
+    const params = msg.params;
+    if (!params || typeof params !== "object" || Array.isArray(params)) return;
+    const clientInfo = params["clientInfo"];
+    if (!clientInfo || typeof clientInfo !== "object" || Array.isArray(clientInfo)) return;
+    const name = (clientInfo as Record<string, unknown>)["name"];
+    if (typeof name !== "string" || name.length === 0) return;
+    this.observedClientKind = normalizeClientInfoNameToKind(name);
   }
 
   /**
@@ -892,6 +922,7 @@ export class MinskyStdioProxy {
         }
         try {
           const msg = JSON.parse(line) as JsonRpcMessage;
+          proxy.observeInitializeClient(msg);
           if (isProxyRestartRequest(msg)) {
             // Handle locally — do NOT forward to child.
             proxy.handleProxyRestart(msg).catch((err: Error) => {
@@ -906,8 +937,14 @@ export class MinskyStdioProxy {
           // case the raw line passes through byte-identical below.
           // mt#3900: resolved per frame (cached) so an in-process conversation
           // switch is picked up without a respawn — NOT the spawn-time field.
+          // mt#7161: refuse to stamp a Claude Code agentId when `initialize`
+          // identified a different recognized client (e.g. `antigravity-client`),
+          // so an inherited env var never shadows native client metadata.
           const liveAgentId = proxy.currentConversationAgentId();
-          if (liveAgentId) {
+          if (
+            liveAgentId &&
+            isAgentIdCompatibleWithClientKind(liveAgentId, proxy.observedClientKind)
+          ) {
             const injected = injectAgentIdMeta(msg, liveAgentId);
             if (injected) {
               t.push(`${JSON.stringify(injected)}\n`);

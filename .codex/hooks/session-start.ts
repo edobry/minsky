@@ -13,8 +13,9 @@ import { type TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet
 import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
 import { type ExecResult, execSync, readInput, writeOutput } from "./types";
 import {
-  resolveHarnessPid,
+  resolveHarness,
   writeConversationMapping,
+  type ResolvedHarness,
 } from "../../packages/shared/src/conversation-pid-map";
 
 interface StartInput {
@@ -55,19 +56,35 @@ async function readStartInput(): Promise<StartInput | null> {
  *
  * Never throws and never blocks: a hook must not fail the event it observes.
  */
-function recordConversationMapping(input: StartInput | null): void {
+export interface RecordConversationMappingDeps {
+  resolveHarness?: () => ResolvedHarness | null;
+  writeMapping?: (harnessPid: number, conversationId: string, source?: string) => boolean;
+}
+
+export function recordConversationMapping(
+  input: StartInput | null,
+  deps: RecordConversationMappingDeps = {}
+): boolean {
   try {
     const conversationId = input?.session_id;
-    if (typeof conversationId !== "string" || conversationId.length === 0) return;
+    if (typeof conversationId !== "string" || conversationId.length === 0) return false;
 
-    const harnessPid = resolveHarnessPid();
-    if (harnessPid === null) return;
+    const findHarness = deps.resolveHarness ?? resolveHarness;
+    const writeMapping = deps.writeMapping ?? writeConversationMapping;
 
-    writeConversationMapping(harnessPid, conversationId, input?.source);
+    // mt#7161: only Claude Code uses the `<claude-pid> -> conversationId` map.
+    // A start hook running inside Antigravity (`agy` or desktop app) stops at
+    // that client in the process tree and must never write an entry for an
+    // ancestor `claude` process.
+    const found = findHarness();
+    if (!found || found.harness !== "claude-code") return false;
+
+    return writeMapping(found.pid, conversationId, input?.source);
   } catch {
     // intentional-swallow: identity recording is best-effort. A failure means
     // the proxy falls back to the spawn-time env value — the pre-mt#3900
     // behavior — which is degraded but never wrong-by-fabrication.
+    return false;
   }
 }
 
