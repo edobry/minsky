@@ -79,6 +79,7 @@ import {
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
 import { startAntigravityCapture } from "../../cockpit/antigravity-capture";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
+import { startCodexTranscriptWatcher } from "../../cockpit/codex-transcript-watcher";
 import { startTranscriptSaveDelayMeter } from "../../cockpit/transcript-save-delay";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
@@ -840,6 +841,7 @@ export function createStartCommand(): Command {
       // sessions become searchable without an exit/manual ingest/reboot.
       const chatTails = new ChatTails();
       const stopTranscriptWatcher = startTranscriptWatcher({ tails: chatTails });
+      const stopCodexTranscriptWatcher = startCodexTranscriptWatcher();
       // Save-delay meter (mt#6099): every five seconds, how long the oldest line of a
       // chat file has waited for the database. It reads the files and the database
       // itself, so it also notices a watcher that gets no events. `/api/health` shows it.
@@ -959,6 +961,7 @@ export function createStartCommand(): Command {
         stopAskStateSweeper();
         stopTopologySweeper();
         stopTranscriptWatcher();
+        stopCodexTranscriptWatcher();
         stopTranscriptSaveDelayMeter();
         stopTranscriptSweep();
         stopAntigravityCapture();
