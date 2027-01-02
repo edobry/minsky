@@ -479,10 +479,6 @@ test("a changed meter rate reassesses the same stop line without changing a dire
     earliest: start + 7 * hour,
     latest: start + 10 * hour,
   });
-  expect(check(null)?.rateReview?.newWorkStops).toEqual({
-    state: "unknown",
-    reason: "promotions-unreadable",
-  });
   expect(check(null)?.rateReview).toBeNull();
   expect(check([])?.rateReview?.newWorkStops).toMatchObject({
     state: "at",
@@ -490,6 +486,76 @@ test("a changed meter rate reassesses the same stop line without changing a dire
   });
   expect(check(confirmedBoost({ surfaces: ["api"] }))?.rateReview).toBeNull();
   expect(readPaceCheckpoint(db)?.effective).toEqual([]);
+});
+
+test("an unreadable promotion history keeps the comparison key and files no review", () => {
+  using db = new Database(":memory:");
+  const events = confirmedBoost();
+  const tick = (promotionEvents: readonly PromotionEvent[] | null) => pricedTick(promotionEvents);
+  checkStoredPace(db, tick([]));
+  checkStoredPace(db, tick(events));
+  expect(checkStoredPace(db, tick(null)).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, tick(events)).view?.rateReview).toBeNull();
+  const journal = paceJournal(db, {
+    now: () => start,
+    currentIssuer: () => null,
+    requestId() {
+      throw new Error("no issue");
+    },
+  });
+  expect(journal.notices().filter((n) => n.reason === "plan-review")).toHaveLength(1);
+});
+
+test("an unreadable first history leaves the next successful read as the baseline", () => {
+  using db = new Database(":memory:");
+  expect(checkStoredPace(db, pricedTick(null)).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, pricedTick(confirmedBoost())).view?.rateReview).toBeNull();
+});
+
+test("recovery after an unreadable history still reviews a real term change", () => {
+  using db = new Database(":memory:");
+  const events = confirmedBoost();
+  checkStoredPace(db, pricedTick([]));
+  checkStoredPace(db, pricedTick(events));
+  expect(checkStoredPace(db, pricedTick(null)).view?.rateReview).toBeNull();
+  expect(checkStoredPace(db, pricedTick([])).view?.rateReview?.levels).toEqual(["shared-week"]);
+  const journal = paceJournal(db, {
+    now: () => start,
+    currentIssuer: () => null,
+    requestId() {
+      throw new Error("no issue");
+    },
+  });
+  expect(journal.notices().filter((n) => n.reason === "plan-review")).toHaveLength(2);
+});
+
+test("renewal jitter within one minute still reviews a withdrawn offer", () => {
+  using db = new Database(":memory:");
+  const events = confirmedBoost();
+  checkStoredPace(db, pricedTick([]));
+  checkStoredPace(db, pricedTick(events));
+  const withdrawn = events.concat({
+    seq: events.length + 1,
+    appliedAt: chosenAt,
+    change: promotionChangeSchema.parse({ action: "withdraw", id: "winter" }),
+  });
+  const later = start + hour;
+  const base = pricedTick(withdrawn);
+  if (!base.claude || !Array.isArray(base.claude.readings)) throw new Error("missing meter");
+  const last = base.claude.readings[base.claude.readings.length - 1];
+  if (!last) throw new Error("missing reading");
+  const jittered = {
+    ...base,
+    now: later,
+    claude: {
+      ...base.claude,
+      readings: [
+        ...base.claude.readings,
+        { ...last, observedAt: later, receivedAt: later, resetAt: last.resetAt + 400 },
+      ],
+    },
+  };
+  expect(checkStoredPace(db, jittered).view?.rateReview?.levels).toEqual(["shared-week"]);
 });
 
 test.each([

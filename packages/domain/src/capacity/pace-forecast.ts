@@ -82,6 +82,20 @@ export const promotionTimingUnknown = (reason: string) =>
 export const unmodelledPeaks = (offers: readonly MeterOffer[]) =>
   offers.some((offer) => offer.uncertain.some((term) => term.startsWith("peak-exceptions-")));
 
+/** A due reset that does not depend on discount pace: exhausted level or grant lapses before renewal. */
+function dueIndependentOfDiscountPace(
+  due: ResetDue,
+  reset: ResetInput,
+  shared: Read<LevelNow>,
+  fable: Read<LevelNow>
+): boolean {
+  if (due.state !== "now") return false;
+  if (!failed(shared) && reset.expiresAt <= shared.value.renewsAt) return true;
+  if (!failed(fable) && fable.value.usedPercent >= FULL_PERCENT) return true;
+  if (!failed(shared) && shared.value.usedPercent >= FULL_PERCENT) return true;
+  return false;
+}
+
 /** Each case on its own: the measured one no longer carries the alternatives. */
 export function paceCases({ alternatives = [], ...measured }: PaceRange): readonly PaceCase[] {
   return [measured, ...alternatives];
@@ -367,6 +381,7 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
       ? promotionTimingUnknown(read.reason)
       : paceCases(read.value).some((c) => c.discounts?.length);
   const revised = affected(sharedPace) || affected(fablePace);
+  const paceIndependent = dueIndependentOfDiscountPace(due, reset.value, shared, fable);
   const sharedLine = Math.min(
     lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
     RESET_AT_PERCENT
@@ -374,7 +389,7 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   const lowerStopReached =
     sharedLine < RESET_AT_PERCENT && !failed(shared) && shared.value.usedPercent >= sharedLine;
   const immediate: { rule: ResetRule; levelPercent: number } | null =
-    due.state === "now" && !revised
+    due.state === "now" && (!revised || paceIndependent)
       ? due
       : lowerStopReached
         ? { rule: STOP_LINE_RULE, levelPercent: sharedLine }

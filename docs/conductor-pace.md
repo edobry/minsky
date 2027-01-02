@@ -367,8 +367,12 @@ operator's existing stop line. If a deferred query leaves too few readings to pr
 time, the review records that uncertainty. The next query keeps its original due time.
 
 The first reading sets a baseline. Restarting the job or repeating the same input cannot
-issue a second review. A change of owner or renewal starts a new comparison. A missing
-reading preserves the comparison key only. A review grants no work and sends no message.
+issue a second review. A change of owner or renewal starts a new comparison. Renewal times
+for one week may differ by up to a minute and still count as the same period. A missing
+reading preserves the comparison key only. An unreadable promotion history also keeps the
+last known terms and files no review. The next successful read of those same terms is
+silent. If that successful read is the first comparison, it sets the baseline. A review
+grants no work and sends no message.
 
 `forecastOfferBasis` reports whether Conductor could read the signed-in account’s promotion
 history. An empty history permits the ordinary forecast. An unreadable history leaves the measured

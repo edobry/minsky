@@ -7,7 +7,7 @@ import { LEVEL_IDS, type LevelId } from "./pace-read-types";
 import { planInForce, type StoredPacePlan } from "./pace-plan";
 import { claudeMeterOffers, foldPromotions, type PromotionEvent } from "./promotions";
 import type { RecentReading } from "./recent-history";
-import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
+import { FABLE_SCOPE, SAME_RENEWAL_MS, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import type { WindowState } from "./service-pace";
 
 export interface ClaudeHistory {
@@ -41,6 +41,10 @@ export const ratePosition = z.object({
   terms: z.array(term).nullable(),
 });
 type Position = z.infer<typeof ratePosition>;
+
+function sameRenewal(a: number, b: number): boolean {
+  return Math.abs(a - b) <= SAME_RENEWAL_MS;
+}
 
 function levelFor({ allowance }: WindowState): LevelId | null {
   if (allowance.limitId !== "claude") return null;
@@ -90,7 +94,9 @@ function reassess(
         w.allowance.limitId === r.limitId &&
         w.allowance.scope === r.scope &&
         w.allowance.durationMinutes === r.durationMinutes &&
-        w.resetAt === r.resetAt &&
+        w.resetAt !== null &&
+        r.resetAt !== null &&
+        sameRenewal(w.resetAt, r.resetAt) &&
         r.observedAt <= now &&
         r.receivedAt <= now
     )
@@ -130,7 +136,7 @@ export function reviewClaudeRates(
           w.program === "claude" &&
           w.subject === p.owner &&
           levelFor(w) === p.level &&
-          (w.resetAt === null || w.resetAt === p.resetAt)
+          (w.resetAt === null || sameRenewal(w.resetAt, p.resetAt))
       )
   );
   if (!history) return { positions: retained, review: null };
@@ -148,8 +154,19 @@ export function reviewClaudeRates(
       continue;
     }
     const { resetAt } = row;
+    const old = prior.find(
+      (p) => p.owner === owner && p.level === level && sameRenewal(p.resetAt, resetAt)
+    );
+    if (promotionEvents === null) {
+      const held =
+        old ??
+        retained.find(
+          (p) => p.owner === owner && p.level === level && sameRenewal(p.resetAt, resetAt)
+        );
+      if (held) positions.push(held);
+      continue;
+    }
     const terms = termsFor(entries, level, now, resetAt);
-    const old = prior.find((p) => p.owner === owner && p.level === level && p.resetAt === resetAt);
     if (old && !isDeepStrictEqual(old.terms, terms)) levels.push(level);
     positions.push({ owner, level, resetAt, terms });
   }

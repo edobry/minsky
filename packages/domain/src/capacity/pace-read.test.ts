@@ -525,6 +525,68 @@ describe("measured Claude subscription use across a promotion", () => {
     expect(view(90).needsPrincipal).toMatchObject({ item: PRESS_RESET });
   });
 
+  test.each(["present", "unknown"])(
+    "peak uncertainty does not defer a reset when Fable is exhausted",
+    (peakExceptions) => {
+      const now = end - HOUR_MS;
+      const renews = now + 2 * HOUR_MS;
+      const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);
+      const promotionEvents = [
+        ...offer({ peakExceptions }),
+        ...grant.map((e) => ({ ...e, seq: e.seq + 2 })),
+      ];
+      const weekly = [50, 50.5, 51].flatMap((used, i) => {
+        const at = now - HOUR_MS + (i * HOUR_MS) / 2;
+        return [reading(SHARED, used, at, renews), reading(FABLE, 100, at, renews)];
+      });
+      const payload = read({ now, weekly, recent: weekly, promotionEvents, plans: [] });
+      expect(payload.reset).toMatchObject({ state: "now", moment: { when: { state: "reached" } } });
+      expect(payload.needsPrincipal).toMatchObject({ item: PRESS_RESET });
+    }
+  );
+
+  test("peak uncertainty does not defer a reset that expires before renewal", () => {
+    const now = end - HOUR_MS;
+    const renews = now + 8 * HOUR_MS;
+    const grant = resetConfirmed(now - HOUR_MS * 4, now + 2 * HOUR_MS);
+    const promotionEvents = [
+      ...offer({ peakExceptions: "unknown" }),
+      ...grant.map((e) => ({ ...e, seq: e.seq + 2 })),
+    ];
+    const weekly = [92, 93.5, 95].flatMap((used, i) => {
+      const at = now - HOUR_MS + (i * HOUR_MS) / 2;
+      return [reading(SHARED, used, at, renews), reading(FABLE, 20, at, renews)];
+    });
+    const payload = read({
+      now,
+      weekly,
+      recent: weekly,
+      promotionEvents,
+      plans: [
+        stored(1, now - HOUR_MS, { chosenAt: now - HOUR_MS, course: [], stopLinePercent: 95 }),
+      ],
+    });
+    expect(payload.reset.state).toBe("now");
+    expect(payload.needsPrincipal).toMatchObject({ item: PRESS_RESET });
+  });
+
+  test("peak uncertainty does not defer an exhausted Fable reset with sparse samples", () => {
+    const now = end - HOUR_MS;
+    const renews = now + 2 * HOUR_MS;
+    const grant = resetConfirmed(now - HOUR_MS * 4, now + 8 * HOUR_MS);
+    const promotionEvents = [
+      ...offer({ peakExceptions: "unknown" }),
+      ...grant.map((e) => ({ ...e, seq: e.seq + 2 })),
+    ];
+    const shared = [50, 50.5, 51].map((used, i) =>
+      reading(SHARED, used, now - HOUR_MS + (i * HOUR_MS) / 2, renews)
+    );
+    const weekly = [...shared, reading(FABLE, 100, now, renews)];
+    const payload = read({ now, weekly, recent: weekly, promotionEvents, plans: [] });
+    expect(payload.reset).toMatchObject({ state: "now", moment: { when: { state: "reached" } } });
+    expect(payload.needsPrincipal).toMatchObject({ item: PRESS_RESET });
+  });
+
   test("a changed or withdrawn offer cannot reuse its earlier confirmation", () => {
     const ordinary = forecast(beforeExpiry, undefined, []);
     const changed = offer({ provenFactor: null })[0];

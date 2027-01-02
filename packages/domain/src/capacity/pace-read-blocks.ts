@@ -7,8 +7,9 @@
  * `resetStrategy` says, and in addition the stop line of the plan in force, which
  * `capacity recommend` does not read. `resetStrategy` is handed the pace `capacity recommend` hands
  * it (`strategyPaces`), not the paces this read shows, so from the same stored readings the two
- * agree wherever no plan states a stop line under the rule level, and this read never says "not
- * yet" where recommend says "now". A use seen in the readings is reported, never recorded. Readings
+ * agree wherever no plan states a stop line under the rule level. When promotion terms leave the
+ * pace unknown, this read still reports a reset as due if a level is already full or the grant
+ * expires before renewal. A use seen in the readings is reported, never recorded. Readings
  * that cannot be read leave what is left of a reset unknown, never the recorded count. Pure: no
  * clock and no store.
  *

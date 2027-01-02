@@ -439,7 +439,8 @@ export interface ForecastOffer {
    * `proven-discount`: the pace rises by the proven factor when the offer ends.
    * `conditional-range`: the effect is not proven, so every time and every unused amount is the
    * range over `factorBounds`; no factor is chosen.
-   * `unknown`: offers overlap, and the level has no forecast.
+   * `unknown`: offers overlap, or peak exceptions are present or unknown, and the level has no
+   * forecast.
    */
   readonly basis: "measured-pace" | "proven-discount" | "conditional-range" | "unknown";
   /** The factor proven for all use this level counts. */
