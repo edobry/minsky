@@ -14,12 +14,16 @@ import { inspectPaceDuties, type PaceDuty, type DutyStatus } from "./service-pac
 
 import { limitGuide, reviewPlans, type ReviewInput, type TrackedPlan } from "./service-pace-review";
 
+import { reviewClaudeRates, type ClaudeHistory } from "./service-pace-terms";
+
 export interface PaceInput extends ReviewInput {
+  readonly claudeHistory?: ClaudeHistory;
   readonly notice: ResetBasis | null;
   readonly duties: readonly PaceDuty[];
 }
 
 export interface Comparison {
+  readonly claudeRates?: ReturnType<typeof reviewClaudeRates>["positions"];
   readonly readings: PaceSnapshot;
   readonly anchors: readonly PaceGuide[];
   /** An expired or temporarily missing direction still supersedes every older revision. */
@@ -163,12 +167,22 @@ export function comparePace(input: PaceInput, prior?: Comparison) {
     anchors.push(reason || !old ? next : old);
     return next;
   });
+  const rates = reviewClaudeRates(now, input.claudeHistory, readings.windows, prior?.claudeRates);
   const snapshot: Comparison = {
+    ...(rates.positions.length ? { claudeRates: rates.positions } : {}),
     readings: readings.snapshot,
     anchors,
     lastDirections,
     duties: audit.items,
     plans,
   };
-  return { changes, guides, manual: [...manual], openedReviews, pendingReviews, snapshot };
+  return {
+    changes,
+    rateReview: rates.review,
+    guides,
+    manual: [...manual],
+    openedReviews,
+    pendingReviews,
+    snapshot,
+  };
 }

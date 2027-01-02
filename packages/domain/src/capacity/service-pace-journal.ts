@@ -2,6 +2,7 @@
 import type { Database } from "bun:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { ratePosition } from "./service-pace-terms";
 import { limitGuide } from "./service-pace-review";
 import { comparePace, type Comparison, type PaceEvent, type PaceInput } from "./service-pace-cycle";
 import {
@@ -173,6 +174,7 @@ const checkpoint = z.object({
   revision: z.int().positive(),
   recordedAt: z.int().positive(),
   comparison: z.object({
+    claudeRates: z.array(ratePosition).optional(),
     readings: z.object({ entries: z.array(z.object({ row: binding, gapOpen: z.boolean() })) }),
     anchors: z.array(z.object({ window: binding, policy: accepted.nullable() })),
     lastDirections: z.array(accepted),
@@ -406,6 +408,9 @@ export function paceJournal(db: Database, host: Host) {
         const insert = db.query("INSERT INTO kept(name,value) VALUES(?,?)");
         const changes = [
           ...view.changes,
+          ...(view.rateReview
+            ? [{ reason: "plan-review" as const, trigger: "claude-rate", ...view.rateReview }]
+            : []),
           ...view.openedReviews.map((_, reviewIndex) => ({
             reason: "plan-review" as const,
             reviewIndex,

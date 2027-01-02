@@ -12,8 +12,8 @@
  * renewal is kept while the level that calls for it does not fill before the renewal, as
  * `capacity recommend` keeps it. A stop line of the plan's own, under the rule level, is not kept
  * for: it stops new work whether or not the week would fill, so reaching it calls for the reset.
- * Whether that moment has come is not decided here: `ResetDue` says
- * it, so the forecast and the reset's state follow one rule. At the moment the shared week falls
+ * An explicit reset trigger still applies. A prediction that the week will renew first
+ * must also hold at the measured pace after any promotion ends. At the moment the shared week falls
  * by what the reset gives back by its terms (`expectedBack`) and goes on at the same pace; until
  * then it runs as it does without a reset. That the provider gives it back is the offer's term,
  * not a measurement.
@@ -41,6 +41,7 @@ import {
   type Scenario,
   type When,
 } from "./pace-read-types";
+import type { MeterDiscount, MeterOffer } from "./promotions";
 import { RESET_AT_PERCENT } from "./reset-strategy";
 import { SAME_RENEWAL_MS, expectedBack } from "./reset-use";
 
@@ -52,9 +53,52 @@ export interface LevelNow {
   readonly readAt: number;
 }
 
-export interface PaceRange {
+/** The slowest and the fastest measured pace, on an ordinary-hour basis under a discount. */
+export interface PaceCase {
   readonly slow: number;
   readonly fast: number;
+  readonly discounts?: readonly MeterDiscount[];
+}
+
+/**
+ * The pace to forecast with. `alternatives` is set when an offer's effect is not proven: the pace
+ * itself is then the case in which the offer changes nothing, and each alternative the case in
+ * which it holds at its greatest factor. The level at any instant lies between the cases for every
+ * factor between them, so a forecast is the range over all cases and picks none.
+ */
+export interface PaceRange extends PaceCase {
+  readonly alternatives?: readonly PaceCase[];
+}
+
+/** An answer that differs with what a confirmed offer turns out to do. */
+export const OFFER_EFFECT_UNPROVEN = "offer-effect-unproven";
+const OFFERS_OVERLAP = "offers-overlap";
+const PEAK_RATE_UNAVAILABLE = "peak-rate-unavailable";
+
+/** A missing promotion bound invalidates both reset timing and allowance ordering. */
+export const promotionTimingUnknown = (reason: string) =>
+  [OFFERS_OVERLAP, PEAK_RATE_UNAVAILABLE, "promotions-unreadable"].includes(reason);
+
+export const unmodelledPeaks = (offers: readonly MeterOffer[]) =>
+  offers.some((offer) => offer.uncertain.some((term) => term.startsWith("peak-exceptions-")));
+
+/** A due reset that does not depend on discount pace: exhausted level or grant lapses before renewal. */
+function dueIndependentOfDiscountPace(
+  due: ResetDue,
+  reset: ResetInput,
+  shared: Read<LevelNow>,
+  fable: Read<LevelNow>
+): boolean {
+  if (due.state !== "now") return false;
+  if (!failed(shared) && reset.expiresAt <= shared.value.renewsAt) return true;
+  if (!failed(fable) && fable.value.usedPercent >= FULL_PERCENT) return true;
+  if (!failed(shared) && shared.value.usedPercent >= FULL_PERCENT) return true;
+  return false;
+}
+
+/** Each case on its own: the measured one no longer carries the alternatives. */
+export function paceCases({ alternatives = [], ...measured }: PaceRange): readonly PaceCase[] {
+  return [measured, ...alternatives];
 }
 
 /** A level that could not be read, or a pace that could not be measured, with its reason. */
@@ -66,16 +110,102 @@ export interface Lines {
   readonly stopLine: Known<number>;
 }
 
-/** The slowest and the fastest pace measured; the first reason when none was. */
-export function paceRange(measures: readonly PaceMeasure[]): Read<PaceRange> {
-  const paces = measures.flatMap((m) => (m.known ? [m.perHour] : []));
-  if (paces.length > 0) return { value: { slow: Math.min(...paces), fast: Math.max(...paces) } };
-  const [first] = measures;
-  return { reason: first === undefined || first.known ? "no-readings" : first.reason };
+/** Count each part of the measurement once, even across a change of terms. */
+function meterHours(from: number, to: number, discounts: readonly MeterDiscount[]) {
+  let duration = Math.max(0, to - from);
+  for (const d of discounts) {
+    const covered = Math.max(0, Math.min(to, d.endsAt) - Math.max(from, d.startsAt));
+    duration -= covered - covered / d.factor;
+  }
+  return duration / HOUR_MS;
 }
 
-const hoursTo = (from: number, line: number, perHour: number): number =>
-  from >= line ? 0 : perHour > 0 ? (line - from) / perHour : Infinity;
+function earliestDiscount(offer: MeterOffer) {
+  if (offer.proven) return offer.proven;
+  return [...offer.hypothetical].sort((a, b) => a.startsAt - b.startsAt)[0];
+}
+
+/** A handover exactly at expiry has no shared interval. */
+export function overlappingOffers(offers: readonly MeterOffer[]) {
+  const ordered = [...offers].sort((a, b) => a.endsAt - b.endsAt);
+  return ordered.some((offer, i) => {
+    const previous = ordered[i - 1];
+    return (
+      previous !== undefined && previous.endsAt > (earliestDiscount(offer)?.startsAt ?? -Infinity)
+    );
+  });
+}
+
+export function paceRange(
+  measures: readonly PaceMeasure[],
+  offers: readonly MeterOffer[] = []
+): Read<PaceRange> {
+  // Even one current reading can be closer to the limit than another meter.
+  // Preserve this ambiguity for ordering before looking for a measured rate.
+  if (unmodelledPeaks(offers)) return { reason: PEAK_RATE_UNAVAILABLE };
+  if (overlappingOffers(offers)) return { reason: OFFERS_OVERLAP };
+  const measured = measures.flatMap((m) => (m.known ? [m] : []));
+  if (measured.length === 0) {
+    const [first] = measures;
+    return { reason: first === undefined || first.known ? "no-readings" : first.reason };
+  }
+  const under = (discounts: readonly MeterDiscount[]): PaceCase => {
+    const paces = measured.map((m) => {
+      if (!discounts.length) return m.perHour;
+      const elapsed = (m.to - m.from) / HOUR_MS;
+      return m.perHour * (elapsed / meterHours(m.from, m.to, discounts));
+    });
+    const range = { slow: Math.min(...paces), fast: Math.max(...paces) };
+    return discounts.length ? { ...range, discounts } : range;
+  };
+  if (!offers.some((o) => o.changesForecast)) return { value: under([]) };
+  const past = [...offers].sort((a, b) => a.endsAt - b.endsAt);
+  const last = past.pop();
+  if (!last) return { value: under([]) };
+  // Earlier terms affect the measured cost in one direction. Their lowest
+  // and highest coverage bound the ordinary rates without enumerating every subset.
+  const histories = [past.flatMap((o) => (o.proven ? [o.proven] : []))];
+  if (past.some((o) => !o.proven)) {
+    histories.push(past.flatMap((o) => earliestDiscount(o) ?? []));
+  }
+  const options = last.proven ? [last.proven] : [undefined, ...last.hypothetical];
+  const [first, ...alternatives] = histories.flatMap((history) =>
+    options.map((d) => under(d ? [...history, d] : history))
+  );
+  if (!first) return { reason: OFFER_EFFECT_UNPROVEN };
+  return { value: alternatives.length ? { ...first, alternatives } : first };
+}
+
+/** Spend ordinary-equivalent time in expiry order, including gaps at ordinary cost. */
+function projection(range: PaceCase, bound: "slow" | "fast") {
+  const perHour = range[bound];
+  const { discounts = [] } = range;
+  return {
+    used: (from: number, to: number) => perHour * meterHours(from, to, discounts),
+    reaches(from: number, used: number, line: number) {
+      if (used >= line) return from;
+      if (perHour === 0) return Infinity;
+      let remaining = ((line - used) / perHour) * HOUR_MS;
+      let at = from;
+      for (const term of discounts) {
+        if (term.endsAt <= at) continue;
+        const start = Math.max(at, term.startsAt);
+        const gap = start - at;
+        if (remaining <= gap) return at + remaining;
+        remaining -= gap;
+        const cost = (term.endsAt - start) / term.factor;
+        if (remaining <= cost) return start + remaining * term.factor;
+        remaining -= cost;
+        at = term.endsAt;
+      }
+      return at + remaining;
+    },
+  };
+}
+
+type Projection = ReturnType<typeof projection>;
+
+const BOUNDS = ["fast", "slow"] as const;
 
 /** One time for each pace used, as a range; a time at or after the renewal is never reached. */
 function between(now: number, renewsAt: number, times: readonly number[]): When {
@@ -94,9 +224,10 @@ function between(now: number, renewsAt: number, times: readonly number[]): When 
 export function reach(now: number, level: LevelNow, line: number, pace: Read<PaceRange>): When {
   if (level.usedPercent >= line) return { state: "reached" };
   if (failed(pace)) return whenUnknown(pace.reason);
-  const at = (perHour: number) =>
-    level.readAt + hoursTo(level.usedPercent, line, perHour) * HOUR_MS;
-  return between(now, level.renewsAt, [at(pace.value.fast), at(pace.value.slow)]);
+  const times = paceCases(pace.value).flatMap((c) =>
+    BOUNDS.map((bound) => projection(c, bound).reaches(level.readAt, level.usedPercent, line))
+  );
+  return between(now, level.renewsAt, times);
 }
 
 const forLines = (lines: Lines, when: (line: number) => When): Scenario => ({
@@ -151,8 +282,8 @@ export type ResetDue =
   | { readonly state: "later" };
 
 interface Pace {
-  readonly shared: number;
-  readonly fable: number;
+  readonly shared: Projection;
+  readonly fable: Projection;
 }
 
 interface Pressed {
@@ -174,8 +305,8 @@ function pressAfter(
   perHour: Pace,
   reset: ResetInput
 ): Pressed | "share-unknown" {
-  const levelThen = (level: LevelNow, pace: number) =>
-    Math.min(FULL_PERCENT, level.usedPercent + (pace * Math.max(0, at - level.readAt)) / HOUR_MS);
+  const levelThen = (level: LevelNow, pace: Projection) =>
+    Math.min(FULL_PERCENT, level.usedPercent + pace.used(level.readAt, at));
   const sharedThen = levelThen(shared, perHour.shared);
   const back = expectedBack(
     reset.clears,
@@ -197,13 +328,13 @@ function pressedAt(
   reset: ResetInput,
   keptNow: boolean
 ): Pressed | typeof RENEWS_FIRST | "share-unknown" {
-  const dueAt = (level: LevelNow, line: number, pace: number, keepable: boolean): number => {
+  const dueAt = (level: LevelNow, line: number, pace: Projection, keepable: boolean): number => {
     // As `capacity recommend` keeps it: a reset valid after the renewal is not used on a level
     // that does not fill before the renewal.
-    const fills = level.readAt + hoursTo(level.usedPercent, FULL_PERCENT, pace) * HOUR_MS;
+    const fills = pace.reaches(level.readAt, level.usedPercent, FULL_PERCENT);
     const outlives = reset.expiresAt > level.renewsAt && fills >= level.renewsAt;
     if (keepable && (keptNow || outlives)) return Infinity;
-    return level.readAt + hoursTo(level.usedPercent, line, pace) * HOUR_MS;
+    return pace.reaches(level.readAt, level.usedPercent, line);
   };
   // The plan's own stop line stops new work whether or not the week would fill.
   const sharedDue = dueAt(shared, sharedLine, perHour.shared, sharedLine === RESET_AT_PERCENT);
@@ -243,25 +374,41 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   if (failed(reset)) {
     return { scenario: unknownScenario(reset.reason), moment: noMoment(reset.reason) };
   }
-  // That the moment has come is the rule's word and needs no pace; the times after it do.
-  const reached: ResetMoment | null =
-    due.state === "now"
-      ? { when: { state: "reached" }, rule: known(due.rule), ruleLevelPercent: due.levelPercent }
-      : null;
+  // The ordinary rule looks back further than this projection. When terms
+  // change, use the measured cases for both keeping and spending the grant.
+  const affected = (read: Read<PaceRange>) =>
+    failed(read)
+      ? promotionTimingUnknown(read.reason)
+      : paceCases(read.value).some((c) => c.discounts?.length);
+  const revised = affected(sharedPace) || affected(fablePace);
+  const paceIndependent = dueIndependentOfDiscountPace(due, reset.value, shared, fable);
+  const sharedLine = Math.min(
+    lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
+    RESET_AT_PERCENT
+  );
+  const lowerStopReached =
+    sharedLine < RESET_AT_PERCENT && !failed(shared) && shared.value.usedPercent >= sharedLine;
+  const immediate: { rule: ResetRule; levelPercent: number } | null =
+    due.state === "now" && (!revised || paceIndependent)
+      ? due
+      : lowerStopReached
+        ? { rule: STOP_LINE_RULE, levelPercent: sharedLine }
+        : null;
+  const reached: ResetMoment | null = immediate
+    ? {
+        when: { state: "reached" },
+        rule: known(immediate.rule),
+        ruleLevelPercent: immediate.levelPercent,
+      }
+    : null;
   const without = (reason: string) => ({
     scenario: unknownScenario(reason),
     moment: reached ?? noMoment(reason),
   });
   if (failed(shared)) return without(shared.reason);
   const { renewsAt, readAt, usedPercent } = shared.value;
-  // The reset is due at the plan's stop line or at the rule level, whichever is lower.
-  const sharedLine = Math.min(
-    lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
-    RESET_AT_PERCENT
-  );
   const kept = due.state === "kept-for-renewal";
-  // Kept by the rule, and no stop line of the plan's own under the rule level to call for it.
-  if (kept && sharedLine === RESET_AT_PERCENT) {
+  if (kept && !revised && sharedLine === RESET_AT_PERCENT) {
     return {
       scenario: measuredScenario(now, shared, sharedPace, lines),
       moment: {
@@ -278,21 +425,36 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   if (Math.abs(renewsAt - fable.value.renewsAt) > SAME_RENEWAL_MS) {
     return without("weeks-renew-at-different-times");
   }
-  const paces: readonly Pace[] = [
-    { shared: sharedPace.value.fast, fable: fablePace.value.fast },
-    { shared: sharedPace.value.slow, fable: fablePace.value.slow },
-  ];
-  const presses = paces.map((p) =>
-    due.state === "now"
-      ? pressAfter(readAt, due.rule, shared.value, fable.value, p, reset.value)
-      : pressedAt(shared.value, fable.value, p, sharedLine, reset.value, kept)
+  // An offer may act on one week and not on the other, so every pair of cases is possible.
+  const paces = paceCases(sharedPace.value).flatMap((sharedCase) =>
+    paceCases(fablePace.value).flatMap((fableCase) =>
+      BOUNDS.map((bound) => ({
+        shared: projection(sharedCase, bound),
+        fable: projection(fableCase, bound),
+      }))
+    )
   );
+  const projected = paces.map((pace) => {
+    const press = immediate
+      ? pressAfter(readAt, immediate.rule, shared.value, fable.value, pace, reset.value)
+      : pressedAt(shared.value, fable.value, pace, sharedLine, reset.value, kept && !revised);
+    return { pace: pace.shared, press };
+  });
+  const presses = projected.map(({ press }) => press);
   if (presses.includes("share-unknown")) return without("fable-share-unknown");
   const used = presses.flatMap((p) => (typeof p === "string" ? [] : [p]));
   const when = (line: number): When => {
-    const cases = presses.map((press, i) => {
-      const perHour = paces[i]?.shared ?? 0;
-      const unpressed = readAt + hoursTo(usedPercent, line, perHour) * HOUR_MS;
+    // An intermediate factor can move a crossing from just before the reset
+    // to just after it. The endpoint cases then fail to bound the second crossing.
+    if (paces.length > BOUNDS.length && used.length > 0 && !immediate) {
+      const latestUnpressed = Math.max(
+        ...projected.map(({ pace }) => pace.reaches(readAt, usedPercent, line))
+      );
+      if (latestUnpressed >= Math.min(...used.map((p) => p.at)))
+        return whenUnknown(OFFER_EFFECT_UNPROVEN);
+    }
+    const cases = projected.map(({ press, pace }) => {
+      const unpressed = pace.reaches(readAt, usedPercent, line);
       // Until the reset is used the level runs as it does without one: a line it crosses before
       // that moment is reached then, and one it is past now, with the reset still to come, is
       // reached.
@@ -300,7 +462,7 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
         return { at: unpressed, past: usedPercent >= line };
       }
       return {
-        at: press.at + hoursTo(press.sharedAfter, line, perHour) * HOUR_MS,
+        at: pace.reaches(press.at, press.sharedAfter, line),
         // Past for good only when the reset, once used, leaves the level at or over the line.
         past: press.at <= now && press.sharedAfter >= line,
       };
@@ -314,17 +476,37 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
         );
   };
   const [first] = used;
+  // Do not pick a trigger just because one end of the conditional range ran first.
+  // Preserve the ordinary fastest-pace rule when there is only one offer case.
+  const rule: Known<ResetRule> =
+    paces.length > BOUNDS.length
+      ? agreed(
+          presses.map((p) => (typeof p === "string" ? unknown(WEEK_RENEWS_FIRST) : known(p.rule)))
+        )
+      : first === undefined
+        ? unknown(WEEK_RENEWS_FIRST)
+        : known(first.rule);
+  // An observed threshold may already be binding when expiry overturns
+  // the keep decision. Every case must support the same trigger.
+  const observed =
+    revised &&
+    rule.known &&
+    used.length === presses.length &&
+    (rule.value === STOP_LINE_RULE
+      ? usedPercent >= sharedLine
+      : rule.value === "fable-reaches-rule-level" && fable.value.usedPercent >= RESET_AT_PERCENT);
   return {
     scenario: forLines(lines, when),
     moment: reached ?? {
-      // "Reached" is only ever the rule's word; a moment the paces put before now reads as now.
-      when: between(
-        now,
-        renewsAt,
-        presses.map((p) => (typeof p === "string" ? Infinity : p.at))
-      ),
-      rule: first === undefined ? unknown(WEEK_RENEWS_FIRST) : known(first.rule),
-      ruleLevelPercent: first?.rule === STOP_LINE_RULE ? sharedLine : RESET_AT_PERCENT,
+      when: observed
+        ? { state: "reached" }
+        : between(
+            now,
+            renewsAt,
+            presses.map((p) => (typeof p === "string" ? Infinity : p.at))
+          ),
+      rule,
+      ruleLevelPercent: rule.known && rule.value === STOP_LINE_RULE ? sharedLine : RESET_AT_PERCENT,
     },
   };
 }
@@ -425,12 +607,30 @@ export function allowanceForecast(
     };
   }
   const fillsAt = reach(now, read.value, FULL_PERCENT, pace);
-  const fills = (): AllowanceForecast["fillsBeforeRenewal"] => {
-    if (fillsAt.state === "unknown") return unknown(fillsAt.reason);
-    if (fillsAt.state === "renews-first") return known("no");
-    return known(fillsAt.state === "at" && fillsAt.open ? "at-the-fast-pace-only" : "yes");
+  const fills = (at: When): AllowanceForecast["fillsBeforeRenewal"] => {
+    if (at.state === "unknown") return unknown(at.reason);
+    if (at.state === "renews-first") return known("no");
+    return known(at.state === "at" && at.open ? "at-the-fast-pace-only" : "yes");
   };
-  return { level, fillsBeforeRenewal: fills(), fillsAt, renewsAt: known(read.value.renewsAt) };
+  const answers = failed(pace)
+    ? [fills(fillsAt)]
+    : paceCases(pace.value).map((c) => fills(reach(now, read.value, FULL_PERCENT, { value: c })));
+  return {
+    level,
+    fillsBeforeRenewal: agreed(answers),
+    fillsAt,
+    renewsAt: known(read.value.renewsAt),
+  };
+}
+
+/** The answer every case gives; unknown when it depends on what an offer does. */
+export function agreed<T>(answers: readonly Known<T>[]): Known<T> {
+  const [first] = answers;
+  if (first === undefined) return unknown("no-readings");
+  const same = answers.every((a) =>
+    a.known ? first.known && a.value === first.value : !first.known && a.reason === first.reason
+  );
+  return same ? first : unknown(OFFER_EFFECT_UNPROVEN);
 }
 
 /** Points of the shared week that would renew unused at the measured pace. */
@@ -441,7 +641,11 @@ export function unusedAtRenewal(
   if (failed(shared)) return unknown(shared.reason);
   if (failed(pace)) return unknown(pace.reason);
   const { usedPercent, renewsAt, readAt } = shared.value;
-  const hours = Math.max(0, renewsAt - readAt) / HOUR_MS;
-  const left = (perHour: number) => Math.max(0, FULL_PERCENT - (usedPercent + perHour * hours));
-  return known({ leastPoints: left(pace.value.fast), mostPoints: left(pace.value.slow) });
+  const cases = paceCases(pace.value);
+  const left = (c: PaceCase, bound: "slow" | "fast") =>
+    Math.max(0, FULL_PERCENT - (usedPercent + projection(c, bound).used(readAt, renewsAt)));
+  return known({
+    leastPoints: Math.min(...cases.map((c) => left(c, "fast"))),
+    mostPoints: Math.max(...cases.map((c) => left(c, "slow"))),
+  });
 }

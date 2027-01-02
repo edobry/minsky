@@ -11,9 +11,15 @@
  */
 import {
   FULL_PERCENT,
+  OFFER_EFFECT_UNPROVEN,
+  agreed,
   allowanceForecast,
   measuredScenario,
   measuredWithReset,
+  paceCases,
+  overlappingOffers,
+  promotionTimingUnknown,
+  unmodelledPeaks,
   paceRange,
   planForecast,
   reach,
@@ -60,7 +66,9 @@ import {
   LEVEL_IDS,
   known,
   unknown,
+  type AllowanceForecast,
   type CourseBlock,
+  type ForecastOffer,
   type Known,
   type LevelBlock,
   type LevelId,
@@ -74,7 +82,12 @@ import {
   type Verdict,
 } from "./pace-read-types";
 import { askLinkOf, lostIfUsedNow, noLoss, planPaceNow } from "./pace-read-values";
-import type { PromotionEvent } from "./promotions";
+import {
+  claudeMeterOffers,
+  foldPromotions,
+  type MeterOffer,
+  type PromotionEvent,
+} from "./promotions";
 import type { RecentReading } from "./recent-history";
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type WeekFall } from "./reset-use";
 
@@ -126,6 +139,7 @@ interface LevelRead {
   readonly lastHour: PaceMeasure;
   readonly today: PaceMeasure;
   readonly pace: Read<PaceRange>;
+  readonly offers: readonly MeterOffer[];
 }
 
 const valueOf = <T>(read: Read<T>): T | null => ("reason" in read ? null : read.value);
@@ -134,7 +148,8 @@ function readLevel(
   readings: readonly RecentReading[] | null,
   id: LevelId,
   now: number,
-  today: PaceWindow
+  today: PaceWindow,
+  promotions: ReturnType<typeof foldPromotions> | null
 ): LevelRead {
   const none = (reason: string, read: Partial<LevelRead> = {}): LevelRead => {
     const pace: PaceMeasure = { known: false, reason: "no-readings", windowMs: HOUR_MS };
@@ -147,6 +162,7 @@ function readLevel(
       lastHour: pace,
       today: { ...pace, windowMs: today.ms },
       pace: { reason },
+      offers: [],
     };
   };
   if (readings === null) return none("history-unavailable");
@@ -163,6 +179,22 @@ function readLevel(
   }
   const lastHour = measurePace(samples, now, { ms: HOUR_MS });
   const overToday = measurePace(samples, now, today);
+  const measures = [lastHour, overToday];
+  const from = Math.min(newest.at, ...measures.flatMap((m) => (m.known ? [m.from] : [])));
+  const allowance = ALLOWANCES[id];
+  // The allowance key alone does not distinguish subscription usage from another meter.
+  const otherMeter = readings.some(
+    (r) =>
+      r.observedAt >= from &&
+      r.observedAt <= newest.at &&
+      r.scope === allowance.scope &&
+      r.durationMinutes === allowance.durationMinutes &&
+      r.limitId !== "claude"
+  );
+  const offers =
+    otherMeter || promotions === null
+      ? []
+      : claudeMeterOffers(promotions, allowance.scope, { now, from, renewsAt: newest.renewsAt });
   return {
     samples,
     all,
@@ -172,8 +204,28 @@ function readLevel(
     },
     lastHour,
     today: overToday,
-    pace: paceRange([lastHour, overToday]),
+    pace: promotions === null ? { reason: "promotions-unreadable" } : paceRange(measures, offers),
+    offers,
   };
+}
+
+export function forecastOffers(level: LevelId, offers: readonly MeterOffer[]): ForecastOffer[] {
+  const changes = offers.some((o) => o.changesForecast);
+  const unresolved = overlappingOffers(offers) || unmodelledPeaks(offers);
+  const basisOf = (offer: MeterOffer): ForecastOffer["basis"] => {
+    if (unresolved) return "unknown";
+    if (!changes) return "measured-pace";
+    return offer.proven === null ? "conditional-range" : "proven-discount";
+  };
+  return offers.map((offer) => ({
+    level,
+    endsAt: offer.endsAt,
+    basis: basisOf(offer),
+    factor: offer.proven === null ? unknown(OFFER_EFFECT_UNPROVEN) : known(offer.proven.factor),
+    factorBounds: { least: offer.proven?.factor ?? 1, most: offer.mostFactor },
+    uncertain: offer.uncertain,
+    changesForecast: offer.changesForecast,
+  }));
 }
 
 function levelBlock(id: LevelId, read: LevelRead, now: number): LevelBlock {
@@ -243,12 +295,16 @@ function verdictOf(
       line: stopped[0],
     };
   }
-  // A roster is an instruction in its own right. A missing baseline for a budget or
-  // a course that has yet to begin still leaves the comparison unknown.
+  // A roster or a reserve can constrain work without setting an hourly target.
+  // Only recognize a reserve when the effective stop protects it in full.
   const { plan } = inForce.stored;
+  const protectedReserve =
+    plan.reservePoints !== null &&
+    plan.stopLinePercent !== null &&
+    plan.stopLinePercent <= FULL_PERCENT - plan.reservePoints;
   if (
     line === null &&
-    (plan.working.length > 0 || plan.resting.length > 0) &&
+    (plan.working.length > 0 || plan.resting.length > 0 || protectedReserve) &&
     (plan.startsAt ?? plan.chosenAt) <= now &&
     plan.dailySharePoints === null &&
     plan.course.length === 0 &&
@@ -350,6 +406,11 @@ function needsPrincipalOf(
 function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<LevelId> {
   const reached = allowances.find((a) => a.fillsAt.state === "reached");
   if (reached !== undefined) return known(reached.level);
+  for (const allowance of allowances) {
+    const timing = allowance.fillsAt;
+    if (timing.state === "unknown" && promotionTimingUnknown(timing.reason))
+      return unknown(timing.reason);
+  }
   const timed = allowances
     .flatMap((a) => (a.fillsAt.state === "at" ? [{ level: a.level, at: a.fillsAt.earliest }] : []))
     .sort((a, b) => a.at - b.at);
@@ -361,6 +422,24 @@ function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<Leve
       ? failed.fillsAt.reason
       : DOES_NOT_APPLY.everyLevelRenewsFirst
   );
+}
+
+/** The level that ends first in every case; an offer may act on one level and not on another. */
+function endsFirstInEveryCase(
+  reads: Readonly<Record<LevelId, LevelRead>>,
+  now: number
+): Known<LevelId> {
+  const choices = LEVEL_IDS.reduce<AllowanceForecast[][]>(
+    (chosen, id) => {
+      const { level, pace } = reads[id];
+      const paces: Read<PaceRange>[] =
+        "reason" in pace ? [pace] : paceCases(pace.value).map((value) => ({ value }));
+      const forecasts = paces.map((p) => allowanceForecast(id, now, level, p));
+      return chosen.flatMap((before) => forecasts.map((f) => [...before, f]));
+    },
+    [[]]
+  );
+  return agreed(choices.map(endsFirstOf));
 }
 
 /** A weekly level since its week began; the five-hour window over all it was handed. */
@@ -392,10 +471,14 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const day = plan === null ? null : planDayAt(plan, now);
   const today: PaceWindow =
     day === null ? { ms: DAY_MS } : { ms: now - day.startsAt, from: day.startsAt };
+  const promotions =
+    input.promotionEvents === null
+      ? null
+      : foldPromotions(input.promotionEvents.filter((e) => e.appliedAt <= now));
   const reads: Readonly<Record<LevelId, LevelRead>> = {
-    "shared-week": readLevel(input.weekly, "shared-week", now, today),
-    "fable-week": readLevel(input.weekly, "fable-week", now, today),
-    "five-hour": readLevel(input.recent, "five-hour", now, today),
+    "shared-week": readLevel(input.weekly, "shared-week", now, today, promotions),
+    "fable-week": readLevel(input.weekly, "fable-week", now, today, promotions),
+    "five-hour": readLevel(input.recent, "five-hour", now, today, promotions),
   };
   const shared = reads["shared-week"];
   const fable = reads["fable-week"];
@@ -437,6 +520,12 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
       ? facts.block
       : {
           ...facts.block,
+          state:
+            facts.block.state === "not-yet" || facts.block.state === "now"
+              ? withReset.moment.when.state === "reached"
+                ? "now"
+                : "not-yet"
+              : facts.block.state,
           moment: withReset.moment,
           // Of the reset the forecast is made with; with none to use, the reason there is none.
           lostIfUsedNow:
@@ -444,14 +533,18 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
               ? noLoss(facts.reset.reason)
               : lostIfUsedNow(facts.reset.value.clears, sharedNow, fableNow, input.fableShare),
         };
+  const offers = LEVEL_IDS.flatMap((id) => forecastOffers(id, reads[id].offers));
   return {
     kind: "pace",
+    forecastOfferBasis:
+      promotions === null ? unknown("promotions-unreadable") : known("recorded-history" as const),
+    ...(offers.length === 0 ? {} : { forecastOffers: offers }),
     assembledAt: now,
     plan: planBlock(inForce, planPaceNow(inForce, line, now, input.fableShare), input.linkFor),
     recentPlans: recentPlans(input.plans, inForce),
     verdict: verdictOf(inForce, line, lines, shared.level, reads["five-hour"].level, now),
     levels: LEVEL_IDS.map((id) => levelBlock(id, reads[id], now)),
-    endsFirst: endsFirstOf(allowances),
+    endsFirst: endsFirstInEveryCase(reads, now),
     today: todayBlock(plan, day, shared, withoutReset, now),
     course: courseBlock(
       plan,

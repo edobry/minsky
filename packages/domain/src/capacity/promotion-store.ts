@@ -13,6 +13,11 @@
  * Local file only: no network, no provider read, no migration of any shared database.
  */
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { WEEK_MINUTES } from "./reset-use";
 import { hasTable, privateSqliteFile } from "./private-sqlite-file";
 import { validatePromotionHistory } from "./promotion-projection";
 import {
@@ -107,6 +112,17 @@ const toMark = (r: MarkRow): StoredMark => ({
   observedAt: r.observed_at,
 });
 
+/** Full account histories are append-only. A filtered index need not be contiguous. */
+function historyEvent(row: EventRow, index: number): PromotionEvent {
+  if (row.seq !== index + 1 || row.seq > MAX_EVENTS_PER_BINDING) {
+    throw new Error("invalid promotion sequence");
+  }
+  if (!Number.isSafeInteger(row.applied_at) || row.applied_at < 0) {
+    throw new Error("invalid promotion time");
+  }
+  return toEvent(row);
+}
+
 const readEvents = (db: Database, binding: string): PromotionEvent[] =>
   db
     .query<
@@ -114,11 +130,132 @@ const readEvents = (db: Database, binding: string): PromotionEvent[] =>
       [string]
     >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 WHERE binding = ? ORDER BY seq")
     .all(binding)
-    .map(toEvent);
+    .map(historyEvent);
+
+/** A hint kept by the notice job across processes. Never copy offer text or
+ * account identifiers into the cursor. Ordinary readers still get the full log. */
+export interface MeterIndex {
+  readonly now: number;
+  load(): string | undefined;
+  save(value: string): void;
+}
+
+const pointer = z.strictObject({
+  generation: z.string(),
+  builtAt: z.int(),
+  nextAt: z.int().nullable(),
+  rows: z.array(z.int().positive()).max(MAX_EVENTS_PER_BINDING),
+});
+
+function fileGeneration(path: string) {
+  // SQLite data_version is local to one connection. The scheduled reader opens
+  // a new one on every tick. Include sidecar writes and same-sequence replacements.
+  return [path, `${path}-wal`]
+    .map((file) => {
+      const s = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      return s ? [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(":") : "-";
+    })
+    .join("/");
+}
+
+function meterRows(events: readonly PromotionEvent[], now: number) {
+  const offers = new Map<string, { record: number; shown?: number; leavesAt: number }>();
+  let nextAt: number | null = null;
+  for (const { appliedAt, change, seq } of events) {
+    if (appliedAt > now) {
+      nextAt = Math.min(appliedAt, nextAt ?? appliedAt);
+      continue;
+    }
+    if (change.action === "record") {
+      const { id, terms, provider, endsAt } = change.record;
+      // Even an expired boost can explain a measurement in the current week.
+      offers.delete(id);
+      if (
+        terms.kind === "usage-boost" &&
+        provider === "anthropic" &&
+        endsAt > now - WEEK_MINUTES * 60_000
+      )
+        offers.set(id, { record: seq, leavesAt: endsAt + WEEK_MINUTES * 60_000 });
+    } else if (change.action === "withdraw") {
+      offers.delete(change.id);
+    } else {
+      const offer = offers.get(change.id);
+      if (offer) {
+        if (change.action === "confirm" && change.availability === "shown") offer.shown = seq;
+        else delete offer.shown;
+      }
+    }
+  }
+  const rows: number[] = [];
+  for (const { record, shown, leavesAt } of offers.values()) {
+    if (!shown) continue;
+    rows.push(record, shown);
+    nextAt = Math.min(leavesAt, nextAt ?? leavesAt);
+  }
+  return { rows: rows.sort((a, b) => a - b), nextAt };
+}
+
+// Bind the complete selection to this source and both time boundaries. A torn
+// or older hint, including a missing pair, is a cache miss, never a withdrawal.
+function meterGeneration(
+  key: string,
+  { builtAt, nextAt, rows }: Omit<z.infer<typeof pointer>, "generation">
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([key, builtAt, nextAt, rows]))
+    .digest("hex");
+}
+
+function readPointer(raw: string | undefined) {
+  if (!raw) return null;
+  try {
+    return pointer.safeParse(JSON.parse(raw)).data ?? null;
+  } catch {
+    // intentional-swallow: a broken hint is rebuilt from the independently read source below.
+    return null;
+  }
+}
+
+function readMeterRows(db: Database, binding: string, generation: string, index: MeterIndex) {
+  const latest = db
+    .query<
+      { seq: number },
+      [string]
+    >("SELECT seq FROM promotion_events_v1 WHERE binding = ? ORDER BY seq DESC LIMIT 1")
+    .get(binding);
+  if (!latest) return [];
+  const key = [binding, latest.seq, generation].join("/");
+  const cached = readPointer(index.load());
+  if (
+    cached &&
+    cached.generation === meterGeneration(key, cached) &&
+    cached.builtAt <= index.now &&
+    (cached.nextAt === null || cached.nextAt > index.now)
+  ) {
+    if (!cached.rows.length) return [];
+    const selected = db
+      .query<EventRow, [string, string]>(
+        `SELECT binding, seq, applied_at, change FROM promotion_events_v1
+       WHERE binding = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq`
+      )
+      .all(binding, JSON.stringify(cached.rows));
+    if (
+      selected.length === cached.rows.length &&
+      selected.every((row, i) => row.seq === cached.rows[i])
+    )
+      return selected.map(toEvent);
+  }
+  const events = readEvents(db, binding);
+  const cursor = { builtAt: index.now, ...meterRows(events, index.now) };
+  index.save(JSON.stringify({ generation: meterGeneration(key, cursor), ...cursor }));
+  const selected = new Set(cursor.rows);
+  return events.filter((event) => selected.has(event.seq));
+}
 
 /**
- * One account's history, oldest first, read without changing the file: for a caller that must
- * leave the private state as it found it, such as the pace read. The file is opened for reading
+ * One account's history, oldest first. With a scheduled meter index, return only the confirmed
+ * boost pairs needed by the current period. Neither form changes the promotion file.
+ * The file is opened for reading
  * only and no table is created, so a missing file, an empty one and one that holds no promotion
  * table yet have no history and stay as they are. `PromotionStore.events` opens the file for
  * writing and brings its tables.
@@ -128,14 +265,25 @@ const readEvents = (db: Database, binding: string): PromotionEvent[] =>
  */
 export async function readPromotionEvents(
   stateDir: string,
-  binding: string
+  binding: string,
+  meter?: MeterIndex
 ): Promise<readonly PromotionEvent[]> {
   checkBinding(binding);
   const { exists, openReadOnly } = privateSqliteFile(stateDir, PROMOTION_STORE_FILE_NAME, SCHEMA);
   if (!(await exists())) return [];
+  const path = join(stateDir, PROMOTION_STORE_FILE_NAME);
+  const generation = meter && fileGeneration(path);
   const db = openReadOnly();
   try {
-    return hasTable(db, EVENTS_TABLE) ? readEvents(db, binding) : [];
+    if (!hasTable(db, EVENTS_TABLE)) return [];
+    if (!meter || !generation) return readEvents(db, binding);
+    const events: PromotionEvent[] = [];
+    db.transaction(() => {
+      events.push(...readMeterRows(db, binding, generation, meter));
+    }).deferred();
+    if (fileGeneration(path) !== generation)
+      throw new Error("promotion file changed during comparison");
+    return events;
   } finally {
     db.close(false);
   }
@@ -169,13 +317,7 @@ function readHistory(db: Database): PromotionHistory {
   for (const row of rows) {
     checkBinding(row.binding);
     const group = events.get(row.binding) ?? [];
-    if (row.seq !== group.length + 1 || row.seq > MAX_EVENTS_PER_BINDING) {
-      throw new Error("invalid promotion sequence");
-    }
-    if (!Number.isSafeInteger(row.applied_at) || row.applied_at < 0) {
-      throw new Error("invalid promotion time");
-    }
-    group.push(toEvent(row));
+    group.push(historyEvent(row, group.length));
     events.set(row.binding, group);
   }
   const history = { events, marks: marks.map(toMark) };

@@ -10,7 +10,12 @@ import type { PaceInput } from "./service-pace-cycle";
 import type { PaceCheck, PaceSnapshot } from "./service-pace";
 import type { RecentReading } from "./recent-history";
 
-type Claude = Omit<Parameters<typeof checksForClaude>[0], "now">;
+import type { ClaudeHistory } from "./service-pace-terms";
+
+type Claude = { readonly promotionEvents?: ClaudeHistory["promotionEvents"] } & Omit<
+  Parameters<typeof checksForClaude>[0],
+  "now"
+>;
 type Subscription = Omit<Parameters<typeof checksForSubscription>[0], "now">;
 type Codex = Omit<Parameters<typeof checksForCodex>[0], "now">;
 export interface PaceTick extends Omit<PaceInput, "checks"> {
@@ -53,11 +58,20 @@ export function checkStoredPace(db: Database, tick: PaceTick) {
   });
   const prior = journal.read();
   const checks: PaceCheck[] = [];
+  let claudeHistory: ClaudeHistory | undefined;
   if (claude) {
     const readings =
       claude.readings === "not-due"
         ? fromLastRead(prior?.comparison.readings, claude.owner)
         : claude.readings;
+    if (claude.owner && readings && claude.promotionEvents !== undefined) {
+      claudeHistory = {
+        owner: claude.owner,
+        readings,
+        plans: claude.plans,
+        promotionEvents: claude.promotionEvents,
+      };
+    }
     const previous = prior?.comparison.readings.entries.find(
       ({ row }) =>
         row.program === "claude" &&
@@ -74,7 +88,16 @@ export function checkStoredPace(db: Database, tick: PaceTick) {
       checks.push(...checksForSubscription({ ...evidence, now }));
   }
   const result = journal.record(
-    { now, checks, notice, duties, directions, contexts: tick.contexts, answers: tick.answers },
+    {
+      now,
+      checks,
+      notice,
+      duties,
+      directions,
+      claudeHistory,
+      contexts: tick.contexts,
+      answers: tick.answers,
+    },
     { revision: prior?.revision ?? 0 }
   );
   if (result.state === "unavailable" || result.state === "conflict")
