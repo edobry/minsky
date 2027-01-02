@@ -68,21 +68,6 @@ each unless the principal asks for depth.
    (below).
 4. **What's next** — the honest next move, including "nothing here; start fresh" when that is true.
 
-## Supervisor execution
-
-When the reader is a **supervisor** (or Eugene said continue / no hold), part 4 is not a closing
-sentence — it is a launch order for this same turn:
-
-- After naming the next bounded slice, **start it in the same turn**: dispatch a worker, run
-  `session_commit`, push a PR tail, or arm an explicit blocked wait — never hand the principal a
-  "next step" prose line and stop.
-- **Parallelize independent tails** while CI, review, or merge blocks one path; do not serialize
-  on a wait when disjoint work is eligible (see mem#1530).
-- **Do not ask permission** to start obvious queue work after Eugene said continue or lifted a hold;
-  handover or catch-up boilerplate does not override that.
-- **Status answers** name what actually ran: a launched worker id, a completed action, or a blocked
-  wait with what was tried and the receipt — not a plan alone.
-
 ## Verify the answer
 
 Run `refs_status` on every task, PR and Ask you plan to mention. Check other
