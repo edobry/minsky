@@ -76,7 +76,7 @@ export const OBSERVABILITY_BASELINE_HOOKS = [
  * installed set is self-contained — enforced from the other direction by
  * `.minsky/hooks/self-containment.test.ts`, which walks this exact closure.
  */
-export const BASELINE_SUPPORT_FILES = ["types.ts"] as const;
+export const BASELINE_SUPPORT_FILES = ["types.ts", "grok-conversation-identity.ts"] as const;
 
 /** Every file provisioning installs. */
 export const BASELINE_INSTALL_FILES: readonly string[] = [

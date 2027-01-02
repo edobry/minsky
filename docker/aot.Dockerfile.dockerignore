@@ -25,6 +25,7 @@
 !.minsky/hooks/record-conversation-run-state.ts
 !.minsky/hooks/transcript-ingest-on-session-end.ts
 !.minsky/hooks/types.ts
+!.minsky/hooks/grok-conversation-identity.ts
 !.minsky/skills/**
 !scripts/build-aot.ts
 !scripts/build-copy-hooks.ts

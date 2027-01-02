@@ -262,7 +262,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
-          for f in record-conversation-run-state.ts transcript-ingest-on-session-end.ts types.ts; do
+          for f in record-conversation-run-state.ts transcript-ingest-on-session-end.ts types.ts grok-conversation-identity.ts; do
             test -f "dist/hooks/$f" \
               || { echo "::error::dist/hooks/$f missing (scripts/build-copy-hooks.ts regression)"; exit 1; }
           done
