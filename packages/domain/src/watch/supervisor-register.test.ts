@@ -6,6 +6,9 @@ const HOLDER = "c9f33917-7e06-4208-9e55-1adc88d3d860";
 const HOOKS_HOLDER = "41acaad3-4b4f-4035-b461-b6565e1cb89b";
 const SUPERVISOR_SUPERVISOR_AREA = "supervisor-supervisor";
 const CONDUCTOR_COORDINATOR_AREA = "conductor-coordinator";
+const CONDUCTOR_SERVICE_PLANNING_AREA = "conductor-service-planning";
+const CHANGE_PROVENANCE_AREA = "change-provenance";
+const TOKEN_EFFICIENCY_AREA = "token-efficiency";
 
 function activeRow(holder: string, app: "grok" = "grok") {
   return {
@@ -25,7 +28,7 @@ const CHAT_BY_AREA: Record<string, string> = {
   conductor: "Conductor supervisor",
   [CONDUCTOR_COORDINATOR_AREA]: "Conductor coordinator",
   "conductor-ui": "Conductor UI",
-  "conductor-service-planning": "Conductor service planning — pace and priorities",
+  [CONDUCTOR_SERVICE_PLANNING_AREA]: "Conductor service planning — pace and priorities",
   "local-production": "Local production supervisor",
   database: "Database supervisor",
   reviewer: "Reviewer supervisor",
@@ -33,14 +36,14 @@ const CHAT_BY_AREA: Record<string, string> = {
   design: "Design supervisor",
   "product-design": "Product design experiment",
   "engineering-review": "Engineering review supervisor",
-  "change-provenance": "Change provenance",
+  [CHANGE_PROVENANCE_AREA]: "Change provenance",
   handover: "Handover supervisor",
   remote: "Remote supervisor",
   mesh: "Mesh Supervisor",
   hooks: "Hooks supervisor",
   asks: "Asks supervisor",
   memory: "Memory supervisor",
-  "token-efficiency": "Token efficiency supervisor",
+  [TOKEN_EFFICIENCY_AREA]: "Token efficiency supervisor",
   [SUPERVISOR_SUPERVISOR_AREA]: "Supervisor supervisor",
 };
 
@@ -48,11 +51,11 @@ const ENROLLED_SUPPORT_AREAS = [
   "hooks",
   "asks",
   "memory",
-  "token-efficiency",
+  TOKEN_EFFICIENCY_AREA,
   SUPERVISOR_SUPERVISOR_AREA,
   "conductor-ui",
   CONDUCTOR_COORDINATOR_AREA,
-  "conductor-service-planning",
+  CONDUCTOR_SERVICE_PLANNING_AREA,
 ] as const;
 
 function chatFor(area: string): string {
@@ -62,40 +65,46 @@ function chatFor(area: string): string {
 }
 
 describe("supervisor register chat map", () => {
-  const LIVE_EMOJI_TITLES = [
-    "📜 Rules supervisor",
-    "🧪 Tests and CI supervisor",
-    "🐙 GitOps supervisor",
-    "🎼 Conductor supervisor",
-    "🧭 Conductor coordinator",
-    "🖥️ Conductor UI",
-    "📋 Conductor service planning — pace and priorities",
-    "🚀 Local production supervisor",
-    "🗄️ Database supervisor",
-    "🔎 Reviewer supervisor",
-    "⏱️ Benchmarks supervisor",
-    "🎨 Design supervisor",
-    "🧩 Product design experiment",
-    "📐 Engineering review supervisor",
-    "🧬 Change provenance",
-    "🤝 Handover supervisor",
-    "☁️ Remote supervisor",
-    "🕸️ Mesh Supervisor",
-    "🪝 Hooks supervisor",
-    "💬 Asks supervisor",
-    "🧠 Memory supervisor",
-    "🪙 Token efficiency supervisor",
-    "🎛️ Supervisor supervisor",
-  ] as const;
+  /** Literal 2027-01-01 ListSessions titles; do not derive from the production map. */
+  const LIVE_TITLE_BY_AREA: Record<string, string> = {
+    rules: "📜 Rules supervisor",
+    "tests-ci": "🧪 Tests and CI supervisor",
+    gitops: "🐙 GitOps supervisor",
+    conductor: "🎼 Conductor supervisor",
+    [CONDUCTOR_COORDINATOR_AREA]: "🧭 Conductor coordinator",
+    "conductor-ui": "🖥️ Conductor UI",
+    [CONDUCTOR_SERVICE_PLANNING_AREA]: "📋 Conductor service planning — pace and priorities",
+    "local-production": "🚀 Local production supervisor",
+    database: "🗄️ Database supervisor",
+    reviewer: "🔎 Reviewer supervisor",
+    benchmarks: "⏱️ Benchmarks supervisor",
+    design: "🎨 Design supervisor",
+    "product-design": "🧩 Product design experiment",
+    "engineering-review": "📐 Engineering review supervisor",
+    [CHANGE_PROVENANCE_AREA]: "🧬 Change provenance",
+    handover: "🤝 Handover supervisor",
+    remote: "☁️ Remote supervisor",
+    mesh: "🕸️ Mesh Supervisor",
+    hooks: "🪝 Hooks supervisor",
+    asks: "💬 Asks supervisor",
+    memory: "🧠 Memory supervisor",
+    [TOKEN_EFFICIENCY_AREA]: "🪙 Token efficiency supervisor",
+    [SUPERVISOR_SUPERVISOR_AREA]: "🎛️ Supervisor supervisor",
+  };
 
-  test("registeredChat accepts every emoji-prefixed live session title", () => {
-    expect(LIVE_EMOJI_TITLES).toHaveLength(23);
-    for (const title of LIVE_EMOJI_TITLES) {
-      expect(registeredChat(title)).toBe(true);
-    }
-    expect(goalOwner({ hooks: activeRow(HOOKS_HOLDER) }, "🪝 Hooks supervisor", NOW)?.app).toBe(
-      "grok"
+  test("each live Grok title is registeredChat and resolves to its goalOwner area", () => {
+    expect(Object.keys(LIVE_TITLE_BY_AREA)).toHaveLength(23);
+    const register = Object.fromEntries(
+      Object.keys(LIVE_TITLE_BY_AREA).map((area, index) => {
+        const hex = index.toString(16).padStart(12, "0");
+        return [area, activeRow(`00000000-0000-4000-8000-${hex}`)];
+      })
     );
+    for (const [area, title] of Object.entries(LIVE_TITLE_BY_AREA)) {
+      expect(registeredChat(title)).toBe(true);
+      expect(goalOwner(register, title, NOW)?.area).toBe(area);
+    }
+    expect(goalOwner(register, "🪝 Hooks supervisor", NOW)?.app).toBe("grok");
   });
 
   test("registeredChat rejects partial slug-like names", () => {
@@ -108,7 +117,7 @@ describe("supervisor register chat map", () => {
     expect(registeredChat("Product design supervisor")).toBe(true);
     expect(registeredChat(chatFor("product-design"))).toBe(true);
     expect(registeredChat("Change provenance supervisor")).toBe(true);
-    expect(registeredChat(chatFor("change-provenance"))).toBe(true);
+    expect(registeredChat(chatFor(CHANGE_PROVENANCE_AREA))).toBe(true);
   });
 
   test("registeredChat accepts newly enrolled grok support areas", () => {
