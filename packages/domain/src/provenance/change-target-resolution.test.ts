@@ -19,8 +19,8 @@ describe("scoped change target resolution", () => {
     expect(result.target?.repository).toBe(REPO_MINSKY);
   });
 
-  // test.failing until PR disambiguation lands (design-2026-12-25 failure controls).
-  test.failing("two repositories with PR 42 require disambiguation, not first-match", () => {
+  // Expectation unchanged: two repos with PR 42 must stay ambiguous, never first-match.
+  test("two repositories with PR 42 require disambiguation, not first-match", () => {
     const result = resolveChangeTarget(pr42AmbiguousLookup, { projectId: PROJECT_ALPHA });
     expect(result.status).toBe("ambiguous");
     expect(result.target).toBeNull();
@@ -57,7 +57,8 @@ describe("scoped change target resolution", () => {
     expect(result.target?.revision).toBe(FULL_SHA_MINSKY.toLowerCase());
   });
 
-  test.failing("two repositories sharing a short SHA prefix stay ambiguous", () => {
+  // Expectation unchanged: shared short SHA prefix across repos stays ambiguous.
+  test("two repositories sharing a short SHA prefix stay ambiguous", () => {
     const result = resolveChangeTarget(shortShaAmbiguousLookup, shortShaResolutionContext);
     expect(result.status).toBe("ambiguous");
     expect(result.candidates.length).toBe(2);

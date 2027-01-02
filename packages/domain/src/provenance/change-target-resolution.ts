@@ -42,6 +42,7 @@ export interface TargetResolutionContext {
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
 const SHORT_SHA = /^[0-9a-f]{7,39}$/i;
+const BARE_PR_NUMBER = /^[1-9]\d*$/;
 
 /** Never treat a legacy bare PR number as proof of repository identity. */
 export function resolveChangeTarget(
@@ -75,10 +76,36 @@ function resolvePullRequestTarget(
     return { status: "resolved", target, candidates: [target], reason: null };
   }
 
-  // Skeleton: multi-repo disambiguation not implemented yet (tests expect this path).
-  void lookup;
-  void projectId;
-  return unresolved("PR target resolution incomplete");
+  const bareNumber = parseBarePrNumber(lookup.identifier);
+  if (bareNumber === null) {
+    return unresolved("PR target resolution incomplete");
+  }
+
+  const repositories = uniqueRepositories(lookup.repositoryCandidates ?? []);
+  if (repositories.length >= 2) {
+    const provider = lookup.provider;
+    if (!provider) {
+      return unresolved("PR number matches multiple repositories without a provider");
+    }
+    const candidates: ScopedChangeTarget[] = [];
+    for (const repository of repositories) {
+      const parsed = splitOwnerRepo(repository);
+      if (!parsed) {
+        return unresolved("Repository candidate is not owner/repo");
+      }
+      const key = formatPrArtifactId(parsed.owner, parsed.repo, bareNumber, provider);
+      candidates.push({
+        projectId,
+        provider: provider.toLowerCase(),
+        repository: `${parsed.owner}/${parsed.repo}`.toLowerCase(),
+        kind: "pr",
+        revision: key,
+      });
+    }
+    return ambiguous(candidates, "PR number matches multiple repositories");
+  }
+
+  return unresolved("Bare PR number is not a scoped identity");
 }
 
 function resolveCommitTarget(
@@ -126,8 +153,23 @@ function resolveCommitTarget(
   }
 
   if (SHORT_SHA.test(id)) {
-    void id;
-    return unresolved("Short SHA prefix resolution incomplete");
+    const prefix = id.toLowerCase();
+    const matches = (context.commitCandidates ?? []).filter((c) =>
+      c.fullSha.toLowerCase().startsWith(prefix)
+    );
+    if (matches.length > 1) {
+      return ambiguous(
+        matches.map((m) => ({
+          projectId: context.projectId,
+          provider: m.provider,
+          repository: m.repository,
+          kind: "commit" as ChangeArtifactKind,
+          revision: m.fullSha.toLowerCase(),
+        })),
+        "Short SHA prefix matches multiple repositories"
+      );
+    }
+    return unresolved("Short SHA prefix is not an exact revision");
   }
 
   return unresolved("Unrecognized commit identifier");
@@ -147,6 +189,36 @@ function tryParseScopedPrKey(
     repo: parts[3].toLowerCase(),
     key,
   };
+}
+
+function parseBarePrNumber(identifier: string): number | null {
+  const trimmed = identifier.trim();
+  if (!BARE_PR_NUMBER.test(trimmed)) {
+    return null;
+  }
+  return Number(trimmed);
+}
+
+function uniqueRepositories(repositories: readonly RepositoryIdentity[]): RepositoryIdentity[] {
+  const seen = new Set<string>();
+  const unique: RepositoryIdentity[] = [];
+  for (const repository of repositories) {
+    const key = repository.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    unique.push(repository);
+  }
+  return unique;
+}
+
+function splitOwnerRepo(repository: RepositoryIdentity): { owner: string; repo: string } | null {
+  const parts = repository.split("/");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return null;
+  }
+  return { owner: parts[0], repo: parts[1] };
 }
 
 function unresolved(reason: string): ChangeTargetResolution {
