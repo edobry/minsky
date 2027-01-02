@@ -1,4 +1,5 @@
 /** One production notice tick with synthetic enrollment, a real private file and no external calls. */
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createIsolatedServices } from "../../utils/test-utils/isolated-services";
 import { ensurePrivateDir } from "../../../packages/domain/src/capacity/live";
@@ -8,7 +9,12 @@ import {
   updateResetNotice,
 } from "../../../packages/domain/src/capacity/codex-reset-notice";
 import { coordinatorProgress } from "../../../packages/domain/src/capacity/conductor-receipt";
-import { openNoticeOutbox } from "../../../packages/domain/src/capacity/notice-outbox";
+import {
+  noticeOutbox,
+  openNoticeOutbox,
+} from "../../../packages/domain/src/capacity/notice-outbox";
+import type { PlanNotice } from "../../../packages/domain/src/capacity/plan-notices";
+import type { PrincipalChannelDeps } from "../../../packages/domain/src/notify/principal-channel";
 import type {
   InterchatGrant,
   InterchatHost,
@@ -367,3 +373,115 @@ test("losing service authority on the second read leaves the same reference avai
     await f.deliver();
     expect(f.writes.map((w) => w.requestId)).toEqual([uuid(11)]);
   }));
+
+const resetRequest = "79da7537-d251-4f19-8cc7-5f3911425444";
+const eventId = `reset-day:${post}:${now}`;
+const waitingNotice = (key: string): PlanNotice => ({
+  key,
+  kind: "renewed",
+  text: `text of ${key}`,
+  ring: false,
+  triggeredAt: now,
+  covers: null,
+  trueUntil: null,
+});
+function principalChannel(reply: () => Response) {
+  const requests: Record<string, unknown>[] = [];
+  const deps: PrincipalChannelDeps = {
+    readEnv: () => "fake",
+    readPulumiToken: async () => null,
+    readPulumiPlain: async () => null,
+    now: () => now,
+    fetchFn: async (_url, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      requests.push(JSON.parse(String(init?.body)));
+      return reply();
+    },
+  };
+  return { deps, requests };
+}
+
+test("the unattended notice tick retains a date-only change without a chat, grant or Claude notice", async () => {
+  const db = new Database(":memory:");
+  const outbox = noticeOutbox(db);
+  try {
+    const state = readDay();
+    expect(state.resetDay?.date).toBe("2026-12-29");
+    const principal = principalChannel(() =>
+      Response.json({ ok: true, result: { message_id: 1 } })
+    );
+    const tick = createNoticesTick(
+      () => ({ exited: Promise.resolve(0), send() {}, kill() {} }),
+      () =>
+        sendNotices(outbox, principal.deps, () => now, {
+          read: async () => state,
+          requestId: () => resetRequest,
+        })
+    );
+    await tick();
+    expect(outbox.resetDays?.lookup(eventId)).toMatchObject({
+      requestId: resetRequest,
+      reservation: null,
+    });
+    const changes = () => db.query("SELECT total_changes() AS count").get();
+    const first = changes();
+    await tick();
+    expect(changes()).toEqual(first);
+    expect(principal.requests).toEqual([]);
+  } finally {
+    outbox.close();
+  }
+});
+
+test("a failure on the public read still delivers a waiting personal notice", async () => {
+  const outbox = noticeOutbox(new Database(":memory:"));
+  outbox.record({ notices: [], judged: ["renewed"], incomplete: false }, now - 60_000);
+  outbox.record(
+    { notices: [waitingNotice("personal")], judged: ["renewed"], incomplete: false },
+    now
+  );
+  const principal = principalChannel(() => Response.json({ ok: true, result: { message_id: 1 } }));
+  try {
+    await expect(
+      sendNotices(outbox, principal.deps, () => now, {
+        read: async () => {
+          throw new Error("private location");
+        },
+        requestId: () => resetRequest,
+      })
+    ).rejects.toThrow(/^Cannot reconcile reset day$/);
+    expect(outbox.since(0).map((n) => n.outcome)).toEqual(["sent"]);
+    expect(principal.requests).toHaveLength(1);
+  } finally {
+    outbox.close();
+  }
+});
+
+test("a refused personal delivery cannot discard the coordinator's reference", async () => {
+  const db = new Database(":memory:");
+  const outbox = noticeOutbox(db);
+  try {
+    outbox.record({ notices: [], judged: ["renewed"], incomplete: false }, now - 60_000);
+    outbox.record(
+      { notices: [waitingNotice("failed")], judged: ["renewed"], incomplete: false },
+      now
+    );
+    await expect(
+      sendNotices(
+        outbox,
+        principalChannel(() => {
+          throw Object.assign(new Error("Unable to connect"), { code: "ECONNREFUSED" });
+        }).deps,
+        () => now,
+        {
+          read: async () => readDay(),
+          requestId: () => resetRequest,
+        }
+      )
+    ).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+    expect(outbox.resetDays?.lookup(eventId)?.requestId).toBe(resetRequest);
+    expect(outbox.since(0)[0]?.outcome).toBeNull();
+  } finally {
+    outbox.close();
+  }
+});
