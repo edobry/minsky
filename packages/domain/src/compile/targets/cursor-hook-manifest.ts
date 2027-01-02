@@ -1,7 +1,9 @@
 /**
  * Build Grok Build Agents Window `.cursor/hooks.json` from Claude's list.
  *
- * Native format: version 1, camelCase events, Shell matchers.
+ * Emits matcher groups (`hooks` lists) so Grok loads the file while
+ * `[features] cursor_hook_entries` is off. Cursor's own entries, written
+ * without a `hooks` list, stay unloaded until that user-config flag is on.
  * https://docs.grok.com/build/agents-window/hooks.md
  *
  * Supervisor-mail entries are added only when the caller sets
@@ -44,7 +46,7 @@ export const CURSOR_HOOK_LIST_DESCRIPTION =
 export const CURSOR_HOOK_WITHHELD_BANNER = "# Withheld Claude hook events for Grok Build";
 
 export function toGrokMatcher(matcher: string): string {
-  let mapped = matcher.replace(/\bBash\b/g, "(?:Bash|Shell)");
+  let mapped = matcher.replace(/\bBash\b/g, "(?:Bash|Shell|run_terminal_command)");
   mapped = mapped.replace(/\bAgent\b/g, "(?:Agent|Task)");
   mapped = mapped.replace(/mcp__\.\+__([A-Za-z0-9_-]+)/g, "(?:mcp__.+__$1|$1|MCP:$1)");
   mapped = mapped.replace(/mcp__([A-Za-z0-9_-]+)__([A-Za-z0-9_-]+)/g, "(?:mcp__$1__$2|$2|MCP:$2)");
@@ -56,22 +58,43 @@ export function grokSupervisorMailDeliverCommand(): string {
   return `bash "$CURSOR_PROJECT_DIR/${GROK_SUPERVISOR_MAIL_DELIVER_REL}"`;
 }
 
-type GrokHookEntry = {
+type GrokHookHandler = {
+  type: "command";
   command: string;
-  matcher?: string;
   timeout?: number;
   failClosed?: boolean;
 };
 
-function appendGrokSupervisorMailDelivery(grokHooks: Record<string, GrokHookEntry[]>): number {
-  const entry: GrokHookEntry = {
-    command: grokSupervisorMailDeliverCommand(),
-    timeout: GROK_MAIL_DELIVER_TIMEOUT_SEC,
+type GrokMatcherGroup = {
+  matcher?: string;
+  hooks: GrokHookHandler[];
+};
+
+function matcherGroup(
+  command: string,
+  extras?: { matcher?: string; timeout?: number; failClosed?: boolean }
+): GrokMatcherGroup {
+  return {
+    ...(extras?.matcher ? { matcher: extras.matcher } : {}),
+    hooks: [
+      {
+        type: "command",
+        command,
+        ...(extras?.timeout ? { timeout: extras.timeout } : {}),
+        ...(extras?.failClosed ? { failClosed: true } : {}),
+      },
+    ],
   };
+}
+
+function appendGrokSupervisorMailDelivery(grokHooks: Record<string, GrokMatcherGroup[]>): number {
+  const group = matcherGroup(grokSupervisorMailDeliverCommand(), {
+    timeout: GROK_MAIL_DELIVER_TIMEOUT_SEC,
+  });
   let added = 0;
   for (const event of ["postToolUse", "stop"] as const) {
     grokHooks[event] ??= [];
-    grokHooks[event].push(entry);
+    grokHooks[event].push(group);
     added += 1;
   }
   return added;
@@ -96,7 +119,7 @@ export function buildCursorHookManifest(
   hooks: ClaudeHooksBlock,
   options?: { includeSupervisorMail?: boolean }
 ): CursorHookManifest {
-  const grokHooks: Record<string, GrokHookEntry[]> = {};
+  const grokHooks: Record<string, GrokMatcherGroup[]> = {};
   const withheld: string[] = [];
   let emitted = 0;
 
@@ -121,12 +144,13 @@ export function buildCursorHookManifest(
           script.kind === "hook"
             ? `$CURSOR_PROJECT_DIR/.claude/hooks/${script.path}`
             : `$CURSOR_PROJECT_DIR/scripts/${script.path}`;
-        grokHooks[grokEvent].push({
-          command: `bun "$CURSOR_PROJECT_DIR/${ADAPTER}" "${scriptPath}"`,
-          ...(group.matcher ? { matcher: toGrokMatcher(group.matcher) } : {}),
-          ...(hook.timeout ? { timeout: hook.timeout } : {}),
-          ...(hook.onFailure === "block" ? { failClosed: true } : {}),
-        });
+        grokHooks[grokEvent].push(
+          matcherGroup(`bun "$CURSOR_PROJECT_DIR/${ADAPTER}" "${scriptPath}"`, {
+            matcher: group.matcher ? toGrokMatcher(group.matcher) : undefined,
+            timeout: hook.timeout,
+            failClosed: hook.onFailure === "block",
+          })
+        );
         emitted += 1;
       }
     }

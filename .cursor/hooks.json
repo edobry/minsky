@@ -4,483 +4,953 @@
   "hooks": {
     "preToolUse": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts\"",
         "matcher": "^(?:mcp__.+__session_tailnet_key|session_tailnet_key|MCP:session_tailnet_key)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-main-workspace-mutation.ts\"",
-        "matcher": "(?:Bash|Shell)",
-        "timeout": 10
+        "matcher": "(?:Bash|Shell|run_terminal_command)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-main-workspace-mutation.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-merge-without-grant.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 10,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-merge-without-grant.ts\"",
+            "timeout": 10,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-review-before-merge.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 15,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-review-before-merge.ts\"",
+            "timeout": 15,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-execution-evidence-before-merge.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 60,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-execution-evidence-before-merge.ts\"",
+            "timeout": 60,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-deploy-verification-before-merge.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 60,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-deploy-verification-before-merge.ts\"",
+            "timeout": 60,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-growth-justification-before-merge.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 90,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-growth-justification-before-merge.ts\"",
+            "timeout": 90,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 15,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
+            "timeout": 15,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-prompt-watermark.ts\"",
         "matcher": "(?:Agent|Task)",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-prompt-watermark.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-nested-fork-dispatch.ts\"",
         "matcher": "(?:Agent|Task)",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-nested-fork-dispatch.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-bare-prohibition-dispatch.ts\"",
         "matcher": "(?:Agent|Task)",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-bare-prohibition-dispatch.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "(?:Agent|Task)",
-        "timeout": 18
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 18
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 30,
-        "failClosed": true
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts\"",
+            "timeout": 30,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 15
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 30,
-        "failClosed": true
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts\"",
+            "timeout": 30,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 30
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 46,
-        "failClosed": true
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 46,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
-        "matcher": "^(?:(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
-        "timeout": 15,
-        "failClosed": true
+        "matcher": "^(?:(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
+            "timeout": 15,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 30,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts\"",
+            "timeout": 30,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 30,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts\"",
+            "timeout": 30,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 46,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 46,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
         "matcher": "^(?:(?:mcp__terminal__run_in_terminal|run_in_terminal|MCP:run_in_terminal)|Monitor)$",
-        "timeout": 15,
-        "failClosed": true
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts\"",
+            "timeout": 15,
+            "failClosed": true
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/ask-permission-bridge.ts\"",
-        "matcher": "(?:Bash|Shell)|(?:mcp__minsky__session_exec|session_exec|MCP:session_exec)",
-        "timeout": 60
+        "matcher": "(?:Bash|Shell|run_terminal_command)|(?:mcp__minsky__session_exec|session_exec|MCP:session_exec)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/ask-permission-bridge.ts\"",
+            "timeout": 60
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-github-mcp-pr-writes.ts\"",
         "matcher": "(?:mcp__github__create_pull_request|create_pull_request|MCP:create_pull_request)|(?:mcp__github__update_pull_request|update_pull_request|MCP:update_pull_request)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request)|(?:mcp__github__pull_request_review_write|pull_request_review_write|MCP:pull_request_review_write)",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/block-github-mcp-pr-writes.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-session-for-main-workspace-edits.ts\"",
         "matcher": "Edit|Write|NotebookEdit",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/require-session-for-main-workspace-edits.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-connector-call.ts\"",
         "matcher": "^(?:(?:mcp__.+__tasks_dispatch|tasks_dispatch|MCP:tasks_dispatch)|(?:mcp__.+__tasks_dispatch-recover|tasks_dispatch-recover|MCP:tasks_dispatch-recover)|(?:mcp__.+__tasks_dispatch_recover|tasks_dispatch_recover|MCP:tasks_dispatch_recover))$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-connector-call.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/parallel-work-guard.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_start|session_start|MCP:session_start)|(?:mcp__.+__tasks_dispatch|tasks_dispatch|MCP:tasks_dispatch))$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/parallel-work-guard.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/parallel-work-guard.ts\"",
         "matcher": "^(?:mcp__.+__tasks_create|tasks_create|MCP:tasks_create)$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/parallel-work-guard.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/validate-task-spec.ts\"",
         "matcher": "^(?:mcp__.+__tasks_create|tasks_create|MCP:tasks_create)$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/validate-task-spec.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:mcp__.+__tasks_create|tasks_create|MCP:tasks_create)$",
-        "timeout": 70
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 70
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-peer-task-activity.ts\"",
         "matcher": "^(?:mcp__.+__tasks_spec_patch|tasks_spec_patch|MCP:tasks_spec_patch)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-peer-task-activity.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:(?:mcp__.+__tasks_spec_patch|tasks_spec_patch|MCP:tasks_spec_patch)|(?:mcp__.+__tasks_edit|tasks_edit|MCP:tasks_edit)|(?:mcp__.+__tasks_spec_search_replace|tasks_spec_search_replace|MCP:tasks_spec_search_replace))$",
-        "timeout": 47
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 47
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/loop-preflight-pr-merge-check.ts\"",
         "matcher": "Skill",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/loop-preflight-pr-merge-check.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:Read|Grep|(?:mcp__.+__session_read_file|session_read_file|MCP:session_read_file)|(?:mcp__.+__session_grep_search|session_grep_search|MCP:session_grep_search)|(?:mcp__.+__repo_read_file|repo_read_file|MCP:repo_read_file)|(?:mcp__.+__repo_search|repo_search|MCP:repo_search))$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "AskUserQuestion",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/tasks-status-set-guard.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/tasks-status-set-guard.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-peer-task-activity.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-peer-task-activity.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-stale-forward-reference.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-stale-forward-reference.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-task-spec-read.ts\"",
         "matcher": "^(?:(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)|(?:mcp__.+__session_start|session_start|MCP:session_start)|(?:mcp__.+__tasks_dispatch|tasks_dispatch|MCP:tasks_dispatch)|(?:mcp__.+__asks_create|asks_create|MCP:asks_create)|(?:mcp__.+__asks_edit|asks_edit|MCP:asks_edit))$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-task-spec-read.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-branch-fresh.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_commit|session_commit|MCP:session_commit)|(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)|(?:mcp__.+__session_pr_edit|session_pr_edit|MCP:session_pr_edit))$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-branch-fresh.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_commit|session_commit|MCP:session_commit)|(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)|(?:mcp__.+__session_pr_edit|session_pr_edit|MCP:session_pr_edit))$",
-        "timeout": 85
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 85
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-generated-file-edit.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_search_replace|session_search_replace|MCP:session_search_replace)|(?:mcp__.+__session_edit_file|session_edit_file|MCP:session_edit_file)|(?:mcp__.+__session_edit-file|session_edit-file|MCP:session_edit-file)|(?:mcp__.+__session_write_file|session_write_file|MCP:session_write_file)|(?:mcp__.+__session_move_file|session_move_file|MCP:session_move_file)|(?:mcp__.+__session_rename_file|session_rename_file|MCP:session_rename_file)|(?:mcp__.+__session_delete_file|session_delete_file|MCP:session_delete_file)|Edit|Write)$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/check-generated-file-edit.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/coverage-claim-path-detector.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_search_replace|session_search_replace|MCP:session_search_replace)|(?:mcp__.+__session_edit_file|session_edit_file|MCP:session_edit_file)|(?:mcp__.+__session_write_file|session_write_file|MCP:session_write_file)|Edit|Write)$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/coverage-claim-path-detector.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-intent-write-gate.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_apply_post_merge_state_sync|session_apply_post_merge_state_sync|MCP:session_apply_post_merge_state_sync)|(?:mcp__.+__session_cleanup|session_cleanup|MCP:session_cleanup)|(?:mcp__.+__session_commit|session_commit|MCP:session_commit)|(?:mcp__.+__session_delete|session_delete|MCP:session_delete)|(?:mcp__.+__session_edit-file|session_edit-file|MCP:session_edit-file)|(?:mcp__.+__session_migrate|session_migrate|MCP:session_migrate)|(?:mcp__.+__session_migrate-backend|session_migrate-backend|MCP:session_migrate-backend)|(?:mcp__.+__session_repair|session_repair|MCP:session_repair)|(?:mcp__.+__session_start|session_start|MCP:session_start)|(?:mcp__.+__session_update|session_update|MCP:session_update)|(?:mcp__.+__session_pr_approve|session_pr_approve|MCP:session_pr_approve)|(?:mcp__.+__session_pr_check_run_submit|session_pr_check_run_submit|MCP:session_pr_check_run_submit)|(?:mcp__.+__session_pr_close|session_pr_close|MCP:session_pr_close)|(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)|(?:mcp__.+__session_pr_edit|session_pr_edit|MCP:session_pr_edit)|(?:mcp__.+__session_pr_review_dismiss|session_pr_review_dismiss|MCP:session_pr_review_dismiss)|(?:mcp__.+__session_pr_review_thread_resolve|session_pr_review_thread_resolve|MCP:session_pr_review_thread_resolve)|(?:mcp__.+__session_write_file|session_write_file|MCP:session_write_file)|(?:mcp__.+__session_delete_file|session_delete_file|MCP:session_delete_file)|(?:mcp__.+__session_create_directory|session_create_directory|MCP:session_create_directory)|(?:mcp__.+__session_edit_file|session_edit_file|MCP:session_edit_file)|(?:mcp__.+__session_search_replace|session_search_replace|MCP:session_search_replace)|(?:mcp__.+__session_move_file|session_move_file|MCP:session_move_file)|(?:mcp__.+__session_rename_file|session_rename_file|MCP:session_rename_file))$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-intent-write-gate.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/inject-success-criteria.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)$",
-        "timeout": 20
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/inject-success-criteria.ts\"",
+            "timeout": 20
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)$",
-        "timeout": 85
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts\"",
+            "timeout": 85
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
         "matcher": "*",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
         "matcher": "*",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_start|session_start|MCP:session_start)|(?:mcp__.+__tasks_dispatch|tasks_dispatch|MCP:tasks_dispatch)|(?:Agent|Task)|Task)$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "sessionStart": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/scripts/ensure-compiled.ts\"",
-        "timeout": 135
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/scripts/ensure-compiled.ts\"",
+            "timeout": 135
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/session-start.ts\""
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/session-start.ts\""
+          }
+        ]
       }
     ],
     "stop": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-stop.ts\"",
-        "timeout": 60
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-stop.ts\"",
+            "timeout": 60
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-stop.ts\"",
-        "timeout": 71
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-stop.ts\"",
+            "timeout": 71
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "subagentStop": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-stop.ts\"",
-        "timeout": 60
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-stop.ts\"",
+            "timeout": 60
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-subagent-invocation.ts\"",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-subagent-invocation.ts\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "sessionEnd": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/transcript-ingest-on-session-end.ts\"",
-        "timeout": 45
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/transcript-ingest-on-session-end.ts\"",
+            "timeout": 45
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/guard-events-ingest-on-session-end.ts\"",
-        "timeout": 25
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/guard-events-ingest-on-session-end.ts\"",
+            "timeout": 25
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/release-work-package-claims-on-session-end.ts\"",
-        "timeout": 25
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/release-work-package-claims-on-session-end.ts\"",
+            "timeout": 25
+          }
+        ]
       }
     ],
     "postToolUse": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts\"",
         "matcher": "^(?:mcp__.+__session_tailnet_key|session_tailnet_key|MCP:session_tailnet_key)$",
-        "timeout": 245
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/cloud-key-tool.ts\"",
+            "timeout": 245
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/handoff-at-work-boundary.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request)|(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)|(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set))$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/handoff-at-work-boundary.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-edit.ts\"",
         "matcher": "^(?:Write|Edit|(?:mcp__.+__session_write_file|session_write_file|MCP:session_write_file)|(?:mcp__.+__session_edit_file|session_edit_file|MCP:session_edit_file)|(?:mcp__.+__session_search_replace|session_search_replace|MCP:session_search_replace))$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/typecheck-on-edit.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/verify-subagent-model.ts\"",
         "matcher": "(?:Agent|Task)|Task",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/verify-subagent-model.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/pr-wait-by-timer.ts\"",
-        "matcher": "(?:Bash|Shell)|(?:mcp__.+__session_pr_drive|session_pr_drive|MCP:session_pr_drive)|(?:mcp__.+__session_pr_wait-for-review|session_pr_wait-for-review|MCP:session_pr_wait-for-review)|(?:mcp__.+__session_pr_wait_for_review|session_pr_wait_for_review|MCP:session_pr_wait_for_review)",
-        "timeout": 10
+        "matcher": "(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_pr_drive|session_pr_drive|MCP:session_pr_drive)|(?:mcp__.+__session_pr_wait-for-review|session_pr_wait-for-review|MCP:session_pr_wait-for-review)|(?:mcp__.+__session_pr_wait_for_review|session_pr_wait_for_review|MCP:session_pr_wait_for_review)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/pr-wait-by-timer.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/new-repository-branch-protection.ts\"",
-        "matcher": "(?:Bash|Shell)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec)|(?:mcp__.+__create_repository|create_repository|MCP:create_repository)",
-        "timeout": 10
+        "matcher": "(?:Bash|Shell|run_terminal_command)|(?:mcp__.+__session_exec|session_exec|MCP:session_exec)|(?:mcp__.+__create_repository|create_repository|MCP:create_repository)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/new-repository-branch-protection.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-agent-launch.ts\"",
         "matcher": "(?:Agent|Task)|Task",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-agent-launch.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-main-workspace-mutation.ts\"",
-        "matcher": "(?:Bash|Shell)",
-        "timeout": 10
+        "matcher": "(?:Bash|Shell|run_terminal_command)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-main-workspace-mutation.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-merge-pull.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request))$",
-        "timeout": 20
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-merge-pull.ts\"",
+            "timeout": 20
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-merge-unasked-direction-scan.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request))$",
-        "timeout": 60
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-merge-unasked-direction-scan.ts\"",
+            "timeout": 60
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/deploy-verification-after-merge.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request))$",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/deploy-verification-after-merge.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-stale-forward-reference.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__github__merge_pull_request|merge_pull_request|MCP:merge_pull_request))$",
-        "timeout": 15
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/warn-stale-forward-reference.ts\"",
+            "timeout": 15
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-session-start.ts\"",
         "matcher": "^(?:mcp__.+__session_start|session_start|MCP:session_start)$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/post-session-start.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-session-creator-link.ts\"",
         "matcher": "^(?:mcp__.+__session_start|session_start|MCP:session_start)$",
-        "timeout": 20
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-session-creator-link.ts\"",
+            "timeout": 20
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/drive-pr-to-convergence.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)$",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/drive-pr-to-convergence.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-pr-author-link.ts\"",
         "matcher": "^(?:mcp__.+__session_pr_create|session_pr_create|MCP:session_pr_create)$",
-        "timeout": 20
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-pr-author-link.ts\"",
+            "timeout": 20
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-ask-conversation.ts\"",
         "matcher": "^(?:mcp__.+__asks_create|asks_create|MCP:asks_create)$",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/stamp-ask-conversation.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/bridge-memory-retirement.ts\"",
         "matcher": "^(?:(?:mcp__.+__session_pr_merge|session_pr_merge|MCP:session_pr_merge)|(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set))$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/bridge-memory-retirement.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/drive-ready-to-implementation.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
-        "timeout": 10
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/drive-ready-to-implementation.ts\"",
+            "timeout": 10
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/unowned-finding-scan.ts\"",
         "matcher": "^(?:mcp__.+__tasks_status_set|tasks_status_set|MCP:tasks_status_set)$",
-        "timeout": 25
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/unowned-finding-scan.ts\"",
+            "timeout": 25
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/two-strikes-record.ts\"",
-        "matcher": "(?:Bash|Shell)|Edit|Write|Read|Grep|Glob|(?:mcp__.*|MCP:.*)",
-        "timeout": 5
+        "matcher": "(?:Bash|Shell|run_terminal_command)|Edit|Write|Read|Grep|Glob|(?:mcp__.*|MCP:.*)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/two-strikes-record.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
         "matcher": "*",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/duplicate-check-result.ts\"",
         "matcher": "^(?:mcp__.+__tasks_create|tasks_create|MCP:tasks_create)$",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/duplicate-check-result.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
         "matcher": "(?:mcp__.*|MCP:.*)",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/standing-goal.ts\"",
+            "timeout": 30
+          }
+        ]
       },
       {
-        "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
-        "timeout": 30
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CURSOR_PROJECT_DIR/scripts/supervisor-handover/grok-mail/deliver.sh\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "beforeSubmitPrompt": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts\"",
-        "timeout": 250
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts\"",
+            "timeout": 250
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       },
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/compose-step.ts\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "preCompact": [
       {
-        "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
-        "timeout": 5
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$CURSOR_PROJECT_DIR/.cursor/hooks/grok-hook-adapter.ts\" \"$CURSOR_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts\"",
+            "timeout": 5
+          }
+        ]
       }
     ]
   }
