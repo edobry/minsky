@@ -38,6 +38,7 @@ import { AskInChatAnswer } from "./AskInChatAnswer";
 import { answerModeFor, inlineActionsFor } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { ASK_DOWNSIDE_LABEL, readAskDownside } from "@minsky/shared/ask-downside";
+import { AskReadLinks } from "../components/AskReadLinks";
 import { CredentialRequestForm } from "./CredentialRequestForm";
 import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
 import { AppGrantRequestPanel } from "./AppGrantRequestPanel";
@@ -811,6 +812,7 @@ export function AskDetail(props: AskDetailProps) {
 
         {/* Question */}
         <div className="rounded-md bg-muted/40 p-3">
+          <AskReadLinks metadata={ask.metadata} />
           <Prose entityIndex={entityIndex}>{ask.question}</Prose>
           <AskReasons metadata={ask.metadata} index={entityIndex} />
         </div>
