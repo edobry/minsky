@@ -331,6 +331,14 @@ export const subagentInvocationsTable = pgTable(
     // Chronological queries and time-range scans
     index("idx_subagent_invocations_started_at").on(table.startedAt),
 
+    // mt#6291: the stop-hook overlap check looks up other rows in the same
+    // workspace. Leading with subagent_session_id keeps a no-competitor stop
+    // from scanning unrelated invocation history.
+    index("idx_subagent_invocations_workspace_started_at").on(
+      table.subagentSessionId,
+      table.startedAt
+    ),
+
     // Outcome-class aggregation and filtering
     index("idx_subagent_invocations_outcome").on(table.outcome),
 
