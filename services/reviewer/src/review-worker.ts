@@ -119,7 +119,11 @@ import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import type { OpenAIStreamError } from "./subscription-limit-error";
 import { recordDiffTooLargeFailure, recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
-import { runStructuralClaimVerification, matchPathsForFileRef } from "./structural-claim-verifier";
+import {
+  runStructuralClaimVerification,
+  matchPathsForFileRef,
+  type StructuralReviewEvidence,
+} from "./structural-claim-verifier";
 import {
   acquireMarker,
   claimHere,
@@ -1686,6 +1690,7 @@ async function runReviewBody(
     // Lazily-listed repo tree for the mt#4042 path resolver: `undefined` = not listed yet,
     // `null` = listed and unusable (404 or truncated), array = usable listing.
     let repoTreePaths: string[] | null | undefined = undefined;
+    let structuralEvidence: StructuralReviewEvidence | undefined;
     const toolCallsAfterStructuralVerification = await runStructuralClaimVerification(
       structuralClaimVerificationEnabled,
       output.toolCalls,
@@ -1723,6 +1728,9 @@ async function runReviewBody(
         }
         if (repoTreePaths === null) return [];
         return matchPathsForFileRef(fileRef, repoTreePaths);
+      },
+      (evidence) => {
+        structuralEvidence = evidence;
       }
     );
 
@@ -1763,6 +1771,7 @@ async function runReviewBody(
       pr.diff,
       monotonicityRecoveryEnabled,
       {
+        structuralEvidence,
         recoveryEnabled: monotonicityRecoveryEnabled,
         convergenceEnabled: compositionConvergenceEnabled,
         priorFindingsForConvergence: priorFlatFindings,
@@ -1839,7 +1848,8 @@ async function runReviewBody(
         tier,
         isSelfReview,
         recoveryResult.toolCalls,
-        config.route?.note
+        config.route?.note,
+        composed.event
       ),
       secondReviewHeaderFor(event, secondReviewDecision)
     );

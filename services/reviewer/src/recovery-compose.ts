@@ -18,6 +18,7 @@ import {
   type UnboundFindingCorrection,
 } from "./finding-correction-binding";
 import type { ReviewToolCall } from "./output-tools";
+import type { StructuralReviewEvidence } from "./structural-claim-verifier";
 import {
   applyMonotonicityRecovery,
   type DowngradeAuditEntry,
@@ -136,6 +137,7 @@ export interface ComposeWithRecoveryResult {
 }
 
 export interface ApplyRecoveryAndComposeOptions {
+  structuralEvidence?: StructuralReviewEvidence;
   /** Whether to run the mt#1496 severity-monotonicity recovery pass. */
   recoveryEnabled: boolean;
   /**
@@ -206,22 +208,35 @@ export function applyRecoveryAndCompose(
   recoveryEnabled: boolean,
   options?: ApplyRecoveryAndComposeOptions
 ): ComposeWithRecoveryResult {
-  const originalBlockingCount = toolCalls.filter(
-    (tc) => tc.name === "submit_finding" && tc.args.severity === "BLOCKING"
-  ).length;
+  const evidence = options?.structuralEvidence;
+  const originalBlockingCount =
+    evidence?.originalBlockingCount ??
+    toolCalls.filter((tc) => tc.name === "submit_finding" && tc.args.severity === "BLOCKING")
+      .length;
 
-  // Step 0: empty-findings coherence recovery (mt#2685). Runs FIRST, on the
-  // RAW toolCalls (unconditionally — not gated by recoveryEnabled), and
-  // is keyed on originalBlockingCount semantics (a REQUEST_CHANGES
-  // conclusion with zero of the model's OWN submit_finding calls), never on
-  // a post-downgrade count. This ordering is load-bearing: running it before
-  // the downgrade passes below means that when it fires, blockingCount is
-  // already >= 1 by the time Step 3's crossed-zero check runs, so that check
-  // (which exists to reconcile a DIFFERENT case — a downgrade pass reducing
-  // an originally-nonzero BLOCKING count to zero) never contradicts this
-  // pass's synthesized finding. See empty-findings-recovery.ts's module doc
-  // for the full incoherence + design-alternatives writeup.
-  const emptyFindingsRecovery = applyEmptyFindingsRecovery(toolCalls);
+  // A verified sole objection is different from a verdict with no finding.
+  // Keep the correction bound to the exact calls that survived doc verification.
+  const correction = evidence?.correction;
+  const corrected =
+    correction &&
+    toolCalls.length === correction.verifiedCalls.length &&
+    toolCalls.every((call, index) => call === correction.verifiedCalls[index])
+      ? toolCalls.map(
+          (tc): ReviewToolCall =>
+            tc === correction.conclusion
+              ? {
+                  name: "conclude_review",
+                  args: {
+                    event: "COMMENT",
+                    summary: `The reviewed tree contains \`${correction.path}\`. The missing-file objection was incorrect.`,
+                  },
+                }
+              : tc
+        )
+      : undefined;
+
+  // Every other REQUEST_CHANGES with no blockers still needs ordinary recovery.
+  const emptyFindingsRecovery = applyEmptyFindingsRecovery(corrected ?? toolCalls);
 
   // Step 1: optionally recover (mt#1496 monotonicity recovery).
   let toolCallsForComposition: ReadonlyArray<ReviewToolCall> = emptyFindingsRecovery.toolCalls;
@@ -244,7 +259,7 @@ export function applyRecoveryAndCompose(
     toolCallsForComposition.some(
       (tc) => tc.name === "conclude_review" && tc.args.event === "REQUEST_CHANGES"
     );
-  let reconcileApplied = false;
+  let reconcileApplied = corrected !== undefined;
   // Tracks specifically "a REQUEST_CHANGES conclude_review was rewritten to
   // COMMENT by THIS pipeline's demote-only passes" — kept as its own local
   // (mt#3202 R1 tightening) rather than reusing `reconcileApplied` at the
@@ -253,7 +268,7 @@ export function applyRecoveryAndCompose(
   // variables are set together at every site in this function today, but
   // `demotedRequestChangesToComment` is the one whose name states the exact
   // precondition `allowApprovePromotion: false` depends on.
-  let demotedRequestChangesToComment = false;
+  let demotedRequestChangesToComment = corrected !== undefined;
   if (shouldReconcile) {
     reconcileApplied = true;
     demotedRequestChangesToComment = true;

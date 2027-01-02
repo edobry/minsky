@@ -808,6 +808,33 @@ describe("matchPathsForFileRef", () => {
 });
 
 describe("applyStructuralClaimVerification — missing-subject class", () => {
+  it("keeps the objection when the diagnostic checks an unrelated directory or noncanonical path", () => {
+    const citedDirectory = "docs/architecture/hooks/";
+    const different = "other/docs/";
+    const traversal = "docs/architecture/../architecture/hook-observers.mdc";
+    const absolute = `/${RULE_CONSTRUCTED_PATH}`;
+    for (const [attempt, listed, citation = DETECTOR_DOC_FILE] of [
+      [RULE_CONSTRUCTED_PATH, different],
+      [traversal, citedDirectory],
+      [absolute, citedDirectory],
+      [RULE_CONSTRUCTED_PATH, "docs/architecture/./hooks/"],
+      [RULE_CONSTRUCTED_PATH, "docs/architecture/../other/", "docs/architecture/../other/test.md"],
+    ] as const) {
+      const details = PR2909_DETAILS.replaceAll(RULE_CONSTRUCTED_PATH, attempt).replace(
+        citedDirectory,
+        listed
+      );
+      const issue = blockingFinding(citation, PR2909_SUMMARY, details);
+      const resolved = new Map([
+        [RULE_BARE_NAME, [RULE_REAL_PATH, RULE_COMPILED_PATH]],
+        [attempt, []],
+      ]);
+      const result = applyStructuralClaimVerification([issue], new Map(), resolved);
+      expect(result.toolCalls).toEqual([issue]);
+      expect(result.downgrades).toEqual([]);
+    }
+  });
+
   it("demotes the real PR #2909 finding once the bare name resolves", () => {
     const toolCalls: ReviewToolCall[] = [
       blockingFinding(DETECTOR_DOC_FILE, PR2909_SUMMARY, PR2909_DETAILS, { line: 1 }),
@@ -984,5 +1011,116 @@ describe("extractMissingSubjectClaim — R1 precision and recall", () => {
       RULE_BARE_NAME,
       RULE_CONSTRUCTED_PATH,
     ]);
+  });
+});
+
+describe("checking the subject of an explicit absence assertion", () => {
+  const brokenReference = "Broken reference";
+  const target = "wrong/missing.md";
+  const source = "README.md";
+  const claim = "The file `README.md` mentions `wrong/missing.md` which does not exist.";
+
+  it("requires a bare name to be the absent file, not a label for its missing contents", () => {
+    const existing = new Map([[source, [source]]]);
+    for (const details of [
+      "The entry in `README.md` does not exist.",
+      "The file `README.md` mentions an anchor which was not found.",
+      "The section is not present in the repo. See `README.md` for the contract.",
+      "There is no `README.md` file in the repo. The license is also stale.",
+    ]) {
+      const issue = blockingFinding(TEST_FILE, brokenReference, details);
+      const result = applyStructuralClaimVerification([issue], new Map(), existing);
+      expect(result.toolCalls).toEqual([issue]);
+      expect(result.downgrades).toEqual([]);
+    }
+  });
+
+  it("keeps independent claims alongside a failed constructed-path lookup", () => {
+    const lookup = new Map([
+      [RULE_BARE_NAME, [RULE_REAL_PATH]],
+      [RULE_CONSTRUCTED_PATH, []],
+    ]);
+    for (const details of [
+      `${PR2909_DETAILS}\nThe linked target must be in that specific directory.`,
+      `The heading itself is missing. ${PR2909_DETAILS}`,
+      PR2909_DETAILS.replace("However,", "The installer requires the exact cited path. However,"),
+    ]) {
+      const issue = blockingFinding(TEST_FILE, PR2909_SUMMARY, details);
+      const result = applyStructuralClaimVerification([issue], new Map(), lookup);
+      expect(result.toolCalls).toEqual([issue]);
+      expect(result.downgrades).toEqual([]);
+    }
+  });
+
+  it("keeps a separate objection in the title even when its details repeat a supported diagnostic", () => {
+    const lookup = new Map([
+      [source, [source]],
+      [RULE_BARE_NAME, [RULE_REAL_PATH]],
+      [RULE_CONSTRUCTED_PATH, []],
+    ]);
+    for (const details of ["There is no `README.md` file in the repo.", PR2909_DETAILS]) {
+      const issue = blockingFinding(TEST_FILE, "Changes break compatibility", details);
+      const result = applyStructuralClaimVerification([issue], new Map(), lookup);
+      expect(result.toolCalls).toEqual([issue]);
+      expect(result.downgrades).toEqual([]);
+    }
+  });
+
+  it("does not use the quoting document to excuse an absent target", async () => {
+    const missing = blockingFinding(TEST_FILE, brokenReference, claim);
+    const other = blockingFinding(TEST_FILE, "Bounds", "The loop reads beyond the array.");
+    const checked = await fetchAndApplyStructuralClaimVerification(
+      [missing, other],
+      async () => null,
+      async (ref) => matchPathsForFileRef(ref, [source])
+    );
+    expect(checked.downgrades).toEqual([]);
+    expect(checked.toolCalls).toEqual([missing, other]);
+  });
+
+  it("only accepts a match for the exact path, never an unrelated successful lookup", () => {
+    const issue = blockingFinding(
+      TEST_FILE,
+      brokenReference,
+      "`wrong/missing.md` is not present in the repo; this is a broken reference."
+    );
+    const checked = applyStructuralClaimVerification(
+      [issue],
+      new Map(),
+      new Map([[target, ["other/missing.md"]]])
+    );
+    expect(checked.toolCalls).toEqual([issue]);
+    expect(checked.downgrades).toEqual([]);
+  });
+
+  it("a matching basename in the source text cannot substitute for the explicit target", async () => {
+    const issue = blockingFinding(
+      TEST_FILE,
+      brokenReference,
+      "The file `missing.md` links to `wrong/missing.md` which does not exist."
+    );
+    const checked = await fetchAndApplyStructuralClaimVerification(
+      [issue],
+      async () => null,
+      async (ref) => matchPathsForFileRef(ref, ["other/missing.md"])
+    );
+    expect(checked.toolCalls).toEqual([issue]);
+  });
+
+  it("resolving the container does not verify entries, anchors or content", async () => {
+    for (const details of [
+      "The entry in `wrong/missing.md` does not exist.",
+      "The anchor #old in `wrong/missing.md` was not found.",
+      "The path `wrong/missing.md` exists. The promised section is not present in the repo.",
+      "`wrong/missing.md` is not present in the repo. Its contents are stale too.",
+    ]) {
+      const issue = blockingFinding(TEST_FILE, brokenReference, details);
+      const checked = await fetchAndApplyStructuralClaimVerification(
+        [issue],
+        async () => null,
+        async (ref) => matchPathsForFileRef(ref, [target])
+      );
+      expect(checked.toolCalls).toEqual([issue]);
+    }
   });
 });

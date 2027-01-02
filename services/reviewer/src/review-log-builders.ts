@@ -11,6 +11,7 @@
 import type { AuthorshipTier } from "./tier-routing";
 import type { ReviewToolCall } from "./output-tools";
 import { extractProvenance, serializeProvenance } from "./review-provenance";
+import type { ComposeReviewResult } from "./compose-review";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 /**
@@ -94,7 +95,8 @@ export function annotateReviewBody(
   isSelfReview: boolean,
   toolCalls?: ReadonlyArray<ReviewToolCall>,
   /** A routing note for the header, e.g. that this is a fallback reviewer. */
-  note?: string
+  note?: string,
+  composedEvent?: ComposeReviewResult["event"]
 ): string {
   const header =
     `**Independent adversarial review (Chinese-wall)**\n` +
@@ -108,7 +110,7 @@ export function annotateReviewBody(
   const body = header + text;
 
   if (toolCalls && toolCalls.length > 0) {
-    const provenance = extractProvenance(toolCalls);
+    const provenance = extractProvenance(toolCalls, composedEvent);
     return `${body}\n${serializeProvenance(provenance)}`;
   }
 
