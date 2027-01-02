@@ -53,9 +53,9 @@ The patterns in _this_ skill — entity model, mission-control density, command-
 
 ## Step 0 — View the live cockpit
 
-Before designing or critiquing UI, **always open the running cockpit in the shared dev chromium and look at it**. Specks and screenshots drift fast; the rendered surface is the ground truth.
+Before designing or critiquing UI, **always open the running cockpit and look at it**. Specks and screenshots drift fast; the rendered surface is the ground truth. A visual check must work when Chrome DevTools MCP is absent, present but disconnected, or working.
 
-The dev chromium is launched by `minsky cockpit` (mt#1904) with `--remote-debugging-port=9222` and a dedicated `--user-data-dir`. It is shared across all concurrent Claude Code sessions — each session's agent opens its own cockpit URL as a tab in the same chromium window so the operator can see every active cockpit at once.
+The shared dev chromium is launched by `minsky cockpit` (mt#1904) with `--remote-debugging-port=9222` and a dedicated `--user-data-dir`. It is shared across concurrent sessions when it is up. Ports 9222 and 9333 are not interchangeable: 9222 is the canary; a local MCP config may point at another port. MCP process health is not a working page action.
 
 **Procedure** (run this at the start of any cockpit design or implementation session, and any time you want to verify your change rendered):
 
@@ -109,15 +109,27 @@ The dev chromium is launched by `minsky cockpit` (mt#1904) with `--remote-debugg
 
    **f. After successful auto-start**, the dev chromium is also ensured (`minsky cockpit start` idempotently probes `/json/version` and only spawns Chrome if missing — mt#1904). No separate step needed.
 
-2. **Find or open the tab.** Call `mcp__plugin_chrome-devtools-mcp_chrome-devtools__list_pages` to see what's already open. If a tab matches the URL from step 1, select it with `select_page`. Otherwise open it with `new_page` (passing the URL as the navigation target).
+2. **Probe the browser endpoint, then open YOUR tab.** Do not call a project or plugin DevTools tool unless it is present in this agent's tool list.
 
-3. **Wait for the terminal content, THEN snapshot and look.** Call `take_snapshot` (a11y-tree view; preferred over screenshots for textual reasoning) or `take_screenshot` (visual, when you need pixel-level review).
+   Probe the endpoint you will actually use:
 
-   **Wait on the CONTENT SELECTOR, never on a fixed sleep.** A cockpit surface that fetches data renders a skeleton first. Sleeping a couple of seconds and then capturing catches whatever state the page happened to be in, and a transition state photographs exactly as confidently as the real thing. Use `wait_for` against the terminal content — the rendered turn, the populated row, the actual card value — or poll it with `evaluate_script`. `Loading conversation…` is not evidence, and neither is the tab chrome having appeared.
+   ```bash
+   curl -sS -m 3 http://127.0.0.1:9222/json/version
+   ```
+
+   If you intend to use DevTools MCP, also probe the `--browser-url` MCP is configured with. A connected MCP process whose browser port is dead is disconnected MCP, not a working page. Ports 9222 and 9333 are not interchangeable.
+
+   **Default path** (MCP tools missing, or the browser probe / page action failed): isolated CDP. If 9222 answers `/json/version`, attach there. If it does not, launch an isolated headless Chrome from the harness shell (never `session_exec`) with `--headless=new`, a free `--remote-debugging-port` that is not assumed to be 9333, and a throwaway `--user-data-dir`. Do not use the operator's browser profile and do not install a new browser. Open the URL from step 1 with `openTab` from `scripts/lib/cdp-tab.ts` (`PUT /json/new`). That call creates YOUR tab; do not reuse another session's tab.
+
+   **Optional MCP path**, only when this agent actually has DevTools tools AND the configured browser endpoint answered `/json/version`: call `list_pages` (project tool `mcp__chrome-devtools__list_pages` or plugin tool `mcp__plugin_chrome-devtools-mcp_chrome-devtools__list_pages`, whichever this agent actually has). If a tab matches the URL from step 1, select it with `select_page`. Otherwise open it with `new_page`. Pass `pageId` explicitly. If any page action fails, record the connection problem and finish on the CDP path.
+
+3. **Wait for the terminal content, THEN snapshot and look.** On the CDP path, wait with `pollUntil` / `Runtime.evaluate` from `scripts/lib/cdp-tab.ts`, then capture with `Page.captureScreenshot` at ≥1440×900, uncropped. On the optional MCP path, call `take_snapshot` (a11y-tree view; preferred over screenshots for textual reasoning) or `take_screenshot` (visual, when you need pixel-level review).
+
+   **Wait on the CONTENT SELECTOR, never on a fixed sleep.** A cockpit surface that fetches data renders a skeleton first. Sleeping a couple of seconds and then capturing catches whatever state the page happened to be in, and a transition state photographs exactly as confidently as the real thing. Poll the terminal content — the rendered turn, the populated row, the actual card value. On the MCP path, `wait_for` or `evaluate_script` does that wait. `Loading conversation…` is not evidence, and neither is the tab chrome having appeared.
 
    Origin: mt#2398 / PR #1653. The pre-merge "live verification" screenshotted the `Loading conversation…` state and the two-tab chrome, and the route 404'd on essentially every real click once merged (mt#2420).
 
-4. **Stay on YOUR tab.** Other concurrent agents may have their own cockpit tabs in the same chromium. Always `select_page` to your tab before any page-scoped action (`click`, `type_text`, `evaluate_script`). Do not assume the currently-focused page is yours.
+4. **Stay on YOUR tab.** Other concurrent agents may have their own cockpit tabs in the same chromium. On the CDP path, keep using the tab `openTab` returned. On the MCP path, always `select_page` to your tab before any page-scoped action (`click`, `type_text`, `evaluate_script`). Do not assume the currently-focused page is yours. Close the tab you opened. Stop only a browser you started.
 
 ### Verifying a render change, and handing it over (mt#2421)
 
@@ -129,7 +141,7 @@ Steps 1–4 get you looking at the cockpit. This is what to do when the thing yo
 4. **Present it without an aesthetic verdict.** Report what you observed and show the render; do not write "reads as composed", "clears the jank bar", or "looks good". Whether it LOOKS right is the principal's call, not yours to certify — see the humility stakes-filter (mt#2386). Objective defects are yours to catch; subjective quality is theirs to judge.
 5. **Hand over a link.** Put a URL the principal can open — deployed or localhost, pointing at the changed surface — in the PR body and in your report. For a defect they reported visually, the cheapest possible evidence is the thing itself; mt#3810 produced test output, a bundle grep and an API response, and none of them let the principal see their fix. The mt#2421 calibration surface in `require-execution-evidence-before-merge.ts` WARNs when a render-path PR body carries no URL and no image.
 
-**MCP attachment**: chrome-devtools-mcp must be configured with `--browser-url=http://127.0.0.1:9222` so it attaches to the shared dev chromium rather than launching its own ephemeral instance. Verify the operator's MCP config once; this is one-time setup.
+**MCP attachment** (optional path only): if DevTools MCP is explicitly enabled, it must be configured with `--browser-url` pointing at the endpoint that is actually listening. The canary default is `http://127.0.0.1:9222`. Do not assume a config that names 9333 is attached to the 9222 canary. Probe `/json/version` on the configured URL before any page action. Do not enable MCP, change Claude settings, or prompt the operator's browser as part of a visual check.
 
 **Gotcha** (chrome://inspect): Chrome 144+ added a `chrome://inspect/#remote-debugging` UI toggle that exposes a debug port. Do NOT use it for our setup — chrome-devtools-mcp `--browser-url` only works against a Chrome launched with the explicit `--remote-debugging-port=` flag and a non-default `--user-data-dir`. Upstream issue #1194 is closed as wontfix-by-design; the UI toggle is for the separate `--autoConnect` path which has different semantics. mt#1904's dev chromium is the maintainer-recommended setup for our case.
 

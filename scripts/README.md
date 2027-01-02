@@ -187,7 +187,10 @@ They exist because the component suite runs under happy-dom, which has **no layo
 `clientHeight` / `scrollHeight` / `getBoundingClientRect()` reads 0 there, so no geometry assertion
 can be written in it. Reach for one of these when the thing you need to prove is a real box-model
 property; reach for a component test for anything else. For LOOKING at a rendered cockpit (rather
-than asserting on it), use chrome-devtools-mcp per `src/cockpit/CLAUDE.md` §Operator dev loop.
+than asserting on it), follow `src/cockpit/CLAUDE.md` §Operator dev loop: probe `/json/version`
+on the endpoint that is actually listening, then use CDP `openTab` by default. Use
+chrome-devtools-mcp only when those tools are present and a page action works. Ports 9222 and
+9333 are not interchangeable.
 
 1. **A running cockpit, started WITHOUT `--no-dev-chromium`** — that flag disables exactly the
    dev chromium the script attaches to:
