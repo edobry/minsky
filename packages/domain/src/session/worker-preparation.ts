@@ -12,6 +12,15 @@ export interface WorkerModel {
 }
 export type WorkerCatalog = (client: CatalogClient) => Promise<WorkerModel[]>;
 
+export const PROJECT_WORKER_REQUIREMENTS = Object.freeze([
+  "workspace-instructions",
+  "verify-scoped-rules-at-launch",
+  "memory_search",
+  "memory_get",
+  "verify-hooks",
+  "scope-and-review",
+]);
+
 export interface WorkerSelection {
   targetClient?: WorkerClient;
   model?: string;
@@ -28,12 +37,18 @@ export interface WorkerSelection {
   omitOperatingEnvelope?: boolean;
 }
 
-// The capability requested of the host and the scope of a review are separate.
+// Claude project reviews keep normal access. Their instructions still request findings only.
+// Both the original request and the renderer must respect an explicit isolation requirement.
 export function workerReadOnly({
   intent,
   type,
-}: Pick<WorkerSelection, "intent" | "type">): boolean {
+  targetClient,
+  workerTarget,
+}: Pick<WorkerSelection, "intent" | "type" | "targetClient"> & {
+  workerTarget?: WorkerClient;
+}): boolean {
   if (intent !== undefined) return intent === "read-only";
+  if ((targetClient ?? workerTarget) === "claude-code") return false;
   return type === "review" || type === "audit";
 }
 
