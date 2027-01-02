@@ -479,9 +479,9 @@ describe("transcript-sweep-backstop module resolution (mt#4489)", () => {
   });
 
   test("the modules the sweep needs are imported statically", () => {
+    // Sweep now loads Claude and Codex through ingestClaudeThenCodex (mt#7291).
     for (const specifier of [
-      "@minsky/domain/transcripts/claude-code-transcript-source",
-      "@minsky/domain/transcripts/agent-transcript-ingest-service",
+      "@minsky/domain/transcripts/ingest-claude-and-codex",
       "@minsky/domain/ai/embedding-service-factory",
       "@minsky/domain/transcripts/per-turn-embedding-pipeline",
     ]) {

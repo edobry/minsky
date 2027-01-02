@@ -47,8 +47,7 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 // plus one env read), and `packages/domain` imports nothing from `src/cockpit`,
 // so there is no cycle.
 import { getSharedPersistenceService } from "./shared-persistence";
-import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
-import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { ingestClaudeThenCodex } from "@minsky/domain/transcripts/ingest-claude-and-codex";
 import type { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { createEmbeddingServiceFromConfig } from "@minsky/domain/ai/embedding-service-factory";
 import { PerTurnEmbeddingPipeline } from "@minsky/domain/transcripts/per-turn-embedding-pipeline";
@@ -145,7 +144,7 @@ export interface TranscriptSweepBackstopOptions {
   intervalMs?: number;
   /**
    * Injectable deps for testing. When absent, the real DB path is used
-   * (ClaudeCodeTranscriptSource + AgentTranscriptIngestService + PerTurnEmbeddingPipeline).
+   * (Claude and Codex ingest + PerTurnEmbeddingPipeline).
    */
   deps?: TranscriptSweepDeps;
   /**
@@ -188,16 +187,7 @@ export async function buildRealSweepDeps(tails?: ChatTails): Promise<TranscriptS
     totalIngested: number;
     aborted?: TranscriptSweepAbort;
   }> => {
-    const source = new ClaudeCodeTranscriptSource();
-    const svcIngest = new AgentTranscriptIngestService(
-      db,
-      source,
-      undefined,
-      undefined,
-      undefined,
-      tails
-    );
-    const result = await svcIngest.ingestAll();
+    const result = await ingestClaudeThenCodex(db, { tails });
     return {
       sessionsProcessed: result.sessionsProcessed,
       sessionsErrored: result.sessionsErrored,
