@@ -257,34 +257,51 @@ mt#1887's port-recovery (`src/cockpit/port-recovery.ts`) reads recognition state
 the lifecycle module so per-workspace cockpits don't false-positive each other.
 Full architecture: [`docs/architecture/cockpit.md#operator-dev-loop`](../../docs/architecture/cockpit.md). Tracking task: mt#1904.
 
-**Visual verification — use chrome-devtools-mcp + the shared dev canary, not Playwright.**
-The canonical way to look at a rendered cockpit is **chrome-devtools-mcp**
-(`mcp__chrome-devtools__*`) attached to the shared dev canary chromium (the
-`--remote-debugging-port=9222` instance described above). Start the server so the
-canary launches — do **NOT** pass `--no-dev-chromium`, which disables exactly the
-browser chrome-devtools-mcp attaches to:
+**Visual verification — look at the rendered cockpit without assuming DevTools MCP is on.**
+A visual check must work when Chrome DevTools MCP is absent, present but disconnected, or
+working. MCP process health is not a working page action. Ports 9222 and 9333 are not
+interchangeable: the shared canary listens on 9222 (`src/cockpit/dev-chromium.ts`); a local
+MCP config may point at another port. Start the server so the canary launches — do **NOT**
+pass `--no-dev-chromium` unless you are deliberately using an isolated browser instead:
 
 ```bash
 bun run cockpit:build               # PROD bundle — Vite HMR is unreliable for screenshots
 bun src/cli.ts cockpit start --port=<N>   # keep the :9222 canary up (no --no-dev-chromium)
 ```
 
-Then drive the canary via chrome-devtools-mcp: `list_pages` -> `new_page` (your cockpit
-URL) or `select_page` -> `take_snapshot` (a11y tree; preferred for textual reasoning) or
-`take_screenshot` (pixels). **Pass `pageId` explicitly on every page-scoped call** — the
-canary is shared across sessions and has a cross-tab race (mt#1912); a `pageId`-less call
-can land on another session's tab. The full procedure (find-your-tab-by-URL -> select ->
-act) is in the `cockpit-design` skill §0. Use the PROD bundle, not dev HMR, for screenshot
-verification: WS-port conflicts, segfaults, and zero-renders (especially react-flow, which
-measures the DOM) make HMR unreliable here.
+Then probe the endpoint you will actually use:
 
-**Playwright is the FALLBACK** — use it only when chrome-devtools-mcp is unavailable (not
-configured, or the canary can't launch). It is a legit ad-hoc tool (memory `f2df223d`), not
-the default for cockpit verification. Recipe: `bun src/cli.ts cockpit start --port=<N>` then
-playwright at 1440x900 with `waitUntil: "domcontentloaded"` (NOT networkidle — the page
-polls `/api/*` forever), wait for a known `data-testid`, save a PNG, then Read it. If
-playwright's browser binary is missing, install the version pinned to the bun-cached
-`playwright-core`: `bunx playwright@<ver> install chromium`.
+```bash
+curl -sS -m 3 http://127.0.0.1:9222/json/version
+```
+
+If you intend to use DevTools MCP, also probe the `--browser-url` that MCP is configured
+with. A connected MCP process whose browser port is dead is disconnected MCP, not a working
+page.
+
+**Default path** (MCP tools missing from this agent, or the browser probe / page action
+failed): isolated CDP. If 9222 answers `/json/version`, attach there. If it does not, launch
+an isolated headless Chrome from the harness shell (never `session_exec`) with
+`--headless=new`, a free `--remote-debugging-port` that is not assumed to be 9333, and a
+throwaway `--user-data-dir`. Do not use the operator's browser profile and do not install a
+new browser. Open your cockpit URL with `openTab` from `scripts/lib/cdp-tab.ts`
+(`PUT /json/new`). Wait for the real content selector with `pollUntil` /
+`Runtime.evaluate`, never a fixed sleep. Capture with `Page.captureScreenshot` at
+≥1440×900, uncropped. Close the tab you opened. Stop only a browser you started.
+
+**Optional MCP path**, only when this agent actually has DevTools tools AND the configured
+browser endpoint answered `/json/version`: `list_pages` -> `new_page` (your cockpit URL) or
+`select_page` -> wait for content -> `take_snapshot` or `take_screenshot`. **Pass `pageId`
+explicitly on every page-scoped call** — the canary is shared across sessions and has a
+cross-tab race (mt#1912). If any page action fails, record the connection problem and finish
+on the CDP path. Do not call a project or plugin DevTools tool unless it is present in this
+agent's tool list. The full procedure is in the `cockpit-design` skill §0. Use the PROD
+bundle, not dev HMR, for screenshot verification: WS-port conflicts, segfaults, and
+zero-renders (especially react-flow, which measures the DOM) make HMR unreliable here.
+
+**Playwright is not the default.** Use it only if it is already installed and the CDP path
+cannot run. Do not install it as part of this check. Do not change Claude settings, enable
+MCP by default, or prompt the operator's browser.
 
 **Launch an ad-hoc browser from the HARNESS shell, never `session_exec` (mt#4798).** Both fallbacks
 above launch a browser of their own — Playwright's, or the plain
@@ -325,7 +342,7 @@ Which to reach for:
 | --- | --- |
 | Does this render / behave / call the right handler? | component test (`bun run test:components`) |
 | Does this have the right box model — does it scroll, overflow, fit? | `scripts/verify-*.ts` over CDP |
-| What does this look like right now? | chrome-devtools-mcp on the shared canary |
+| What does this look like right now? | CDP via `scripts/lib/cdp-tab.ts` on the endpoint that answered `/json/version` (canary 9222 when it is up); DevTools MCP only when that tool is present and a page action works |
 
 These verify scripts are local/operator-run, not CI jobs — CI has neither a cockpit daemon nor a
 dev chromium. Each exits 0 with a `SKIP:` line when its prerequisites are absent, so running one
