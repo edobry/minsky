@@ -23,6 +23,7 @@ import { KNOWN_KINDS, normalizeClientInfoNameToKind } from "@minsky/domain/agent
 import { requestMetaOf, type RequestExtras } from "@minsky/domain/agent-identity/layer2";
 
 export { SCOPED_RULE_TOOL_NAMES };
+export { offloadIfSingleLockWait } from "./single-lock-client-wait-guard";
 
 const FILE_TOOLS: ReadonlySet<string> = new Set(SCOPED_RULE_TOOL_NAMES);
 
