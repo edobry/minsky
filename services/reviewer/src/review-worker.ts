@@ -1773,6 +1773,7 @@ async function runReviewBody(
         refutationRecoveryEnabled,
         priorReviewBodiesForRefutation: priorReviewSanitizedBodies,
         commitMessagesForRefutation: commitMessagesSinceLastReview,
+        chunkedReview: useChunkedReview,
       }
     );
     const composed = recoveryResult.composed;
@@ -1876,7 +1877,8 @@ async function runReviewBody(
       recoveryResult.downgrades,
       recoveryResult.convergenceDowngrades,
       recoveryResult.diffScopeBoundedDowngrades,
-      recoveryResult.refutationDowngrades
+      recoveryResult.refutationDowngrades,
+      recoveryResult.findingCorrectionBindings
     );
 
     // mt#2731: shared success finalize — publishCheckRun (with the recovered

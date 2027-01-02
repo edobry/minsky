@@ -242,7 +242,10 @@ describe("Codex notice evidence", () => {
     await h.append(sample(start + minute, due, { binding: other }));
     await h.seal();
     await h.append(sample(start + 2 * minute, later));
-    expect(await h.read(start + 2 * minute, after)).toEqual(denied("changed"));
+    // Updating test expectation: a healthy same-owner head after an intervening
+    // account change is a recoverable history gap, not a permanent `changed` stop.
+    // Old: denied("changed"). New: denied("history").
+    expect(await h.read(start + 2 * minute, after)).toEqual(denied("history"));
   });
 
   test("requires the same current owner before and after loading evidence", async () => {
@@ -274,7 +277,9 @@ describe("Codex notice evidence", () => {
     await h.append(sample(start, later));
     expect(await h.read(start, after)).toEqual(denied("conflict"));
     await h.append(sample(start + minute, later));
-    expect(await h.read(start + minute, after)).toEqual(denied("conflict"));
+    // Updating test expectation: a later healthy head reports the unread conflict
+    // as a recoverable history gap. Old: denied("conflict"). New: denied("history").
+    expect(await h.read(start + minute, after)).toEqual(denied("history"));
   });
 
   test("never advances through a truncated, altered or missing archive", async () => {
@@ -345,8 +350,23 @@ describe("Codex notice evidence", () => {
         if (rotate) await h.seal();
         const recovered = gap + minute;
         await h.append(sample(recovered, later));
-        expect(await h.read(recovered, after)).toEqual(denied(reason));
+        // Updating test expectation: once the head is healthy again, the unread
+        // sign-in gap is recoverable. Old: denied(reason). New: denied("history").
+        expect(await h.read(recovered, after)).toEqual(denied("history"));
       }
+    }
+  });
+
+  test("a historical stale, conflict or invalid row behind a healthy head is a history gap", async () => {
+    for (const reason of ["stale", "conflict", "invalid"] as const) {
+      const h = history();
+      const after = await h.baseline();
+      const gap = start + minute;
+      await h.append({ kind: "unavailable", reason, checkedAt: gap, binding: owner });
+      expect(await h.read(gap, after)).toEqual(denied(reason));
+      const recovered = gap + minute;
+      await h.append(sample(recovered, later));
+      expect(await h.read(recovered, after)).toEqual(denied("history"));
     }
   });
 

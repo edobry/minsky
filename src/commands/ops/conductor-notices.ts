@@ -9,6 +9,13 @@ import {
   parseCodexPage,
   type CodexPage,
 } from "../../../packages/domain/src/capacity/codex-observation";
+import { resetNoticeStateSchema } from "../../../packages/domain/src/capacity/codex-reset-notice";
+import {
+  captureResetDay,
+  localDaySource,
+  type ResetDaySource,
+  type ResetService,
+} from "./conductor-reset-delivery";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
   MAX_MESSAGES_PER_DAY,
@@ -39,6 +46,10 @@ type CodexSource = Pick<
 };
 // Current page and at most two sealed predecessors. Never jump an unread range.
 const MAX_OBSERVATION_PAGES = 3;
+
+function isCodexSource(source: CodexSource | ResetDaySource): source is CodexSource {
+  return "owner" in source;
+}
 
 async function recordCodex(outbox: NoticeOutbox, source: CodexSource, now: () => number) {
   const chatId = source.personalChatId;
@@ -221,8 +232,20 @@ export async function sendNotices(
   outbox: NoticeOutbox,
   deps: PrincipalChannelDeps,
   now: () => number = Date.now,
-  codex?: CodexSource
+  source?: CodexSource | ResetDaySource,
+  resetDay?: ResetDaySource
 ): Promise<void> {
+  const codex = source && isCodexSource(source) ? source : undefined;
+  const day = resetDay ?? (source && !isCodexSource(source) ? source : undefined);
+  let resetFailed = false;
+  if (day) {
+    try {
+      await captureResetDay(outbox.resetDays, day, now);
+    } catch {
+      // intentional-swallow: the independent principal channel must run even on a bad marker.
+      resetFailed = true;
+    }
+  }
   // Verification belongs to this connection and expires across a channel await.
   let failure: string | undefined;
   const deferred: string[] = [];
@@ -255,6 +278,7 @@ export async function sendNotices(
   if (codex) for (const key of retire) await confirmSuppression(outbox, key, deps, codex, now);
   if (deferred.length) throw new Error("Conductor notice retry: send-failed");
   if (failure) throw new Error(`Conductor Codex notice unavailable: ${failure}`);
+  if (resetFailed) throw new Error("Cannot reconcile reset day");
 }
 
 /** A scan beside the sender, never a claim against a previous connection. */
@@ -263,12 +287,14 @@ export function createNoticeSender(input: {
   now(): number;
   channel(): PrincipalChannelDeps;
   source: CodexSource;
+  resetDay?: ResetDaySource;
 }) {
   async function run(deliver: boolean) {
     const outbox = await input.open();
     try {
-      if (deliver) await sendNotices(outbox, input.channel(), input.now, input.source);
-      else {
+      if (deliver) {
+        await sendNotices(outbox, input.channel(), input.now, input.source, input.resetDay);
+      } else {
         const reason = await recordCodex(outbox, input.source, input.now);
         if (reason) throw new Error(`Conductor Codex notice unavailable: ${reason}`);
       }
@@ -277,6 +303,16 @@ export function createNoticeSender(input: {
     }
   }
   return { deliver: () => run(true), recordOnly: () => run(false) };
+}
+
+/** Production wiring: the real outbox and the real channel. */
+export async function sendWaitingNotices(service?: ResetService): Promise<void> {
+  const outbox = await openNoticeOutbox(defaultCapacityStateDir());
+  try {
+    await sendNotices(outbox, createRealPrincipalChannelDeps(), Date.now, localDaySource(service));
+  } finally {
+    outbox.close();
+  }
 }
 
 /** The existing Mac enrollment includes Claude messages. It supplies no
@@ -305,6 +341,11 @@ export function createLocalNoticeSender(host: {
     open: () => openNoticeOutbox(host.stateDir()),
     channel: host.channel,
     now: host.now,
+    resetDay: {
+      read: () =>
+        readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value), host.cache()),
+      requestId: host.requestId,
+    },
     source: {
       async owner() {
         const id = await localAccount(host.codexHome());

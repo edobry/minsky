@@ -61,9 +61,12 @@ reading sets a starting point quietly. After that, changes to the plan, reset co
 window can be recorded immediately. Two consecutive observations must agree on a new weekly
 end. The producer must check the second observation before the first one's earliest window
 ends and before the first observation is two minutes old. Equality at either deadline is too
-late. Ops can replay those observations later if the latest reading is still fresh. A zero
-reading alone cannot establish a refill. Small changes are compared with the last settled
-end so a series of one-minute shifts cannot silently move that reference.
+late. A current stale, missing-account, conflict, invalid or changed head still waits for a
+healthy reading. If such a row sits behind a later healthy same-owner head, Ops quietly
+re-baselines at that head and does not compare across the gap. A later change after that
+new starting point can still be recorded. A zero reading alone cannot establish a refill.
+Small changes are compared with the last settled end so a series of one-minute shifts
+cannot silently move that reference.
 
 Ops saves the change, the pending personal message and one coordinator request ID with its
 place in the history. Restarting preserves the original ID. The check runs on the same database
@@ -245,7 +248,8 @@ of other providers; a reset after which an allowance is still at 95% or more.
 
 - Ops not running, or the Mac off or asleep. The loop stops with it.
 - A Claude sampler without a reading in the last day or so. Codex recording requires a current
-  local observation for the signed-in account.
+  local observation for the signed-in account. A historical gap behind that observation is
+  re-baselined rather than compared.
 - Which reset was used. A fall is told without a name; the number left of a recorded reset still
   has to be recorded by hand.
 - Why readings stopped. See [sampling health](conductor-history.md#inspect-sampling-health).

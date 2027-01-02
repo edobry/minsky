@@ -139,7 +139,7 @@ const sample = (at: number, credits: number): Observed => ({
 });
 
 function privateHistory() {
-  const records = [sample(NOW, 2)];
+  const records: CodexObservation[] = [sample(NOW, 2)];
   const now = () => records.at(-1)?.checkedAt ?? NOW;
   const currentPage = () => parseCodexPage({ index: 0, prior: null, references: [], records });
   return {
@@ -1090,6 +1090,29 @@ test("the enrolled loop retains a failed check, sends nothing and resumes just t
   await tick();
   expect(requests).toHaveLength(1);
   expect([opens, closes]).toEqual([4, 4]);
+});
+
+test("a historical stale Codex row does not permanently stop scheduled recording", async () => {
+  using db = new Database(":memory:");
+  const box = noticeOutbox(db);
+  const { records, source, now } = privateHistory();
+  const { deps } = channel(delivered);
+  await sendNotices(box, deps, now, source);
+  records.push({
+    kind: "unavailable",
+    reason: "stale",
+    checkedAt: NOW + MINUTE,
+    binding: owner,
+  });
+  await sendNotices(box, deps, now, source);
+  records.push(sample(NOW + 2 * MINUTE, 2));
+  await sendNotices(box, deps, now, source);
+  records.push(sample(NOW + 3 * MINUTE, 1));
+  await sendNotices(box, deps, now, source);
+  expect(box.codex.since(0)).toMatchObject([
+    { change: { from: NOW + 2 * MINUTE, to: NOW + 3 * MINUTE, resetCountChanged: true } },
+  ]);
+  box.close();
 });
 
 test("unreadable Codex history reports a bounded failure after ordinary Claude delivery", async () => {

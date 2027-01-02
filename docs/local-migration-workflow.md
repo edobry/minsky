@@ -6,10 +6,50 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 (`packages/domain/src/storage/migrations/pg`) and the Reviewer's
 (`services/reviewer/migrations/pg`). Both are applied by the same code.
 
+## Check a committed workspace before merge
+
+For Minsky's own migrations, verify the exact current main and pull request commits
+on GitHub. Use the full commit IDs and the full project and workspace UUIDs
+from the candidate's workspace record. Run the installed CLI at the root of a
+trusted, registered task workspace in the same project and repository. The
+reader looks up the caller's registration before it reads the candidate's.
+Passing a project ID cannot establish your scope.
+
+Direct stdio MCP connections can use their own workspace directory. A shared
+HTTP server, including a local shim, cannot use its launch directory to identify
+the caller. If the connection has no verified workspace, use the installed CLI
+from the registered workspace.
+
+```sh
+minsky persistence preview-migrations "$workspace_id" \
+  --project-id "$project_id" --base-commit "$main_commit" \
+  --head-commit "$pr_commit"
+```
+
+The shared command `persistence.preview-migrations` checks the task branch
+and compares its head and local `origin/main` with the two supplied commits.
+Git reads committed objects with isolated settings. The reader checks the
+snapshot blobs and verifies the format and parent IDs of new snapshots.
+A clone that borrows objects must use
+the configured main checkout of the same repository. The comparison skips
+uncommitted edits and never fetches, resumes a managed checkout or runs
+the candidate's code. A mismatched ref, edited history, missing file or
+unsupported tree stops the comparison. Verify both revisions again before
+continuing. Reviewer migrations use a separate tree.
+
+The report gives the SQL hash and journal time for each migration in the base
+and each addition. For new files it lists statement kinds and the loaded rule's
+judgment in `needsApprovalByPolicy`. The policy revision identifies the list of
+kinds that can proceed without approval. `targetChecked` is always false, even
+when there are no additions. This report cannot establish which files the target
+already has, authorize a migration or replace a target preview.
+
 ## The steps
 
 1. **Write.** The database change comes first and the code that needs it second, in two
-   merges. Run the preview on your branch:
+   merges. For Minsky, compare the committed source first. Before the authorized
+   target preview, confirm that the running build reads the exact candidate tree
+   and the configuration points at the intended database. Then run
 
    ```
    minsky persistence migrate
@@ -28,7 +68,11 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 
 3. **Merge.**
 
-4. **Apply.** Whoever merges runs the command right after the merge:
+4. **Apply.** Recheck the entire pending set under the intended build on the
+   authorized target after merge. Stop if the tree, order, tag, file hash,
+   approval requirement or pending set differs from the reviewed preview.
+   Resolve any extra pending file before applying. Whoever merges runs the
+   command once those checks and any required approvals are in place.
 
    ```
    minsky persistence migrate --execute

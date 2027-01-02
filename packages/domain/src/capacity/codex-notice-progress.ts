@@ -78,13 +78,13 @@ const evidencePage = z.strictObject({
 type EvidencePage = z.infer<typeof evidencePage>;
 
 // A raw reader can see the second matching sample before the minute job.
-// Keep just the verified facts and their original page proofs in the sealed
-// checkpoint. No request or personal delivery exists until a scheduled scan.
+// Keep just the verified facts and their original page proofs in a queued
+// batch row. The checkpoint seal covers the queue head and tail, not each
+// batch body. No request or personal delivery exists until a scheduled scan.
 const deferredBatch = z.strictObject({
   changes: z.array(facts).nonempty(),
   pages: z.array(evidencePage).nonempty(),
 });
-const deferredWeeks = z.array(deferredBatch).nonempty();
 type DeferredBatch = z.infer<typeof deferredBatch>;
 const deferredQueueState = z.strictObject({
   head: z.int().nonnegative(),
@@ -97,7 +97,6 @@ const checkpointBody = z.strictObject({
   seal: digest,
   prefix: digest.optional(),
 });
-const checkpointStored = checkpointBody.extend({ deferred: deferredWeeks.optional() });
 type Checkpoint = z.infer<typeof checkpointBody> & {
   revision: number;
   weeklyAfter: WeeklyPosition | null;
@@ -168,38 +167,6 @@ function rotateDeferredHead(db: Database) {
   writeDeferredQueue(db, { head: queue.head + 1, tail: queue.tail + 1 });
 }
 
-function legacyDeferredInCheckpoint(db: Database) {
-  const row = db
-    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
-    .get(POSITION);
-  if (!row) return null;
-  return checkpointStored.parse(JSON.parse(row.value)).deferred ?? null;
-}
-
-function migrateLegacyCheckpoint(
-  db: Database,
-  owner: string,
-  weeklyAfter: WeeklyPosition | null,
-  legacy: z.infer<typeof deferredWeeks>
-) {
-  for (const batch of legacy) appendDeferredBatch(db, batch);
-  const row = db
-    .query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?1")
-    .get(POSITION);
-  if (!row) return;
-  const stored = checkpointStored.parse(JSON.parse(row.value));
-  const { deferred: _, ...body } = stored;
-  const next = {
-    ...body,
-    seal: seal(owner, body.position, weeklyAfter, body.prefix, db),
-  };
-  db.run(
-    `INSERT INTO kept (name, value) VALUES (?1, ?2)
-     ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
-    [POSITION, JSON.stringify(next)]
-  );
-}
-
 function seal(
   owner: string,
   { page, offset, observedAt }: CodexNoticePosition,
@@ -232,10 +199,8 @@ function cursor(db: Database): Checkpoint | null {
     )
     .get(POSITION, REVOCATION, WEEKLY_POSITION);
   if (row) {
-    const stored = checkpointStored.parse(JSON.parse(row.value));
-    const { deferred: _, ...body } = stored;
     return {
-      ...checkpointBody.parse(body),
+      ...checkpointBody.parse(JSON.parse(row.value)),
       weeklyAfter: row.held === null ? null : weeklyPosition.parse(JSON.parse(row.held)),
       revision: row.revoked === null ? 0 : revision.parse(JSON.parse(row.revoked)),
     };
@@ -416,50 +381,54 @@ export function codexProgress(db: Database, readOutcome: ReadOutcome) {
     let saved: Checkpoint | null = null;
     try {
       saved = cursor(db);
-      const legacy = legacyDeferredInCheckpoint(db);
-      if (legacy?.length) {
-        const owner = await input.owner();
-        if (!owner) return { state: "unavailable", reason: "changed" };
-        immediate(db, () => migrateLegacyCheckpoint(db, owner, saved?.weeklyAfter ?? null, legacy));
-        saved = cursor(db);
-      }
       const after = saved?.position ?? null;
       let binding = "";
       let mismatch = false;
       let readAt = 0;
       const archives: EvidencePage[] = [];
       let head: CodexPage | null = null;
-      const evidence = await readCodexNoticeEvidence({
-        after: after && saved?.prefix ? { ...after, prefix: saved.prefix } : after,
-        rawChanges: !input.scheduled,
-        ...(input.scheduled || saved?.weeklyAfter || saved?.prefix
-          ? { weeklyAfter: saved?.weeklyAfter ?? null }
-          : {}),
-        async read(index) {
-          const value = await input.read(index);
-          if (index === undefined) head = value;
-          if (index === undefined || !value) return value;
-          const page = parseCodexPage(value);
-          const offset = page.records.length;
-          archives.push({ index, offset, prefix: consumedPrefix(page, offset), sealed: true });
-          return page;
-        },
-        maxPages: input.maxPages,
-        now: () => (readAt = input.now()),
-        async owner() {
-          const owner = await input.owner();
-          if (
-            owner &&
-            saved &&
-            seal(owner, saved.position, saved.weeklyAfter, saved.prefix, db) !== saved.seal
-          ) {
-            mismatch = true;
-            return null;
-          }
-          binding = owner ?? "";
-          return owner;
-        },
-      });
+      const scheduled = Boolean(input.scheduled || saved?.weeklyAfter || saved?.prefix);
+      const readEvidence = (resume: boolean) =>
+        readCodexNoticeEvidence({
+          after: resume
+            ? after && saved?.prefix
+              ? { ...after, prefix: saved.prefix }
+              : after
+            : null,
+          rawChanges: !input.scheduled,
+          ...(scheduled ? { weeklyAfter: resume ? (saved?.weeklyAfter ?? null) : null } : {}),
+          async read(index) {
+            const value = await input.read(index);
+            if (index === undefined) head = value;
+            if (index === undefined || !value) return value;
+            const page = parseCodexPage(value);
+            const offset = page.records.length;
+            archives.push({ index, offset, prefix: consumedPrefix(page, offset), sealed: true });
+            return page;
+          },
+          maxPages: input.maxPages,
+          now: () => (readAt = input.now()),
+          async owner() {
+            const owner = await input.owner();
+            if (
+              owner &&
+              saved &&
+              seal(owner, saved.position, saved.weeklyAfter, saved.prefix, db) !== saved.seal
+            ) {
+              mismatch = true;
+              return null;
+            }
+            binding = owner ?? "";
+            return owner;
+          },
+        });
+      let evidence = await readEvidence(true);
+      // Re-baseline at the healthy head. Do not compare across the unread gap.
+      if (evidence.state === "unavailable" && evidence.reason === "history") {
+        archives.length = 0;
+        head = null;
+        evidence = await readEvidence(false);
+      }
       const queueBefore = readDeferredQueue(db);
       const batch = input.scheduled ? loadDeferredHead(db) : undefined;
       let ready = false;

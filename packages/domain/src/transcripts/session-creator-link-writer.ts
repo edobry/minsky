@@ -37,8 +37,8 @@
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
-import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
+import { CLAUDE_CODE_HARNESS, upsertAgentTranscriptLinkStub } from "./agent-transcript-link-stub";
 import { getLoggableErrorSummary } from "../errors/index";
 import type { ConversationId } from "../ids";
 
@@ -57,7 +57,8 @@ export const SESSION_CREATOR_CONFIDENCE = 1.0;
  * `pr-author-link-writer.ts`'s choice for the same reason: the eventual full
  * ingest keys its adapters off this column.
  */
-const SESSION_CREATOR_STUB_HARNESS = "claude_code";
+/** @deprecated Use {@link CLAUDE_CODE_HARNESS}; kept for verify scripts. */
+export const SESSION_CREATOR_STUB_HARNESS = CLAUDE_CODE_HARNESS;
 
 export interface SessionCreatorLinkInput {
   /** The harness conversation id that called `session_start`. */
@@ -66,6 +67,8 @@ export interface SessionCreatorLinkInput {
   workspaceSessionId: string;
   /** The creating conversation's cwd — becomes the stub row's `cwd`. */
   cwd: string;
+  /** Harness of the creating conversation (defaults to Claude Code). */
+  harness?: string;
 }
 
 export type WriteSessionCreatorLinkOutcome = "written" | "error";
@@ -85,14 +88,11 @@ export async function writeSessionCreatorLink(
   input: SessionCreatorLinkInput
 ): Promise<WriteSessionCreatorLinkOutcome> {
   try {
-    await db
-      .insert(agentTranscriptsTable)
-      .values({
-        agentSessionId: input.conversationId,
-        harness: SESSION_CREATOR_STUB_HARNESS,
-        cwd: input.cwd,
-      })
-      .onConflictDoNothing();
+    await upsertAgentTranscriptLinkStub(db, {
+      agentSessionId: input.conversationId,
+      harness: input.harness ?? SESSION_CREATOR_STUB_HARNESS,
+      cwd: input.cwd,
+    });
 
     await db
       .insert(minskySessionLinksTable)

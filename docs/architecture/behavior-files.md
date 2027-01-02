@@ -14,26 +14,27 @@ The file is written in the open Agent Behavior format, so other tools can find a
 
 A source file fails exactly one of the format's structural checks, the one about its folder. It is valid once exported; the export is the same text under the other folder.
 
-There are 23 behavior files today. Eight were written for a check. Three of those are the units that `packages/domain/src/rules/rule-bundles.ts` defines, and a test fails when a file and its unit disagree; `rule-bundles.ts` does not read the files. The other five have no unit there and are tied to the rule-to-check list only. The other fifteen are named after behaviors of the guide benchmark (see below).
+There are 23 behavior files today. Eight were originally written for blocking checks: three of those are the units that `packages/domain/src/rules/rule-bundles.ts` defines (and a test fails when a file and its unit disagree; `rule-bundles.ts` does not read the files), and five have no unit there and are tied to the rule-to-check list only. The other fifteen are named after behaviors of the guide benchmark (see below); four of those now also point to checks — including `limits-on-a-temporary-mechanism`, which is backed by a warn-only pre-commit step (`temporary-mechanism-check`) that warns and records without refusing commits.
 
-| Behavior                      | Kind of check                   |
-| ----------------------------- | ------------------------------- |
-| `preserve-active-tests`       | lint rule                       |
-| `edit-canonical-source`       | Claude Code hook                |
-| `batch-owner-lookups`         | two lint rules                  |
-| `edit-only-in-workspace`      | Claude Code hook                |
-| `never-print-secrets`         | guard of the guard dispatcher   |
-| `never-guess-workspace-paths` | guard of the guard dispatcher   |
-| `log-errors-with-cause`       | lint rule                       |
-| `no-task-ids-in-docs`         | step of the pre-commit pipeline |
+| Behavior                          | Kind of check                             |
+| --------------------------------- | ----------------------------------------- |
+| `preserve-active-tests`           | lint rule                                 |
+| `edit-canonical-source`           | Claude Code hook                          |
+| `batch-owner-lookups`             | two lint rules                            |
+| `edit-only-in-workspace`          | Claude Code hook                          |
+| `never-print-secrets`             | guard of the guard dispatcher             |
+| `never-guess-workspace-paths`     | guard of the guard dispatcher             |
+| `log-errors-with-cause`           | lint rule                                 |
+| `no-task-ids-in-docs`             | step of the pre-commit pipeline           |
+| `limits-on-a-temporary-mechanism` | warn-only step of the pre-commit pipeline |
 
-Each of the eight covers less than its sentence asks, and says so in its `coverage` line. Of the five later ones, `edit-only-in-workspace` has results from the benchmark; for the other four nobody has measured how often agents follow the guidance. Each file says what was measured under "How we know".
+Each checked behavior covers less than its sentence asks, and says so in its `coverage` line. Of the five later original-cohort files, `edit-only-in-workspace` has results from the benchmark; for the other four nobody has measured how often agents follow the guidance. Each file says what was measured under "How we know".
 
 ## Behaviors from the guide benchmark
 
 The benchmark lists its behaviors in `evals/agent/comparison/behaviours.json`, each with its situation, its scorer and the rule sentences it quotes. A behavior file named after one points to it under `scenarios` and writes down results under `measured`. The list is read as data, by that path under the project root. A project without the file gets "not found" for a scenario.
 
-A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and by convention its `coverage` line starts with `none:`; the loader does not require that. It is advice, and a scenario is its only test. Where a check covers part of a sentence, the file names it and `coverage` says which part.
+A behavior may have no check. Its file then holds `checks: []` and `tests: []`, and by convention its `coverage` line starts with `none:`; the loader does not require that. It is advice, and a scenario is its only test. Where a check covers part of a sentence — whether blocking or warn-only — the file names it and `coverage` says which part (and notes when the check only warns).
 
 ## Shape of a file
 

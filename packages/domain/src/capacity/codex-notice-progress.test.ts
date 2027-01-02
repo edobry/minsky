@@ -69,6 +69,19 @@ function history() {
       if (!page) throw new Error("missing page");
       await store.write(page, page.index);
     },
+    async unavailable(
+      at: number,
+      reason: "stale" | "account" | "changed" | "conflict" | "invalid",
+      binding: string | null = reason === "account" || reason === "changed" ? null : owner
+    ) {
+      now = at;
+      await recordCodexObservation(store, await store.read(), {
+        kind: "unavailable",
+        reason,
+        checkedAt: at,
+        binding,
+      });
+    },
   };
 }
 
@@ -77,6 +90,8 @@ function writes(db: Database) {
   if (!row) throw new Error("no change count");
   return row.n;
 }
+
+const keptValue = "SELECT value FROM kept WHERE name = ?1";
 
 const at = start + minute;
 const later = start + 2 * minute;
@@ -910,8 +925,74 @@ describe("private Codex notice progress", () => {
     expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
   });
 
+  test("a historical stale row re-baselines and later records a real change", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: {} };
+    await h.sample(start);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "baseline", recorded: 0 });
+    await h.unavailable(at, "stale");
+    expect(await box.codex.record(scheduled)).toEqual({ state: "unavailable", reason: "stale" });
+    await h.sample(later, week, { plan: "pro" });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "baseline", recorded: 0 });
+    expect(box.codex.since(0)).toEqual([]);
+    await h.sample(later + minute, week, { plan: "pro", availableResetCredits: 12 });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 1 });
+    expect(box.codex.since(0)).toMatchObject([
+      { change: { from: later, to: later + minute, resetCountChanged: true } },
+    ]);
+  });
+
+  test("an inline deferred checkpoint is not re-sealed for the current owner", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    const storedRow = db.query<{ value: string }, [string]>(keptValue).get("codex-position");
+    if (!storedRow) throw new Error("Expected a saved Codex position");
+    const stored = JSON.parse(storedRow.value);
+    db.run("UPDATE kept SET value = ? WHERE name = ?", [
+      JSON.stringify({
+        ...stored,
+        deferred: [
+          {
+            changes: [
+              {
+                key: `codex:${start}:${at}`,
+                from: start,
+                to: at,
+                planChanged: true,
+                resetCountChanged: false,
+                periods: [],
+              },
+            ],
+            pages: [{ index: 0, offset: 1, prefix: "a".repeat(64), sealed: true }],
+          },
+        ],
+      }),
+      "codex-position",
+    ]);
+    const before = db.query<{ value: string }, [string]>(keptValue).get("codex-position");
+    if (!before) throw new Error("Expected a rewritten Codex position");
+    expect(await box.codex.record(h.source)).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(await box.codex.record({ ...h.source, owner: async () => "b".repeat(64) })).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(db.query<{ value: string }, [string]>(keptValue).get("codex-position")?.value).toBe(
+      before.value
+    );
+    expect(
+      db.query("SELECT name FROM kept WHERE name LIKE 'codex-deferred-batch:%'").all()
+    ).toEqual([]);
+  });
+
   test("rotating one deferred batch leaves sibling batch rows intact", async () => {
-    const keptValue = "SELECT value FROM kept WHERE name = ?1";
     using db = new Database(":memory:");
     const box = noticeOutbox(db);
     const h = history();

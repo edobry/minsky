@@ -25,7 +25,8 @@
  * waits for capacity (`capacity-wait.ts`); it creates and writes nothing.
  */
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { currentResetDayEntry, resetDayOutbox } from "./reset-day-delivery";
 import { join } from "node:path";
 import { z } from "zod";
 import { codexProgress, type CodexNoticeProgress } from "./codex-notice-progress";
@@ -83,6 +84,7 @@ export interface StoredNotice {
 
 export interface NoticeOutbox {
   readonly codex: CodexNoticeProgress;
+  readonly resetDays: ReturnType<typeof resetDayOutbox>;
   /** Files one check. Repeating it changes nothing. */
   record(decision: NoticeDecision, now: number): void;
   /** Takes the next message to send, or null when none may be sent now. */
@@ -362,6 +364,7 @@ export function noticeOutbox(db: Database): NoticeOutbox {
 
   return {
     codex,
+    resetDays: resetDayOutbox(db),
     record({ notices, judged }, now) {
       db.transaction(() => {
         const known = new Set(
@@ -608,5 +611,25 @@ export async function openNoticeOutbox(stateDir: string): Promise<NoticeOutbox> 
   } catch (error) {
     db.close(false);
     throw error;
+  }
+}
+
+/** Passive advisor read. In contrast to opening the writer, never create or repair a file. */
+export function readResetDayReference(dir: string, eventId: string) {
+  const owner = process.getuid?.();
+  const home = lstatSync(dir, { throwIfNoEntry: false });
+  if (!home) return null;
+  if (owner === undefined || !home.isDirectory() || home.uid !== owner || home.mode & 0o077)
+    throw new Error("Unsafe notice directory");
+  const path = join(dir, NOTICE_OUTBOX_FILE_NAME);
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file) return null;
+  if (!file.isFile() || file.nlink !== 1 || file.uid !== owner || file.mode & 0o077)
+    throw new Error("Unsafe notice outbox");
+  const db = new Database(path, { readonly: true });
+  try {
+    return currentResetDayEntry(db, eventId);
+  } finally {
+    db.close(false);
   }
 }

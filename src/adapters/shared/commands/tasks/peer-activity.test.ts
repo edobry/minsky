@@ -315,6 +315,31 @@ describe("session.start: who else is on the task", () => {
     ]);
   });
 
+  test("reattaching an existing workspace keeps peer activity without a second start event", async () => {
+    const { provider, events } = captureWorkspaceEvents();
+    const command = createSessionStartCommand(
+      async () => ({ sessionProvider: { listSessions: records(OPEN) } }) as never,
+      () => provider,
+      undefined,
+      {
+        peerSources: sources({ events: [started(PEER)] }),
+        startSession: async (_deps, args) => {
+          expect(args.callerActorId).toBe(ME);
+          return { sessionId: "s-mine", taskId: "mt#101", reused: true };
+        },
+      }
+    );
+
+    const answer = (await command.execute(
+      { task: "mt#101", sessionId: "s-mine", callerActorId: ME },
+      MCP
+    )) as Answer;
+
+    expect(answer).toMatchObject({ success: true, session: { reused: true } });
+    expect(answer.peerActivity?.sessions.map((s) => s.sessionId)).toEqual(["s-peer"]);
+    expect(events).toEqual([]);
+  });
+
   test("another actor's session is shown, the one just made is not", async () => {
     const answer = await start(
       sources({ events: [started(PEER), started(PEER, "s-new")], claims: [claim(ME)] })

@@ -72,6 +72,7 @@ type Reason =
   | "clock"
   | "missing"
   | "gap"
+  | "history"
   | "budget"
   | "unreadable";
 
@@ -312,14 +313,16 @@ export async function readCodexNoticeEvidence(input: Inputs): Promise<Evidence> 
     if (reason) return unavailable(reason);
     const now = input.now();
     if (!Number.isSafeInteger(now) || now < last.checkedAt) return unavailable("clock");
-    if (scan.start) {
-      for (const row of history.records.slice(scan.start.offset - 1)) {
-        const issue = observationIssue(row, owner);
-        if (issue && issue !== "client") return unavailable(issue);
-      }
-    }
     const view = codexObservationView(history, owner, now);
     if (!view.current) return unavailable("stale");
+    // A bad row behind a healthy same-owner head is a continuity break, not a
+    // current failure. The recorder re-baselines without comparing across it.
+    if (scan.start) {
+      for (const row of history.records.slice(scan.start.offset - 1, -1)) {
+        const issue = observationIssue(row, owner);
+        if (issue && issue !== "client") return unavailable("history");
+      }
+    }
     const prefix =
       input.weeklyAfter !== undefined || after?.prefix !== undefined
         ? consumedPrefix(head, head.records.length)

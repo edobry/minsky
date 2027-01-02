@@ -395,6 +395,8 @@ export function createDrivenInitObserver(
           minskySessionId,
           cwd: record.cwd,
           startedAt: record.startedAt,
+          harness:
+            record.harnessKind === HARNESS_KIND_CODEX ? CODEX_HARNESS : DRIVEN_SESSION_HARNESS,
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
