@@ -40,11 +40,58 @@
  * @param callerActorId Server-injected identity, when the transport supplied one.
  * @returns The resolved ADR-006 agent id, or `null` when no source names one.
  */
-export function resolveCallerActorId(callerActorId?: string): string | null {
-  if (callerActorId && callerActorId.trim()) return callerActorId.trim();
-  const agentId = process.env.CLAUDE_AGENT_ID;
+
+import {
+  grokConversationAgentId,
+  readGrokCliConversationId,
+  readGrokCliJoinConversationId,
+} from "@minsky/shared/grok-conversation-record";
+
+export interface CallerActorIdDeps {
+  env?: Record<string, string | undefined>;
+  parentPid?: number;
+  readGrokCliConversationId?: (pid: number) => string | null;
+  readGrokCliJoinConversationId?: (joinKey: string) => string | null;
+}
+
+function grokCliConversationAgentId(deps: CallerActorIdDeps): string | null {
+  const env = deps.env ?? process.env;
+  const grok =
+    Boolean(env.MOLTEN_GLASS_SESSION_ID) ||
+    Object.keys(env).some((key) => key.startsWith("MOLTEN_GLASS_"));
+  if (!grok) return null;
+  const joinKey = env.CURSOR_CONVERSATION_ID?.trim();
+  if (joinKey) {
+    const readJoin =
+      deps.readGrokCliJoinConversationId ??
+      ((value: string) => readGrokCliJoinConversationId(value));
+    const joined = readJoin(joinKey);
+    if (joined) return grokConversationAgentId(joined);
+  }
+  const pid = deps.parentPid ?? process.ppid;
+  const read =
+    deps.readGrokCliConversationId ?? ((value: number) => readGrokCliConversationId(value));
+  const conversationId = read(pid);
+  return conversationId ? grokConversationAgentId(conversationId) : null;
+}
+
+export function resolveCallerActorId(
+  callerActorId?: string,
+  deps: CallerActorIdDeps = {}
+): string | null {
+  const grokLocal = grokCliConversationAgentId(deps);
+  const supplied = callerActorId?.trim();
+  if (supplied) {
+    // A Grok CLI can name a local conversation. A hand-supplied id that does
+    // not match it is ignored so one chat cannot wait or claim as another.
+    if (grokLocal && supplied !== grokLocal) return grokLocal;
+    return supplied;
+  }
+  if (grokLocal) return grokLocal;
+  const env = deps.env ?? process.env;
+  const agentId = env.CLAUDE_AGENT_ID;
   if (agentId && agentId.trim()) return agentId.trim();
-  const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
+  const sessionId = env.CLAUDE_CODE_SESSION_ID;
   if (sessionId && sessionId.trim()) return `com.anthropic.claude-code:conv:${sessionId.trim()}`;
   return null;
 }

@@ -42,6 +42,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { writeGrokHookIdentity } from "./grok-conversation-identity";
 import { readInput } from "./types";
 import type { ClaudeHookInput } from "./types";
 
@@ -363,6 +364,7 @@ export async function postRunState(
 if (import.meta.main) {
   try {
     const input = await readInput<ClaudeHookInput>();
+    writeGrokHookIdentity(input, getStateDir());
     const body = buildIngestBody(input, new Date());
     if (body) {
       const token = readCockpitToken();
