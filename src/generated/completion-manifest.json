@@ -2738,6 +2738,46 @@
           ]
         },
         {
+          "name": "peer",
+          "description": "peer commands",
+          "subcommands": [
+            {
+              "name": "evidence",
+              "description": "Read grouped peer evidence (claims, task-related events, workspaces) for several candidate tasks in one call. Read-only: does not refresh presence or authorize action.",
+              "options": [
+                {
+                  "flags": ["--stale-threshold-ms"],
+                  "description": "Claim staleness window in milliseconds (default: presence TTL).",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--events-per-task"],
+                  "description": "Per-task event page size (default 50; max 500).",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--workspaces-per-task"],
+                  "description": "Per-task workspace rows (default 20).",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--project-scope"],
+                  "description": "Optional project uuid — scopes workspace rows only.",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskIds",
+                  "required": true,
+                  "description": "One or more task identifiers to check (aliases allowed). At most 9 are read per call; extras set batchTruncated."
+                }
+              ],
+              "commandId": "tasks.peer.evidence"
+            }
+          ]
+        },
+        {
           "name": "claim",
           "description": "Claim a READY work package: one conditional write sets IN-PROGRESS and records claimed_by/claimed_at atomically, so concurrent claims get exactly one winner. The only legal READY→IN-PROGRESS path for kind work-package.",
           "options": [

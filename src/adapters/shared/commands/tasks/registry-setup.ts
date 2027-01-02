@@ -244,6 +244,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksClaimsListCommand,
     createTasksClaimsReleaseCommand,
   } = require("./claims-command");
+  const { createTasksPeerEvidenceCommand } = require("./peer-evidence-command");
   const { createTasksClaimCommand, createTasksReleaseCommand } = require("./work-package-commands");
   const {
     createTasksPackagesSweepCommand,
@@ -363,6 +364,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     // Presence/claim commands (mt#2562; release mt#4568)
     createTasksClaimsListCommand(getPersistenceProvider),
     createTasksClaimsReleaseCommand(getPersistenceProvider),
+    createTasksPeerEvidenceCommand(getPersistenceProvider),
     // Work-package claim/release (ADR-046, mt#2911)
     createTasksClaimCommand(getPersistenceProvider),
     createTasksReleaseCommand(getPersistenceProvider),

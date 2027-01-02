@@ -234,6 +234,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "tasks.claim",
   "tasks.claims.list",
   "tasks.claims.release",
+  "tasks.peer.evidence",
   "tasks.create",
   "tasks.decompose",
   "tasks.delete",

@@ -417,6 +417,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.available": "reads",
   "tasks.children": "reads",
   "tasks.claims.list": "reads",
+  "tasks.peer.evidence": "reads",
   "tasks.deps.graph": "reads",
   "tasks.deps.list": "reads",
   "tasks.deps.tree": "reads",
