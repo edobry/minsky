@@ -21,6 +21,10 @@ import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscrip
 const ROUTE_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR;
 const CLAUDE_MODEL_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_ANTHROPIC;
 const EXPERIMENT_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.EXPERIMENT_MODEL;
+const GOOGLE_AUTH_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.GOOGLE_AUTH;
+const GROK_AUTH_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.GROK_AUTH;
+const GOOGLE_MODEL_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_GOOGLE;
+const GROK_MODEL_ENV = REVIEWER_CALLTIME_ENV_VAR_NAMES.MODEL_GROK;
 const CANDIDATE_CALL = "openai:gpt-candidate";
 const CLAUDE_TRAILER = "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>";
 const CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>";
@@ -170,6 +174,37 @@ describe("planRoute", () => {
     expect(route[0]?.provider).toBe("anthropic");
     expect(route[0]?.providerApiKey).toBe("not-a-real-key");
     expect(route[0]?.providerModel).toBe("claude-opus-5-6");
+  });
+
+  test("agy and grok follow the OpenAI and Anthropic candidates when those programs exist", () => {
+    const which = (program: string) =>
+      program === "agy" || program === "grok" || program === "claude" ? `/bin/${program}` : null;
+    const env = {
+      ...ENV,
+      [GOOGLE_AUTH_ENV]: "subscription",
+      [GROK_AUTH_ENV]: "subscription",
+      [GOOGLE_MODEL_ENV]: "gemini-4-neon-high",
+      [GROK_MODEL_ENV]: "grok-4.7",
+    };
+    expect(providers(planRoute(BASE, "anthropic", env, which))).toEqual([
+      `openai:${OPENAI_MODEL}`,
+      `anthropic:${CLAUDE_MODEL}`,
+      "google:gemini-4-neon-high",
+      "grok:grok-4.7",
+    ]);
+  });
+
+  test("a missing agy or grok program leaves that provider out of the route", () => {
+    const which = (program: string) => (program === "claude" ? "/bin/claude" : null);
+    const env = {
+      ...ENV,
+      [GOOGLE_AUTH_ENV]: "subscription",
+      [GROK_AUTH_ENV]: "subscription",
+    };
+    expect(providers(planRoute(BASE, "unknown", env, which))).toEqual([
+      `openai:${OPENAI_MODEL}`,
+      `anthropic:${CLAUDE_MODEL}`,
+    ]);
   });
 });
 
@@ -350,6 +385,37 @@ describe("runWithFallback", () => {
     );
     await expect(attempt).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
     await expect(attempt).rejects.toThrow("openai, anthropic");
+  });
+
+  test("after OpenAI and Anthropic are out of usage, Gemini then Grok review", async () => {
+    const which = (program: string) =>
+      program === "agy" || program === "grok" || program === "claude" ? `/bin/${program}` : null;
+    const fallbackRoute = planRoute(
+      BASE,
+      "anthropic",
+      {
+        ...ENV,
+        [GOOGLE_AUTH_ENV]: "subscription",
+        [GROK_AUTH_ENV]: "subscription",
+        [GOOGLE_MODEL_ENV]: "gemini-4-neon-high",
+        [GROK_MODEL_ENV]: "grok-4.7",
+      },
+      which
+    );
+    const tried: string[] = [];
+    const result = await runWithFallback(
+      fallbackRoute,
+      async (config) => {
+        tried.push(config.provider);
+        if (config.provider === "openai" || config.provider === "anthropic") {
+          throw limitError(config.provider);
+        }
+        return config.provider;
+      },
+      () => undefined
+    );
+    expect(result).toBe("google");
+    expect(tried).toEqual(["openai", "anthropic", "google"]);
   });
 });
 

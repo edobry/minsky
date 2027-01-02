@@ -110,15 +110,18 @@ export async function decideToolsActive(
  *
  * OpenAI does when its tool loop is active. The Anthropic provider does in subscription
  * mode, where the `claude` CLI returns one schema-constrained object whether or not it has
- * file tools for the pull request.
+ * file tools for the pull request. Gemini on the `agy` CLI and Grok on the `grok` CLI do
+ * the same.
  *
  * Exported for tests.
  */
 export function structuredOutputActive(
-  config: Pick<ReviewerConfig, "provider" | "anthropicAuth">,
+  config: Pick<ReviewerConfig, "provider" | "anthropicAuth" | "googleAuth">,
   toolsActive: boolean
 ): boolean {
   if (config.provider === "openai") return toolsActive;
+  if (config.provider === "google") return config.googleAuth === "subscription";
+  if (config.provider === "grok") return true;
   return config.provider === "anthropic" && config.anthropicAuth === "subscription";
 }
 

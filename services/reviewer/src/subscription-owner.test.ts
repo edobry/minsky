@@ -33,6 +33,9 @@ describe("exclusive Reviewer enrollment", () => {
     OPENAI_API_KEY: "forbidden",
     ANTHROPIC_API_KEY: "forbidden",
     GOOGLE_AI_API_KEY: "forbidden",
+    GEMINI_API_KEY: "forbidden",
+    XAI_API_KEY: "forbidden",
+    CURSOR_API_KEY: "forbidden",
   })) {
     test(`rejects incompatible ${key}`, () => {
       expect(() => exclusiveSubscription({ ...env, [key]: value })).toThrow();

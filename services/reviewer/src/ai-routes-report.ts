@@ -23,7 +23,14 @@ import { isRoutingEnabled, planRoute } from "./reviewer-routing";
 export interface AiRoute {
   provider: ReviewerProvider;
   paidBy: "plan" | "key";
-  signIn: "reviewer-chatgpt" | "claude-code" | "claude-token" | "claude-other-config" | "api-key";
+  signIn:
+    | "reviewer-chatgpt"
+    | "claude-code"
+    | "claude-token"
+    | "claude-other-config"
+    | "agy-cli"
+    | "grok-cli"
+    | "api-key";
 }
 
 type Env = Record<string, string | undefined>;
@@ -44,6 +51,10 @@ export interface AiRoutesReportDeps {
 /** Null when the route has no usable sign-in. */
 function routeFor(config: ReviewerConfig, deps: AiRoutesReportDeps): AiRoute | null {
   const { provider } = config;
+  if (provider === "google" && config.googleAuth === "subscription")
+    return { provider, paidBy: "plan", signIn: "agy-cli" };
+  if (provider === "grok") return { provider, paidBy: "plan", signIn: "grok-cli" };
+
   const onPlan =
     (provider === "openai" && config.openaiAuth === "subscription") ||
     (provider === "anthropic" && config.anthropicAuth === "subscription");

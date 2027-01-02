@@ -622,6 +622,8 @@ export async function resolveProviderApiKey(provider: Provider): Promise<string 
       return resolveProviderApiKeyWithConfig("google", "GOOGLE_AI_API_KEY");
     case "anthropic":
       return resolveProviderApiKeyWithConfig("anthropic", "ANTHROPIC_API_KEY");
+    case "grok":
+      return undefined;
   }
 }
 

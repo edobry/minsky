@@ -18,7 +18,7 @@ import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
  * string against this set, and a hand-enumerated copy in either place drifts
  * silently the day a provider is added or removed.
  */
-export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic"] as const;
+export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic", "grok"] as const;
 
 export type ReviewerProvider = (typeof REVIEWER_PROVIDERS)[number];
 
@@ -39,6 +39,23 @@ export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
 export const ANTHROPIC_AUTH_MODES = ["api-key", "subscription"] as const;
 
 export type AnthropicAuthMode = (typeof ANTHROPIC_AUTH_MODES)[number];
+
+/**
+ * How the Google provider authenticates. `api-key` is metered `GOOGLE_AI_API_KEY` usage.
+ * `subscription` runs each review through the operator's signed-in `agy` CLI and needs no
+ * API key.
+ */
+export const GOOGLE_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type GoogleAuthMode = (typeof GOOGLE_AUTH_MODES)[number];
+
+/**
+ * How the Grok provider authenticates. Only `subscription` is in scope: the signed-in
+ * `grok` CLI. `XAI_API_KEY` is metered and is not a reviewer auth path.
+ */
+export const GROK_AUTH_MODES = ["subscription"] as const;
+
+export type GrokAuthMode = (typeof GROK_AUTH_MODES)[number];
 
 /** The model family that wrote a pull request, as far as its text shows. */
 export type ImplementerFamily = "anthropic" | "openai" | "unknown";
@@ -70,6 +87,10 @@ export interface ReviewerConfig {
   openaiAuth?: OpenAIAuthMode;
   /** Absent means `api-key`. Only read by the Anthropic provider. */
   anthropicAuth?: AnthropicAuthMode;
+  /** Absent means `api-key`. Only read by the Google provider. */
+  googleAuth?: GoogleAuthMode;
+  /** Absent means `subscription`. Only read by the Grok provider. */
+  grokAuth?: GrokAuthMode;
   /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
   claudeEffort?: ClaudeEffort;
   /**
@@ -178,6 +199,14 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
   MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
   /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
   MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+  /** How the Google fallback authenticates: `subscription` uses the signed-in `agy` CLI. */
+  GOOGLE_AUTH: "REVIEWER_GOOGLE_AUTH",
+  /** How the Grok fallback authenticates: `subscription` uses the signed-in `grok` CLI. */
+  GROK_AUTH: "REVIEWER_GROK_AUTH",
+  /** Model for the Google provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_GOOGLE: "REVIEWER_MODEL_GOOGLE",
+  /** Model for the Grok provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_GROK: "REVIEWER_MODEL_GROK",
   /**
    * `"false"` keeps the workspace of a merged pull request. Set it where the workspace
    * folders are out of reach, as in a container: the cleanup would find no folder and
@@ -200,6 +229,13 @@ export const DEFAULT_PROVIDER_MODELS = {
   openai: "gpt-5",
   google: "gemini-2.5-pro",
   anthropic: "claude-opus-5-6",
+  grok: "grok-4.7",
+} as const;
+
+/** Models used when Gemini or Grok review on a signed-in CLI plan. */
+export const DEFAULT_CLI_PROVIDER_MODELS = {
+  google: "gemini-4-neon-high",
+  grok: "grok-4.7",
 } as const;
 
 /**
@@ -311,6 +347,20 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const googleAuth = optionalEnv("REVIEWER_GOOGLE_AUTH", "api-key") as GoogleAuthMode;
+  if (!GOOGLE_AUTH_MODES.includes(googleAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_GOOGLE_AUTH must be one of ${GOOGLE_AUTH_MODES.join("|")}, got "${googleAuth}"`
+    );
+  }
+
+  const grokAuth = optionalEnv("REVIEWER_GROK_AUTH", "subscription") as GrokAuthMode;
+  if (!GROK_AUTH_MODES.includes(grokAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_GROK_AUTH must be one of ${GROK_AUTH_MODES.join("|")}, got "${grokAuth}"`
+    );
+  }
+
   const claudeEffortRaw = process.env["REVIEWER_CLAUDE_EFFORT"];
   if (claudeEffortRaw && !CLAUDE_EFFORTS.includes(claudeEffortRaw as ClaudeEffort)) {
     throw new Error(
@@ -324,13 +374,20 @@ export function loadConfig(): ReviewerConfig {
       case "openai":
         return openaiAuth === "subscription" ? "" : requireEnv("OPENAI_API_KEY");
       case "google":
-        return requireEnv("GOOGLE_AI_API_KEY");
+        return googleAuth === "subscription" ? "" : requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
         return anthropicAuth === "subscription" ? "" : requireEnv("ANTHROPIC_API_KEY");
+      case "grok":
+        return "";
     }
   })();
 
-  const providerModel = optionalEnv("REVIEWER_MODEL", DEFAULT_PROVIDER_MODELS[provider]);
+  const providerModel = optionalEnv(
+    "REVIEWER_MODEL",
+    provider === "google" && googleAuth === "subscription"
+      ? DEFAULT_CLI_PROVIDER_MODELS.google
+      : DEFAULT_PROVIDER_MODELS[provider]
+  );
 
   const mcpUrl = process.env["MINSKY_MCP_URL"] ?? undefined;
   const mcpToken = process.env["MINSKY_MCP_AUTH_TOKEN"] ?? undefined;
@@ -353,6 +410,8 @@ export function loadConfig(): ReviewerConfig {
     providerModel,
     openaiAuth,
     anthropicAuth,
+    googleAuth,
+    grokAuth,
     claudeEffort,
     chunkConcurrency: parseChunkConcurrency(process.env[CHUNK_CONCURRENCY_ENV_VAR]),
     secondReviewEnabled: parseSecondReview(process.env[SECOND_REVIEW_ENV_VAR]),

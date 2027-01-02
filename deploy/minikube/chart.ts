@@ -215,6 +215,14 @@ function prepare(image: string) {
       ...["bun", "run", "services/reviewer/src/pod-start.ts", programs],
       ...["downloads.claude.ai", "api.github.com"],
       ...["api.openai.com", "auth.openai.com", "api.anthropic.com"],
+      ...[
+        "storage.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "accounts.google.com",
+        "auth.x.ai",
+        "accounts.x.ai",
+        "api.x.ai",
+      ],
     ],
     env: [{ name: "HOME", value: tmp }],
     volumeMounts: [
@@ -246,7 +254,7 @@ export function workload(
     spec: {
       accessModes: ["ReadWriteOnce"],
       storageClassName: "standard",
-      resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
+      resources: { requests: { storage: db || app === "reviewer" ? "1Gi" : "64Mi" } },
     },
   });
   // Kept apart from the sign-in on the other claim, which only the Reviewer may write.
@@ -259,7 +267,7 @@ export function workload(
       spec: {
         accessModes: ["ReadWriteOnce"],
         storageClassName: "standard",
-        resources: { requests: { storage: "1Gi" } },
+        resources: { requests: { storage: "2Gi" } },
       },
     });
   const grace = { db: 30, reviewer: 2100, ops: 120 };

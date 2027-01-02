@@ -68,8 +68,11 @@ The offline renderer cannot attest to enforcement.
 
 - Each app may query kube-system kube-dns on port 53 for its exact names and use
   the chosen DB name and TCP port. Reviewer alone has HTTPS to auth.openai.com,
-  api.openai.com, api.github.com, api.anthropic.com, downloads.claude.ai and
-  api.telegram.org with matching server names. No wildcard, generic
+  api.openai.com, api.github.com, api.anthropic.com, downloads.claude.ai,
+  daily-cloudcode-pa.googleapis.com, play.googleapis.com, www.googleapis.com,
+  accounts.google.com, oauth2.googleapis.com, storage.googleapis.com,
+  auth.x.ai, accounts.x.ai, api.x.ai, cli-chat-proxy.grok.com and api.telegram.org
+  with matching server names. No wildcard, generic
   private range or internet-wide allow. Confirm these are sufficient for the integrated
   versions. Unlisted redirects and destinations must fail. Keep `ndots: 1` for both apps
   and enrollment. In the isolated rehearsal Bun tried search suffixes first at the
@@ -105,7 +108,9 @@ reads from the Pulumi stack. A pod with a missing key does not start.
 
 One key is optional: CLAUDE_CODE_OAUTH_TOKEN, the sign-in for reviews on a Claude plan.
 [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says how it is made, and how the `claude` program gets
-into the pod.
+into the pod. Gemini and Grok use the signed-in `agy` and `grok` programs; their sign-in
+lives on the Reviewer's `/state` claim. [CLI-PLAN-SIGN-IN.md](CLI-PLAN-SIGN-IN.md) says how
+those programs get into the pod and how the sign-in is made.
 
 ### Settings the Reviewer has on the Mac
 

@@ -12,6 +12,16 @@ const REVIEWER_HOSTS = [
   "api.github.com",
   "api.anthropic.com",
   "downloads.claude.ai",
+  "daily-cloudcode-pa.googleapis.com",
+  "play.googleapis.com",
+  "www.googleapis.com",
+  "accounts.google.com",
+  "oauth2.googleapis.com",
+  "storage.googleapis.com",
+  "auth.x.ai",
+  "accounts.x.ai",
+  "api.x.ai",
+  "cli-chat-proxy.grok.com",
   "api.telegram.org",
 ];
 

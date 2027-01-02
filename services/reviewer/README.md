@@ -54,6 +54,8 @@ Railway-hosted service (stateless, this package)
      - Or, in place of the API key, `REVIEWER_OPENAI_AUTH=subscription` to run on a ChatGPT plan
        (see [OpenAI on a ChatGPT plan](#openai-on-a-chatgpt-plan)).
    - `REVIEWER_PROVIDER=google` + `GOOGLE_AI_API_KEY` (Gemini 2.5 Pro)
+     - Or, in place of the API key, `REVIEWER_GOOGLE_AUTH=subscription` to run on the signed-in `agy` CLI.
+   - `REVIEWER_PROVIDER=grok` + `REVIEWER_GROK_AUTH=subscription` to run on the signed-in `grok` CLI. `XAI_API_KEY` is metered and is not a reviewer auth path.
    - `REVIEWER_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` (fallback only — same family as implementer, captures context-isolation benefit only; the service will log a degraded-config warning at startup when this is selected)
      - Or, in place of the API key, `REVIEWER_ANTHROPIC_AUTH=subscription` to run on a Claude plan
        through the `claude` CLI (see [Claude on a Claude plan](#claude-on-a-claude-plan)).
@@ -416,11 +418,11 @@ What differs from API-key mode:
 
 Set `REVIEWER_ROUTE_BY_AUTHOR=true` to pick the reviewer from the model family that wrote the change:
 
-| Pull request written with | Reviewed by         | If that plan has no usage left |
-| ------------------------- | ------------------- | ------------------------------ |
-| Claude                    | OpenAI              | Claude                         |
-| An OpenAI model           | Claude              | OpenAI                         |
-| Unknown                   | `REVIEWER_PROVIDER` | The other provider             |
+| Pull request written with | Reviewed by         | If that plan has no usage left             |
+| ------------------------- | ------------------- | ------------------------------------------ |
+| Claude                    | OpenAI              | Claude                                     |
+| An OpenAI model           | Claude              | OpenAI                                     |
+| Unknown                   | `REVIEWER_PROVIDER` | The other provider, then Gemini, then Grok |
 
 Unset, every review uses `REVIEWER_PROVIDER`.
 
@@ -428,7 +430,7 @@ Unset, every review uses `REVIEWER_PROVIDER`.
 
 The pull request body is not read: telling an attribution line from a quoted example of one is unreliable, and a wrong read picks the wrong reviewer without any error. Trailers naming both families, or none, are unknown, and so is a pull request whose commit list cannot be fetched. The OpenAI markers have not been checked against a real Codex pull request; one whose commits carry none of them is treated as unknown.
 
-**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
+**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Gemini and Grok also need the `agy` and `grok` programs on `PATH`. Their models come from `REVIEWER_MODEL_GOOGLE` and `REVIEWER_MODEL_GROK`, defaulting to `gemini-4-neon-high` and `grok-4.7`. OpenAI and Anthropic models come from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
 **Fallback.** When a subscription plan reports that it has no usage left, or Claude does not accept the sign-in or refuses access (HTTP 403), the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 

@@ -133,7 +133,7 @@ for (const app of names)
     expect(resource("PersistentVolumeClaim", claimName).spec).toEqual({
       accessModes: ["ReadWriteOnce"],
       storageClassName: "standard",
-      resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
+      resources: { requests: { storage: db || app === "reviewer" ? "1Gi" : "64Mi" } },
     });
     expect(p.volumes).toEqual([
       { name: "state", persistentVolumeClaim: { claimName } },
@@ -201,6 +201,10 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: "true",
     REVIEWER_EXPERIMENT_MODEL: "gpt-6.1-terra",
     REVIEWER_INCREMENTAL_DIFF_ENABLED: "true",
+    REVIEWER_GOOGLE_AUTH: "subscription",
+    REVIEWER_GROK_AUTH: "subscription",
+    REVIEWER_MODEL_GOOGLE: "gemini-4-neon-high",
+    REVIEWER_MODEL_GROK: "grok-4.7",
     REVIEWER_BOOT_RECOVERY_ENABLED: "true",
     REVIEWER_WORKSPACE_CLEANUP: "false",
     SWEEPER_ENABLED: "true",

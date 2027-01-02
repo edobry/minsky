@@ -189,13 +189,19 @@ test("the container that fetches claude sees no secret and no sign-in, and canno
   expect(fetcher.env).toEqual([{ name: "HOME", value: "/tmp" }]);
   expect(fetcher.envFrom).toBeUndefined();
   // It waits for every service it or a review needs, its own download included.
-  expect(fetcher.command.slice(-6)).toEqual([
+  expect(fetcher.command.slice(-12)).toEqual([
     "/opt/claude",
     "downloads.claude.ai",
     "api.github.com",
     "api.openai.com",
     "auth.openai.com",
     "api.anthropic.com",
+    "storage.googleapis.com",
+    "daily-cloudcode-pa.googleapis.com",
+    "accounts.google.com",
+    "auth.x.ai",
+    "accounts.x.ai",
+    "api.x.ai",
   ]);
   expect(fetcher.securityContext).toEqual(reviewer.securityContext);
   expect(fetcher.volumeMounts).toEqual([
