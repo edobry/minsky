@@ -113,7 +113,7 @@ I need three decisions:
 
 1. **Lead with what you need.** Title and first line say it in the first person: "I need a decision on …", "I need permission to …", "Please …", "I can't go on until …", or a plain question. Never give an order ("Pick …", "Approve …", "Answer …"). Justification comes after, and gets at most one line; deep context goes in `contextRefs`, not the question body.
 2. **Name concrete objects.** Real names ("the **minsky-ai** GitHub App"), never roles ("the implementer App"). If you don't know the object's name, look it up before writing the ask — a 15-second grep beats a round-trip.
-3. **Link the destination.** If the action happens in a portal/UI, include the direct URL to the exact page, plus numbered click-steps.
+3. **Link the destination.** If the action happens in a portal/UI, include the direct URL to the exact page, plus numbered click-steps. For a blocking wait, put mockup and read-this-first URLs in `metadata.operatorPresentation.readLinks` (`[{ label, href }]`) rather than only in `question`. Correct or clear them later with a metadata-only `asks_edit` (`readLinks: []` clears). Portal-action URLs stay in the question.
 4. **No agent jargon.** Internal tool ids (`mcp__*`), harness terms, and inline-code permission strings don't belong in principal-facing text. Describe capabilities in plain words ("I'll file the request for you").
 5. **Body budget ~120 words.** If it doesn't fit, you're including justification that belongs in contextRefs.
 6. **Options are the buttons.** Don't restate option prose in the body under [a]/[b] labels AND in the options array with different wording — the body says how to act; the options are the possible replies.

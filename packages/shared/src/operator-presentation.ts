@@ -47,12 +47,20 @@ export function readOperatorPresentation(metadata: unknown): OperatorPresentatio
   return { readLinks: links };
 }
 
-/** Throw when `operatorPresentation` is present but malformed. */
+function isClearedPresentation(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  const readLinks = (raw as Record<string, unknown>).readLinks;
+  return Array.isArray(readLinks) && readLinks.length === 0;
+}
+
+/** Throw when `operatorPresentation` is present but malformed. Empty `readLinks` clears. */
 export function assertOperatorPresentationMetadata(
   metadata: Record<string, unknown> | undefined
 ): void {
   if (metadata === undefined) return;
   if (!(OPERATOR_PRESENTATION_METADATA_KEY in metadata)) return;
+  const raw = metadata[OPERATOR_PRESENTATION_METADATA_KEY];
+  if (isClearedPresentation(raw)) return;
   const parsed = readOperatorPresentation(metadata);
   if (!parsed) {
     throw new Error(

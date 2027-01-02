@@ -63,25 +63,7 @@ export function editedReceiptFields(
   };
 }
 
-/**
- * Cross-field validation for `asks.edit` MCP params:
- *
- * 1. At least one editable field must be provided — an edit that touches
- *    nothing is a caller error caught at the parameter boundary, not a
- *    silent no-op.
- * 2. `metadata` must not contain forbidden keys (`__proto__`, `prototype`,
- *    `constructor`) — prototype-pollution hardening at the MCP boundary,
- *    aligned with the domain layer's `sanitizeMetadata` on the same
- *    `FORBIDDEN_METADATA_KEYS` policy constant (PR #1831 review,
- *    defense-in-depth at both layers).
- *
- * Exported for direct testing without the full command factory setup. The
- * `asks.edit` command's `validate` hook delegates to this function.
- *
- * @throws {ValidationError} when no editable field is provided, or when
- *         metadata contains a forbidden key
- */
-
+/** Validate `metadata.operatorPresentation` when the edit names metadata. */
 export function validateOperatorPresentationMetadataField(
   metadata: Record<string, unknown> | undefined
 ): void {
@@ -95,6 +77,26 @@ export function validateOperatorPresentationMetadataField(
   }
 }
 
+/**
+ * Cross-field validation for `asks.edit` MCP params:
+ *
+ * 1. At least one editable field must be provided — an edit that touches
+ *    nothing is a caller error caught at the parameter boundary, not a
+ *    silent no-op.
+ * 2. `metadata` must not contain forbidden keys (`__proto__`, `prototype`,
+ *    `constructor`) — prototype-pollution hardening at the MCP boundary,
+ *    aligned with the domain layer's `sanitizeMetadata` on the same
+ *    `FORBIDDEN_METADATA_KEYS` policy constant (PR #1831 review,
+ *    defense-in-depth at both layers).
+ * 3. `metadata.operatorPresentation`, when present, must be a valid
+ *    presentation payload or `{ readLinks: [] }` to clear the links.
+ *
+ * Exported for direct testing without the full command factory setup. The
+ * `asks.edit` command's `validate` hook delegates to this function.
+ *
+ * @throws {ValidationError} when no editable field is provided, or when
+ *         metadata contains a forbidden key
+ */
 export function validateAsksEditParams(
   params: Pick<EditAskContentParams, "title" | "question" | "options" | "contextRefs" | "metadata">
 ): void {

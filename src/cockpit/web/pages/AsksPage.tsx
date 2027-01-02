@@ -51,6 +51,7 @@ import { EntityRef } from "../components/EntityRef";
 import { Prose } from "../components/Prose";
 import { LinkifiedText } from "../components/LinkifiedText";
 import { AskReasons } from "../components/AskReasons";
+import { AskReadLinks } from "../components/AskReadLinks";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { formatRequestor, formatRequestorOption } from "../lib/entity-labels";
@@ -393,6 +394,7 @@ function AskExpandedBody({ ask }: { ask: AskItem }) {
   const entityIndex = useEntityIndex();
   return (
     <div className="border-t border-border/60 px-9 py-2 text-sm text-muted-foreground">
+      <AskReadLinks metadata={ask.metadata} />
       <Prose entityIndex={entityIndex} className="text-muted-foreground">
         {ask.question}
       </Prose>

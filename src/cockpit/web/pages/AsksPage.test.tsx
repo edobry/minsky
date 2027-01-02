@@ -1356,3 +1356,21 @@ describe("AsksPage offers the answers the question's page offers (mt#6344)", () 
     expect(screen.getByRole("link", { name: "Answer on its page" })).toBeDefined();
   });
 });
+
+describe("AsksPage — operator presentation links (mt#7272)", () => {
+  test("the expanded inbox row shows presentation links before the question", async () => {
+    renderAsksPage([
+      {
+        ...askWithLongOptions(),
+        metadata: {
+          operatorPresentation: {
+            readLinks: [{ label: "Designs", href: "https://example.com/visual.html" }],
+          },
+        },
+      },
+    ]);
+    fireEvent.click(await screen.findByRole("button", { name: /^Expand question/ }));
+    const link = await screen.findByRole("link", { name: "Designs" });
+    expect(link.getAttribute("href")).toBe("https://example.com/visual.html");
+  });
+});

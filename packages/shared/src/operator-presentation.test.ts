@@ -35,8 +35,25 @@ describe("assertOperatorPresentationMetadata", () => {
   test("throws when shape is wrong", () => {
     expect(() =>
       assertOperatorPresentationMetadata({
-        [OPERATOR_PRESENTATION_METADATA_KEY]: { readLinks: [] },
+        [OPERATOR_PRESENTATION_METADATA_KEY]: {
+          readLinks: [{ label: "X", href: "javascript:alert(1)" }],
+        },
       })
     ).toThrow(/operatorPresentation/);
+  });
+
+  test("accepts an empty readLinks array as a cleared state", () => {
+    // Updating test expectation: empty readLinks was an error; review of PR #5241
+    // requires { readLinks: [] } so a filer can take a bad link down.
+    expect(() =>
+      assertOperatorPresentationMetadata({
+        [OPERATOR_PRESENTATION_METADATA_KEY]: { readLinks: [] },
+      })
+    ).not.toThrow();
+    expect(
+      readOperatorPresentation({
+        [OPERATOR_PRESENTATION_METADATA_KEY]: { readLinks: [] },
+      })
+    ).toBeUndefined();
   });
 });

@@ -917,3 +917,56 @@ describe("AskDetail takes an answer in words (mt#6344)", () => {
     expect(field()).toBeNull();
   });
 });
+
+describe("AskDetail — operator presentation links (mt#7272)", () => {
+  const presentation = {
+    operatorPresentation: {
+      readLinks: [{ label: "Designs", href: "https://example.com/visual.html" }],
+    },
+  };
+
+  test("renders the presentation link href and label", () => {
+    renderAsk(baseAsk({ metadata: presentation }));
+    const link = screen.getByRole("link", { name: "Designs" });
+    expect(link.getAttribute("href")).toBe("https://example.com/visual.html");
+  });
+
+  test("shows an updated presentation URL without a question edit", () => {
+    const { rerender } = renderAsk(baseAsk({ metadata: presentation }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail
+            ask={baseAsk({
+              metadata: {
+                operatorPresentation: {
+                  readLinks: [{ label: "Designs", href: "https://example.com/updated.html" }],
+                },
+              },
+            })}
+            onResolve={() => {}}
+            onAnswerInWords={() => {}}
+            acting={null}
+            onClose={() => {}}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("link", { name: "Designs" }).getAttribute("href")).toBe(
+      "https://example.com/updated.html"
+    );
+  });
+
+  test("renders no presentation link when metadata is absent or malformed", () => {
+    renderAsk(baseAsk({ metadata: {} }));
+    expect(screen.queryByRole("link", { name: "Designs" })).toBeNull();
+    cleanup();
+    renderAsk(
+      baseAsk({
+        metadata: { operatorPresentation: { readLinks: [{ label: "X", href: "javascript:x" }] } },
+      })
+    );
+    expect(screen.queryByRole("link", { name: "X" })).toBeNull();
+  });
+});
