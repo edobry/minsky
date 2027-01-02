@@ -623,7 +623,13 @@ In the same browser tab, you can start a reply in the drive view and
 finish it in quick reply for the same conversation. **Unsent** means
 the text is still a draft. Reloading or closing the tab discards it.
 If the drive moves to another conversation, the draft stays with the
-original recipient.
+original recipient. If two drafts reach the same conversation, expand
+**Separate unsent draft from launch** to read the other one.
+
+If you leave or lose the connection before Cockpit can identify a
+recipient, open **Unassigned drafts** in the drive view or quick reply.
+You can copy the text from this tab and paste it into the conversation
+you choose. Opening the list never sends or inserts anything.
 
 Press Enter to send or Shift+Enter for a new line. You can keep typing
 while a reply is **Sending…**. When Cockpit confirms that the driver

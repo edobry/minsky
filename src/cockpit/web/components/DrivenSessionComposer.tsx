@@ -13,7 +13,15 @@ import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
 import type { DrivenSessionInteractionState } from "../lib/driven-session-accumulator";
 
-import type { ConversationDraftComposer } from "../hooks/useConversationDraft";
+import { useUnassignedDrafts, type ConversationDraftComposer } from "../hooks/useConversationDraft";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog";
 
 export type DrivenSessionComposerProps = {
   interactionState: DrivenSessionInteractionState;
@@ -66,6 +74,37 @@ const PLACEHOLDER_BY_STATE: Record<DrivenSessionInteractionState, string> = {
   streaming: "Assistant is responding — your message will queue",
   exited: "This drive has ended.",
 };
+
+/** Tab-local recovery is separate from the conversation and has no send action. */
+export function UnassignedDrafts() {
+  const drafts = useUnassignedDrafts();
+  if (!drafts.length) return null;
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" variant="outline" className="self-start">
+          Unassigned drafts
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Unassigned drafts</DialogTitle>
+          <DialogDescription>
+            Cockpit couldn’t confirm a recipient for these drafts. Nothing here was sent. Copy any
+            text you want to keep before reloading or closing this tab.
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="min-w-0 divide-y divide-border">
+          {drafts.map(({ id, text }) => (
+            <li key={id} className="whitespace-pre-wrap py-3 text-sm [overflow-wrap:anywhere]">
+              {text}
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function DrivenSessionComposer({
   interactionState,

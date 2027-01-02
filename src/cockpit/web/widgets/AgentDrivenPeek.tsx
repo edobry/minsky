@@ -29,7 +29,7 @@
  */
 import { useDrivenSession } from "../hooks/useDrivenSession";
 import { DrivenSessionStatusBar } from "../components/DrivenSessionStatusBar";
-import { DrivenSessionComposer } from "../components/DrivenSessionComposer";
+import { DrivenSessionComposer, UnassignedDrafts } from "../components/DrivenSessionComposer";
 import { lastMessagePreview } from "../lib/driven-peek-preview";
 
 export interface AgentDrivenPeekProps {
@@ -52,6 +52,7 @@ export function AgentDrivenPeek({ sessionId }: AgentDrivenPeekProps) {
 
   return (
     <div className="flex flex-col gap-2 py-2 pl-8 pr-2 border-b border-border/60 last:border-0">
+      <UnassignedDrafts />
       <DrivenSessionStatusBar
         status={driven.status}
         resultSummary={driven.resultSummary}

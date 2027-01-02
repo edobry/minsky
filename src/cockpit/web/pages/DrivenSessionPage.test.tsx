@@ -498,14 +498,115 @@ describe("Conversation drafts", () => {
     expect(back.sent).toHaveLength(0);
   });
 
-  test("an interruption before the first target never assigns the text on reconnect", () => {
+  test("all drafts for one launch stay with its first conversation on adoption", () => {
+    const first = renderPage("same-launch");
+    waitingForIdentity(4);
+    typeDraft("Saved before navigation");
+    first.unmount();
+
+    renderPage("same-launch");
+    typeDraft("Typed before the target");
+    const socket = identify("same-first", 4);
+    expect(draftInput().value).toBe("Typed before the target");
+    expect(screen.getByText("Saved before navigation")).toBeDefined();
+
+    identify("same-next", 4);
+    expect(draftInput().value).toBe("");
+    expect(screen.queryByText("Saved before navigation")).toBeNull();
+    expect(screen.queryByText("Typed before the target")).toBeNull();
+    identify("same-first", 4);
+    expect(draftInput().value).toBe("Typed before the target");
+    expect(screen.getByText("Saved before navigation")).toBeDefined();
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  test("a draft typed before the first target survives a collision with an existing reply", () => {
+    const page = renderPage("collision-first");
+    identify("collision-recipient");
+    typeDraft("Already here");
+    page.unmount();
+    renderPage("collision-return");
+    typeDraft("Also for the original");
+    const socket = identify("collision-recipient");
+    expect(draftInput().value).toBe("Already here");
+    expect(screen.getByText("Also for the original")).toBeDefined();
+    identify("other-collision-target");
+    expect(draftInput().value).toBe("");
+    expect(screen.queryByText("Also for the original")).toBeNull();
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  test("a second reply follows its confirmed conversation to quick reply on another drive", () => {
+    const original = renderPage("two-replies");
+    identify("two-replies-recipient");
+    typeDraft("Main reply");
+    original.unmount();
+    const other = renderPage("two-replies-new");
+    waitingForIdentity(8);
+    typeDraft("Keep this one too");
+    identify("two-replies-recipient", 8);
+    expect(screen.getByText("Keep this one too")).toBeDefined();
+    other.unmount();
+
+    render(<AgentDrivenPeek sessionId="read-confirmed-here" />);
+    const quick = identify("two-replies-recipient", 2, "unrelated");
+    expect(draftInput().value).toBe("");
+    expect(screen.queryByText("Keep this one too")).toBeNull();
+    identify("two-replies-recipient", 3);
+    expect(draftInput().value).toBe("Main reply");
+    expect(screen.getByText("Keep this one too")).toBeDefined();
+    expect(quick.sent).toHaveLength(0);
+  });
+
+  test("an offline edit before identification recovers only the last unassigned revision", () => {
+    renderPage("offline-before-init");
+    typeDraft("Discard this version");
+    act(() => currentWs().simulateClose(4001));
+    typeDraft("Keep only the edit");
+    act(() => clock.advanceTimersByTime(300));
+    const socket = identify("new-after-offline", 2);
+    expect(draftInput().value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Unassigned drafts" }));
+    expect(screen.queryByText("Discard this version")).toBeNull();
+    expect(screen.getByText("Keep only the edit")).toBeDefined();
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  function checkUnassigned(text: string) {
+    // A separate draft in the replacement composer still discloses the text.
+    // Recovery must require a deliberate action outside the recipient's form.
+    expect(screen.queryByText(text)).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Unassigned drafts" });
+    expect(trigger.closest("form")).toBeNull();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Unassigned drafts" });
+    expect(dialog.contains(screen.getByText(text))).toBe(true);
+    expect(dialog.querySelector("form, textarea, [type=submit]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByText(text)).toBeNull();
+  }
+
+  test("an interruption before the first target leaves the draft outside the replacement", () => {
     renderPage("blind-launch");
     typeDraft("I typed before the handoff");
     act(() => currentWs().simulateClose(4001));
     act(() => clock.advanceTimersByTime(300));
     const socket = identify("adopted-before-init", 2);
     expect(draftInput().value).toBe("");
-    expect(screen.getByText("I typed before the handoff")).toBeTruthy();
+    checkUnassigned("I typed before the handoff");
+    expect(draftInput().value).toBe("");
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  test("quick reply recovers only unassigned text on request, without a drive match", () => {
+    const page = renderPage("left-before-init");
+    typeDraft("No recipient when I left");
+    page.unmount();
+    render(<AgentDrivenPeek sessionId="another-address" />);
+    const socket = identify("independent-quick-reply", 5);
+    typeDraft("Keep my current reply");
+    checkUnassigned("No recipient when I left");
+    expect(draftInput().value).toBe("Keep my current reply");
     expect(socket.sent).toHaveLength(0);
   });
 

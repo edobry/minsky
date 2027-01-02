@@ -14,13 +14,42 @@ export const DRAFT_PROTOCOL = "minsky.drafts.v1";
 const drafts = createConversationDraftStore();
 interface PrivateLaunch {
   id: number;
+  localId: string;
   launch: LaunchDraft;
-  // Unknown or conflicting drafts can be inspected, never promoted on a later target.
-  binding: Binding | null;
-  conflict: boolean;
+  // A confirmed conversation stays pinned even if this driver moves on.
+  binding: Binding;
 }
-const privateLaunches = new Map<string, Map<LaunchDraft, PrivateLaunch>>();
+const privateLaunches = new Map<LaunchDraft, PrivateLaunch>();
 let nextPrivateId = 0;
+
+// A lost connection before any target leaves no trustworthy address, even
+// if the next driver has the same URL. Keep recovery outside all recipients.
+interface UnassignedDraft {
+  id: number;
+  launch: LaunchDraft;
+  text: string;
+}
+let unassigned: readonly UnassignedDraft[] = [];
+const recoveryListeners = new Set<() => void>();
+
+function saveUnassigned(launch: LaunchDraft, text: string) {
+  const previous = unassigned.find((entry) => entry.launch === launch);
+  if ((previous?.text ?? "") === text) return;
+  const others = unassigned.filter((entry) => entry.launch !== launch);
+  unassigned = text ? [...others, { id: previous?.id ?? ++nextPrivateId, launch, text }] : others;
+  for (const notify of recoveryListeners) notify();
+}
+
+function subscribeToRecovery(notify: () => void) {
+  recoveryListeners.add(notify);
+  return () => {
+    recoveryListeners.delete(notify);
+  };
+}
+
+export function useUnassignedDrafts() {
+  return useSyncExternalStore(subscribeToRecovery, () => unassigned);
+}
 
 interface Binding {
   projectId: string | null;
@@ -100,16 +129,23 @@ function channelFor(localId: string | null | undefined) {
   let view: DraftView = { target, ready, separate: [] };
 
   function savedLaunches() {
-    const saved = localId ? privateLaunches.get(localId) : undefined;
-    return saved ? [...saved.values()] : [];
+    // Only a known project and conversation may cross drive addresses.
+    return [...privateLaunches.values()].filter(
+      (entry) =>
+        entry.localId === localId ||
+        (entry.binding.projectId !== null && entry.binding.harnessSessionId !== null)
+    );
   }
 
   function refresh() {
     const separate = savedLaunches()
       .filter((saved) => {
         if (!binding || saved.launch === target) return false;
-        if (!saved.binding) return true;
-        if (!saved.conflict) return launchKey(saved.binding) === launchKey(binding);
+        if (saved.binding.harnessSessionId === null) {
+          return (
+            binding.harnessSessionId === null && launchKey(saved.binding) === launchKey(binding)
+          );
+        }
         return (
           saved.binding.projectId === binding.projectId &&
           saved.binding.harnessKind === binding.harnessKind &&
@@ -122,27 +158,25 @@ function channelFor(localId: string | null | undefined) {
   }
 
   function keepLaunch(keep: boolean) {
-    if (!localId) return;
-    const saved = privateLaunches.get(localId) ?? new Map<LaunchDraft, PrivateLaunch>();
+    if (!localId || !binding) return;
     if (keep) {
-      const previous = saved.get(launch);
-      saved.set(launch, {
+      const previous = privateLaunches.get(launch);
+      privateLaunches.set(launch, {
         launch,
+        localId,
         binding,
         id: previous?.id ?? ++nextPrivateId,
-        conflict: previous?.conflict ?? false,
       });
-      privateLaunches.set(localId, saved);
     } else {
-      saved.delete(launch);
-      if (!saved.size) privateLaunches.delete(localId);
+      privateLaunches.delete(launch);
     }
   }
 
   // An empty editor can still have an earlier refused or uncertain reply.
   function syncLaunch() {
     const { text, submissions } = drafts.getSnapshot(launch);
-    keepLaunch(text !== "" || submissions.length > 0);
+    if (binding) keepLaunch(text !== "" || submissions.length > 0);
+    else if (interrupted) saveUnassigned(launch, text);
   }
 
   function uncertain() {
@@ -150,27 +184,33 @@ function channelFor(localId: string | null | undefined) {
     pending.clear();
   }
 
+  function interrupt() {
+    ready = false;
+    uncertain();
+    interrupted = true;
+    if (!binding) syncLaunch();
+    refresh();
+  }
+
   function identify(next: Binding | null) {
     if (!next) {
-      uncertain();
-      ready = false;
-      interrupted = true;
-      refresh();
+      interrupt();
       return;
     }
     const key = launchKey(next);
     const sameLaunch = binding ? launchKey(binding) === key : !interrupted;
     const sameConversation = binding?.harnessSessionId === next.harnessSessionId;
     if (!sameLaunch || (!sameConversation && binding?.harnessSessionId)) uncertain();
-    const saved = savedLaunches().find(
-      (entry) => !entry.conflict && entry.binding && launchKey(entry.binding) === key
+    const waiting = savedLaunches().filter(
+      (entry) => entry.binding.harnessSessionId === null && launchKey(entry.binding) === key
     );
 
     if (target !== launch || !sameLaunch) {
       launch = drafts.openLaunch();
     }
-    if (saved && !drafts.getSnapshot(launch).text) {
-      launch = saved.launch;
+    const current = drafts.getSnapshot(launch);
+    if (waiting[0] && !current.text && !current.submissions.length) {
+      launch = waiting[0].launch;
     }
     binding = next;
     interrupted = false;
@@ -189,17 +229,12 @@ function channelFor(localId: string | null | undefined) {
       harnessKind: next.harnessKind,
       harnessSessionId: next.harnessSessionId,
     };
-    if (drafts.promoteLaunch(launch, recipient) === "promoted") {
-      keepLaunch(false);
-    } else {
-      // We now know which conversation the pending text met. A later adoption
-      // by the same driver cannot use its generation to claim that text.
-      const collided = localId ? privateLaunches.get(localId)?.get(launch) : undefined;
-      if (collided) {
-        collided.binding = next;
-        collided.conflict = true;
-      }
-    }
+    // Reopening an unbound driver can produce more than one draft before
+    // confirmation. Pin all of them now, including those outside the editor.
+    for (const entry of waiting) entry.binding = next;
+    const result = drafts.promoteLaunch(launch, recipient);
+    if (result === "promoted") keepLaunch(false);
+    else if (result === "occupied") keepLaunch(true);
     target = recipient;
     refresh();
   }
@@ -218,10 +253,7 @@ function channelFor(localId: string | null | undefined) {
     disconnect(ws: WebSocket) {
       if (ws !== socket) return;
       socket = null;
-      ready = false;
-      uncertain();
-      interrupted = true;
-      refresh();
+      interrupt();
     },
     receive(ws: WebSocket, data: Record<string, unknown>): "target" | "handled" | "transcript" {
       if (typeof data.type !== "string" || !data.type.startsWith("minsky_draft_")) {
