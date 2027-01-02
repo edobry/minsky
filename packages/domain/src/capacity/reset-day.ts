@@ -7,8 +7,8 @@ import { z } from "zod";
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
-const POST_ROOT = "https://x.com/thsottiaux/status/";
-const PACIFIC = "America/Los_Angeles";
+export const POST_ROOT = "https://x.com/thsottiaux/status/";
+export const PACIFIC = "America/Los_Angeles";
 const pacific = new Intl.DateTimeFormat("en-US", {
   timeZone: PACIFIC,
   year: "numeric",

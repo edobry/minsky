@@ -11,12 +11,15 @@ import type { ProjectScope } from "../project/scope";
 import type { TaskOrigin } from "../provenance/types";
 import type { TaskStatus } from "./taskConstants";
 import type { TaskKind } from "./workflows";
+import type { PlanningWorkspaceCondition } from "../session/planning-workspace-condition";
 
 /** Match the stored fields exactly, including an unset legacy status or unscoped project. */
 export interface TaskStatusSnapshot {
   readonly status: TaskStatus | null;
   readonly kind: TaskKind;
   readonly projectId: string | null;
+  /** On a planning handoff, require the same sole active workspace at the write. */
+  readonly planningWorkspace?: PlanningWorkspaceCondition;
 }
 
 /**

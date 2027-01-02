@@ -14,6 +14,8 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { MinskyTaskBackend, computeNextTaskId } from "./minskyTaskBackend";
 import { TaskStatus } from "./taskConstants";
 import type { TaskStatusSnapshot } from "./types";
+import { SessionStatus } from "../session/types";
+import { PlanningWorkspaceCondition } from "../session/planning-workspace-condition";
 import {
   tasksTable,
   taskSpecsTable,
@@ -523,6 +525,53 @@ describe("MinskyTaskBackend.setTaskStatusIfUnchanged", () => {
     expect(sql).toContain(`${predicate} ${projectId === null ? "is null" : "= $4"}`);
     expect(params).toEqual([id, expected.status, expected.kind, ...(projectId ? [projectId] : [])]);
   });
+
+  test.each([project, null])(
+    "guards the unique planning workspace in the status write (%s)",
+    async (projectId) => {
+      const { backend, updates } = recordingBackend(0);
+      const planningWorkspace = {
+        sessionId: "planning-workspace",
+        repoUrl: "https://github.com/example/planning.git",
+        createdAt: "2026-12-25T11:30:00.000Z",
+        lastActivityAt: "2026-12-25T11:45:00.000Z",
+        agentId: "planning-actor",
+        status: SessionStatus.CREATED,
+      };
+
+      const result = await backend.setTaskStatusIfUnchanged(
+        id,
+        {
+          ...expected,
+          projectId,
+          planningWorkspace: new PlanningWorkspaceCondition(planningWorkspace),
+        },
+        next
+      );
+
+      expect(result).toEqual({ recordsAffected: 0 });
+      expect(updates).toHaveLength(1);
+      const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+      const condition = sql.replace(/\s+/g, " ").toLowerCase();
+      expect(condition).toContain('exists (select 1 from "sessions"');
+      expect(condition).toContain('"sessions"."task_id" =');
+      expect(condition).toContain('"sessions"."session" =');
+      expect(condition).toContain('"sessions"."created_at" =');
+      expect(condition).toContain('"sessions"."repo_url" =');
+      expect(condition).toContain('"sessions"."status" =');
+      expect(condition).toContain('"sessions"."pr_branch" is null');
+      expect(condition).toContain('"sessions"."pr_approved" is null');
+      expect(condition).toContain('"sessions"."pull_request" is null');
+      expect(condition).toContain('"sessions"."pr_state" is not distinct from');
+      expect(condition).toContain('"sessions"."project_id" is not distinct from');
+      expect(condition).toContain("for update");
+      expect(condition).toContain('not exists (select 1 from "sessions"');
+      expect(condition).toContain('"sessions"."session" <>');
+      expect(params).toEqual(expect.arrayContaining(Object.values(planningWorkspace)));
+      expect(params.filter((value) => value === id)).toHaveLength(3);
+      expect(params.filter((value) => value === planningWorkspace.sessionId)).toHaveLength(2);
+    }
+  );
 
   test("a stored NULL status matches only NULL and preserves the kind and project guards", async () => {
     const { backend, updates } = recordingBackend(1);
