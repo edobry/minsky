@@ -119,7 +119,7 @@ export function projectPromotions(history: PromotionHistory): PromotionProjectio
 }
 
 /** Fail closed. Only a complete, explicit snapshot can mean no exclusions. */
-export function projectedIsolator(input: unknown): (row: ObservationKey) => boolean {
+export function verifiedProjectionBody(input: unknown) {
   const parsed = envelope.safeParse(input);
   if (!parsed.success) throw new Error("invalid promotion projection");
   const { checksum: expected, ...body } = parsed.data;
@@ -129,5 +129,9 @@ export function projectedIsolator(input: unknown): (row: ObservationKey) => bool
   ) {
     throw new Error("inconsistent promotion projection");
   }
-  return isolateObservations(body);
+  return body;
+}
+
+export function projectedIsolator(input: unknown): (row: ObservationKey) => boolean {
+  return isolateObservations(verifiedProjectionBody(input));
 }

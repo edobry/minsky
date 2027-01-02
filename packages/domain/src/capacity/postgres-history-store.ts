@@ -81,10 +81,20 @@ export async function bindSessions(
     throw new Error(ATTRIBUTION_CONFLICT);
 }
 
+// Before the first reader or table lock in either writer. Older installations have no
+// publication token yet. Once the table exists, a missing lock function is an error.
+export const lockQuotaForCalibration = sql`do $lock$
+begin
+  if pg_catalog.to_regclass('public.capacity_calibration') is not null then
+    perform public.capacity_lock_quota();
+  end if;
+end $lock$`;
+
 export function createPostgresHistoryStore(db: PostgresJsDatabase): CapacityHistoryStore {
   return {
     appendQuota: (rows) =>
       db.transaction(async (tx) => {
+        await tx.execute(lockQuotaForCalibration);
         if (
           (
             await tx

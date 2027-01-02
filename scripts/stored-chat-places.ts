@@ -324,7 +324,7 @@ export const OTHER_TABLES: Record<string, string> = {
   ),
   ...tables(
     ACCOUNT,
-    "capacity_accounts capacity_account_aliases capacity_claude_consumption " +
+    "capacity_accounts capacity_account_aliases capacity_calibration capacity_claude_consumption " +
       "capacity_quota_history capacity_sessions capacity_subscriptions cockpit_auth_sessions " +
       "cockpit_passkeys oauth_clients oauth_authorization_codes oauth_access_tokens " +
       "oauth_refresh_tokens presence_claims telegram_channel_topics guard_canary_runs " +

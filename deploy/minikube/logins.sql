@@ -281,4 +281,21 @@ ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public
   minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO minsky_cli, minsky_mcp, minsky_cockpit,
   minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
+-- On either installation order the calibration state remains private.
+-- The general table grants above would otherwise reopen it on every run.
+DO $calibration$
+BEGIN
+  IF to_regclass('public.capacity_calibration') IS NOT NULL THEN
+    REVOKE ALL ON TABLE public.capacity_calibration FROM PUBLIC, minsky_clients,
+      minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops,
+      minsky_native_reviewer, minsky_reviewer, minsky_backup;
+  END IF;
+  IF to_regprocedure('public.capacity_lock_quota()') IS NOT NULL THEN
+    -- Migrations run before this script on a fresh cluster, so writer roles do not
+    -- yet hold quota-history rights when migration 0129 grants the lock function.
+    GRANT EXECUTE ON FUNCTION public.capacity_lock_quota() TO
+      minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops;
+  END IF;
+END
+$calibration$;
 COMMIT;
