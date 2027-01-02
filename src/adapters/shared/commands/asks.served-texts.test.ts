@@ -51,6 +51,61 @@ describe("served texts of the ask tools", () => {
     expect(served).toContain(WAIT_ELSEWHERE);
   });
 
+  test("wait, claim and get explain how to use a qualified answer", () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const wait = sharedCommandRegistry.getCommand("asks.wait-for-response");
+    const get = sharedCommandRegistry.getCommand("asks.get");
+    for (const description of [
+      wait?.description,
+      wait?.parameters.claim?.description,
+      get?.description,
+    ]) {
+      expect(description).toContain("response.payload");
+      expect(description).toContain("response.note");
+      expect(description).toContain("together");
+    }
+    expect(wait?.description).toContain("narrow or redirect");
+    expect(wait?.description).toContain("never grants");
+    expect(wait?.description).toContain("conflict");
+    expect(wait?.description).toContain("inChat.part");
+    expect(get?.description).toContain("does not claim");
+  });
+
+  test("get shows answer limits on an operator reply and never treats a read as a claim", async () => {
+    const repo = new FakeAskRepository();
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo });
+    const command = sharedCommandRegistry.getCommand("asks.get");
+    if (!command) throw new Error("Expected get registration");
+    const { id } = await repo.create({
+      kind: "direction.decide",
+      title: "Choose a sample",
+      question: "Which example?",
+      requestor: "sample author",
+      classifierVersion: "v1",
+      routingTarget: "operator",
+    });
+    for (const state of ["classified", "routed", "suspended"] as const) {
+      await repo.transition(id, state);
+    }
+    const read = () => command.execute({ id }, { interface: "mcp" });
+    expect(await read()).not.toHaveProperty("answerGuidance");
+    const response = { responder: "operator", payload: "Both.", note: "First example only." };
+    await repo.respondAndClose(id, { response }, { response });
+    const got = await read();
+    expect(got).toHaveProperty("response", response);
+    expect(got).not.toHaveProperty("mayAct");
+    expect(got).toHaveProperty(
+      "answerGuidance",
+      expect.stringContaining("never grants extra authority")
+    );
+    expect(got).toHaveProperty(
+      "answerGuidance",
+      expect.stringContaining("stop the broader action")
+    );
+  });
+
   test("the parameters of a wait name both conditions for it", () => {
     expect(asksCreateParams.blocking.description).toContain(
       "gates all remaining work or a Claude chat will act on it"

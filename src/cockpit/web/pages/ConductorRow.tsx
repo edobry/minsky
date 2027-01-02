@@ -9,17 +9,18 @@ import {
   issueOf,
   localDateTime,
   percent,
+  perHour,
   timeLeft,
 } from "../lib/conductor-allowance";
 import type { PaceRead } from "../lib/conductor-plan";
-import { recentRange, reserveFor, windowOf } from "../lib/conductor-week";
+import { recentEstimate, reserveFor, windowOf } from "../lib/conductor-week";
 import { cn } from "../lib/utils";
+import type { DisplayLane } from "./ConductorDuration";
 import { limitStatus, refillMotion, type ComparisonLane } from "./WorkTimeline";
 
 export const LINE_MS = 7 * 24 * 3_600_000;
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const broken = "repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px)";
-const rate = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const rounded = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 /** Near either end a rounded number would hide that something is left, or used. */
@@ -157,11 +158,18 @@ function Bar({
 }
 
 /** Position on the line carries the time. The accessible name carries the exact one. */
-function WeekLine({ item, now, until }: { item: ComparisonLane; now: number; until?: number }) {
+function WeekLine({ item, now, until }: { item: DisplayLane; now: number; until?: number }) {
   const { announcement, projection, dueUntil } = item.entry;
   const renewsAt = windowOf(item, WEEK)?.resetAt;
   const at = (time: number) => `${Math.min(100, Math.max(0, (100 * (time - now)) / LINE_MS))}%`;
   const runsOut = item.lane.kind === "runs-out";
+  const endpoint = item.workerLimit
+    ? item.earliest
+      ? "Earliest worker limit"
+      : "Worker limit"
+    : runsOut
+      ? "Limit"
+      : "Recheck";
   const first = announcement && until && runsOut && until < announcement.at;
   return (
     <div className="relative h-6">
@@ -170,7 +178,7 @@ function WeekLine({ item, now, until }: { item: ComparisonLane; now: number; unt
         <div
           data-through={until}
           role="img"
-          aria-label={`${runsOut ? "Limit" : "Recheck"} in ${timeLeft(until - now)}, ${localDateTime.format(until)}`}
+          aria-label={`${endpoint} in ${timeLeft(until - now)}, ${localDateTime.format(until)}`}
           className="absolute left-0 top-2 h-2 rounded-sm bg-primary"
           style={{ width: at(until) }}
         />
@@ -244,7 +252,7 @@ export function ConductorRow({
   jobsPerHour,
   outside,
 }: {
-  item: ComparisonLane;
+  item: DisplayLane;
   now: number;
   read: PaceRead | null;
   until?: number;
@@ -258,11 +266,16 @@ export function ConductorRow({
   const week = windowOf(item, WEEK);
   const five = windowOf(item, FIVE_HOURS);
   const reserve = entry.route === "claude" ? reserveFor(week, read, now) : undefined;
-  const estimate = week && recentRange(week, item, read, now);
+  const estimate = week && recentEstimate(week, item, read, now);
   const known = reading(week, now);
   const age = known?.observedAt && isAged(known, now) ? ageOf(now - known.observedAt) : null;
+  const ageLabel = age && (
+    <span className="ml-auto block whitespace-nowrap text-xs leading-4 text-muted-foreground">
+      {age.replace(/ (\d+ min )?ago$/, "")}
+    </span>
+  );
   const detail = [
-    estimate && `about ${estimate}`,
+    estimate && `about ${estimate.description}`,
     reserve &&
       `${reserve.points} points reserved, ${
         reserve.left ? `${percent(reserve.left)} to the worker limit` : "worker limit reached"
@@ -355,19 +368,23 @@ export function ConductorRow({
                 {entry.pending ? "…" : "–"}
               </span>
             )}
-            {age && (
-              <span className="block whitespace-nowrap text-xs leading-4 text-muted-foreground">
-                {age.replace(/ (\d+ min )?ago$/, "")}
-              </span>
-            )}
+            {!estimate && ageLabel}
           </span>
         </div>
+        {estimate && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-1 text-xs leading-4 tabular-nums">
+            <span aria-hidden className="whitespace-nowrap">
+              ≈{estimate.amount} now
+            </span>
+            {ageLabel}
+          </div>
+        )}
       </td>
       <td className="align-middle md:py-3.5">
         <WeekLine item={item} now={now} until={until} />
         {(jobsPerHour !== undefined || outside) && (
           <p className="text-xs leading-4 text-muted-foreground">
-            {jobsPerHour !== undefined ? `${rate.format(jobsPerHour)} jobs/h` : "Outside mix"}
+            {jobsPerHour !== undefined ? perHour(jobsPerHour) : "Outside mix"}
           </p>
         )}
       </td>

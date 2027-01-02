@@ -11,7 +11,7 @@
  * settings sources and no MCP servers, and receives an allowlisted environment. No file
  * tools: the reviewer sees the prompt and nothing else.
  */
-import { log } from "./logger";
+import { currentLogger } from "./logger";
 import { providerDeadline, providerReview } from "./review-drain";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -298,12 +298,20 @@ export function endGroupWithThisProcess(group: number): () => void {
   return () => guard.kill("SIGKILL");
 }
 
+type ProviderErrorSink = (message: string, context: Record<string, unknown>) => void;
+
+export function captureProviderChildError(
+  write: ProviderErrorSink = currentLogger().error
+): ProviderErrorSink {
+  const review = providerReview.getStore();
+  return (message, context) => write(message, { ...context, review });
+}
+
 export function spawnProviderChild(
   bin: string,
   request: ClaudeRunRequest,
   signalGroup: (pid: number, signal: "SIGKILL") => void = process.kill.bind(process),
-  logError: (message: string, context: Record<string, unknown>) => void = (message, context) =>
-    log.error(message, context)
+  report?: ProviderErrorSink
 ) {
   request.signal?.throwIfAborted();
   providerDeadline()?.throwIfAborted();
@@ -319,12 +327,11 @@ export function spawnProviderChild(
     stderr: "pipe",
   } as const;
   // Read now: the callbacks that report can run outside the review's async context.
-  const review = providerReview.getStore();
+  const logError = captureProviderChildError(report);
   const child = Bun.spawn([bin, ...request.argv], options);
   const stopTree = providerTreeStopper(child, ownGroup, signalGroup, (err) => {
     logError("reviewer.claude_group_cleanup_failed", {
       event: "reviewer.claude_group_cleanup_failed",
-      review,
       pid: child.pid,
       code: (err as { code?: string }).code,
       error: getLoggableErrorSummary(err),
@@ -349,7 +356,6 @@ export function spawnProviderChild(
       // The review runs without its guard. It only matters if this process is killed.
       logError("reviewer.claude_guard_failed", {
         event: "reviewer.claude_guard_failed",
-        review,
         pid: child.pid,
         error: getLoggableErrorSummary(err),
       });

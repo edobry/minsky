@@ -6,6 +6,7 @@
  */
 
 import type { CommandMapper } from "../../mcp/command-mapper";
+import type { DiscoveryScope } from "../../mcp/discovery-catalog";
 import {
   isPublicReviewCommand,
   publicReviewFailure,
@@ -40,7 +41,14 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
  * logger spy to verify.
  */
 export function buildSafeDebugContext(context: CommandExecutionContext): Record<string, unknown> {
-  const { container: _container, ...safeCtx } = context;
+  // The capability registry holds the caller's server. Keep it and the catalog callback
+  // on the live request only, outside the object passed to redaction and logging.
+  const {
+    container: _container,
+    callerCapabilities: _callerCapabilities,
+    getMcpCatalog: _catalog,
+    ...safeCtx
+  } = context;
   return redact(safeCtx) as Record<string, unknown>;
 }
 
@@ -298,6 +306,8 @@ function convertMcpArgsToParameters(
  * Configuration for MCP shared command registration
  */
 export interface McpSharedCommandConfig {
+  /** Optional trusted request filter for discovery. It cannot grant access at invocation. */
+  discoveryScope?: DiscoveryScope;
   /** Command execution diagnostics, including failures and notification results. */
   executionLog?: Pick<typeof log, "debug" | "error" | "warn">;
   /** Array of command categories to register */
@@ -684,6 +694,7 @@ export function registerSharedCommandsWithMcp(
               // CommandExecutionContext.
               callerCapabilities,
               callSignal,
+              getMcpCatalog: () => commandMapper.getDiscoveryCatalog(config.discoveryScope),
             };
             // Omit `container` from debug logs: it holds the full DI container,
             // which is expensive to walk and produces huge [Circular]-laden output.

@@ -8,6 +8,10 @@
  */
 
 import type { ReviewToolCall, SubmitFindingArgs, SubmitInlineCommentArgs } from "./output-tools";
+import type {
+  FindingCorrectionBinding,
+  UnboundFindingCorrection,
+} from "./finding-correction-binding";
 import { isResolutionNoteText } from "./resolution-note-guard";
 import { SYNTHESIZED_FINDING_FILE, RECOVERY_FIRE_MARKER_PREFIX } from "./empty-findings-recovery";
 
@@ -124,6 +128,13 @@ export interface ComposeReviewResult {
  * function; the upward direction (below) only ever adds REQUEST_CHANGES, it
  * never removes a finding.
  *
+ * Narrow exception, applied BEFORE this aggregator (mt#7234):
+ * `bindSameReviewFindingCorrections` may downgrade a sole earlier BLOCKING
+ * finding when a later note at the exact same site explicitly retracts that
+ * finding and the review's own conclusion does not still request changes.
+ * That pass is audited and runs in `applyRecoveryAndCompose`, so this
+ * function still never relabels severity itself.
+ *
  * ## Downward direction: COMMENT + zero BLOCKING → APPROVE (mt#3202)
  *
  * `minsky-reviewer[bot]` frequently concluded with `event: COMMENT` on
@@ -186,6 +197,12 @@ export interface ComposeReviewBodyOptions {
    * conclude_review call at all" case.
    */
   allowApprovePromotion?: boolean;
+  /**
+   * Audit from the mt#7234 pre-composition binding pass. Composition only
+   * renders these notices; it does not itself downgrade BLOCKING findings.
+   */
+  findingCorrectionBindings?: ReadonlyArray<FindingCorrectionBinding>;
+  unboundFindingCorrections?: ReadonlyArray<UnboundFindingCorrection>;
 }
 
 /**
@@ -312,6 +329,28 @@ export function composeReviewBody(
   // Build body sections
   // ------------------------------------------------------------------
   const sections: string[] = [];
+
+  const findingCorrectionBindings = options?.findingCorrectionBindings ?? [];
+  if (findingCorrectionBindings.length > 0) {
+    const sites = findingCorrectionBindings.map((b) => `${b.file}:${b.line}`).join(", ");
+    sections.push(
+      `ℹ️ **Same-review correction applied (mt#7234).** ` +
+        `${findingCorrectionBindings.length} earlier BLOCKING finding(s) at ${sites} ` +
+        `were retracted by a later correction note at the same location; they are ` +
+        `counted as NON-BLOCKING for this review's terminal event.`
+    );
+  }
+  const unboundFindingCorrections = options?.unboundFindingCorrections ?? [];
+  if (unboundFindingCorrections.length > 0 && blockingFindingsCount > 0) {
+    const sites = unboundFindingCorrections
+      .map((u) => `${u.file}:${u.line} (${u.reason})`)
+      .join("; ");
+    sections.push(
+      `⚠️ **A same-review correction was not bound (mt#7234).** ` +
+        `${unboundFindingCorrections.length} correction note(s) could not retract an earlier ` +
+        `BLOCKING finding, so the blocking decision stands: ${sites}.`
+    );
+  }
 
   // Section -1: Reconciliation notice (mt#2655 upward; mt#3202 downward) —
   // surfaced FIRST, ahead of the executive summary, so the disagreement

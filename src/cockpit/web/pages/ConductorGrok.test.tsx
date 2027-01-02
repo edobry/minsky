@@ -51,6 +51,19 @@ test("displays a known balance but withholds advice if billing is uncertain", as
   expect(screen.getByRole("heading", { level: 1 }).textContent).not.toContain("has room");
 });
 
+test.each([
+  { usedCents: 0, detail: "$0.00 of $1.00 in pay-as-you-go usage" },
+  { usedCents: 51, detail: "$0.51 of $1.00 in pay-as-you-go usage" },
+  { usedCents: null, detail: "$1.00 limit, usage unknown" },
+])("shows the CLI reading and dashboard caveat for $detail", async ({ detail }) => {
+  const billingNotice = `Grok CLI reports ${detail}. Usage & Billing may show a different total. Check billing before assigning work.`;
+  show(async () => ({ ...reading, plan: "Ultra", paidUsage: "unverified", billingNotice }));
+  await waitFor(() => expect(grok().textContent).toContain("57.5%"));
+  expect(grok().textContent).toContain(`Grok CLI reports ${detail}.`);
+  expect(grok().textContent).toContain("Usage & Billing may show a different total.");
+  expect(grok().textContent).not.toContain("Available");
+});
+
 test("an exhausted week reports zero without recommending Grok", async () => {
   show(async () => ({ ...reading, weekly: { ...reading.weekly, remainingFraction: 0 } }));
   // Identify the specific allowance that holds Grok out of the recommendation.

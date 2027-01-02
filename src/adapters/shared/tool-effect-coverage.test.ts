@@ -26,15 +26,15 @@ import { join } from "path";
 import { MCP_COMMAND_EFFECTS, KNOWN_UNCLASSIFIED, classifyTool } from "@minsky/shared/tool-effect";
 import { scanCommandIds, scanMutatingFlaggedIds } from "../../utils/test-utils/command-source-scan";
 
+const TARGET_MIGRATION_COMMAND = "persistence.migrate";
+
 /**
  * The registered tool surface, captured 2026-08-10.
  *
- * Refresh with `debug.listMethods` (225 shared-registry commands) PLUS the
- * tools registered directly on the MCP surface rather than through the shared
- * registry — currently `tasks.spec.patch` and `tasks.spec.search_replace` in
- * `src/adapters/mcp/task-edit-tools.ts`. That second path is easy to miss:
- * `debug.listMethods` does not report it, so "the registry" and "the tool
- * surface" are not the same set.
+ * Refresh from the union of shared registry IDs (including hidden commands)
+ * and direct MCP registrations. The CLI debug list covers shared commands.
+ * The MCP debug list reflects one caller's visibility. Neither view alone
+ * establishes the full inventory that needs an effect classification.
  */
 const REGISTERED_TOOL_IDS: readonly string[] = [
   "ai.cache.clear",
@@ -150,7 +150,8 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "observability.reviewer-events",
   "observability.smoke-test",
   "persistence.check",
-  "persistence.migrate",
+  TARGET_MIGRATION_COMMAND,
+  "persistence.preview-migrations",
   "pr.watch.cancel",
   "pr.watch.create",
   "pr.watch.list",
@@ -302,11 +303,9 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "window.service",
   "window.status",
   "workspace.info",
-  // Registered directly on the MCP surface, not via the shared registry, so
-  // `debug.listMethods` reports none of these. PR #2789 R1: the first draft
-  // listed only the two task-spec tools and missed the entire session-workspace
-  // file family — most of what an agent actually calls. The scan below now
-  // covers `src/adapters/mcp/**` so the omission cannot recur silently.
+  // Direct registrations are absent from the CLI registry. Keep the independent
+  // MCP source scan below so a filtered listing cannot conceal omissions in
+  // the task-spec or workspace file families.
   "tasks.spec.patch",
   "tasks.spec.search_replace",
   "session.read_file",
@@ -343,6 +342,12 @@ describe("tool-effect coverage over the registered tool surface", () => {
       classified: expect.any(Number),
     });
     expect(classified).toBeGreaterThanOrEqual(MINIMUM_CLASSIFIED);
+  });
+
+  // The source comparison reads committed objects. Only the target command can apply SQL.
+  test("migration source preview reads while the migration command can write", () => {
+    expect(classifyTool("persistence.preview-migrations")).toBe("reads");
+    expect(classifyTool(TARGET_MIGRATION_COMMAND)).toBe("mutates");
   });
 
   test("every unclassified id is a RECORDED gap, not an oversight", () => {
@@ -412,7 +417,7 @@ describe("drift-gate refusal set matches the mt#3924 decision", () => {
     // mt#3924 — bulk mutation.
     "tasks.bulk-edit",
     // mt#3924 — schema / store migration.
-    "persistence.migrate",
+    TARGET_MIGRATION_COMMAND,
     "rules.migrate",
     "session.migrate",
     "session.migrate-backend",

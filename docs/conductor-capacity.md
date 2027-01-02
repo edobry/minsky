@@ -526,29 +526,37 @@ waiting for a reading. The provider’s name and the marks open History and plan
 everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
 and times from the bars.
 
-The opening comparison answers how long Minsky can keep its current pace.
-The headline gives the first sustained shortfall when the service can
-estimate it. An earlier limit on one provider may leave enough capacity
-elsewhere. Check again at renewal. A possible refill stays conditional
-until the readings confirm it.
+The opening comparison estimates how long Minsky can keep its current
+pace. **Observed** is the rate of completed, accepted work in the last
+measured interval. **Pace set** is the rate applied across Minsky. A plan
+alone cannot establish that setting. The two rates can lead to different
+answers.
 
-When the service can compare the same work across providers, the chart
-uses reference jobs per hour for that mix of work. **Available** shows the
-rates each provider could sustain independently. **Feasible** shows how
-much can run together after shared limits and commitments. **Pace set**
-is the setting applied across Minsky. **Observed** is the measured rate
-during the stated past interval. Exempt work still uses capacity. A recorded
-plan by itself cannot establish the applied setting.
+When the same mix of work can be compared across providers, the chart
+uses reference jobs per hour. **Available** shows the rates each provider
+could sustain independently. **Feasible** shows how much can run together
+after shared limits and commitments. Exempt work still uses capacity.
 
 For example, suppose 10 jobs per hour are available, 8 can run together,
-the setting is 6 and recent use was 5.5. A drop in the ceiling to 7 still
-covers the setting. If it then falls to 4, the shortfall starts at that
-second change. Four jobs per hour can continue.
+the setting is 6 and recent use was 5.5. A drop to 7 still covers both.
+At 5.75 the setting is too high, but current use can continue. A drop to
+4 is the first shortfall at current pace. Four jobs per hour can continue.
 
-If the service can convert only some providers to common work, the chart
-names them and shows their subtotal separately. Without a combined forecast,
-the opening comparison uses each provider’s own pace on one clock. A
-recommendation for compatible work does not move a job.
+The headline uses a complete, current measurement and follows successive
+forecasts for the same work. **At least** means the forecast ends while
+capacity still covers use. Overlapping ranges make the answer uncertain.
+If a shortfall starts first, the chart shades it only while the evidence
+supports it. A recovery has its own time. If the shortfall lasts through
+the forecast, the chart gives the end time. Work beyond that time or a
+missing interval is uncertain.
+
+If only some providers can be compared, the chart names them and shows
+their subtotal. Without a measured comparison, **Together** gives the time
+until the first limit or renewal at each timed provider’s own rate. One
+timed provider gets its own name. **Codex +6h** means six more hours of
+Codex’s existing work after that first event. **Until renewal** calls for
+another reading then. No job transfer or refill is assumed. An untimed
+allowance keeps its balance.
 
 Compare Claude, Codex, Gemini on Antigravity, Other models on Antigravity
 and Grok Build in that order. An allowance is the quota for one period.
@@ -559,11 +567,14 @@ limits. The percentages cannot be added across providers or periods.
 
 Claude’s weekly reading remains useful without an hourly target. For
 example, with 99.7% left and 5 points reserved, 94.7 points remain before
-the worker limit. That alone gives no duration. For a dated reading, History
-and planning can also show an estimate if recent rates still apply to that
-same period and plan.
-The range shows what those rates imply. It carries no probability and
-cannot authorize more work.
+the worker limit. That alone gives no duration.
+
+When the reading ages, the number beside the bar stays at the last
+measurement. Below it, **5 min** gives the age and **≈89.5–89.6% now**
+shows how much would remain if recent rates held. The estimate uses
+rates from the same week and plan. One supported rate gives one number.
+Without a supported rate, you see just the measurement and its age.
+The range carries no probability and cannot authorize more work.
 
 ### History and planning
 
@@ -671,7 +682,10 @@ For a missing reading, check that the unified 2.x CLI is installed and
 signed in with `grok login` on the host.
 
 **Not counted** beside a positive Grok balance can mean the CLI did not
-confirm that pay-as-you-go is disabled. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+confirm that pay-as-you-go is disabled. When billing is unverified,
+Conductor shows the CLI’s pay-as-you-go reading if available. Even when
+the CLI reports zero, [Usage & Billing](https://grok.com/dashboard/usage)
+can show additional usage. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
 before assigning work. Zero spending so far does not establish a spending
 cap. The balance alone cannot authorize a worker or predict how long it
 can run.
@@ -931,8 +945,15 @@ When the plan is unknown, the answer gives one of these reasons:
 | `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-Minsky returns and logs no login, account id, token or cost. Minsky reads the other sign-ins
-locally without writing, renewing a token or making a request.
+Minsky omits logins, account IDs and tokens. The Grok row can include
+the CLI’s `payAsYouGo` mode, `usedCents` and `limitCents`. Unknown amounts
+are `null`. The command shows dollar amounts when it explains a billing
+warning. These figures describe the CLI meter. Check the dashboard for
+account usage and [invoices](https://grok.com/dashboard/billing#invoices)
+for charges.
+
+Minsky reads the other sign-ins locally without writing, renewing a token
+or making a request.
 
 Limits:
 

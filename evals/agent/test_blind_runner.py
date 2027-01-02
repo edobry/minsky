@@ -40,7 +40,7 @@ def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='
         return (' '.join(f'{n} {k}' for k, n in c.items()) + ' in 0.10s').encode()
     ex = {ph: exits.get(ph, natural_exit(d)) for ph, d in (('f2p', f2p), ('p2p', p2p))}
     record = base64.b64encode(json.dumps(dict(graded=['pkg/a.py'], leftOut=list(left), ignored=[], replaced=[])).encode())
-    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nSUBMISSION={record.decode()}\nGOLD_TESTS_RC={gold}\n'
+    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nSUBMISSION={record.decode()}\nSUBMISSION_RC=0\nGOLD_TESTS_RC={gold}\n'
            f'EXIT_F2P={ex["f2p"]}\nEXIT_P2P={ex["p2p"]}\n').encode()
     files = {f'{br.OUT}/f2p.jsonl': rows(f2p, finish.get('f2p'), extra) if f2p or extra else None,
              f'{br.OUT}/f2p.out': (summary or line(f2p)),
@@ -106,6 +106,70 @@ class SummaryTests(unittest.TestCase):
 
 
 class GradeJobTests(unittest.TestCase):
+    def test_protection_requires_one_positive_exit_record_before_tests(self):
+        marker = b'SUBMISSION_RC=0\n'
+        for value in (b'', b'SUBMISSION_RC=2\n', marker * 2, marker + b'SUBMISSION_RC=bad marker\n'):
+            with self.subTest(status=value):
+                result = fake_result()
+                self.assertEqual(result['log'].count(marker), 1)
+                result['log'] = result['log'].replace(marker, value)
+                v = grade(result)['verdict']
+                self.assertEqual((v['verdict'], v['submission']), ('hold', None))
+
+    def test_late_success_marker_cannot_validate_completed_phases(self):
+        result = fake_result()
+        status = b'SUBMISSION_RC=0\n'
+        result['log'] = result['log'].replace(status, b'') + status
+        self.assertEqual(grade(result)['verdict']['verdict'], 'hold')
+
+    def test_unrelated_setup_note_about_status_does_not_reorder_evidence(self):
+        result = fake_result()
+        result['log'] = b'example SUBMISSION_RC=0\n' + result['log']
+        self.assertEqual(grade(result)['verdict']['verdict'], 'pass')
+
+    def test_application_record_must_come_before_protection_status(self):
+        result = fake_result()
+        record = next(line for line in result['log'].splitlines(keepends=True) if line.startswith(b'SUBMISSION='))
+        result['log'] = result['log'].replace(record, b'') + record
+        self.assertEqual(grade(result)['verdict']['verdict'], 'hold')
+
+    def test_test_output_cannot_supply_an_extra_application_record(self):
+        for phase in bg.PHASES:
+            with self.subTest(phase=phase):
+                result = fake_result()
+                line = next(line for line in result['log'].splitlines() if line.startswith(b'SUBMISSION='))
+                key = f'{br.OUT}/{phase}.out'
+                result['files'][key] = line + b'\n' + result['files'][key]
+                self.assertEqual(grade(result)['verdict']['verdict'], 'hold')
+
+    def test_submission_fields_must_be_lists_of_paths(self):
+        result = fake_result()
+        line = next(line for line in result['log'].splitlines() if line.startswith(b'SUBMISSION='))
+        for bad in ('x', [1], {'x': 1}):
+            with self.subTest(type=type(bad)):
+                changed = json.dumps(dict(graded=bad, leftOut=[], ignored=[], replaced=[])).encode()
+                log = result['log'].replace(line, b'SUBMISSION=' + base64.b64encode(changed))
+                self.assertEqual(grade({**result, 'log': log})['verdict']['verdict'], 'hold')
+
+    def test_submission_record_with_repeated_field_seals_a_hold(self):
+        result = fake_result()
+        line = next(line for line in result['log'].splitlines() if line.startswith(b'SUBMISSION='))
+        repeated = b'{"graded":["pkg/a.py"],"graded":["pkg/a.py"],"leftOut":[],"ignored":[],"replaced":[]}'
+        log = result['log'].replace(line, b'SUBMISSION=' + base64.b64encode(repeated))
+        sealed = grade({**result, 'log': log})
+        v = sealed['verdict']
+        self.assertEqual((v['verdict'], v['submission']), ('hold', None))
+        self.assertEqual(sealed['digest'], bg.seal(sealed['blindId'], v)['digest'])
+
+    def test_late_submission_record_cannot_be_made_timely_by_earlier_marker_text(self):
+        result = fake_result()
+        record = next(line for line in result['log'].splitlines(keepends=True) if line.startswith(b'SUBMISSION='))
+        log = b'setup note: SUBMISSION=mentioned-earlier\n' + result['log'].replace(record, b'') + record
+        sealed = grade({**result, 'log': log})
+        v = sealed['verdict']
+        self.assertEqual((v['verdict'], v['submission']), ('hold', None))
+        self.assertEqual(sealed['digest'], bg.seal(sealed['blindId'], v)['digest'])
+
     def test_reference_passes_and_is_sealed(self):
         s = grade(fake_result())
         self.assertEqual(s['verdict']['verdict'], 'pass')

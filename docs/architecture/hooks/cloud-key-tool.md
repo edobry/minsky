@@ -4,7 +4,12 @@
 connector's tool `session_tailnet_key`, through which a Claude cloud machine gets its
 one-time key for the private network.
 
-Before the call:
+The generated Codex list checks `session_tailnet_key` before the call under any configured MCP
+server name. A different tool with a similar name does not match. When trusted, the copy in
+`.codex/hooks/` refuses the request even when Claude cloud settings are present. Codex has
+no corresponding check to take a key out of a reply. The Antigravity list excludes both events.
+
+Before the call in Claude Code:
 
 | Where                                      | What the hook answers                                |
 | ------------------------------------------ | ---------------------------------------------------- |

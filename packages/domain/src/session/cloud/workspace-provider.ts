@@ -298,7 +298,7 @@ function noCapabilities(): CloudWorkspaceLaunchCapabilities {
   return { checkoutVerified: false, pushed: false, databaseLogin: false };
 }
 
-function isValidConversationId(
+export function isValidConversationId(
   provider: CloudWorkspaceProviderId,
   value: unknown
 ): value is string {
