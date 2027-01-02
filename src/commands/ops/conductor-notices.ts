@@ -3,6 +3,12 @@
  * and sends each to the account owner's own channel. It runs in the Ops process, so the child that
  * reads the database and decides never has the channel's settings.
  */
+import {
+  captureResetDay,
+  localDaySource,
+  type ResetDaySource,
+  type ResetService,
+} from "./conductor-reset-delivery";
 import { defaultCapacityStateDir } from "../../../packages/domain/src/capacity/live";
 import {
   openNoticeOutbox,
@@ -64,21 +70,32 @@ async function send(
 export async function sendNotices(
   outbox: NoticeOutbox,
   deps: PrincipalChannelDeps,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  source?: ResetDaySource
 ): Promise<void> {
+  let failed = false;
+  if (source) {
+    try {
+      await captureResetDay(outbox.resetDays, source, now);
+    } catch {
+      // intentional-swallow: the independent principal channel must run even on a bad marker.
+      failed = true;
+    }
+  }
   for (let next = outbox.claim(now()); next !== null; next = outbox.claim(now())) {
     const { result, reason } = await send(next, deps);
     outbox.settle(next.key, result);
     // The channel does not work now, so the others wait for the next tick.
     if (result !== "sent") throw new Error(`Conductor notice ${result}: ${reason}`);
   }
+  if (failed) throw new Error("Cannot reconcile reset day");
 }
 
 /** Production wiring: the real outbox and the real channel. */
-export async function sendWaitingNotices(): Promise<void> {
+export async function sendWaitingNotices(service?: ResetService): Promise<void> {
   const outbox = await openNoticeOutbox(defaultCapacityStateDir());
   try {
-    await sendNotices(outbox, createRealPrincipalChannelDeps());
+    await sendNotices(outbox, createRealPrincipalChannelDeps(), Date.now, localDaySource(service));
   } finally {
     outbox.close();
   }

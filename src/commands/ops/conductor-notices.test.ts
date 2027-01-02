@@ -7,6 +7,8 @@ import {
   clearPrincipalChannelCache,
   type PrincipalChannelDeps,
 } from "../../../packages/domain/src/notify/principal-channel";
+import { updateResetNotice } from "../../../packages/domain/src/capacity/codex-reset-notice";
+import { createNoticesTick } from "./conductor";
 import { sendNotices } from "./conductor-notices";
 
 const NOW = Date.parse("2026-12-25T12:00:00-05:00");
@@ -107,4 +109,112 @@ test.each([
   const working = channel(delivered);
   await sendNotices(outbox, working.deps, () => NOW + 5 * MINUTE);
   expect(working.requests).toEqual([]);
+});
+
+const resetAt = Date.parse("2026-12-29T01:02:26.223Z");
+const resetId = "2137714741552595054";
+const resetRequest = "79da7537-d251-4f19-8cc7-5f3911425444";
+const eventId = `reset-day:${resetId}:${resetAt}`;
+function activeResetCase() {
+  return updateResetNotice(
+    null,
+    {
+      kind: "ok",
+      payload: {
+        meta: { api_version: "v1", generated_at: new Date(resetAt - 1).toISOString() },
+        data: {
+          latest_reset: null,
+          scheduled_reset: {
+            id: resetId,
+            announced_at: "2026-12-29T00:58:05Z",
+            reset_type: "regular",
+            text: "@person We will reset again tomorrow",
+            source: {
+              type: "x_post",
+              author: "thsottiaux",
+              url: `https://x.com/thsottiaux/status/${resetId}`,
+            },
+            status: "scheduled",
+            scheduled_for: "2026-12-30T08:00:00Z",
+          },
+        },
+      },
+    },
+    resetAt
+  );
+}
+
+test("the unattended notice tick retains a date-only change without a chat, grant or Claude notice", async () => {
+  const db = new Database(":memory:");
+  const outbox = noticeOutbox(db);
+  try {
+    const state = activeResetCase();
+    expect(state.resetDay?.date).toBe("2026-12-29");
+    const principal = channel(delivered);
+    const tick = createNoticesTick(
+      () => ({ exited: Promise.resolve(0), send() {}, kill() {} }),
+      () =>
+        sendNotices(outbox, principal.deps, () => resetAt, {
+          read: async () => state,
+          requestId: () => resetRequest,
+        })
+    );
+    await tick();
+    expect(outbox.resetDays?.lookup(eventId)).toMatchObject({
+      requestId: resetRequest,
+      reservation: null,
+    });
+    const changes = () => db.query("SELECT total_changes() AS count").get();
+    const first = changes();
+    await tick();
+    expect(changes()).toEqual(first);
+    expect(principal.requests).toEqual([]);
+  } finally {
+    outbox.close();
+  }
+});
+
+test("a failure on the public read still delivers a waiting personal notice", async () => {
+  const { outbox, states } = waiting(notice("personal", false));
+  const principal = channel(delivered);
+  try {
+    await expect(
+      sendNotices(outbox, principal.deps, () => NOW, {
+        read: async () => {
+          throw new Error("private location");
+        },
+        requestId: () => resetRequest,
+      })
+    ).rejects.toThrow(/^Cannot reconcile reset day$/);
+    expect(states()).toEqual(["sent"]);
+    expect(principal.requests).toHaveLength(1);
+  } finally {
+    outbox.close();
+  }
+});
+
+test("a refused personal delivery cannot discard the coordinator's reference", async () => {
+  const db = new Database(":memory:");
+  const outbox = noticeOutbox(db);
+  try {
+    outbox.record({ notices: [], judged: ["renewed"], incomplete: false }, resetAt - MINUTE);
+    outbox.record(
+      {
+        notices: [{ ...notice("failed", false), triggeredAt: resetAt }],
+        judged: ["renewed"],
+        incomplete: false,
+      },
+      resetAt
+    );
+    await expect(
+      sendNotices(outbox, channel(failing("ECONNREFUSED")).deps, () => resetAt, {
+        read: async () => activeResetCase(),
+        requestId: () => resetRequest,
+      })
+    ).rejects.toThrow(/^Conductor notice retry: send-failed$/);
+    expect(outbox.resetDays?.lookup(eventId)?.requestId).toBe(resetRequest);
+    expect(outbox.since(0)[0]?.outcome).toBeNull();
+  } finally {
+    outbox.close();
+  }
 });

@@ -7,6 +7,15 @@ import type { CategoryCommandOptions } from "../../shared/bridges/cli-bridge";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 
+/** JSON takes priority over quiet mode. Unknown results keep their full payload. */
+export function sessionStartOutputMode(result: Record<string, unknown>) {
+  if (result.json) return "json";
+  if (result.quiet) return "quiet";
+  if (!result.success || !result.session) return "json";
+  const session = result.session as Record<string, unknown>;
+  return session.reused === true ? "reused" : "created";
+}
+
 /**
  * Get session command customizations configuration
  * @returns Session category customization options
@@ -34,12 +43,15 @@ export function getSessionCustomizations(): {
           parameters: {
             sessionId: {
               asArgument: true,
-              description: "Session ID (optional, alternative to --task)",
+              description:
+                "Optional ID for a new workspace. To reuse a planning workspace, pass its full " +
+                "UUID here with --task and the matching qualified task ID.",
             },
             task: {
               alias: "t",
               description:
-                "Task ID to associate with the session (required if --description not provided)",
+                "Task ID (required without --description). With the existing workspace UUID, " +
+                "a qualified ID such as mt#123 advances a READY implementation task to IN-PROGRESS.",
             },
             description: {
               alias: "d",
@@ -47,19 +59,15 @@ export function getSessionCustomizations(): {
             },
           },
           outputFormatter: (result: Record<string, unknown>) => {
-            // Check if JSON output was requested
-            if (result.json) {
+            const mode = sessionStartOutputMode(result);
+            if (mode === "json") {
               log.cli(JSON.stringify(result, null, 2));
               return;
             }
-
-            // Check if quiet mode was requested
-            if (result.quiet) {
-              // In quiet mode, only output session directory path
+            if (mode === "quiet") {
               if (result.session) {
                 const session = result.session as Record<string, unknown>;
-                const sessionDir = `${getMinskyStateDir()}/sessions/${session.sessionId}`;
-                log.cli(sessionDir);
+                log.cli(`${getMinskyStateDir()}/sessions/${session.sessionId}`);
               }
               return;
             }
@@ -68,28 +76,27 @@ export function getSessionCustomizations(): {
             // output (mt#2213) — no emojis, success banner, or "Next steps"
             // tutorial, per the project's professional-communication preference.
             // Labels are padded to a common width so the values align.
-            if (result.success && result.session) {
-              const session = result.session as Record<string, unknown>;
-              log.cli("Session started.");
+            const session = result.session as Record<string, unknown>;
+            log.cli(
+              mode === "reused"
+                ? "Workspace reused. Task moved to IN-PROGRESS."
+                : "Session started."
+            );
 
-              if (session.taskId) {
-                log.cli(`Task:       ${session.taskId}`);
-              }
+            if (session.taskId) {
+              log.cli(`Task:       ${session.taskId}`);
+            }
 
-              if (session.branch) {
-                log.cli(`Branch:     ${session.branch}`);
-              }
+            if (session.branch) {
+              log.cli(`Branch:     ${session.branch}`);
+            }
 
-              if (session.sessionId) {
-                log.cli(`Session ID: ${session.sessionId}`);
-              }
+            if (session.sessionId) {
+              log.cli(`Session ID: ${session.sessionId}`);
+            }
 
-              if (session.repoName) {
-                log.cli(`Repository: ${session.repoName}`);
-              }
-            } else {
-              // Fallback to JSON output if result structure is unexpected
-              log.cli(JSON.stringify(result, null, 2));
+            if (session.repoName) {
+              log.cli(`Repository: ${session.repoName}`);
             }
           },
         },
