@@ -2,7 +2,7 @@
 import { clock } from "./hourly-watch";
 import type { GoalReading } from "./standing-goals";
 import type { ToldRecord } from "./standing-goals-speak";
-import { sameOwner } from "./supervisor-register";
+import { sameOwner, type GoalOwnerApp } from "./supervisor-register";
 
 export type NoticeState =
   | { kind: "unbound" }
@@ -115,7 +115,7 @@ export function parseStandstillKey(
 }
 
 export interface GoalCaller {
-  app: "claude" | "codex";
+  app: GoalOwnerApp;
   conversationId: string;
 }
 
