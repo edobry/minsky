@@ -30,6 +30,7 @@ export const processMcpTransports: McpTransportRecord = createMcpTransportRecord
 
 interface ReadLease {
   active: boolean;
+  readonly pacePlan: boolean;
 }
 
 const daemonReads = new AsyncLocalStorage<ReadLease>();
@@ -42,7 +43,15 @@ export function withDaemonHostReads(
   response: { once(event: "finish" | "close", listener: () => void): unknown },
   next: () => void
 ): void {
-  const lease = { active: true };
+  runRequest(response, next, false);
+}
+
+function runRequest(
+  response: Parameters<typeof withDaemonHostReads>[0],
+  next: () => void,
+  pacePlan: boolean
+): void {
+  const lease = { active: true, pacePlan };
   const revoke = () => {
     lease.active = false;
   };
@@ -53,4 +62,24 @@ export function withDaemonHostReads(
 
 export function hasDaemonHostReads(): boolean {
   return daemonReads.getStore()?.active === true;
+}
+
+/** The authenticated personal POST confers an additional permission only on
+ * the named plan call. Both grants end with this exact response. */
+export function withPersonalDaemonRequest(
+  response: Parameters<typeof withDaemonHostReads>[0],
+  body: unknown,
+  next: () => void
+): void {
+  const call = body as { method?: unknown; params?: { name?: unknown } } | null;
+  const name = call?.params?.name;
+  const pacePlan =
+    call?.method === "tools/call" &&
+    (name === "capacity.pace-plan" || name === "capacity_pace-plan");
+  runRequest(response, next, pacePlan);
+}
+
+export function hasPersonalPaceRequest(): boolean {
+  const lease = daemonReads.getStore();
+  return lease?.active === true && lease.pacePlan;
 }

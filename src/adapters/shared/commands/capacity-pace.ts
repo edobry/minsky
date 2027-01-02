@@ -5,8 +5,8 @@
  * `minsky observability capacity pace` (the read). MCP: `capacity.pace-plan` (mutates) and
  * `capacity.pace` (reads). The Cockpit serves the same read at `POST /api/conductor/pace`.
  *
- * The personal daemon also permits authenticated reads. Recording a plan stays
- * local to the CLI or standalone stdio. The account is the one signed in to Claude
+ * The personal daemon checks a separate operator decision for plan confirmation.
+ * Local CLI and standalone stdio retain their behavior. The account is the one signed in to Claude
  * Code on this machine. No account token crosses the command. The only write is
  * the private local plan history, and only with `execute`. The read asks no provider anything: it
  * uses the recorded plans, the promotion history and the readings the sampler already stored.
@@ -14,9 +14,16 @@
  * @see packages/domain/src/capacity/pace-read-types.ts
  * @see docs/conductor-pace.md
  */
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolveClaudeJsonPath } from "@minsky/domain/mcp/claude-code-paths";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
-import type { InferParams, SharedCommandRegistry } from "../command-registry";
+import type {
+  CommandExecutionContext,
+  InferParams,
+  SharedCommandRegistry,
+} from "../command-registry";
 import { defaultCapacityStateDir, signedInClaudeAccount } from "@minsky/domain/capacity/live";
 import {
   NO_PACE_HISTORY,
@@ -46,6 +53,8 @@ import { processMcpTransports, type McpServerTransport } from "../../../mcp/tran
 import { buildEntityLink } from "../entity-link-build";
 import { loadEntityLinkBases } from "../entity-links";
 import { resolveCallerTrust, resolveHostReadTrust } from "./capacity";
+import { confirmPaceDecision, livePaceDecision, type PaceDecision } from "./pace-decision";
+import { paceRefusal, personalPacePlan, personalRequest, summaryOf } from "./personal-pace-plan";
 
 export const CAPACITY_PACE_PLAN_COMMAND_ID = "capacity.pace-plan";
 export const CAPACITY_PACE_COMMAND_ID = "capacity.pace";
@@ -80,6 +89,12 @@ export interface PaceCommandDeps {
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly now: () => number;
   readonly source: PaceSource;
+  readonly decision?: (id: string) => Promise<PaceDecision | null>;
+  readonly fenceDecision?: (
+    id: string,
+    append: (decision: PaceDecision | null) => StoredPacePlan | null
+  ) => Promise<StoredPacePlan | null>;
+  readonly captureAccount?: () => () => boolean;
 }
 
 const unknownRead = (reason: PaceReadUnknownReason, assembledAt: number) => ({
@@ -142,6 +157,11 @@ const recordParams = {
       "docs/conductor-pace.md.",
     required: true,
   },
+  confirmation: {
+    schema: z.string(),
+    description: "On the personal daemon repeat the confirmation returned by this plan's preview.",
+    required: false,
+  },
   execute: {
     schema: z.boolean(),
     description: "Record the plan. Without it the command only previews (dry run).",
@@ -157,14 +177,6 @@ const readParams = {
   },
 } as const;
 
-const summaryOf = ({ plan, recordedAt }: StoredPacePlan) => ({
-  name: plan.name,
-  strategy: plan.strategy,
-  setBy: plan.setBy,
-  chosenAt: plan.chosenAt,
-  recordedAt,
-});
-
 const isLocal = (deps: PaceCommandDeps, callerInterface: string | undefined): boolean =>
   resolveCallerTrust(callerInterface, deps.transports(), deps.env()).kind === "local";
 
@@ -174,7 +186,8 @@ export async function recordPacePlan(
   callerInterface: string | undefined
 ) {
   const now = deps.now();
-  if (!isLocal(deps, callerInterface)) return unknownRead("untrusted-caller", now);
+  const local = isLocal(deps, callerInterface);
+  if (!local && !personalRequest(deps, callerInterface)) return paceRefusal(now);
   // Parsed again here: a caller may reach this function without the adapter's schema parsing.
   const parsed = pacePlanSchema.safeParse(p.plan);
   if (!parsed.success) {
@@ -183,6 +196,9 @@ export async function recordPacePlan(
       // Paths and codes only: input values are never echoed back.
       issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), code: i.code })),
     };
+  }
+  if (!local) {
+    return personalPacePlan(deps, callerInterface, parsed.data, p.execute === true, p.confirmation);
   }
   const account = await signedIn(deps.source);
   if (account === null) return unknownRead("not-signed-in", now);
@@ -256,7 +272,33 @@ export const livePaceSource = (): PaceSource => ({
   },
 });
 
-export const livePaceDeps = (): PaceCommandDeps => ({
+/** Watch the same generation of the signed-in state that the existing
+ * selective reader verifies. No file contents or paths leave the adapter. */
+function captureAccount(): () => boolean {
+  const path = resolveClaudeJsonPath(process.env, homedir());
+  const generation = lstatSync(path, { bigint: true });
+  return () => {
+    if (!generation.isFile() || resolveClaudeJsonPath(process.env, homedir()) !== path)
+      return false;
+    const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return (
+      !!current &&
+      current.isFile() &&
+      current.dev === generation.dev &&
+      current.ino === generation.ino &&
+      current.ctimeNs === generation.ctimeNs &&
+      current.mtimeNs === generation.mtimeNs &&
+      current.size === generation.size
+    );
+  };
+}
+
+export const livePaceDeps = (
+  container?: CommandExecutionContext["container"]
+): PaceCommandDeps => ({
+  decision: (id) => livePaceDecision(container, id),
+  fenceDecision: (id, append) => confirmPaceDecision(container, id, append),
+  captureAccount,
   env: () => process.env,
   transports: () => processMcpTransports.transports(),
   now: () => Date.now(),
@@ -265,7 +307,7 @@ export const livePaceDeps = (): PaceCommandDeps => ({
 
 export function registerCapacityPaceCommands(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => PaceCommandDeps = livePaceDeps
+  buildDeps: (container?: CommandExecutionContext["container"]) => PaceCommandDeps = livePaceDeps
 ): void {
   registry.registerCommand({
     id: CAPACITY_PACE_PLAN_COMMAND_ID,
@@ -275,11 +317,11 @@ export function registerCapacityPaceCommands(
       "Record the pace plan the principal chose for the Claude week: strategy, daily share, stop " +
       "line, reserve, course, priority and who works or rests. Previews by default; --execute " +
       "records. A new plan replaces the one before, which stays in the history. Advisory: " +
-      "starts, stops and spends nothing. Local only.",
+      "starts, stops and spends nothing. Personal MCP requires the current operator choice and preview confirmation.",
     requiresSetup: false,
     parameters: recordParams,
     async execute(params, context) {
-      return recordPacePlan(params, buildDeps(), context.interface);
+      return recordPacePlan(params, buildDeps(context.container), context.interface);
     },
   });
   registry.registerCommand({
@@ -294,7 +336,7 @@ export function registerCapacityPaceCommands(
     requiresSetup: false,
     parameters: readParams,
     async execute(_params, context) {
-      return readPace(buildDeps(), context.interface);
+      return readPace(buildDeps(context.container), context.interface);
     },
   });
 }

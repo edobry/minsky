@@ -17,7 +17,7 @@ import { MCP_ADVERTISED_VERSION } from "./advertised-version";
 // remain top-level since TS erases them at runtime.
 import type { MinskyMCPServer } from "../../mcp/server";
 import { CommandMapper } from "../../mcp/command-mapper";
-import { withDaemonHostReads } from "../../mcp/transport-locality";
+import { withPersonalDaemonRequest } from "../../mcp/transport-locality";
 import { reserveStdoutForProtocol } from "../../mcp/protocol-stdout";
 import { RetryingInitController } from "../../mcp/init-retry";
 import { log, setProcessRole } from "@minsky/shared/logger";
@@ -479,7 +479,7 @@ export function createMcpAuthGate(
       // ADR-038 authenticates the personal shim with this bearer. A generic
       // HTTP bearer or an OAuth identity does not confer the host's sign-ins.
       if (localDaemon && req.method === "POST") {
-        withDaemonHostReads(res, next);
+        withPersonalDaemonRequest(res, req.body, next);
       } else {
         next();
       }

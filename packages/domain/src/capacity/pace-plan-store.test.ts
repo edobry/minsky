@@ -10,7 +10,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pacePlanSchema } from "./pace-plan";
+import { pacePlanSchema, type StoredPacePlan } from "./pace-plan";
 import { createFilePacePlanStore } from "./pace-plan-store";
 import {
   createFilePromotionStore,
@@ -55,6 +55,8 @@ const plan = (name: string) =>
     dailySharePoints: 12,
   });
 
+const allowAppend = async (append: () => StoredPacePlan | null) => append();
+
 describe("file pace plan store", () => {
   test("reads empty without creating anything", async () => {
     const dir = tempDir();
@@ -72,6 +74,101 @@ describe("file pace plan store", () => {
       [1, NOW, FAST],
       [2, NOW + 1_000, "Spread to the renewal"],
     ]);
+  });
+
+  test("an answer replaced after revalidation cannot reach the insert", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    let revision = 1;
+    const written = await store.recordIfUnchanged(A, NOW + 1, plan("New week"), {
+      previous,
+      authorized: () => true,
+      revalidate: async () => {
+        const accepted = revision === 1;
+        revision++;
+        return accepted;
+      },
+      fence: async (append) => (revision === 1 ? append() : null),
+    });
+    expect(written).toBeNull();
+    expect(await store.history(A)).toEqual([previous]);
+  });
+
+  test("the operation must still be valid after staging the new row", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    let inside = false;
+    let checks = 0;
+    const written = await store.recordIfUnchanged(A, NOW + 1, plan("Account switched"), {
+      previous,
+      revalidate: async () => true,
+      fence: async (append) => {
+        inside = true;
+        try {
+          return append();
+        } finally {
+          inside = false;
+        }
+      },
+      authorized: () => !inside || ++checks === 1,
+    });
+    expect(written).toBeNull();
+    expect(checks).toBeGreaterThan(1);
+    expect(await store.history(A)).toEqual([previous]);
+  });
+
+  test("two previews of the same prior plan allow just one replacement", async () => {
+    const dir = tempDir();
+    const store = createFilePacePlanStore(dir);
+    const other = createFilePacePlanStore(dir);
+    const previous = await store.record(A, NOW, plan(FAST));
+    const check = {
+      previous,
+      authorized: () => true,
+      revalidate: async () => true,
+      fence: allowAppend,
+    };
+    const next = plan("Worker share");
+    const [one, two] = await Promise.all([
+      store.recordIfUnchanged(A, NOW + 1, next, check),
+      other.recordIfUnchanged(A, NOW + 1, next, check),
+    ]);
+    const expected = { seq: 2, plan: next, recordedAt: NOW + 1 };
+    expect([one, two].filter((item) => item !== null)).toEqual([expected]);
+    expect(await other.recordIfUnchanged(A, NOW + 2, next, check)).toBeNull();
+    expect(await store.history(A)).toEqual([previous, expected]);
+    expect(await store.history(B)).toEqual([]);
+  });
+
+  test("revalidates the decision before append and keeps the previous plan on refusal", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    const refused = await store.recordIfUnchanged(A, NOW + 1, plan("Unconfirmed"), {
+      previous,
+      authorized: () => true,
+      revalidate: async () => false,
+      fence: allowAppend,
+    });
+    expect(refused).toBeNull();
+    expect(await store.history(A)).toEqual([previous]);
+  });
+
+  test("a revoked operation or a different prior plan leaves the entire history intact", async () => {
+    const store = createFilePacePlanStore(tempDir());
+    const previous = await store.record(A, NOW, plan(FAST));
+    const next = plan("Revised share");
+    const attempt = (prior: typeof previous | null, authorized = true) =>
+      store.recordIfUnchanged(A, NOW + 1, next, {
+        previous: prior,
+        authorized: () => authorized,
+        revalidate: async () => true,
+        fence: allowAppend,
+      });
+    expect(await attempt(previous, false)).toBeNull();
+    expect(await attempt(null)).toBeNull();
+    expect(await attempt({ ...previous, plan: next })).toBeNull();
+    expect(await attempt({ ...previous, recordedAt: NOW - 1 })).toBeNull();
+    expect(await store.history(A)).toEqual([previous]);
   });
 
   test("reading a file the promotion history made changes nothing in it", async () => {
