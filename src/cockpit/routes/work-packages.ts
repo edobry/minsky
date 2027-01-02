@@ -10,6 +10,7 @@
  * existing task-detail page renders its spec.
  */
 import type express from "express";
+import type { TaskOwnershipConfig } from "@minsky/domain/tasks/task-conversation-identity";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { isAllProjects } from "@minsky/domain/project/scope";
 import { resolveCockpitProjectScope } from "../project-scope";
@@ -41,6 +42,8 @@ const TERMINAL_STATUSES = ["DONE", "CLOSED"] as const;
 export interface WorkPackageRoutesOptions {
   /** Override the db getter (used in tests). */
   getDbOverride?: () => Promise<unknown>;
+  /** The server must verify the conversation separately for each request. */
+  ownershipForRequest?: (request: express.Request) => TaskOwnershipConfig;
 }
 
 export function mountWorkPackageRoutes(
@@ -48,6 +51,9 @@ export function mountWorkPackageRoutes(
   opts: WorkPackageRoutesOptions = {}
 ): void {
   const getDb = (opts.getDbOverride ?? getWorkPackageDb) as typeof getWorkPackageDb;
+
+  const getOwnership = (request: express.Request) =>
+    opts.ownershipForRequest ? (opts.ownershipForRequest(request) ?? {}) : undefined;
 
   app.get("/api/work-packages", async (req, res) => {
     try {
@@ -138,7 +144,13 @@ export function mountWorkPackageRoutes(
         typeof bodyClaimant === "string" && bodyClaimant.trim()
           ? bodyClaimant.trim()
           : COCKPIT_OPERATOR_ACTOR;
-      const outcome = await claimWorkPackage(db, { taskId, claimedBy });
+      const ownership = getOwnership(req);
+      const outcome = await claimWorkPackage(
+        db,
+        { taskId, claimedBy },
+        ownership?.now?.(),
+        ownership
+      );
       if (outcome.ok) {
         res.json({ ...outcome, claimedAt: outcome.claimedAt.toISOString() });
         return;
@@ -162,11 +174,17 @@ export function mountWorkPackageRoutes(
       }
       const taskId = decodeURIComponent(req.params.id);
       const bodyNotes = (req.body as { notes?: unknown } | undefined)?.notes;
-      const outcome = await releaseWorkPackage(db, {
-        taskId,
-        byConversation: COCKPIT_OPERATOR_ACTOR,
-        notes: typeof bodyNotes === "string" && bodyNotes.trim() ? bodyNotes.trim() : undefined,
-      });
+      const ownership = getOwnership(req);
+      const outcome = await releaseWorkPackage(
+        db,
+        {
+          taskId,
+          byConversation: COCKPIT_OPERATOR_ACTOR,
+          notes: typeof bodyNotes === "string" && bodyNotes.trim() ? bodyNotes.trim() : undefined,
+        },
+        ownership?.now?.(),
+        { ownership }
+      );
       if (outcome.ok) {
         res.json(outcome);
         return;

@@ -17,8 +17,9 @@
 import { z } from "zod";
 import { log } from "@minsky/shared/logger";
 import { TaskServiceInterface } from "../taskService";
-import type { Task, StatusWriteOutcome } from "../types";
+import type { Task, StatusWriteOutcome, TaskStatusSnapshot } from "../types";
 import { StatusWriteDidNotPersistError } from "../types";
+import { TaskOwnershipError } from "../task-ownership-write";
 import {
   ValidationError,
   ResourceNotFoundError,
@@ -40,7 +41,7 @@ import {
   resolveTaskService,
   type InjectedTaskServiceFactory,
 } from "./shared-helpers";
-import { assertKnownKind, isTerminal } from "../workflows";
+import { assertKnownKind, DEFAULT_KIND, isKnownKind, isTerminal } from "../workflows";
 import {
   validateStatusTransition,
   checkCloseoutEvidence,
@@ -147,6 +148,51 @@ export async function assertChildrenCompleteForDone(args: {
   }
 }
 
+export type TaskStatusSetOutcome = StatusWriteOutcome & {
+  closing?: ByHandOutcome;
+  /** The status this call was checked against. Set only when the service enforces ownership. */
+  previousStatus?: string;
+  /** A repeated start by hand on a service without ownership: nothing to check or write. */
+  unchanged?: true;
+};
+
+/** Read the stored values that both the transition check and the conditional write use. */
+async function readStatusSnapshot(
+  taskService: TaskServiceInterface,
+  task: Task
+): Promise<TaskStatusSnapshot> {
+  if (taskService.getTaskStatusSnapshot) {
+    const snapshot = await taskService.getTaskStatusSnapshot(task.id);
+    if (!snapshot) {
+      throw new ResourceNotFoundError(`Task ${task.id} not found`, "task", task.id);
+    }
+    return snapshot;
+  }
+  const kind = task.kind ?? DEFAULT_KIND;
+  if (!isKnownKind(kind)) {
+    throw new ValidationError(`Task ${task.id} has an unknown kind: "${kind}"`);
+  }
+  return { status: task.status as TaskStatus, kind, projectId: task.projectId ?? null };
+}
+
+/**
+ * Choose the status write. With a snapshot only the conditional write will do, and a service
+ * without one is refused here, before the caller saves anything else.
+ */
+function prepareStatusWrite(
+  taskService: TaskServiceInterface,
+  taskId: string,
+  status: TaskStatus,
+  snapshot: TaskStatusSnapshot | null
+): () => Promise<StatusWriteOutcome> {
+  if (!snapshot) return () => taskService.setTaskStatus(taskId, status);
+  if (!taskService.setTaskStatusIfUnchanged) {
+    throw new TaskOwnershipError(taskId, "unsupported-backend");
+  }
+  const write = taskService.setTaskStatusIfUnchanged.bind(taskService);
+  return () => write(taskId, snapshot, status);
+}
+
 /**
  * Set task status using the provided parameters
  */
@@ -167,7 +213,7 @@ export async function setTaskStatusFromParams(
      */
     byHand?: { accounting?: unknown; now?: () => Date };
   }
-): Promise<StatusWriteOutcome & { closing?: ByHandOutcome }> {
+): Promise<TaskStatusSetOutcome> {
   try {
     // Normalize taskId before validation
     const qualifiedTaskId = normalizeTaskIdInput(params.taskId);
@@ -211,6 +257,22 @@ export async function setTaskStatusFromParams(
       );
     }
 
+    const nextStatus = validParams.status as TaskStatus;
+    const snapshot = taskService.conversationOwnershipEnabled
+      ? await readStatusSnapshot(taskService, task)
+      : null;
+    // A stored NULL status is displayed, and validated, as TODO.
+    const currentStatus = snapshot ? (snapshot.status ?? TaskStatus.TODO) : task.status;
+    const currentKind = snapshot ? snapshot.kind : task.kind;
+
+    // No workflow lists IN-PROGRESS → IN-PROGRESS. With ownership the write itself decides
+    // whether the caller is the owner repeating its start.
+    const isRepeatedStart =
+      nextStatus === TaskStatus.IN_PROGRESS && currentStatus === TaskStatus.IN_PROGRESS;
+    if (isRepeatedStart && !snapshot && deps?.byHand) {
+      return { recordsAffected: 0, unchanged: true };
+    }
+
     // Parent-rollup-completion guard (mt#1649; since mt#2311 also the umbrella
     // closeout guard) — see assertChildrenCompleteForDone.
     await assertChildrenCompleteForDone({
@@ -222,11 +284,9 @@ export async function setTaskStatusFromParams(
 
     // Pass task.kind so the gate dispatches to the right per-kind workflow (mt#1812).
     // task.kind defaults to "implementation" when unset (backward-compat).
-    validateStatusTransition(
-      task.status as TaskStatus,
-      validParams.status as TaskStatus,
-      task.kind
-    );
+    if (!(isRepeatedStart && snapshot)) {
+      validateStatusTransition(currentStatus, nextStatus, currentKind);
+    }
 
     // Evidence-gated DONE — runs AFTER validateStatusTransition so an illegal
     // transition surfaces as an invalid-transition error, not a misleading
@@ -240,7 +300,7 @@ export async function setTaskStatusFromParams(
     //     `## Findings`, or `## Outcome` section regardless of the from-status.
     const evidenceGated =
       validParams.status === TaskStatus.DONE &&
-      (task.status === TaskStatus.READY || task.kind === "state-ops");
+      (currentStatus === TaskStatus.READY || currentKind === "state-ops");
     if (evidenceGated) {
       let specContent = "";
       try {
@@ -259,6 +319,8 @@ export async function setTaskStatusFromParams(
         throw new ValidationError(failureMessage, undefined, undefined);
       }
     }
+
+    const writeStatus = prepareStatusWrite(taskService, validParams.taskId, nextStatus, snapshot);
 
     // Closing by hand accounts for the open boxes. Last of the checks, so
     // that its ticks and entries are saved only for a change that is allowed.
@@ -280,18 +342,31 @@ export async function setTaskStatusFromParams(
     // observed twice on 2026-08-23, on three different task rows. `getTask`
     // above proves the row existed when we read it; it does not prove the
     // UPDATE reached it, and those are different moments.
-    const outcome = await taskService.setTaskStatus(validParams.taskId, validParams.status);
-    if (outcome.recordsAffected === 0) {
+    //
+    // The one success without a write is a start the backend confirmed as the
+    // owner's own. It can also follow a READY read, when the same conversation
+    // started the task in between.
+    const outcome = await writeStatus();
+    const isOwnerReplay =
+      snapshot !== null &&
+      nextStatus === TaskStatus.IN_PROGRESS &&
+      outcome.replayed === true &&
+      Boolean(outcome.ownerConversationId);
+    if (outcome.recordsAffected === 0 && !isOwnerReplay) {
       throw new StatusWriteDidNotPersistError({
         taskId: validParams.taskId,
-        fromStatus: task.status,
+        fromStatus: currentStatus,
         toStatus: validParams.status,
         recordsAffected: outcome.recordsAffected,
       });
     }
 
     // Auto-commit functionality was removed - no backend-specific handling needed
-    return closing ? { ...outcome, closing } : outcome;
+    return {
+      ...outcome,
+      ...(snapshot ? { previousStatus: isOwnerReplay ? nextStatus : currentStatus } : {}),
+      ...(closing ? { closing } : {}),
+    };
   } catch (error) {
     if (error instanceof z.ZodError) {
       throw new ValidationError(

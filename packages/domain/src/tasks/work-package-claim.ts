@@ -7,23 +7,19 @@ import {
 } from "../storage/schemas/work-package-schema";
 import { refreshTransfersSectionAfterWrite } from "./work-package-transfers-projection";
 import { getLoggableErrorSummary } from "../errors/index";
+import { taskConversationOwnersTable } from "../storage/schemas/task-conversation-owners";
+import { resolveTaskConversation, type TaskOwnershipConfig } from "./task-conversation-identity";
+import { clearTaskOwner, lockTaskForOwnership } from "./task-ownership-store";
+import { planTaskOwnershipWrite, TaskOwnershipError } from "./task-ownership-write";
+import { TaskStatus } from "./taskConstants";
 
 /**
  * Work-package claim/release (ADR-046, mt#2911).
  *
- * A claim is a single conditional UPDATE (CAS): `READY → IN-PROGRESS` plus the
- * engagement identity (`claimed_by`/`claimed_at`) in one statement, so two
- * concurrent claims on the same package resolve to exactly one winner at the
- * database — there is no read-then-write window. This path is the ONLY legal
- * `READY → IN-PROGRESS` transition for the kind: `validateStatusTransition`
- * reserves it (workflows.ts restrictedTransitions), and this module implements
- * the reservation's other half.
- *
- * A release clears the identity, returns the package to READY, and appends a
- * transfer-log entry with origin "release" — the package re-enters the pool as
- * a recorded transfer. Claiming appends nothing: the transfer log records
- * OFFERINGS of the package (groomed/succession at create, release afterwards),
- * while the task row records who currently holds it.
+ * Only a conditional READY → IN-PROGRESS update can claim a package.
+ * With conversation ownership enabled, the same transaction records its
+ * verified owner separately from the caller-supplied audit label.
+ * A release clears both and records a transfer. Claims add no transfer.
  */
 
 // The kind constant lives on the schema (mt#5143) so the transfers projection
@@ -38,7 +34,21 @@ export interface ClaimDiagnosticRow {
 }
 
 export type WorkPackageClaimOutcome =
-  | { ok: true; taskId: string; claimedBy: string; claimedAt: Date }
+  | {
+      ok: true;
+      taskId: string;
+      claimedBy: string;
+      claimedAt: Date;
+      ownerConversationId?: string;
+      replayed?: true;
+    }
+  | {
+      ok: false;
+      taskId: string;
+      reason: TaskOwnershipError["reason"];
+      message: string;
+      ownerConversationId: string | null;
+    }
   | { ok: false; taskId: string; reason: "not-found"; message: string }
   | { ok: false; taskId: string; reason: "wrong-kind"; kind: string; message: string }
   | {
@@ -51,6 +61,7 @@ export type WorkPackageClaimOutcome =
     };
 
 export type WorkPackageReleaseOutcome =
+  | { ok: false; taskId: string; reason: "verified-owner"; message: string }
   | {
       ok: true;
       taskId: string;
@@ -194,9 +205,30 @@ async function readDiagnosticRow(
 export async function claimWorkPackage(
   db: PostgresJsDatabase,
   args: { taskId: string; claimedBy: string },
-  now: Date = new Date()
+  now: Date = new Date(),
+  ownership?: TaskOwnershipConfig
 ): Promise<WorkPackageClaimOutcome> {
   const { taskId, claimedBy } = args;
+  const outcome = ownership
+    ? await claimForConversation(db, taskId, claimedBy, now, ownership)
+    : await recordClaim(db, taskId, claimedBy, now);
+  if (outcome.ok && !outcome.replayed) {
+    await emitStatusChanged(db, {
+      taskId,
+      previousStatus: "READY",
+      newStatus: "IN-PROGRESS",
+      via: "work-package.claim",
+    });
+  }
+  return outcome;
+}
+
+async function recordClaim(
+  db: PostgresJsDatabase,
+  taskId: string,
+  claimedBy: string,
+  now: Date
+): Promise<WorkPackageClaimOutcome> {
   const updated = await db
     .update(tasksTable)
     .set({ status: "IN-PROGRESS", claimedBy, claimedAt: now, updatedAt: now })
@@ -208,17 +240,63 @@ export async function claimWorkPackage(
       )
     )
     .returning({ id: tasksTable.id });
-
-  if (updated.length === 1) {
-    await emitStatusChanged(db, {
-      taskId,
-      previousStatus: "READY",
-      newStatus: "IN-PROGRESS",
-      via: "work-package.claim",
-    });
-    return { ok: true, taskId, claimedBy, claimedAt: now };
-  }
+  if (updated.length === 1) return { ok: true, taskId, claimedBy, claimedAt: now };
   return explainClaimRefusal(taskId, await readDiagnosticRow(db, taskId));
+}
+
+/** The recorded audit label may be caller-supplied. It never authorizes a claim or a retry. */
+async function claimForConversation(
+  db: PostgresJsDatabase,
+  taskId: string,
+  claimedBy: string,
+  now: Date,
+  ownership: TaskOwnershipConfig
+): Promise<WorkPackageClaimOutcome> {
+  const verified = await resolveTaskConversation(taskId, ownership.source);
+  try {
+    return await db.transaction(async (tx): Promise<WorkPackageClaimOutcome> => {
+      const locked = await lockTaskForOwnership(tx, taskId);
+      if (
+        !locked ||
+        locked.task.kind !== WORK_PACKAGE_KIND ||
+        (locked.task.status !== "READY" && locked.task.status !== "IN-PROGRESS")
+      ) {
+        return explainClaimRefusal(taskId, locked?.task);
+      }
+      const plan = planTaskOwnershipWrite({
+        taskId,
+        current: locked.current,
+        status: TaskStatus.IN_PROGRESS,
+        verified,
+      });
+      if (plan.action === "stale" || !plan.ownerConversationId)
+        return explainClaimRefusal(taskId, locked.task);
+      const { ownerConversationId } = plan;
+      if (plan.action === "replay") {
+        const prior = locked.task;
+        if (!prior.claimedBy || !prior.claimedAt) return explainClaimRefusal(taskId, prior);
+        return {
+          ok: true,
+          taskId,
+          claimedBy: prior.claimedBy,
+          claimedAt: prior.claimedAt,
+          ownerConversationId,
+          replayed: true,
+        };
+      }
+      if (!plan.binding || plan.binding === "keep") return explainClaimRefusal(taskId, locked.task);
+      const recorded = await recordClaim(tx, taskId, claimedBy, now);
+      if (!recorded.ok) return recorded;
+      await tx
+        .insert(taskConversationOwnersTable)
+        .values({ taskId, ...plan.binding, claimedAt: now });
+      return { ...recorded, ownerConversationId };
+    });
+  } catch (error) {
+    if (!(error instanceof TaskOwnershipError)) throw error;
+    const { reason, message, ownerConversationId } = error;
+    return { ok: false, taskId, reason, message, ownerConversationId };
+  }
 }
 
 /**
@@ -235,10 +313,23 @@ export async function claimWorkPackage(
 export async function releaseWorkPackage(
   db: PostgresJsDatabase,
   args: { taskId: string; byConversation: string | null; notes?: string },
-  now: Date = new Date()
+  now: Date = new Date(),
+  options?: { ownership?: TaskOwnershipConfig; automatic?: boolean }
 ): Promise<WorkPackageReleaseOutcome> {
   const { taskId, byConversation, notes } = args;
   const outcome: WorkPackageReleaseOutcome = await db.transaction(async (tx) => {
+    // A process exit or an idle presence record cannot release a verified owner.
+    if (options?.ownership && options.automatic) {
+      const locked = await lockTaskForOwnership(tx, taskId);
+      if (locked?.binding) {
+        return {
+          ok: false,
+          taskId,
+          reason: "verified-owner",
+          message: "This package belongs to a verified conversation.",
+        };
+      }
+    }
     const before = await tx
       .select({
         kind: tasksTable.kind,
@@ -264,6 +355,8 @@ export async function releaseWorkPackage(
     if (updated.length !== 1) {
       return explainReleaseRefusal(taskId, before[0]);
     }
+
+    if (options?.ownership) await clearTaskOwner(tx, taskId);
 
     const seqRows = await tx
       .select({

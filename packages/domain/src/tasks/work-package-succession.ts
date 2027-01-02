@@ -11,6 +11,7 @@ import {
   type ClaimDiagnosticRow,
   type WorkPackageReleaseOutcome,
 } from "./work-package-claim";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
 import {
   renderMembersSection,
   renderTransferLog,
@@ -226,7 +227,8 @@ export function keptBriefingRefusal(
 export async function succeedWorkPackage(
   db: PostgresJsDatabase,
   args: SucceedWorkPackageArgs,
-  now: Date = new Date()
+  now: Date = new Date(),
+  ownership?: TaskOwnershipConfig
 ): Promise<WorkPackageSuccessionOutcome> {
   const { taskId, spec, members, byConversation, notes, releaseClaim } = args;
 
@@ -339,7 +341,8 @@ export async function succeedWorkPackage(
       byConversation,
       notes: `Released after succession transfer #${outcome.transferSeq}.`,
     },
-    now
+    now,
+    { ownership }
   );
   return { ...outcome, release, status: release.ok ? "READY" : "IN-PROGRESS" };
 }

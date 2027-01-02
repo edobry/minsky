@@ -11,6 +11,7 @@ import { createMinskyTaskBackend } from "./minskyTaskBackend";
 import { createGitHubIssuesTaskBackend } from "./githubIssuesTaskBackend";
 import { getGitHubBackendConfig } from "./githubBackendConfig";
 import { createTaskService } from "./multi-backend-service";
+import type { TaskOwnershipConfig } from "./task-conversation-identity";
 import { TaskBackend } from "../configuration/backend-detection";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
@@ -95,6 +96,8 @@ export interface TaskSpecContentResult {
 
 // Define the base TaskService interface used across the domain
 export interface TaskServiceInterface {
+  /** Only true when this service checks the verified conversation on every active start. */
+  readonly conversationOwnershipEnabled?: boolean;
   listTasks(options?: TaskListOptions): Promise<Task[]>;
   getTask(taskId: string): Promise<Task | null>;
   getTaskStatus(taskId: string): Promise<string | undefined>;
@@ -167,12 +170,19 @@ export async function createConfiguredTaskService(
     persistenceProvider: import("../persistence/types").BasePersistenceProvider;
     /** Injectable warn/error sink (mt#3628); defaults to the real shared logger. */
     logSink?: TaskServiceLogSink;
+    /** Check and record the verified conversation on status writes. Off when omitted. */
+    ownership?: TaskOwnershipConfig;
   },
   deps = { createTaskService, loadTaskConfiguration }
 ): Promise<TaskServiceInterface> {
   const logSink = options.logSink ?? defaultTaskServiceLogSink;
+  const ownershipOption =
+    options.ownership === undefined ? undefined : { ownership: options.ownership };
   // Create task service - handles single or multiple backends based on options
-  const service = deps.createTaskService({ workspacePath: options.workspacePath });
+  const service = deps.createTaskService({
+    workspacePath: options.workspacePath,
+    ...ownershipOption,
+  });
 
   // If specific backend requested, only register that backend
   if (options.backend) {
@@ -231,6 +241,7 @@ export async function createConfiguredTaskService(
               workspacePath: options.workspacePath,
               db,
               currentProjectId: await resolveCurrentProjectId(options.workspacePath, db),
+              ...ownershipOption,
             });
             minskyBackend.prefix = "mt";
             service.registerBackend(minskyBackend);
@@ -317,6 +328,7 @@ export async function createConfiguredTaskService(
               workspacePath: options.workspacePath,
               db,
               currentProjectId: await resolveCurrentProjectId(options.workspacePath, db),
+              ...ownershipOption,
             });
             minskyBackend.prefix = "mt";
             service.registerBackend(minskyBackend);

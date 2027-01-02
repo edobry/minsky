@@ -20,6 +20,9 @@
  *   - getWorkspacePath → "/fake/workspace"
  *   - getBackendForTask → "minsky"
  *
+ * With the `ownership` option it also checks and records the verified conversation that
+ * starts a task, following the shared plan in `task-ownership-write.ts`.
+ *
  * @see packages/domain/src/persistence/fake-persistence-provider.ts
  */
 
@@ -31,13 +34,25 @@ import type {
   StatusWriteOutcome,
   TaskStatusSnapshot,
 } from "./types";
-import type { TaskStatus } from "./taskConstants";
-import { DEFAULT_KIND } from "./workflows";
+import { ValidationError } from "../errors/index";
+import { isValidTaskStatus, TaskStatus } from "./taskConstants";
+import { DEFAULT_KIND, isKnownKind } from "./workflows";
 import type { TaskServiceInterface } from "./taskService";
+import { resolveTaskConversation } from "./task-conversation-identity";
+import type { TaskOwnershipConfig, VerifiedTaskConversation } from "./task-conversation-identity";
+import { taskOwnerView } from "./task-owner-view";
+import { planTaskOwnershipWrite } from "./task-ownership-write";
 import { SessionStatus, type SessionRecord } from "../session/types";
 
 export class FakeTaskService implements TaskServiceInterface {
+  readonly conversationOwnershipEnabled: boolean;
   private readonly tasks = new Map<string, Task>();
+  private readonly ownershipConfig?: TaskOwnershipConfig;
+  /** Filled only by a verified start, never from the owner fields of an initial task. */
+  private readonly conversationBindings = new Map<
+    string,
+    VerifiedTaskConversation & { claimedAt: Date }
+  >();
   private readonly workspacePath: string;
   private nextTaskId = 1;
   private readonly idPrefix: string;
@@ -50,39 +65,58 @@ export class FakeTaskService implements TaskServiceInterface {
       workspacePath?: string;
       /** What created ids start with. Use "mt#" where the ids get normalised. */
       idPrefix?: string;
+      /** Check and record the owner on every status write. Without a source no task can start. */
+      ownership?: TaskOwnershipConfig;
     } = {}
   ) {
     this.workspaceSnapshot = options.workspaceSnapshot;
     this.workspacePath = options.workspacePath ?? "/fake/workspace";
     this.idPrefix = options.idPrefix ?? "#fake-";
+    this.ownershipConfig = options.ownership;
+    this.conversationOwnershipEnabled = options.ownership !== undefined;
     for (const task of options.initialTasks ?? []) {
-      this.tasks.set(task.id, task);
+      this.tasks.set(task.id, options.ownership ? { ...task } : task);
     }
   }
 
   async listTasks(options?: TaskListOptions): Promise<Task[]> {
     const since = options?.updatedSince;
-    const tasks = Array.from(this.tasks.values()).filter(
-      (task) => !since || !task.updatedAt || !(task.updatedAt < since)
-    );
+    const tasks = Array.from(this.tasks.values())
+      .filter((task) => !since || !task.updatedAt || !(task.updatedAt < since))
+      .map((task) => this.withOwnerView(task));
     if (!options?.exactTitles) return tasks;
     const titles = new Set(options.exactTitles.map((title) => title.toLowerCase()));
     return tasks.filter((task) => titles.has(task.title.toLowerCase()));
   }
 
   async getTask(taskId: string): Promise<Task | null> {
-    return this.tasks.get(taskId) ?? null;
+    const task = this.tasks.get(taskId);
+    return task ? this.withOwnerView(task) : null;
   }
 
   async getTasks(ids: string[]): Promise<Task[]> {
-    return ids.map((id) => this.tasks.get(id)).filter((t): t is Task => t !== undefined);
+    return ids
+      .map((id) => this.tasks.get(id))
+      .filter((t): t is Task => t !== undefined)
+      .map((task) => this.withOwnerView(task));
   }
 
   async getTaskStatus(taskId: string): Promise<string | undefined> {
     return this.tasks.get(taskId)?.status;
   }
 
+  async getTaskStatusSnapshot(taskId: string): Promise<TaskStatusSnapshot | null> {
+    const task = this.tasks.get(taskId);
+    return task ? statusSnapshot(task) : null;
+  }
+
   async setTaskStatus(taskId: string, status: string): Promise<StatusWriteOutcome> {
+    if (this.ownershipConfig) {
+      if (!isValidTaskStatus(status)) {
+        throw new ValidationError(`Unknown status for task ${taskId}: "${status}"`);
+      }
+      return this.writeOwnedStatus(this.ownershipConfig, taskId, status);
+    }
     const task = this.tasks.get(taskId);
     if (!task) {
       // mt#4457: the fake models the real backend's semantics rather than
@@ -124,6 +158,9 @@ export class FakeTaskService implements TaskServiceInterface {
     expected: TaskStatusSnapshot,
     status: TaskStatus
   ): Promise<StatusWriteOutcome> {
+    if (this.ownershipConfig) {
+      return this.writeOwnedStatus(this.ownershipConfig, taskId, status, expected);
+    }
     const task = this.tasks.get(taskId);
     if (
       !task ||
@@ -146,10 +183,11 @@ export class FakeTaskService implements TaskServiceInterface {
     const id = `${this.idPrefix}${this.nextTaskId++}`;
     const task: Task = { id, title, status: "TODO" };
     this.tasks.set(id, task);
-    return task;
+    return this.withOwnerView(task);
   }
 
   async deleteTask(taskId: string, _options?: DeleteTaskOptions): Promise<boolean> {
+    this.conversationBindings.delete(taskId);
     return this.tasks.delete(taskId);
   }
 
@@ -162,7 +200,7 @@ export class FakeTaskService implements TaskServiceInterface {
       throw new Error(`Task ${taskId} not found`);
     }
     return {
-      task,
+      task: this.withOwnerView(task),
       specPath: "",
       content: task.spec || `# ${task.title}\n`,
       section,
@@ -176,4 +214,71 @@ export class FakeTaskService implements TaskServiceInterface {
   async getBackendForTask(_taskId: string): Promise<string> {
     return "minsky";
   }
+
+  private async writeOwnedStatus(
+    config: TaskOwnershipConfig,
+    taskId: string,
+    status: TaskStatus,
+    expected?: TaskStatusSnapshot
+  ): Promise<StatusWriteOutcome> {
+    const verified =
+      status === TaskStatus.IN_PROGRESS
+        ? await resolveTaskConversation(taskId, config.source)
+        : null;
+
+    // Nothing below may await: another start could then claim the task between check and write.
+    const task = this.tasks.get(taskId);
+    if (!task) return { recordsAffected: 0 };
+    if (expected && !this.sameWorkspace(taskId, expected)) return { recordsAffected: 0 };
+
+    const ownerConversationId = this.conversationBindings.get(taskId)?.conversationId ?? null;
+    const plan = planTaskOwnershipWrite({
+      taskId,
+      current: { ...statusSnapshot(task), ownerConversationId },
+      expected,
+      status,
+      verified,
+    });
+    if (plan.action === "stale") return { recordsAffected: 0 };
+    if (plan.action === "replay") {
+      return {
+        recordsAffected: 0,
+        replayed: true,
+        ownerConversationId: plan.ownerConversationId,
+      };
+    }
+
+    const updated: Task = { ...task, status };
+    if (plan.binding === null) {
+      this.conversationBindings.delete(taskId);
+      delete updated.claimedAt;
+    } else if (plan.binding !== "keep") {
+      const claimedAt = new Date(config.now?.() ?? new Date());
+      this.conversationBindings.set(taskId, { ...plan.binding, claimedAt });
+    }
+    this.tasks.set(taskId, updated);
+    return { recordsAffected: 1, ownerConversationId: plan.ownerConversationId };
+  }
+
+  /** With ownership on, the owner fields come from the recorded binding, not the stored task. */
+  private withOwnerView(task: Task): Task {
+    if (!this.ownershipConfig) return task;
+    const view = { ...task };
+    delete view.ownerConversationId;
+    delete view.ownerAddress;
+    delete view.claimedAt;
+    const binding = this.conversationBindings.get(task.id) ?? null;
+    return { ...view, ...taskOwnerView(task, binding) };
+  }
+}
+
+function statusSnapshot(task: Task): TaskStatusSnapshot {
+  const { id, status, kind = DEFAULT_KIND, projectId = null } = task;
+  if (!isValidTaskStatus(status)) {
+    throw new ValidationError(`Task ${id} has an unknown status: "${status}"`);
+  }
+  if (!isKnownKind(kind)) {
+    throw new ValidationError(`Task ${id} has an unknown kind: "${kind}"`);
+  }
+  return { status, kind, projectId };
 }
