@@ -46,6 +46,11 @@ export function buildNativeAssets(
   );
   if (cockpit.exitCode !== 0) throw new Error("Cockpit frontend build failed");
 
+  buildNativeReadAssets(repoRoot, assetRoot);
+}
+
+/** Read commands need migrations and shipped rules, but must not regenerate the checkout. */
+export function buildNativeReadAssets(repoRoot: string, assetRoot: string): void {
   mkdirSync(join(assetRoot, "storage", "migrations"), { recursive: true });
   cpSync(
     join(repoRoot, "packages/domain/src/storage/migrations/pg"),

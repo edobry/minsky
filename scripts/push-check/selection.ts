@@ -73,8 +73,9 @@ export const COMPUTED_IMPORTS: Readonly<Record<string, ComputedImports>> = {
   "packages/domain/src/compile/targets/rule-loader.ts": { written: 1, loads: [".minsky/"] },
   // The built program, or its sources where nothing is built: the command line and the shim.
   "scripts/cli-entry.ts": {
-    written: 8,
-    loads: ["src/cli.ts", "src/mcp/shim/entry.ts", "dist/"],
+    // The linked launcher now also imports its checkout-only AOT selector.
+    written: 9,
+    loads: ["src/cli.ts", "src/mcp/shim/entry.ts", "dist/", "scripts/lib/cli-aot-cache.ts"],
   },
   "src/domain/calibration/swept-entries.ts": {
     written: 1,
