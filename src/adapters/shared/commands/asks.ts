@@ -6,7 +6,7 @@
  *
  * - `asks.list` — read-only inspection of Asks with optional state/kind filters.
  *   Supports a `summary` projection mode (mt#2748) that returns lightweight
- *   rows (id/kind/state/title/routingTarget/parentTaskId/createdAt/routedAt)
+ *   rows (id/shortId/kind/state/title/routingTarget/parentTaskId/createdAt/routedAt)
  *   instead of full records — default stays full-body for back-compat (see
  *   `asks.get` below for the ergonomic single-record path).
  * - `asks.get` — read-only fetch of a single full Ask record by id or
@@ -365,7 +365,7 @@ const asksListParams = {
   summary: {
     schema: z.boolean().optional(),
     description:
-      "When true, return compact rows (id, kind, state, title, routingTarget, " +
+      "When true, return compact rows (id, shortId, kind, state, title, routingTarget, " +
       "parentTaskId, createdAt, routedAt) with no question/options/contextRefs/metadata " +
       "body (mt#2748). Default false preserves full ask records for back-compat — pass " +
       "`summary: true` to browse/filter cheaply, or use `asks_get` to fetch one full " +
@@ -376,39 +376,9 @@ const asksListParams = {
   },
 };
 
-/** Compact projection of an `Ask` for `asks.list summary:true` (mt#2748). */
-export interface AskSummaryRow {
-  id: string;
-  kind: AskKind;
-  state: AskState;
-  title: string;
-  routingTarget?: Ask["routingTarget"];
-  parentTaskId?: string;
-  createdAt: string;
-  routedAt?: string;
-  /** http(s) URL that opens this ask, when `mcp.entityLinks` is configured (mt#5462). */
-  link?: string;
-}
-
-/**
- * Project a full `Ask` record down to the summary column set (mt#2748).
- * Deliberately omits `question`, `options`, `contextRefs`, `response`, and
- * `metadata` (including `metadata.editHistory`) — the multi-KB "body"
- * fields that made `asks.list` unsafe to page through at the store's
- * current size (see the mt#2748 spec's originating incident).
- */
-export function toAskSummary(ask: Ask): AskSummaryRow {
-  return {
-    id: ask.id,
-    kind: ask.kind,
-    state: ask.state,
-    title: ask.title,
-    routingTarget: ask.routingTarget,
-    parentTaskId: ask.parentTaskId,
-    createdAt: ask.createdAt,
-    routedAt: ask.routedAt,
-  };
-}
+import { type AskSummaryRow, toAskSummary } from "./asks-summary-projection";
+export type { AskSummaryRow };
+export { toAskSummary };
 
 interface AsksListResultBase {
   /** True count of everything matching the filters, before the `limit` slice. */
@@ -2026,7 +1996,7 @@ export function registerAsksCommands(
       description:
         "List Asks with optional id, state, and kind filters. `id` accepts a full UUID, " +
         "an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). " +
-        "Returns full ask records by default; pass `summary: true` for compact rows (id, " +
+        "Returns full ask records by default; pass `summary: true` for compact rows (id, shortId, " +
         "kind, state, title, routingTarget, parentTaskId, createdAt, routedAt) with no " +
         "question/options/contextRefs/metadata body — safe to page through at any store " +
         "size (mt#2748). To inspect one specific Ask by id, `asks_get` returns exactly one " +
