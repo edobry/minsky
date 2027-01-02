@@ -3,6 +3,30 @@
 Operator reference for the `--recover` flag on `minsky session start` / the `recover: true` param on
 the `session_start` MCP tool.
 
+## Continue in a live planning workspace
+
+If you used `noStatusUpdate` to open a planning workspace, first finish planning. Once the
+implementation task is READY, confirm you own the workspace and that no other worker is using it.
+From the main checkout, supply both the full workspace UUID and the qualified task ID.
+
+```sh
+minsky session start "$workspace_uuid" --task "$qualified_task_id" --json
+```
+
+For MCP, pass the same values as `sessionId` and `task` to `session_start`. Omit `recover` and
+`noStatusUpdate`. Check that the returned workspace ID matches and that the task reached
+IN-PROGRESS. Reattachment keeps the checkout, including local edits, and skips cloning,
+installation and compilation. A task-only start still refuses to take over an existing workspace.
+Use this path only for an ordinary checkout. Managed workspaces use their own storage provider,
+which can mount a volume even during a path lookup. This command refuses those workspaces
+before that lookup. If the IDs or checkout disagree, resolve the discrepancy before continuing.
+
+A long planning phase can leave an old start or commit timestamp. Before resuming an older
+workspace over MCP, inspect its branch and changes with `git_status` using the full workspace
+UUID. Minsky checks recent activity against the recorded caller again before advancing.
+This signal can be shared across chats. Confirm ownership separately. If Minsky cannot verify
+current activity, keep the checkout intact and investigate the discrepancy.
+
 ## What `--recover` is for
 
 Normal `session start` refuses when a session already exists for the task — that guard stops two
