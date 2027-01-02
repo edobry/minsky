@@ -13,6 +13,33 @@ A two-way Telegram channel between the principal and the Minsky swarm.
 - **Inbound** — the principal messages the bot; the cockpit daemon picks it up
   and drives a local `claude` conversation with it, then sends the answer back.
 
+## New Ask notifications
+
+With `principalChannel.enabled` on and a private Telegram chat configured,
+Cockpit automatically sends one alert when a new Ask needs your answer.
+You can close the browser. The local daemon checks every ten seconds and
+handles one Ask per check. It skips the backlog present at first activation
+and remembers that cutoff across restarts. Asks created during downtime
+still qualify if they are waiting for you when Cockpit comes back.
+
+The message contains the Ask reference and, when configured, a link to
+open it in Cockpit. The question, options and answer stay in Cockpit.
+Group chats receive no automatic Ask alerts. Informational notices and work
+routed to another recipient stay quiet. Incidents use their existing pager.
+
+Cockpit records the attempt on the Ask before sending. An answer saved
+before that step cancels the alert. Editing the Ask, reopening a service
+window or restarting Cockpit won't send another. If the daemon stops after
+recording the attempt or Telegram fails to confirm delivery, you may miss
+the alert. Cockpit leaves the Ask in your inbox and makes no second attempt.
+
+To check the sender, find `ask notifications` in `GET /api/sweeps`.
+`lastDomainSuccessAt` advances when a check succeeds, including when there
+is nothing to send. If `consecutiveDomainFailures` rises, check the local
+Cockpit log for `Ask notification failed` and the failing stage. If the
+entry is missing, check the private recipient and `principalChannel.state`
+in `GET /api/health`. A successful check alone cannot confirm phone delivery.
+
 ## Why the poller runs locally
 
 The general problem is to drive a local agent from a remote surface,
@@ -301,7 +328,7 @@ It does **not** auto-enable off the mere presence of credentials, even though
 they resolve today: those were provisioned for reviewer alerts, and starting a
 local-`claude`-driving surface off them would be a silent capability escalation.
 
-To turn the inbound half on:
+To enable inbound messages and [private Ask alerts](#new-ask-notifications), run
 
 ```bash
 minsky config set principalChannel.enabled true
@@ -318,7 +345,7 @@ which your shell is not part of — so a shell `export` never reaches it, and a
 
 | Setting                           | Effect                                                                                      |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
-| `principalChannel.enabled`        | `true` starts the inbound poller. Nothing else enables it.                                  |
+| `principalChannel.enabled`        | `true` starts the inbound poller and automatic Ask alerts for a private chat.               |
 | `principalChannel.cwd`            | Working directory for the standing conversation. Defaults to the daemon's.                  |
 | `principalChannel.permissionMode` | `default` tightens the session below the driven-session default of `bypassPermissions`.     |
 | `principalChannel.allowedUserIds` | Telegram sender ids. Required for a group chat; derived from the chat id for a private one. |

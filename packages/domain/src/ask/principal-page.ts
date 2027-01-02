@@ -165,6 +165,12 @@ export function excerptQuestion(question: string): string {
   return `${oneLine.slice(0, PAGE_QUESTION_EXCERPT_CHARS - 1).trimEnd()}…`;
 }
 
+/** Stored ids include the prefix. Older senders can also supply the digits alone. */
+export function notificationShortId(shortId: string | undefined): string | undefined {
+  const number = /^(?:ask#)?([1-9]\d*)$/.exec(shortId ?? "")?.[1];
+  return number ? `ask#${number}` : undefined;
+}
+
 /**
  * Build the page body.
  *
@@ -173,7 +179,7 @@ export function excerptQuestion(question: string): string {
  * sole link target), and a one-line excerpt of the question.
  */
 export function buildPageMessage(ask: Ask): PageMessage {
-  const label = ask.shortId ? `ask#${ask.shortId}` : ask.id.slice(0, 8);
+  const label = notificationShortId(ask.shortId) ?? ask.id.slice(0, 8);
   const deeplink = `minsky://ask/${ask.id}`;
   // mt#6154: the stored downside goes with the excerpt, so the person paged
   // sees what a yes risks before opening the ask.

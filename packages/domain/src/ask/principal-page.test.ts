@@ -175,6 +175,11 @@ describe("buildPageMessage", () => {
     expect(m.message).not.toContain("minsky://ask/ask#");
   });
 
+  it("does not duplicate the prefix on identifiers minted by the repository", () => {
+    const page = buildPageMessage(makeAsk({ severity: "incident", shortId: "ask#6575" }));
+    expect(page.message).toContain("[ask#6575](minsky://ask/11111111-2222-3333-4444-555555555555)");
+  });
+
   it("falls back to an id prefix when the ask has no short id", () => {
     const m = buildPageMessage(makeAsk({ severity: "incident", shortId: undefined }));
     expect(m.message).toContain("[11111111]");
