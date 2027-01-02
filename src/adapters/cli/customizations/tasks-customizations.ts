@@ -250,6 +250,17 @@ export function getTasksCustomizations(): {
             }
           },
         },
+        "tasks.peer.evidence": {
+          useFirstRequiredParamAsArgument: false,
+          parameters: {
+            taskIds: {
+              asArgument: true,
+              variadic: true,
+              description:
+                "Task identifiers to check (repeat for several; comma-separated also accepted via MCP)",
+            },
+          },
+        },
         "tasks.deps.list": {
           // mt#2741: canonical taskId positional + legacy --task alias option.
           useFirstRequiredParamAsArgument: false,
