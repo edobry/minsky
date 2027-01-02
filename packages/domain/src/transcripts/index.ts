@@ -17,6 +17,14 @@ export {
   type ClaudeCodeTranscriptSourceOptions,
 } from "./claude-code-transcript-source";
 export {
+  discoverCodexConversations,
+  loadCodexConversationParts,
+  resolveCodexHome,
+  type DiscoveredCodexConversation,
+} from "./codex-rollout-files";
+export { ingestCodexConversationsFromDisk, type CodexDiskIngestResult } from "./codex-disk-ingest";
+export { ingestClaudeThenCodex, type CombinedIngestResult } from "./ingest-claude-and-codex";
+export {
   AgentTranscriptIngestService,
   type IngestAllResult,
 } from "./agent-transcript-ingest-service";

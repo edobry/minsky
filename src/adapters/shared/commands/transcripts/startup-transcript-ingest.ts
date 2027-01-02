@@ -63,20 +63,13 @@ export async function triggerStartupTranscriptIngest(
     return;
   }
 
-  const { ClaudeCodeTranscriptSource } = await import(
-    "@minsky/domain/transcripts/claude-code-transcript-source"
-  );
-  const { AgentTranscriptIngestService } = await import(
-    "@minsky/domain/transcripts/agent-transcript-ingest-service"
+  const { ingestClaudeThenCodex } = await import(
+    "@minsky/domain/transcripts/ingest-claude-and-codex"
   );
 
-  const source = new ClaudeCodeTranscriptSource();
-  const svc = new AgentTranscriptIngestService(
-    db as import("drizzle-orm/postgres-js").PostgresJsDatabase,
-    source
+  const result = await ingestClaudeThenCodex(
+    db as import("drizzle-orm/postgres-js").PostgresJsDatabase
   );
-
-  const result = await svc.ingestAll();
 
   // mt#2192 (SC2): make per-session ingest failures observable rather than
   // silently swallowed. Errored sessions surface at warn; a clean run with

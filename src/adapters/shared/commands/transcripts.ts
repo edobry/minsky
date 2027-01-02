@@ -114,7 +114,62 @@ export function registerTranscriptCommands(
       // ── Resolve persistence provider from DI container ──────────────────
       const db = await requireSqlDatabase(context, "transcripts.ingest");
 
-      // ── Build TranscriptSource ───────────────────────────────────────────
+      // ── Execute ingest ───────────────────────────────────────────────────
+      if (doAll) {
+        try {
+          const { ingestClaudeThenCodex } = await import(
+            "@minsky/domain/transcripts/ingest-claude-and-codex"
+          );
+          const result = await ingestClaudeThenCodex(
+            db as import("drizzle-orm/postgres-js").PostgresJsDatabase
+          );
+          log.info("transcripts.ingest --all complete", { ...result });
+          return {
+            totalIngested: result.totalIngested,
+            sessionsProcessed: result.sessionsProcessed,
+            sessionsErrored: result.sessionsErrored,
+            harness,
+          };
+        } catch (err) {
+          log.error("transcripts.ingest --all failed", { error: getLoggableErrorSummary(err) });
+          throw err;
+        }
+      }
+
+      if (harness === "codex") {
+        const { ingestCodexConversationsFromDisk } = await import(
+          "@minsky/domain/transcripts/codex-disk-ingest"
+        );
+        try {
+          const result = await ingestCodexConversationsFromDisk(
+            db as import("drizzle-orm/postgres-js").PostgresJsDatabase,
+            { conversationId: sessionId ?? undefined }
+          );
+          if (result.sessionsProcessed === 0) {
+            throw new Error(
+              `Session '${sessionId}' not found in source '${harness}'. ` +
+                "Pass --all to sweep all sessions."
+            );
+          }
+          log.info(`transcripts.ingest --session=${sessionId} complete`, {
+            ingested: result.totalIngested,
+            harness,
+          });
+          return {
+            totalIngested: result.totalIngested,
+            sessionsProcessed: result.sessionsProcessed,
+            sessionsErrored: result.sessionsErrored,
+            harness,
+          };
+        } catch (err) {
+          log.error(`transcripts.ingest --session=${sessionId} failed`, {
+            error: getLoggableErrorSummary(err),
+          });
+          throw err;
+        }
+      }
+
+      // ── Build TranscriptSource ──────────────────────────────────────────
       const { ClaudeCodeTranscriptSource } = await import(
         "@minsky/domain/transcripts/claude-code-transcript-source"
       );
@@ -127,18 +182,6 @@ export function registerTranscriptCommands(
         db as import("drizzle-orm/postgres-js").PostgresJsDatabase,
         source
       );
-
-      // ── Execute ingest ───────────────────────────────────────────────────
-      if (doAll) {
-        try {
-          const result = await svc.ingestAll();
-          log.info("transcripts.ingest --all complete", { ...result });
-          return { ...result, harness };
-        } catch (err) {
-          log.error("transcripts.ingest --all failed", { error: getLoggableErrorSummary(err) });
-          throw err;
-        }
-      }
 
       // Single-session mode.
       // Locate the session in discovered sessions to get full DiscoveredSession metadata.
