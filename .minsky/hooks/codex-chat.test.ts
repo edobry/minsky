@@ -104,6 +104,21 @@ describe("codexOperatorTypedText", () => {
     );
     expect(read.map(codexOperatorTypedText)).toEqual(["Fix the gate.", null, null, "Blue"]);
   });
+
+  test("counts a codex exec prompt as the typed stretch start", () => {
+    const chat = codexChatLines(
+      parseCodexRolloutRecords(
+        [
+          { type: "session_meta", payload: { id: CHAT, source: "exec" } },
+          writtenByUser("Say the step."),
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n")
+      )
+    );
+    expect(chat.map(codexOperatorTypedText)).toEqual(["Say the step."]);
+    expect(readCodexSinceLastTyped(chat)?.asked).toBe("Say the step.");
+  });
 });
 
 describe("readCodexSinceLastTyped", () => {

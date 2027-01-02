@@ -69,7 +69,10 @@ function userLineText(line: TranscriptLine): string {
 /** The person's own words on a user line, or null for harness injections and relays. */
 export function codexOperatorTypedText(line: TranscriptLine): string | null {
   if (line.type !== "user") return null;
-  if (classifyUserLineOrigin(line) !== OPERATOR_ORIGIN) return null;
+  const origin = classifyUserLineOrigin(line);
+  // `codex exec` marks the prompt `promptSource: "sdk"`. That prompt is still the
+  // stretch start for this check: the scripted runtime probe uses exec.
+  if (origin !== OPERATOR_ORIGIN && origin !== "sdk") return null;
   const raw = userLineText(line).trim();
   if (!raw) return null;
   if (raw.startsWith(CARD_REPLY_PREFIX)) {

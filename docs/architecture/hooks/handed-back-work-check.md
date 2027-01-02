@@ -191,8 +191,9 @@ tools are judged on their titles, not their options. A refusal of a message tool
 again unchanged. The same step at `Stop` then passes. One hold covers both places between two
 messages the person typed. A reply to a question card starts a new stretch. Codex does not get
 Claude's second recheck hold. A `Stop` hold is `{"decision":"block","reason":…}` with exit 0.
-A chat file that cannot be read holds nothing, and the log says so. Listing the entries is not
-trust: the person reviews them in Codex with `/hooks`.
+A chat file that cannot be read holds nothing, and the log says so. A `codex exec` prompt counts
+as the typed stretch start. Listing the entries is not trust: the person reviews them in Codex
+with `/hooks`.
 
 - **Steps inside a filed ask or in the composing tool's input.** Not handled yet. They were rare:
   14 of 3,063 asks in two weeks.
