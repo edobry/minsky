@@ -35,13 +35,14 @@
  * the file the caller's default holds. An environment variable would have to be set in every one
  * of the processes.
  *
- * Nobody waits in a queue: a waiting process looks again every {@link POLL_MS}. Who gets a free
- * place is chance, and the time limit of the caller bounds the wait.
+ * Waiters look again every {@link POLL_MS}. A queued merge has priority over ordinary lint.
+ * The time limit of the caller bounds the wait.
  */
 import { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import { lintTurn, type LintPriority } from "./lint-priority";
 
 /** How often a waiting process looks again. A place of a dead holder is free at the next look. */
 export const POLL_MS = 250;
@@ -79,6 +80,9 @@ export interface SlotRequest extends MachinePlaces {
   /** Called once, when no place was free at the first look. */
   onWait?: () => void;
   clock?: SlotClock;
+  /** Only full ESLint runs participate in priority admission. */
+  lint?: LintPriority;
+  onPriorityUnavailable?: () => void;
 }
 
 /**
@@ -178,7 +182,12 @@ export async function takeMachineSlot(request: SlotRequest): Promise<SlotHold> {
   const polls = slotPolls(request, () => clock.now());
   let step = polls.next();
   while (!step.done) {
-    await clock.sleep(step.value);
+    try {
+      await clock.sleep(step.value);
+    } catch (error) {
+      polls.throw(error);
+      throw error;
+    }
     step = polls.next();
   }
   return step.value;
@@ -192,7 +201,12 @@ export function takeMachineSlotSync(
   const polls = slotPolls(request, () => clock.now());
   let step = polls.next();
   while (!step.done) {
-    clock.sleep(step.value);
+    try {
+      clock.sleep(step.value);
+    } catch (error) {
+      polls.throw(error);
+      throw error;
+    }
     step = polls.next();
   }
   return step.value;
@@ -207,7 +221,6 @@ function* slotPolls(
   const places: Database[] = [];
   let limit: number | undefined;
   const without = (reason: WithoutPlace): SlotHold => {
-    places.forEach(closeQuietly);
     return { held: false, without: reason, waitedMs: now() - started, limit, release() {} };
   };
 
@@ -231,30 +244,54 @@ function* slotPolls(
     }
   }
 
-  for (let told = false; ; ) {
-    let broken = 0;
-    for (const db of places) {
-      const state = tryLock(db);
-      if (state === "broken") broken++;
-      if (state !== "held") continue;
-      places.filter((other) => other !== db).forEach(closeQuietly);
-      return {
-        held: true,
-        waitedMs: now() - started,
-        limit,
-        release: () => closeQuietly(db),
-      };
+  const turn = request.lint
+    ? lintTurn(
+        request.dir,
+        request.lint,
+        () => now() >= request.waitUntil,
+        request.onPriorityUnavailable
+      )
+    : undefined;
+  let held: Database | undefined;
+  try {
+    if (turn?.timedOut) return without("wait-limit");
+    for (let told = false; ; ) {
+      let broken = 0;
+      for (const db of places) {
+        const state = tryLock(db);
+        if (state === "broken") broken++;
+        if (state !== "held") continue;
+        // Check after reserving a place. An earlier probe could go stale while a
+        // running job finishes and a merge announces itself.
+        if (turn?.mustYield()) {
+          try {
+            db.run("ROLLBACK");
+          } catch {
+            // intentional-swallow: drop the broken connection and use the remaining places.
+            closeQuietly(db);
+          }
+          break;
+        }
+        held = db;
+        return {
+          held: true,
+          waitedMs: now() - started,
+          limit,
+          release: () => closeQuietly(db),
+        };
+      }
+      if (broken === places.length) return without("no-folder");
+      const remaining = request.waitUntil - now();
+      if (remaining <= 0) return without("wait-limit");
+      if (!told) request.onWait?.();
+      told = true;
+      yield Math.min(POLL_MS, remaining);
+      // A retry must still be within budget, even after an oversleep.
+      if (now() >= request.waitUntil) return without("wait-limit");
     }
-    // One file that cannot be opened or locked is one place less. Without any, nothing is limited.
-    if (broken === places.length) return without("no-folder");
-    const remaining = request.waitUntil - now();
-    if (remaining <= 0) return without("wait-limit");
-    if (!told) request.onWait?.();
-    told = true;
-    yield Math.min(POLL_MS, remaining);
-    // The first attempt is unconditional. A retry must still be within budget,
-    // even if another process released its place during an oversleep.
-    if (now() >= request.waitUntil) return without("wait-limit");
+  } finally {
+    turn?.close();
+    places.filter((db) => db !== held).forEach(closeQuietly);
   }
 }
 
@@ -274,6 +311,8 @@ export function describeSlotWait(hold: SlotHold): string | undefined {
 export interface LintPlaceReport {
   waitedForPlaceMs: number;
   ranWithoutPlace?: WithoutPlace;
+  /** The ordinary limit still applies if the separate priority file could not be used. */
+  priorityUnavailable?: true;
 }
 
 /** Hold a place only while ESLint runs. As with type checks, contention must never skip a check. */
@@ -281,15 +320,21 @@ export async function runInLintPlace<T>(
   places: LintPlaces,
   lint: () => Promise<T>,
   clock: SlotClock = realClock,
-  onWait?: () => void
+  onWait?: () => void,
+  priority: LintPriority = "ordinary"
 ): Promise<LintPlaceReport & { result: T }> {
   if (!places) return { result: await lint(), waitedForPlaceMs: 0 };
   if (places === "no-folder") {
     return { result: await lint(), waitedForPlaceMs: 0, ranWithoutPlace: places };
   }
+  const priorityReport: Pick<LintPlaceReport, "priorityUnavailable"> = {};
   const hold = await takeMachineSlot({
     ...places,
     clock,
+    lint: priority,
+    onPriorityUnavailable: () => {
+      priorityReport.priorityUnavailable = true;
+    },
     onWait,
     waitUntil: clock.now() + VALIDATE_PLACE_WAIT_MS,
   });
@@ -297,6 +342,7 @@ export async function runInLintPlace<T>(
     return {
       result: await lint(),
       waitedForPlaceMs: Math.round(hold.waitedMs),
+      ...priorityReport,
       ...(hold.without && { ranWithoutPlace: hold.without }),
     };
   } finally {

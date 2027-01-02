@@ -10,6 +10,7 @@ import {
   describeSkippedSource,
   parseCompileReport,
 } from "../../packages/domain/src/compile/run-checkout-compile";
+import { machineLintPlaces, runInLintPlace, type LintPlaces } from "../../src/utils/machine-slots";
 import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
 import { checkFormat, checkTypes, lint, NO_END, planTestRuns, runTests } from "./checks";
 import { compareWithBase, joinOutcomes, runJobs } from "./compare";
@@ -112,8 +113,39 @@ export interface Commits {
   head: string;
 }
 
+/** Only a full merge check asks for priority. Push checks share lint(), but not this wrapper. */
+export async function mergeLint(
+  exec: Exec,
+  root: string,
+  files: string[] | undefined,
+  places: () => LintPlaces
+): Promise<Outcome> {
+  if (files !== undefined) return lint(exec, root, files);
+  const { result, waitedForPlaceMs, ranWithoutPlace, priorityUnavailable } = await runInLintPlace(
+    places(),
+    () => lint(exec, root),
+    undefined,
+    () => say("waiting for a full ESLint place on this machine"),
+    "merge"
+  );
+  if (priorityUnavailable) say("ESLint merge priority unavailable, using ordinary admission");
+  if (ranWithoutPlace) {
+    say(`ESLint ran without a place (${ranWithoutPlace}) after ${waitedForPlaceMs} ms`);
+  } else if (waitedForPlaceMs > 0) {
+    say(`ESLint waited ${waitedForPlaceMs} ms for a place`);
+  }
+  return result;
+}
+
 /** Runs everything that the combination needs, in `root`. */
-async function checkTree(exec: Exec, root: string, tests: string[], files: string[], sides: Sides) {
+async function checkTree(
+  exec: Exec,
+  root: string,
+  tests: string[],
+  files: string[],
+  sides: Sides,
+  places: () => LintPlaces
+) {
   const forLint = selectForLint(files, sides);
   const forFormat = selectForFormat(files, sides);
   const name = (selected?: string[]): string => (selected ? `${selected.length} files` : "all");
@@ -133,7 +165,7 @@ async function checkTree(exec: Exec, root: string, tests: string[], files: strin
     [
       // The longest first, so that nothing long is left for the end.
       ...testJobs,
-      () => lint(exec, root, forLint),
+      () => mergeLint(exec, root, forLint, places),
       () => checkFormat(exec, root, forFormat),
       ...(await typeCheckJobs(exec, root)),
     ],
@@ -212,7 +244,8 @@ export async function checkCombinedTree(
   installed: Outcome,
   folder: string,
   commits: Commits,
-  exec: Exec = execHere
+  exec: Exec = execHere,
+  places: () => LintPlaces = machineLintPlaces
 ): Promise<CheckResult> {
   const { mergeBase, base, head } = commits;
   const generated = await generateFiles(exec, root);
@@ -230,7 +263,7 @@ export async function checkCombinedTree(
   const dependencies = Dependencies.read(root, files, removed);
   const read = (file: string): string => String(readFileSync(join(root, file)));
   const tests = selectTests(files, sides, dependencies, read);
-  const { findings, problems, suspects } = await checkTree(exec, root, tests, files, sides);
+  const { findings, problems, suspects } = await checkTree(exec, root, tests, files, sides, places);
   if (problems.length > 0) return { problem: problems.join("\n") };
   findings.push(...installed.findings);
   say(`first run: ${findings.length + suspects.length} files with a fault`);

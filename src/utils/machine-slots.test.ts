@@ -3,6 +3,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is a lock of the operating system on real files, between real processes. Each test has its own mkdtemp folder, so no fixed path is shared. */
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir, userInfo } from "os";
 import { join } from "path";
@@ -118,6 +119,36 @@ describe("between real processes", () => {
     expect(then).toMatchObject({ event: "start", held: true });
     expect(then?.waitedMs).toBeGreaterThan(0);
   });
+
+  test.each([false, true])(
+    "a waiting merge keeps priority until it exits (ordinary probe in progress: %s)",
+    async (collide) => {
+      const dir = folder();
+      const first = await take(dir, 1);
+      // Pause the ordinary probe while the separate merge enters its first sleep.
+      const probeDb = new Database(join(dir, "merge-priority.db"), { create: true });
+      let merge: Holder;
+      try {
+        if (collide) probeDb.run("BEGIN EXCLUSIVE");
+        merge = new Holder(dir, 1, "waiting-merge");
+        expect(await merge.next()).toEqual({ event: "waiting" });
+      } finally {
+        probeDb.close();
+      }
+      first.release();
+
+      const probe = () =>
+        takeMachineSlotSync({ dir, defaultLimit: 1, lint: "ordinary", waitUntil: 0 });
+      const before = probe();
+      before.release();
+      expect(before.without).toBe("wait-limit");
+      merge.process.kill("SIGKILL");
+      await merge.process.exited;
+      const after = probe();
+      after.release();
+      expect(after.held).toBe(true);
+    }
+  );
 
   test.each(["sync", "async"])("a killed %s holder leaves its place free", async (mode) => {
     const dir = folder();
