@@ -87,6 +87,43 @@ describe("the row a chat receives", () => {
     );
   });
 
+  test("a registered Grok notice uses the Grok agent address and round-trips through queryTold", async () => {
+    const owner = {
+      area: "rules",
+      app: "grok" as const,
+      holder: CONVERSATION,
+      since: "2025-12-01T00:00:00Z",
+    };
+    const notice = { chat: "Rules supervisor", stepIds: ["mt#11"], owner };
+    const recipient = `${CONVERSATION}:grok:rules:${Date.parse(owner.since)}`;
+    const key = standstillKey(MESSAGE.goalId, 1, recipient);
+    const message = { ...MESSAGE, key, chat: notice.chat, notice };
+    const address = `com.spacex.grok:conv:${CONVERSATION}`;
+
+    const writer = fakeDatabase([{ id: "row-1" }]);
+    await insertMessage(writer.db, message);
+    expect(writer.seen[0]?.params).toContain(address);
+
+    const payload = wakePayload(message, address);
+    const toldMs = Date.parse("2026-12-25T12:00:00Z");
+    const reader = fakeDatabase([
+      {
+        key,
+        id: "11111111-1111-4111-8111-111111111124",
+        copies: 1,
+        told: toldMs,
+        picked_up: null,
+        agent: address,
+        payload,
+      },
+    ]);
+    const record = (await queryTold(reader.db, key)).get(key);
+    expect(reader.seen[0]?.params).toContain(address);
+    expect(record?.uncertain).toBeUndefined();
+    expect(record?.notice).toEqual(notice);
+    expect(record?.agent).toBe(address);
+  });
+
   test("a text that is too long is cut, so that the row is not dropped as a whole", () => {
     const long = wakePayload({ ...MESSAGE, text: "x".repeat(2 * MAX_WAKE_BODY_CHARS) }, AGENT);
     expect(long.reviewBody).toHaveLength(MAX_WAKE_BODY_CHARS);

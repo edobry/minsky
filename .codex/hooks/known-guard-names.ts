@@ -105,6 +105,7 @@ export const PRECOMMIT_STEP_NAMES: readonly string[] = [
   "nul-byte-check",
   "secret-scanning",
   "sql-capability-message-check",
+  "temporary-mechanism-check",
   "type-check",
   "variable-naming-check",
 ];

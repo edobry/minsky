@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { defaultStartTimeOf } from "../../packages/domain/src/conversation-run-state/claude-code-session-roster";
 import type { TailnetResult } from "../../scripts/cloud-workspace/claude-tailnet";
 import { GENERATED_FILES_CURRENT } from "../../src/hooks/compile-after-move";
+import { clockShiftSource } from "../../tests/clock-shift";
 import { bootstrapCloudMachine, CLOUD_BUN, type CloudBootstrapDeps } from "./session-start";
 import type { ExecResult } from "./types";
 
@@ -117,7 +118,8 @@ function madeUpMachine() {
 
   const start = async (source: string, preload: string, more: Record<string, string> = {}) => {
     const preloadFile = join(home, "preload.ts");
-    writeFileSync(preloadFile, preload);
+    // The hook compares the start time written above with its own clock.
+    writeFileSync(preloadFile, clockShiftSource() + preload);
     const child = Bun.spawn([process.execPath, "--preload", preloadFile, HOOK], {
       cwd: project,
       env: {

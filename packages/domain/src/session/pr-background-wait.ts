@@ -28,7 +28,8 @@ export interface PrBackgroundWaitInput {
 }
 
 export function prBackgroundWait(input: PrBackgroundWaitInput): PrBackgroundWait | undefined {
-  if (!input.callerActorId || clientFromAgentId(input.callerActorId) !== "claude-code") {
+  const client = input.callerActorId ? clientFromAgentId(input.callerActorId) : null;
+  if (client !== "claude-code" && client !== "cursor" && client !== "grok") {
     return undefined;
   }
   const flag = input.task ? "--task" : "--session-id";
@@ -39,6 +40,20 @@ export function prBackgroundWait(input: PrBackgroundWaitInput): PrBackgroundWait
     `minsky session pr drive ${flag} '${id}' ` +
     `--review-timeout-seconds ${BACKGROUND_REVIEW_TIMEOUT_SECONDS} ` +
     `--checks-timeout-seconds ${BACKGROUND_CHECKS_TIMEOUT_SECONDS}`;
+
+  if (client === "cursor" || client === "grok") {
+    return {
+      waitCommand,
+      waitNext:
+        "Use one wait for this review, never two. Grok Build / Cursor serializes all Minsky MCP " +
+        "calls across conversations behind a single lock, so run waitCommand once in your Shell " +
+        "tool instead of calling session_pr_drive or session_pr_wait-for-review over MCP. Read " +
+        "its output when it finishes. If a time limit stopped the command or it failed, check " +
+        "once with session_pr_get or follow the reviewer-silence steps of the merge-coordination " +
+        "skill. A worker does not start it: put waitCommand in your hand-back.",
+    };
+  }
+
   return {
     waitCommand,
     waitNext:

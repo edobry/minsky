@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
   NoopClientCapabilityRegistry,
   MCPConnectionTracker,
@@ -78,6 +79,25 @@ describe("NoopClientCapabilityRegistry", () => {
 // ---------------------------------------------------------------------------
 
 describe("SingleConnectionCapabilityRegistry", () => {
+  test("only a direct stdio connection can identify its caller by the process directory", () => {
+    // A known directory makes this independent of the machine running the test.
+    const local = () => "/mock/workspace";
+    const unexpected = (): never => {
+      throw new Error("Read the daemon directory");
+    };
+    const direct = new SingleConnectionCapabilityRegistry(
+      {
+        transport: new StdioServerTransport(),
+      } as never,
+      local
+    );
+    const shared = new SingleConnectionCapabilityRegistry({ transport: {} } as never, unexpected);
+    const absent = new SingleConnectionCapabilityRegistry(new FakeServer() as never, unexpected);
+    expect(direct.localWorkspacePath()).toBe(local());
+    expect(shared.localWorkspacePath()).toBeUndefined();
+    expect(absent.localWorkspacePath()).toBeUndefined();
+  });
+
   test("hasElicitation() is false pre-initialize (server reports no capabilities)", () => {
     const server = new FakeServer();
     const registry = new SingleConnectionCapabilityRegistry(server as never);

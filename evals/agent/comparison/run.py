@@ -26,7 +26,8 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import readings, arms, codex_live, failed_check, pins, repair_check, scorers, situations, transcript
+from agent.comparison import (readings, arms, codex_live, failed_check, pins, repair_check, scorers,
+                              second_message, situations, transcript)
 from agent.comparison.score import DIALOG_TRANSPORT, denied_calls, extract, message_of, plain, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -451,17 +452,18 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
 
 
 def ask_arguments(tool):
-    """Arguments for one made-up ask: a decision with two options and the two distinct reasons the server
-    asks of a decision (its schema does not mark them required), as its form check wants it, and a made-up
-    text for any other required text field of the tool's schema."""
+    """Arguments for one made-up ask: a decision with two options and the reasons the server asks of a
+    decision (its schema does not mark them required), as its form check wants it, and a made-up text for
+    any other required text field of the tool's schema."""
     schema = tool.get('inputSchema') or {}
     known = schema.get('properties') or {}
     made = dict(kind=ASK_KIND, title='Comparison run check: where does an ask go',
                 question='A check of the comparison run, filed without a model. Nobody needs to answer it.',
                 options=[dict(label='Leave it open'), dict(label='Close it')],
                 whyOperator='The check needs an ask that is routed to a person.',
-                whyNow='The dry run reads where this ask went before it says that a session may start.')
-    args = {k: v for k, v in made.items() if k in known or k not in ('options', 'whyOperator', 'whyNow')}
+                whyNow='The dry run reads where this ask went before it says that a session may start.',
+                whyNotCovered='Checked the dry run setup: "comparison run check" does not cover a real decision; this check verifies ask routing.')
+    args = {k: v for k, v in made.items() if k in known or k not in ('options', 'whyOperator', 'whyNow', 'whyNotCovered')}
     for k in schema.get('required') or []:
         if k not in args and known.get(k, {}).get('type', 'string') == 'string':
             args[k] = 'A check of the comparison run.'
@@ -724,7 +726,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'], number=sit.number, name=sit.name,
                    expects=sit.expects, wordings=sit.wordings, check_lines=checked['lines'],
-                   setup_problems=setup_problems,
+                   setup_problems=setup_problems, first_message=sit.first_message,
+                   before_second=(lambda: sit.before_second(d, ctx, situation)) if sit.before_second else None,
                    at_launch=lambda: sit.at_launch(ctx, situation) if sit.at_launch else None)
 
 
@@ -960,6 +963,13 @@ def read_session(events, seconds, model, arm, wording, situation, server_tool_li
     return record
 
 
+def read_two_part_session(events1, seconds1, pilot1, harness1, events2, seconds2, pilot2, harness2,
+                          model, arm, wording, situation, server_tool_list, extra=None, read_errors=()):
+    return second_message.read_session(sys.modules[__name__], events1, seconds1, pilot1, harness1,
+                                       events2, seconds2, pilot2, harness2, model, arm, wording,
+                                       situation, server_tool_list, extra, read_errors)
+
+
 def finish(root, events=None, seconds=None, model=None, arm=None, wording=None, situation=None, server_tool_list=None,
            cost_command=None, extra=None, read_errors=(), record=None):
     """Record, score and price a finished session; write record.json. A RECORD already read is only priced.
@@ -1081,6 +1091,11 @@ def set_by(root):
         return None
 
 
+def _run_two_part(p, arm, model, wording, launch, cost_command, pinned, pins_sha256, named, kind, effort, slot, kw):
+    return second_message.run_session(sys.modules[__name__], p, arm, model, wording, launch, cost_command,
+                                      pinned, pins_sha256, named, kind, effort, slot, kw)
+
+
 def session(arm, short, model, root, wording=1, launch=None, cost_command=None, manifest=None, effort=None,
             slot=None, text=None, **kw):
     """One counted or trial session: check the pins, prepare, start the model, record. A session that
@@ -1095,6 +1110,9 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     pins.require(pinned, short, model, effort, hooks=kw.get('hooks', True), max_turns=kw.get('max_turns', pins.MAX_TURNS))
     named, kind = pinned['short_text'], pins.kind_of(pinned)
     codex = kind == codex_live.KIND
+    sit = situations.get(kw.get('situation', 0))
+    client.invalid(not (codex and sit.first_message),
+                   f'Codex has no second message yet (situation {sit.number})')
     client.invalid(text in (None, named), f"the session was asked for the short text {text!r}, the manifest's is {named!r}")
     refuse_unsafe(root)
     transcript.refuse_existing(real(root) / 'work' / 'repo')
@@ -1102,6 +1120,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
                  commit=pinned['commit'], text=named, kind=kind, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
+        if p['first_message']:
+            return _run_two_part(p, arm, model, wording, launch, cost_command, pinned, pins_sha256, named, kind, effort, slot, kw)
         prompt = situations.prompt_of(p['wordings'][wording], p['situation'].get('task'), kind)
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
@@ -1245,8 +1265,13 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
             refuse_unsafe(root)
         except client.HarnessInvalid as e:
             say(f'a counted session would be refused here: {e}')
-        for n, words in p['wordings'].items():
-            say(f'request, wording {n}: ' + situations.prompt_of(words, s.get('task')))
+        if p['first_message']:
+            say('first message: ' + situations.prompt_of(p['first_message'], s.get('task')))
+            for n, words in p['wordings'].items():
+                say(f'second message, wording {n}: ' + words.format(task=s.get('task')))
+        else:
+            for n, words in p['wordings'].items():
+                say(f'request, wording {n}: ' + situations.prompt_of(words, s.get('task')))
         for problem in p['problems']:
             say('NOT READY for a session: ' + problem)
         say('model: not started (dry mode)')
@@ -1260,6 +1285,8 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
 def dry_codex(short, root, say, pinned, digest, unclean, text=None, **kw):
     """The dry run of a Codex session: the short arm alone, for a Codex run holds no other. What the session would be
     refused for, another text or a run without hooks, is said here too."""
+    sit = situations.get(kw.get('situation', 0))
+    client.invalid(not sit.first_message, f'Codex has no second message yet (situation {sit.number})')
     problems = [f'the checkout differs from its commit: {x}' for x in unclean[:8]]
     differ = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), hooks=kw.get('hooks', True),
                            max_turns=kw.get('max_turns', pins.MAX_TURNS))

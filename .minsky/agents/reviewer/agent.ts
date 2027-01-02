@@ -11,6 +11,7 @@ export default defineAgent({
     "Glob",
     "Grep",
     "Bash",
+    "ToolSearch",
     // mt#3381: the read-only git tools `block-git-gh-cli` redirects `git log` /
     // `git diff` / `git status` to. This agent's prompt documents Bash as being
     // in the allowlist precisely so it can run those commands; without these the
@@ -24,6 +25,13 @@ export default defineAgent({
     // mt#3401: `git blame` is the fourth read-only git command the guard denies;
     // mt#3401's generalized reachability test caught that mt#3381 missed it.
     "mcp__minsky__git_blame",
+    // The diff omits untracked files, scoped rules and assigned memories.
+    "mcp__minsky__session_read_file",
+    "mcp__minsky__session_list_directory",
+    "mcp__minsky__rules_get",
+    "mcp__minsky__rules_list",
+    "mcp__minsky__memory_search",
+    "mcp__minsky__memory_get",
     "mcp__minsky__session_pr_review_context",
     "mcp__minsky__session_pr_review_submit",
     "mcp__minsky__tasks_spec_get",

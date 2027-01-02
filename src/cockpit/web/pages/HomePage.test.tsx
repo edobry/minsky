@@ -64,7 +64,9 @@ describe("isSubsystemAnomalous", () => {
         m1HealthFailing: false,
         m2DeployFailed: false,
         m3RestartLoop: false,
-        m4ResourceNearLimit: false,
+        m5RestartOverdue: false,
+        m6SchemaNotCurrent: false,
+        m7PublicUnreachable: false,
       },
       health: { ok: true },
     });
@@ -74,7 +76,9 @@ describe("isSubsystemAnomalous", () => {
         m1HealthFailing: false,
         m2DeployFailed: false,
         m3RestartLoop: true,
-        m4ResourceNearLimit: false,
+        m5RestartOverdue: false,
+        m6SchemaNotCurrent: false,
+        m7PublicUnreachable: false,
       },
       health: { ok: true },
     });
@@ -238,7 +242,53 @@ const ERRORING_LOOP = {
   overdueByMs: null,
 };
 
+const healthyMcp = {
+  state: "ok",
+  payload: {
+    health: { ok: true },
+    anomalies: {
+      m1HealthFailing: false,
+      m2DeployFailed: false,
+      m3RestartLoop: false,
+      m5RestartOverdue: false,
+      m6SchemaNotCurrent: false,
+      m7PublicUnreachable: false,
+    },
+  },
+};
+
+const healthyReviewerFlags = {
+  a1ServiceUnreachable: false,
+  a2StaleInflight: false,
+  a3FailureRateSpike: false,
+  a4LatencyRegression: false,
+  a5CostTrend: false,
+  a6VerdictDrift: false,
+  a7RestartOverdue: false,
+  a8SchemaNotCurrent: false,
+  a9WebhooksNotArriving: false,
+  a10RestartLoop: false,
+};
+
+const completeServiceSamples = [
+  ["mcp-server-status", "MCP", healthyMcp.payload],
+  [
+    "reviewer-bot-status",
+    "reviewer",
+    { health: { ok: true }, anomalies: healthyReviewerFlags, db: { queryFailureCount: 0 } },
+  ],
+  [
+    "ops-daemon-status",
+    "ops",
+    { ...daemonPayload({ loopErroring: false, loopOverdue: false }), loops: [] },
+  ],
+  ["cockpit-daemon-status", "cockpit", daemonPayload()],
+] as const;
+
 interface StubOptions {
+  override?: { id: string; payload: unknown };
+  incomplete?: "reviewer" | "ops";
+  mcpRead?: () => Response | Promise<Response>;
   /** Makes the ops daemon report a loop whose last run failed. */
   opsLoopErroring?: boolean;
   embeddingsStatus?: "healthy" | "degraded";
@@ -251,6 +301,9 @@ interface StubOptions {
 }
 
 function stubHome({
+  incomplete,
+  override,
+  mcpRead,
   embeddingsStatus = "healthy",
   scopedPending = 0,
   unscopedPending = 0,
@@ -286,6 +339,9 @@ function stubHome({
       });
     if (url.includes("/api/widget/agents/data"))
       return json(ok({ agents: [{ liveness: "healthy" }, { liveness: "idle" }] }));
+    if (override && url.includes(`/api/widget/${override.id}/data`))
+      return json(ok(override.payload));
+    if (mcpRead && url.includes("/api/widget/mcp-server-status/data")) return mcpRead();
     if (url.includes("/api/widget/mcp-server-status/data"))
       return json(
         ok({
@@ -293,7 +349,9 @@ function stubHome({
             m1HealthFailing: false,
             m2DeployFailed: false,
             m3RestartLoop: false,
-            m4ResourceNearLimit: false,
+            m5RestartOverdue: false,
+            m6SchemaNotCurrent: false,
+            m7PublicUnreachable: false,
           },
           health: { ok: true, latencyMs: 12, checkedAt: "2026-07-17T00:00:00Z" },
           deploy: null,
@@ -302,12 +360,19 @@ function stubHome({
         })
       );
     if (url.includes("/api/widget/reviewer-bot-status/data"))
-      return json(ok({ db: { queryFailureCount: 0, queryTotalCount: 6 } }));
+      // A successful DB read alone cannot establish that the Reviewer service answered.
+      return json(
+        ok({
+          health: { ok: true },
+          anomalies: healthyReviewerFlags,
+          db: incomplete === "reviewer" ? null : { queryFailureCount: 0, queryTotalCount: 6 },
+        })
+      );
     if (url.includes("/api/widget/ops-daemon-status/data"))
       return json(
         ok({
           ...daemonPayload({ loopErroring: opsLoopErroring, loopOverdue: false }),
-          loops: opsLoopErroring ? [ERRORING_LOOP] : [],
+          loops: incomplete === "ops" ? null : opsLoopErroring ? [ERRORING_LOOP] : [],
         })
       );
     if (url.includes("/api/widget/cockpit-daemon-status/data")) return json(ok(daemonPayload()));
@@ -326,8 +391,9 @@ function stubHome({
   stubProjectsRoute();
 }
 
-function renderHome() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderHome(
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -350,6 +416,7 @@ const PROJECT_STORAGE_KEY = "cockpit.project.v1";
  */
 const PEEZOMBIE_SLUG = PEEZOMBIE_PROJECT.slug;
 
+// No pending Asks describes this one queue. It does not dismiss an unrelated alarm.
 describe("HomePage (triage radiator)", () => {
   beforeEach(() => {
     try {
@@ -364,6 +431,277 @@ describe("HomePage (triage radiator)", () => {
     cleanup();
   });
 
+  test.each([
+    ["reviewer-bot-status", "reviewer", { db: { queryFailureCount: 0 } }, "/reviewer"],
+    [
+      "ops-daemon-status",
+      "ops",
+      { health: { ok: false }, anomalies: CALM_DAEMON_ANOMALIES },
+      "/services#ops-daemon-status",
+    ],
+    [
+      "cockpit-daemon-status",
+      "cockpit",
+      { health: { ok: true }, anomalies: null },
+      "/services#cockpit-daemon-status",
+    ],
+    ["embeddings-health", "embeddings", { status: "unknown" }, "/services#embeddings-health"],
+    [
+      "mcp-server-status",
+      "MCP",
+      { health: { ok: true }, anomalies: {} },
+      "/services#mcp-server-status",
+    ],
+  ] as const)(
+    "%s needs its own reading before claiming health",
+    async (id, label, payload, href) => {
+      stubHome({ override: { id, payload } });
+      renderHome();
+      const link = await screen.findByRole("link", { name: `${label} · Unavailable` });
+      expect(link.getAttribute("href")).toBe(href);
+      expect(screen.queryByTestId(`calm-link-${id}`)).toBeNull();
+      expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+    }
+  );
+
+  test.each(["reviewer", "ops"] as const)(
+    "a successful %s probe with missing stats is incomplete",
+    async (incomplete) => {
+      stubHome({ incomplete });
+      renderHome();
+      await screen.findByRole("link", { name: `${incomplete} · Unavailable` });
+      expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+      expect(screen.getByTestId("substrate-calm-line").textContent).not.toContain(incomplete);
+    }
+  );
+
+  for (const [id, label, payload] of completeServiceSamples) {
+    for (const missing of Object.keys(payload.anomalies)) {
+      test(`${label} with no ${missing} cannot certify health`, async () => {
+        const anomalies = Object.fromEntries(
+          Object.entries(payload.anomalies).filter(([key]) => key !== missing)
+        );
+        stubHome({ override: { id, payload: { ...payload, anomalies } } });
+        renderHome();
+        await screen.findByTestId("calm-link-embeddings-health");
+        expect(screen.queryByTestId(`calm-link-${id}`)).toBeNull();
+        expect(screen.getByRole("link", { name: `${label} · Unavailable` })).toBeDefined();
+        expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+      });
+    }
+  }
+
+  test("an explicit Reviewer alarm survives a missing flag and unavailable database stats", async () => {
+    stubHome({
+      override: {
+        id: "reviewer-bot-status",
+        payload: {
+          health: { ok: false, statusCode: 503 },
+          anomalies: { a1ServiceUnreachable: true },
+          db: null,
+        },
+      },
+    });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByText(/A1 — Service unreachable/)).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open Reviewer" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    expect(screen.queryByTestId("calm-link-reviewer-bot-status")).toBeNull();
+  });
+
+  const goodLoop = {
+    ...ERRORING_LOOP,
+    mode: null,
+    lastErrorAt: null,
+    errorCount: 0,
+    erroring: false,
+  };
+  const opsSample = (loops: unknown, loopErroring = false) => ({
+    id: "ops-daemon-status",
+    payload: { ...daemonPayload({ loopErroring, loopOverdue: false }), loops },
+  });
+
+  test("a complete Ops loop is a valid reading even before the first run", async () => {
+    stubHome({ override: opsSample([goodLoop]) });
+    renderHome();
+    await screen.findByText(/Substrate healthy/);
+    expect(screen.getByTestId("calm-link-ops-daemon-status")).toBeDefined();
+  });
+
+  for (const [problem, row] of [
+    ["null entry", null],
+    ["missing fields", {}],
+    ["non-boolean state", { ...goodLoop, overdue: "false" }],
+    ["invalid interval", { ...goodLoop, intervalMs: 0 }],
+    ["unusable time", { ...goodLoop, lastRunAt: "not a date" }],
+    ["invalid name", { ...goodLoop, name: {} }],
+    ["loop contradicts calm flags", ERRORING_LOOP],
+  ] as const) {
+    test(`an Ops loop with ${problem} cannot verify health`, async () => {
+      stubHome({ override: opsSample([row]) });
+      renderHome();
+      await screen.findByTestId("calm-link-embeddings-health");
+      expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+      expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
+      expect(screen.getByRole("link", { name: "ops · Unavailable" }).getAttribute("href")).toBe(
+        "/services#ops-daemon-status"
+      );
+    });
+  }
+
+  test("an Ops alarm with a malformed loop still links to the service", async () => {
+    stubHome({ override: opsSample([goodLoop, null], true) });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "ops · Alarm" }).getAttribute("href")).toBe(
+      "/services#ops-daemon-status"
+    );
+    expect(screen.queryByTestId("calm-link-ops-daemon-status")).toBeNull();
+  });
+
+  for (const [id, name, href, payload] of [
+    [
+      "mcp-server-status",
+      "MCP",
+      "/services#mcp-server-status",
+      {
+        health: { ok: true },
+        anomalies: { m7PublicUnreachable: true },
+      },
+    ],
+    [
+      "reviewer-bot-status",
+      "reviewer",
+      "/reviewer",
+      {
+        health: { ok: true },
+        anomalies: { a1ServiceUnreachable: true },
+        db: { queryFailureCount: 1 },
+      },
+    ],
+  ] as const) {
+    test(`${name} keeps its alarm and destination when card data is partial`, async () => {
+      stubHome({ override: { id, payload } });
+      renderHome();
+      await screen.findByTestId("calm-link-embeddings-health");
+      expect(screen.getByRole("link", { name: `${name} · Alarm` }).getAttribute("href")).toBe(href);
+      expect(screen.queryByText(/Substrate healthy|crashed/)).toBeNull();
+      expect(screen.queryByTestId(`calm-link-${id}`)).toBeNull();
+    });
+  }
+
+  test("a failed alarm card recovers on a new reading even while still in alarm", async () => {
+    const partial = {
+      health: { ok: false },
+      anomalies: { a1ServiceUnreachable: true },
+      db: { queryFailureCount: 1 },
+    };
+    stubHome({ override: { id: "reviewer-bot-status", payload: partial } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHome(client);
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "reviewer · Alarm" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    stubHome({ override: { id: "reviewer-bot-status", payload: { ...partial, db: null } } });
+    await client.invalidateQueries({ queryKey: ["widget", "reviewer-bot-status"] });
+    await screen.findByText(/A1 — Service unreachable/);
+    expect(screen.getByRole("link", { name: "Open Reviewer" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+    expect(screen.queryByText(/Substrate healthy|crashed/)).toBeNull();
+  });
+
+  test("an alarm with missing card data still leads to its service", async () => {
+    stubHome({
+      override: { id: "mcp-server-status", payload: { anomalies: { m7PublicUnreachable: true } } },
+    });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.getByRole("link", { name: "MCP · Alarm" }).getAttribute("href")).toBe(
+      "/services#mcp-server-status"
+    );
+    expect(screen.queryByTestId("calm-link-mcp-server-status")).toBeNull();
+  });
+
+  test("malformed values alone do not establish an alarm", () => {
+    expect(
+      isSubsystemAnomalous("ops-daemon-status", ok({ anomalies: { daemonDown: "false" } }))
+    ).toBe(false);
+    expect(
+      isSubsystemAnomalous("reviewer-bot-status", ok({ db: { queryFailureCount: "2" } }))
+    ).toBe(false);
+    expect(isSubsystemAnomalous("embeddings-health", ok({ status: "unknown" }))).toBe(false);
+  });
+
+  test("a pending reading is neither a failure nor an all-clear", async () => {
+    const gate = Promise.withResolvers<Response>();
+    stubHome({ mcpRead: () => gate.promise });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+    expect(screen.queryByTestId("calm-link-mcp-server-status")).toBeNull();
+    expect(screen.getByRole("link", { name: "MCP · Checking" }).getAttribute("href")).toBe(
+      "/services#mcp-server-status"
+    );
+    gate.resolve(Response.json(healthyMcp));
+    await screen.findByText(/Substrate healthy/);
+    expect(screen.getByTestId("calm-link-mcp-server-status")).toBeDefined();
+  });
+
+  // mt#6808: both a parseable HTTP error and a failed read used to count as healthy.
+  test.each([
+    ["JSON error", () => Response.json({ error: "unavailable" }, { status: 503 })],
+    ["healthy-looking 503", () => Response.json(healthyMcp, { status: 503 })],
+    ["text error", () => new Response("unreadable", { status: 503 })],
+    ["empty reading", () => Response.json(ok({}))],
+    ["invalid envelope", () => Response.json({ payload: healthyMcp.payload })],
+    ["transport failure", () => Promise.reject(new Error("Disconnected"))],
+  ] as const)("withholds health on %s without diagnosing an outage", async (_, mcpRead) => {
+    stubHome({ mcpRead });
+    renderHome();
+    await screen.findByTestId("calm-link-embeddings-health");
+    const link = await screen.findByRole("link", { name: "MCP · Unavailable" });
+    expect(link.getAttribute("href")).toBe("/services#mcp-server-status");
+    expect(screen.queryByText(/Substrate healthy|MCP down/)).toBeNull();
+    const line = screen.getByTestId("substrate-calm-line");
+    expect(line.textContent).not.toContain("MCP");
+    expect(line.querySelectorAll("[data-testid^=calm-link-]").length).toBe(4);
+  });
+
+  test("a failed refresh takes precedence over cached success until recovery", async () => {
+    let failed = false;
+    stubHome({
+      mcpRead: () =>
+        failed ? new Response("unavailable", { status: 503 }) : Response.json(healthyMcp),
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderHome(client);
+    await screen.findByText(/Substrate healthy/);
+    const key = ["widget", "mcp-server-status"];
+    failed = true;
+    await client.invalidateQueries({ queryKey: key });
+    await screen.findByRole("link", { name: "MCP · Unavailable" });
+    expect(client.getQueryData<typeof healthyMcp>(key)).toEqual(healthyMcp);
+    expect(screen.queryByText(/Substrate healthy/)).toBeNull();
+    failed = false;
+    await client.invalidateQueries({ queryKey: key });
+    await screen.findByText(/Substrate healthy/);
+    expect(screen.queryByText(/Unavailable/)).toBeNull();
+  });
+
+  test("an unreadable service does not hide an independent alarm", async () => {
+    stubHome({ embeddingsStatus: "degraded", mcpRead: () => Response.json(ok(null)) });
+    renderHome();
+    await screen.findByText("circuit_breaker_open");
+    await screen.findByRole("link", { name: "MCP · Unavailable" });
+    const line = screen.getByTestId("substrate-calm-line");
+    expect(line.querySelectorAll("[data-testid^=calm-link-]").length).toBe(3);
+    expect(line.textContent).not.toMatch(/MCP|embeddings/);
+  });
+
   test("all healthy: one calm substrate line, zero status cards, honest empty triage", async () => {
     stubHome();
     renderHome();
@@ -376,7 +714,7 @@ describe("HomePage (triage radiator)", () => {
       expect(line.textContent).toContain("cockpit");
       expect(line.textContent).toContain("embeddings");
     });
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    await waitFor(() => expect(screen.getByText("No pending Asks")).toBeDefined());
     // Receipts stay off the radiator (they live on /settings now).
     expect(screen.queryByText(/Uptime/i)).toBeNull();
     expect(screen.queryByText(/Credentials/)).toBeNull();
@@ -473,12 +811,12 @@ describe("HomePage (triage radiator)", () => {
   // Rail.attention-elsewhere.test.tsx, on the home "Needs you" region.
   // -------------------------------------------------------------------------
 
-  test("project filter active, scoped=0/unscoped=40: 'Nothing needs you' plus a muted elsewhere line", async () => {
+  test("project filter active, scoped=0/unscoped=40: 'No pending Asks' plus a muted elsewhere line", async () => {
     localStorage.setItem(PROJECT_STORAGE_KEY, PEEZOMBIE_SLUG);
     stubHome({ scopedPending: 0, unscopedPending: 40 });
     renderHome();
 
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    await waitFor(() => expect(screen.getByText("No pending Asks")).toBeDefined());
     const elsewhere = await screen.findByTestId("needs-you-elsewhere");
     expect(elsewhere.textContent).toBe("clear here — 40 pending in other projects →");
     expect(elsewhere.getAttribute("href")).toBe("/asks");
@@ -492,7 +830,7 @@ describe("HomePage (triage radiator)", () => {
     // Wait for the page's fetches to settle (the substrate calm line is the
     // slowest of the bunch) before asserting absence — otherwise a false
     // negative could just mean the queries haven't resolved yet. TriageBand's
-    // own "Nothing needs you" is unaffected either way here: this stub's
+    // own "No pending Asks" is unaffected either way here: this stub's
     // `/api/asks` route always returns an empty list, independent of the
     // attention-widget `scopedPending`/`unscopedPending` fixture values.
     await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());

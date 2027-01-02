@@ -179,11 +179,19 @@ export function injectAgentIdMeta(msg: JsonRpcMessage, agentId: string): JsonRpc
  * sent as `baggage`, and a process id must never shadow one. The daemon reads
  * this key only after every declared key has failed.
  */
+function shimIsGrokBuild(): boolean {
+  if (process.env.MOLTEN_GLASS_SESSION_ID) return true;
+  return Object.keys(process.env).some((key) => key.startsWith("MOLTEN_GLASS_"));
+}
+
 export class ShimProcessIdentity {
   private clientInfoName: string | undefined;
   private cachedAgentId: string | null = null;
 
-  constructor(private readonly signals: ProcessSignals = getDefaultProcessSignals()) {}
+  constructor(
+    private readonly signals: ProcessSignals = getDefaultProcessSignals(),
+    private readonly isGrokBuild: () => boolean = shimIsGrokBuild
+  ) {}
 
   /** Record the client's name from an `initialize` request; ignore anything else. */
   observe(msg: JsonRpcMessage): void {
@@ -202,10 +210,12 @@ export class ShimProcessIdentity {
   /** The declared process id, computed once per client name. */
   agentId(): string {
     if (this.cachedAgentId === null) {
-      const parsed = resolveLayer1(
-        this.clientInfoName ? { name: this.clientInfoName } : undefined,
-        this.signals
-      );
+      const reported = this.clientInfoName;
+      const ascribed =
+        reported && this.isGrokBuild() && reported.trim().toLowerCase() === "cursor"
+          ? "grok"
+          : reported;
+      const parsed = resolveLayer1(ascribed ? { name: ascribed } : undefined, this.signals);
       this.cachedAgentId =
         serializeAgentId(parsed) ?? `${parsed.kind}:${parsed.scope}:${parsed.id}`;
     }

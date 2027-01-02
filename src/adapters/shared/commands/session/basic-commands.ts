@@ -233,14 +233,14 @@ export function createSessionStartCommand(
     startSession?: (
       deps: ConstructorParameters<typeof SessionService>[0],
       args: Parameters<SessionService["start"]>[0]
-    ) => Promise<{ sessionId: string; taskId?: string }>;
+    ) => Promise<{ sessionId: string; taskId?: string; reused?: boolean }>;
   } = {}
 ): CommandDefinition {
   return {
     id: "session.start",
     category: CommandCategory.SESSION,
     name: "start",
-    description: "Start a new session",
+    description: "Start a workspace or resume a READY task with its matching workspace UUID",
     parameters: sessionStartCommandParams,
     execute: withErrorLogging("session.start", async (params: Record<string, unknown>, context) => {
       if (!params.task && !params.description) {
@@ -276,7 +276,10 @@ export function createSessionStartCommand(
 
       const deps = resolvedDb ? { ...baseDeps, db: resolvedDb } : baseDeps;
 
+      // Reuse the server-provided activity signal for both checks and event attribution.
+      const actor = workspaceActor(params.callerActorId, context?.interface);
       const session = await startSession(deps, {
+        callerActorId: actor ?? undefined,
         sessionId: params.sessionId as string | undefined,
         task: params.task as string | undefined,
         description: params.description as string | undefined,
@@ -300,15 +303,16 @@ export function createSessionStartCommand(
       // The actor is the server-injected `callerActorId` over MCP (mt#5086 —
       // `CALLER_ACTOR_ID_TOOL_NAMES`), falling back to the harness env on the CLI
       // path; `resolveCallerActorId` returns null rather than inventing one.
-      const actor = workspaceActor(params.callerActorId, context?.interface);
-      await emitSessionStartedEvent(
-        () => provider,
-        {
-          sessionId: session.sessionId,
-          taskId: session.taskId,
-        },
-        actor
-      );
+      if (!session.reused) {
+        await emitSessionStartedEvent(
+          () => provider,
+          {
+            sessionId: session.sessionId,
+            taskId: session.taskId,
+          },
+          actor
+        );
+      }
 
       // mt#6168: a workspace bound to a task shows the lines of the direction that task serves.
       const directions = session.taskId

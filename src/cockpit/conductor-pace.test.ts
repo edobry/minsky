@@ -301,3 +301,85 @@ test("unpriced evidence retains its named mix and missing route on the private r
   });
   expect(JSON.stringify(out.body)).not.toContain("private-project");
 });
+
+test("the production source starts after access and finishes its owner read before the common clock", async () => {
+  const calls: string[] = [];
+  const host = {
+    stateDir: UNPUBLISHED_PATH,
+    claudeOwner: async () => {
+      calls.push("owner");
+      return null;
+    },
+    codexOwner: async () => null,
+    now: () => NOW,
+    project: {
+      projectId: "protected",
+      readWork: async (projectId: string, asOf: number) => {
+        calls.push(projectId, String(asOf));
+        return { work: null, authority: null };
+      },
+    },
+  };
+  const handler = createConductorPaceHandler({
+    mainPort: MAIN_PORT,
+    identityPolicy: null,
+    now: () => {
+      calls.push("clock");
+      return NOW;
+    },
+    read: async () => {
+      calls.push("native");
+      return PAYLOAD;
+    },
+    fleetHost: host,
+  });
+  const denied = response();
+  await handler(localReq({ method: "GET" }), denied.res);
+  expect(denied.seen.status).toBe(403);
+  expect(calls).toEqual([]);
+  const allowed = response();
+  await handler(localReq(), allowed.res);
+  expect(allowed.seen.body).toEqual(PAYLOAD);
+  expect(calls).toEqual(["owner", "clock", "native", "protected", String(NOW)]);
+});
+
+test("a private Claude failure cannot expose a historical reading that depended on Claude", async () => {
+  const data = knownFleet(NOW);
+  const first = data.outlook[0];
+  const source = first?.sources[0];
+  if (!first || !source) throw new Error("Missing source");
+  const row = {
+    ...first,
+    sources: [source, { ...source, route: "claude" as const, resource: "second-account" }],
+  };
+  const observed = {
+    value: 3,
+    lower: 3,
+    upper: 3,
+    mixId: data.mixId,
+    observedAt: NOW - 1,
+    validUntil: NOW + 1,
+  };
+  const reading = {
+    ...data,
+    outlook: [row],
+    history: [
+      {
+        ...row,
+        startAt: NOW - 60_000,
+        endAt: NOW,
+        measured: observed,
+      },
+    ],
+  };
+  const normal = await call(localReq(), undefined, async () => reading);
+  expect(normal.body).toMatchObject({ fleetPace: { history: [{ observedRate: { value: 3 } }] } });
+  for (const reason of ["not-signed-in", "store-unavailable"] as const) {
+    const partial = await call(
+      localReq(),
+      async () => ({ kind: "unknown", reason, assembledAt: NOW }),
+      async () => reading
+    );
+    expect(partial.body).toMatchObject({ fleetPace: { history: [{ observedRate: null }] } });
+  }
+});

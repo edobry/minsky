@@ -65,6 +65,22 @@ describe("a reset announced for a day", () => {
     expect(JSON.stringify(state)).not.toContain("rate limits");
   });
 
+  // Was "gives no day". The tracker moves the instant inside the day once the hour is out,
+  // and dropping the day then lost the announcement (mt#7159).
+  test("an hour from the tracker alone keeps the day and states no hour", () => {
+    const result = day({ scheduled_for: "2027-01-01T01:00:00.000Z" });
+    expect(result).toMatchObject({ date: "2026-12-31", endsAt: Date.parse(endOfDay) });
+    expect(result).not.toHaveProperty("at");
+  });
+
+  test.each([
+    ["to everyone about their limits", "Here is your usage back today.", "hint"],
+    ["to one person", "I reset your account today.", "personal"],
+    ["in a reply about limits", "@reader I reset your rate limits today.", "personal"],
+  ])("a post %s is sorted as %s", (_name, text, reason) => {
+    expect(read({ ...scheduled, text }).reason).toBe(reason as ResetNoticeState["reason"]);
+  });
+
   test("an evening reply in California still means the next Pacific day", () => {
     const reply = "2137714741552595054";
     const result = day(
@@ -92,7 +108,7 @@ describe("a reset announced for a day", () => {
 
   test.each([
     ["the tracker names another day", { scheduled_for: "2027-01-02T08:00:00.000Z" }],
-    ["the tracker names an hour", { scheduled_for: "2027-01-01T00:00:00.000Z" }],
+    ["the tracker names an earlier day", { scheduled_for: "2026-12-31T07:00:00.000Z" }],
     ["the tracker names no date", { scheduled_for: null }],
     ["the post names no day", { text: "I had already scheduled another reset." }],
     ["the post names two days", { text: "Quiet today. Another reset tomorrow." }],

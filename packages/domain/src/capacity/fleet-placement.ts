@@ -12,6 +12,8 @@ export interface PlacementInput {
   readonly offers: readonly {
     id: string;
     machine: string;
+    /** A protected offer must draw on every required slot, including its named machine. */
+    slots?: readonly string[];
     rate: number;
     eligible: readonly WorkRoute[];
   }[];
@@ -102,17 +104,72 @@ export function placeFleetWork(input: PlacementInput) {
   return solve(input, []);
 }
 
-function solve(input: PlacementInput, unpriced: readonly WorkRoute[]) {
+type OfferLimit = { id: string; route: WorkRoute; rate: Bounds };
+type Limits = { rows: readonly OfferLimit[]; key: keyof Bounds };
+
+// A window budget belongs to the account, not each offer. Pass equal limits
+// through one edge. A tighter limit also spends through all looser limits
+// on its route, so ordinary work and exempt work share the physical stock.
+function offerEntries(routes: Map<WorkRoute, Vertex>, { rows, key }: Limits) {
+  const entries = new Map<WorkRoute, Map<string, Vertex>>();
+  for (const [route, node] of routes) {
+    const offers = rows.filter((row) => row.route === route);
+    const byId = new Map<string, Vertex>();
+    let parent = node;
+    let previous = Infinity;
+    for (const { id, rate } of offers.sort((a, b) => b.rate[key] - a.rate[key])) {
+      const cap = rate[key];
+      if (!usable(cap) || byId.has(id)) return null;
+      if (cap < previous) {
+        const entry = vertex();
+        link(entry, parent, cap);
+        parent = entry;
+        previous = cap;
+      }
+      byId.set(id, parent);
+    }
+    entries.set(route, byId);
+  }
+  return entries;
+}
+
+// Every listed pool is required. Send work from the broadest pool
+// through nested pools to its offer. As with joint provider limits,
+// crossing requirements cannot be represented by a single path.
+function machineEntries(input: PlacementInput, start: Vertex, live: ReadonlySet<string>) {
+  const pools = new Map<string, { rate: number; members: Set<string>; node: Vertex }>();
+  for (const { id, rate } of input.machines) {
+    if (!id || pools.has(id) || !usable(rate)) return null;
+    pools.set(id, { rate, members: new Set(), node: vertex() });
+  }
+  for (const { id, machine, slots = [machine] } of input.offers) {
+    // An inactive offer still needs valid evidence, but cannot couple two pools.
+    if (!slots.includes(machine) || new Set(slots).size !== slots.length) return null;
+    if (slots.some((slot) => !pools.has(slot))) return null;
+    if (!live.has(id) || slots.some((slot) => pools.get(slot)?.rate === 0)) continue;
+    for (const slot of slots) pools.get(slot)?.members.add(id);
+  }
+  const groups = [...pools.values()].filter((g) => g.members.size > 0);
+  groups.sort((a, b) => a.members.size - b.members.size);
+  const entries = new Map<string, Vertex>();
+  for (const [index, pool] of groups.entries()) {
+    const members = [...pool.members];
+    let parent: Vertex | undefined;
+    for (const candidate of groups.slice(index + 1)) {
+      if (!members.some((id) => candidate.members.has(id))) continue;
+      if (!members.every((id) => candidate.members.has(id))) return null;
+      parent ??= candidate.node;
+    }
+    link(parent ?? start, pool.node, pool.rate);
+    for (const id of members) if (!entries.has(id)) entries.set(id, pool.node);
+  }
+  return entries;
+}
+
+function solve(input: PlacementInput, unpriced: readonly WorkRoute[], limits?: Limits) {
   const start = vertex();
   const end = vertex();
-  const machines = new Map<string, Vertex>();
   const routes = new Map<WorkRoute, Vertex>();
-  for (const { id, rate } of input.machines) {
-    if (!id || machines.has(id) || !usable(rate)) return null;
-    const node = vertex();
-    machines.set(id, node);
-    link(start, node, rate);
-  }
   for (const { route, rate } of input.routes) {
     if (routes.has(route) || !usable(rate)) return null;
     routes.set(route, vertex());
@@ -125,20 +182,38 @@ function solve(input: PlacementInput, unpriced: readonly WorkRoute[]) {
   }
   if (!linkBudgets(input, routes, end)) return null;
 
-  const offers = new Set<string>();
+  const entries = limits && offerEntries(routes, limits);
+  if (entries === null) return null;
+  const offers = new Map<string, Vertex>();
   const choices: { offer: string; route: WorkRoute; from: Vertex; to: Vertex }[] = [];
-  for (const { id, machine, rate, eligible } of input.offers) {
-    const pool = machines.get(machine);
-    if (!id || !pool || offers.has(id) || !usable(rate)) return null;
-    offers.add(id);
+  for (const { id, rate, eligible } of input.offers) {
+    if (!id || offers.has(id) || !usable(rate)) return null;
     const from = vertex();
-    link(pool, from, rate);
+    offers.set(id, from);
     for (const route of new Set(eligible)) {
-      const to = routes.get(route);
+      const to = entries ? entries.get(route)?.get(id) : routes.get(route);
       if (!to) return null;
       link(from, to, rate);
       choices.push({ offer: id, route, from, to });
     }
+  }
+
+  // Walk positive edges backwards before adding any machine edges.
+  // This includes the offer rate, its allocation, and every provider budget.
+  const reachable = new Set([end]);
+  for (const node of reachable) {
+    for (const prior of node.edges.keys()) {
+      if ((prior.edges.get(node) ?? 0) > 0) reachable.add(prior);
+    }
+  }
+  const live = new Set<string>();
+  for (const [id, node] of offers) if (reachable.has(node)) live.add(id);
+  const machines = machineEntries(input, start, live);
+  if (!machines) return null;
+  for (const { id, rate } of input.offers) {
+    const pool = machines.get(id);
+    const node = offers.get(id);
+    if (pool && node) link(pool, node, rate);
   }
 
   while (augment(start, end)) {
@@ -155,6 +230,8 @@ function solve(input: PlacementInput, unpriced: readonly WorkRoute[]) {
 /** This is one verified snapshot. Free and occupied capacity have
  * separate witnesses. Ordinary offers cannot include an active item. */
 export interface PlacementSnapshot {
+  /** New placements only. Existing funded work has already been deducted. */
+  readonly offerLimits?: readonly OfferLimit[];
   machines: readonly { id: string; rate: number; occupied: number }[];
   offers: PlacementInput["offers"];
   active: readonly {
@@ -304,6 +381,10 @@ export function placeSnapshot(
     );
     return { ...limit, rate: Math.max(0, limit.rate - charged) };
   });
-  const plan = placeFleetWork({ machines, offers, routes, shared });
+  const plan = solve(
+    { machines, offers, routes, shared },
+    [],
+    snapshot.offerLimits && { rows: snapshot.offerLimits, key }
+  );
   return plan ? { ...plan, ongoing } : null;
 }

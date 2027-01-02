@@ -4,7 +4,12 @@
 connector's tool `session_tailnet_key`, through which a Claude cloud machine gets its
 one-time key for the private network.
 
-Before the call:
+The generated Codex list checks `session_tailnet_key` before the call under any configured MCP
+server name. A different tool with a similar name does not match. When trusted, the copy in
+`.codex/hooks/` refuses the request even when Claude cloud settings are present. Codex has
+no corresponding check to take a key out of a reply. The Antigravity list excludes both events.
+
+Before the call in Claude Code:
 
 | Where                                      | What the hook answers                                |
 | ------------------------------------------ | ---------------------------------------------------- |
@@ -13,9 +18,10 @@ Before the call:
 | cloud session, server from a trusted place | allows, and sets `cloudSession` to the machine's own |
 | cloud session, any other server            | nothing; Claude Code decides as usual                |
 
-The allow means no question to the person in Auto and Accept edits, unless this tool is set to
-"Always ask" for the person's connector, or to `ask` by the organization: such a setting wins
-over a hook's allow, and Claude Code asks each time. In Plan mode the allow has no effect,
+In Auto mode the allow means no question to the person, unless the organization set the tool
+to `ask`. Outside Auto mode, as in "Accept edits", a connector tool on "Needs approval" asks at
+every call, also when the hook allows it: seen on 31 December 2026. The person sets the tool to
+"Always allow" once, on the connector's Permissions page. In Plan mode the allow has no effect,
 because the call is not read-only; the machine connects once the plan is approved.
 
 After the call, in cloud sessions only, it reads the join message in the answer's first block,

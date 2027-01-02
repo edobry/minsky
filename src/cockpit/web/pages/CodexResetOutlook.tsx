@@ -123,25 +123,6 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number, reasse
   );
 }
 
-/** The overview retains the dated attribution without the planning controls. */
-export function CodexResetSummary({ view, now }: { view: ResetView; now: number }) {
-  if (!hasAnnouncement(view, now)) return null;
-  return (
-    <p className="text-sm leading-5">
-      Codex reset · <span>{timing(view, now)}</span>{" "}
-      <a
-        href={view.sourceUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="underline underline-offset-2"
-      >
-        @thsottiaux
-      </a>
-      {upcomingReset(view, now) && <span className="block">Awaiting account confirmation</span>}
-    </p>
-  );
-}
-
 export function CodexResetOutlook({
   view,
   now,
