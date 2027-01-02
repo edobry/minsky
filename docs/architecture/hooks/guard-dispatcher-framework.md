@@ -154,7 +154,11 @@ for all of them:
   without them `Edit` would also match `NotebookEdit`.
 - **A guard sees one name.** `readInput` turns the name of every tool that Minsky registers into
   `mcp__minsky__<tool>`, and `parseTranscript` does the same for the calls in a transcript. Guards
-  and `GUARD_REGISTRY` matchers compare with that name and need no change.
+  and `GUARD_REGISTRY` matchers compare with that name and need no change. The Grok terminal client
+  names the same tools `run_terminal_command`, `read_file`, `search_replace`, `write` and `grep`,
+  and names an MCP tool `<server>__<tool>`; `readInput` maps those onto the Claude and `mcp__` names
+  before any guard runs. A translated file tool's `target_file` or `path` is also copied to
+  `file_path` when that key is absent.
 
 A tool of another server that has exactly the name of a Minsky tool is checked as if it were the
 Minsky one: the hook input does not say which service is behind a server name, and a check too many

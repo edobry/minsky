@@ -637,15 +637,48 @@ export function canonicalMinskyToolName(toolName: string): string {
   return tool !== undefined && MINSKY_TOOL_NAMES.has(tool) ? `mcp__minsky__${tool}` : toolName;
 }
 
+/** Grok terminal tool names mapped onto the Claude names the guards already match. */
+const GROK_TOOL_NAMES: Readonly<Record<string, string>> = {
+  run_terminal_command: "Bash",
+  read_file: "Read",
+  search_replace: "Edit",
+  write: "Write",
+  grep: "Grep",
+};
+
+const GROK_FILE_TOOL_NAMES: ReadonlySet<string> = new Set(["Read", "Edit", "Write", "Grep"]);
+
+/**
+ * Translate a Grok terminal payload onto the names and path key Minsky guards read.
+ * Claude, Codex and Agents Window names stay as they are. Original keys are kept.
+ */
+export function normalizeHookToolPayload(payload: Record<string, unknown>): void {
+  const original = payload["tool_name"];
+  if (typeof original !== "string") return;
+
+  const grokMapped = GROK_TOOL_NAMES[original];
+  let toolName = grokMapped ?? original;
+  if (grokMapped === undefined && !toolName.startsWith("mcp__") && toolName.includes("__")) {
+    toolName = `mcp__${toolName}`;
+  }
+  payload["tool_name"] = canonicalMinskyToolName(toolName);
+
+  if (grokMapped === undefined || !GROK_FILE_TOOL_NAMES.has(grokMapped)) return;
+  const toolInput = payload["tool_input"];
+  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) return;
+  const input = toolInput as Record<string, unknown>;
+  if ("file_path" in input) return;
+  const path = input["target_file"] ?? input["path"];
+  if (typeof path === "string") input["file_path"] = path;
+}
+
 // Read hook input from stdin
 export async function readInput<T = ClaudeHookInput>(): Promise<T> {
   const raw = await Bun.stdin.json();
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const payload = raw as Record<string, unknown>;
     normalizeToolResult(payload);
-    if (typeof payload["tool_name"] === "string") {
-      payload["tool_name"] = canonicalMinskyToolName(payload["tool_name"]);
-    }
+    normalizeHookToolPayload(payload);
   }
   return raw as T;
 }
