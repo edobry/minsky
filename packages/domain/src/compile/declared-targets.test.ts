@@ -403,6 +403,12 @@ describe("this repository, with its generated outputs removed", () => {
     cpSync(join(REPO, ".minsky"), join(root, ".minsky"), { recursive: true });
     mkdirSync(join(root, ".claude"));
     cpSync(join(REPO, ".claude", "settings.json"), join(root, ".claude", "settings.json"));
+    // cursor-hooks emits supervisor-mail entries only when this script exists.
+    const mailDeliver = join("scripts", "supervisor-handover", "grok-mail", "deliver.sh");
+    if (existsSync(join(REPO, mailDeliver))) {
+      mkdirSync(join(root, "scripts", "supervisor-handover", "grok-mail"), { recursive: true });
+      cpSync(join(REPO, mailDeliver), join(root, mailDeliver));
+    }
     // Definition modules import from these.
     for (const dir of ["packages", "src", "node_modules"]) {
       symlinkSync(join(REPO, dir), join(root, dir));

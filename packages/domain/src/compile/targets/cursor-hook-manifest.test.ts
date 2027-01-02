@@ -6,6 +6,8 @@ import {
   toGrokMatcher,
 } from "./cursor-hook-manifest";
 
+const MAIL_SUMMARY = "supervisor-handover mail";
+
 describe("toGrokMatcher", () => {
   test("maps Bash to Shell and keeps Bash for Terminal UI", () => {
     expect(toGrokMatcher("Bash")).toBe("(?:Bash|Shell)");
@@ -81,21 +83,35 @@ describe("buildCursorHookManifest", () => {
     expect(parsed.hooks.preToolUse[0]?.command).toContain("block-git-gh-cli.ts");
     expect(parsed.hooks.preToolUse[0]?.failClosed).toBe(true);
     expect(result.withheld).toContain("Notification");
-    expect(result.summary).toContain("supervisor-handover mail");
-    const mailCmd = grokSupervisorMailDeliverCommand();
-    expect(parsed.hooks.postToolUse.at(-1)?.command).toBe(mailCmd);
-    expect(parsed.hooks.stop.at(-1)?.command).toBe(mailCmd);
-    expect(parsed.hooks.postToolUse.at(-1)?.timeout).toBe(30);
-    expect(mailCmd).toContain(GROK_SUPERVISOR_MAIL_DELIVER_REL);
-    expect(mailCmd).not.toContain("grok-hook-adapter");
+    expect(result.summary).not.toContain(MAIL_SUMMARY);
+    expect(parsed.hooks.postToolUse).toBeUndefined();
+    expect(parsed.hooks.stop).toBeUndefined();
   });
 
-  test("registers supervisor mail delivery even with empty Claude hooks", () => {
-    const result = buildCursorHookManifest({});
+  test("registers supervisor mail delivery only when the script is present", () => {
+    // Updating expectation: mail hooks are omitted unless includeSupervisorMail is true,
+    // so other projects that compile cursor-hooks do not get a missing deliver.sh path.
+    const result = buildCursorHookManifest({}, { includeSupervisorMail: true });
     const parsed = JSON.parse(result.json) as {
-      hooks: { postToolUse: { command: string }[]; stop: { command: string }[] };
+      hooks: { postToolUse: { command: string; timeout?: number }[]; stop: { command: string }[] };
     };
+    const mailCmd = grokSupervisorMailDeliverCommand();
     expect(parsed.hooks.postToolUse).toHaveLength(1);
     expect(parsed.hooks.stop).toHaveLength(1);
+    expect(parsed.hooks.postToolUse[0]?.command).toBe(mailCmd);
+    expect(parsed.hooks.postToolUse[0]?.timeout).toBe(30);
+    expect(mailCmd).toContain(GROK_SUPERVISOR_MAIL_DELIVER_REL);
+    expect(mailCmd).not.toContain("grok-hook-adapter");
+    expect(result.summary).toContain(MAIL_SUMMARY);
+  });
+
+  test("omits supervisor mail delivery when the script is absent", () => {
+    const result = buildCursorHookManifest({});
+    const parsed = JSON.parse(result.json) as {
+      hooks: { postToolUse?: { command: string }[]; stop?: { command: string }[] };
+    };
+    expect(parsed.hooks.postToolUse).toBeUndefined();
+    expect(parsed.hooks.stop).toBeUndefined();
+    expect(result.summary).not.toContain(MAIL_SUMMARY);
   });
 });

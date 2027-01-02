@@ -3,6 +3,9 @@
  *
  * Native format: version 1, camelCase events, Shell matchers.
  * https://docs.grok.com/build/agents-window/hooks.md
+ *
+ * Supervisor-mail entries are added only when the caller sets
+ * `includeSupervisorMail`. They are not taken from `.claude/settings.json`.
  */
 
 export type ClaudeHooksBlock = Record<
@@ -89,7 +92,10 @@ export interface CursorHookManifest {
   summary: string;
 }
 
-export function buildCursorHookManifest(hooks: ClaudeHooksBlock): CursorHookManifest {
+export function buildCursorHookManifest(
+  hooks: ClaudeHooksBlock,
+  options?: { includeSupervisorMail?: boolean }
+): CursorHookManifest {
   const grokHooks: Record<string, GrokHookEntry[]> = {};
   const withheld: string[] = [];
   let emitted = 0;
@@ -126,7 +132,8 @@ export function buildCursorHookManifest(hooks: ClaudeHooksBlock): CursorHookMani
     }
   }
 
-  const mailEntries = appendGrokSupervisorMailDelivery(grokHooks);
+  const mailEntries =
+    options?.includeSupervisorMail === true ? appendGrokSupervisorMailDelivery(grokHooks) : 0;
   emitted += mailEntries;
 
   const json = `${JSON.stringify(
@@ -146,6 +153,9 @@ export function buildCursorHookManifest(hooks: ClaudeHooksBlock): CursorHookMani
       withheld.length === 0
         ? `${CURSOR_HOOK_WITHHELD_BANNER}\n\nNo Claude hook events were withheld.\n`
         : `${CURSOR_HOOK_WITHHELD_BANNER}\n\n${withheld.map((line) => `- ${line}`).join("\n")}\n`,
-    summary: `Cursor hook list: ${emitted} entries (${mailEntries} supervisor-handover mail)`,
+    summary:
+      mailEntries > 0
+        ? `Cursor hook list: ${emitted} entries (${mailEntries} supervisor-handover mail)`
+        : `Cursor hook list: ${emitted} entries`,
   };
 }
