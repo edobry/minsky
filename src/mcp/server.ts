@@ -46,6 +46,7 @@ import { reportCodexCall, type CodexCallObserver } from "./codex-call-diagnostic
 import {
   injectCaller,
   listedSchema,
+  offloadIfSingleLockWait,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
   ASK_TOOLS_NEEDING_CALLER,
@@ -1727,14 +1728,11 @@ export class MinskyMCPServer {
             new SingleConnectionCapabilityRegistry(server);
 
           const { handler } = tool;
-          const result = await this.restart.run(() =>
-            handler(
-              request.params.arguments || {},
-              progress,
-              callerCapabilities,
-              clientCancelSignal(ctx.mcpReq.signal)
-            )
-          );
+          const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+          const sig = clientCancelSignal(ctx.mcpReq.signal);
+          const result =
+            offloadIfSingleLockWait(tool.name, args, server, agentId) ??
+            (await this.restart.run(() => handler(args, progress, callerCapabilities, sig)));
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)
           this.writeAgentIdToSession(request.params.arguments || {}, agentId).catch((err) => {
