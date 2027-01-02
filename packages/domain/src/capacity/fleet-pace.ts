@@ -62,6 +62,13 @@ export interface FleetIntervalInput extends Span {
   demand: (Clock & PlacementSnapshot) | null;
   setting: (Fact & { kind: "applied" | "plan"; evidence?: SettingEvidence | undefined }) | null;
   measured: Fact | null;
+  /** Outcome completeness for the last measured interval. Supply coverage stays separate. */
+  observedCoverage?: {
+    readonly mixId: string;
+    readonly included: readonly WorkRoute[];
+    readonly excluded: readonly WorkRoute[];
+    readonly reportedAt: number;
+  } | null;
 }
 
 export interface FleetInput {
@@ -340,6 +347,14 @@ function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
   const effectivePace = settingIssue ? null : applied(setting, context);
   const observedRate =
     past && measured && !measuredIssue ? rate(measured, "measured", measured) : null;
+  const census = past && observedRate ? input.observedCoverage : null;
+  const observedCoverage =
+    census &&
+    census.mixId === fleet.mixId &&
+    census.reportedAt === input.endAt &&
+    census.included.length > 0
+      ? census
+      : undefined;
   const reasons: Partial<
     Record<"availableRate" | "feasibleCeiling" | "effectivePace" | "observedRate", Reason>
   > = {};
@@ -362,6 +377,7 @@ function slice(input: FleetIntervalInput, past: boolean, fleet: FleetInput) {
       feasibleCeiling,
       effectivePace,
       observedRate,
+      ...(observedCoverage ? { observedCoverage } : {}),
       reasons,
       coverage: { included, missing, knownSubtotal },
       sources,

@@ -18,6 +18,7 @@ import {
   resolveReserves,
   type UseCensus,
 } from "./fleet-ledger";
+import { measureAcceptedWork, type AcceptedWorkCensus } from "./fleet-census";
 import { UNCONVERTED, type FleetEvidence, type FleetIntervalInput } from "./fleet-pace";
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
 import type { PaceGuide } from "./service-pace-guide";
@@ -69,6 +70,8 @@ export interface FleetWork {
   readonly forecast:
     | (Pick<FleetEvidence, "mix"> & Omit<FleetIntervalInput, "sources" | "startAt">)
     | null;
+  /** Independent complete account of accepted work for the interval ending at asOf. */
+  readonly accepted?: AcceptedWorkCensus | null;
 }
 
 /** An independent read at the protected host, never inferred from a job or a duty. */
@@ -714,11 +717,44 @@ function projection(
     allPaused && !(applied?.kind === "applied" && applied.upper === 0) ? null : applied;
   const endAt = Math.min(interval.endAt, authority.validUntil, work.queue.offerExpiresAt, expires);
   if (!Number.isSafeInteger(endAt) || endAt <= asOf) return null;
+  const history = missing.length ? [] : observedIntervals({ asOf, mix }, checked);
+  const current = missing.length
+    ? null
+    : measureAcceptedWork(work.accepted, {
+        projectId,
+        asOf,
+        mix,
+        revision: authority.revision,
+        authorityValidUntil: authority.validUntil,
+        roster: authority.roster,
+      });
+  const last = history.at(-1);
+  const currentHistory =
+    current && (!last || current.startAt >= last.endAt)
+      ? [
+          {
+            startAt: current.startAt,
+            endAt: current.endAt,
+            shared: null,
+            demand: null,
+            setting: null,
+            measured: current.measured,
+            observedCoverage: current.observedCoverage,
+            sources: work.routes.map(({ route, pricing }) => ({
+              route,
+              method: pricing?.method ?? ("isolated" as const),
+              query: null,
+              receipts: [],
+              windows: [],
+            })),
+          },
+        ]
+      : [];
   return {
     asOf,
     project: projectId,
     mix,
-    history: missing.length ? [] : observedIntervals({ asOf, mix }, checked),
+    history: [...history, ...currentHistory],
     outlook: [{ ...interval, demand, setting, startAt: asOf, endAt, sources }],
   };
 }

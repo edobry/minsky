@@ -343,6 +343,56 @@ test("the production source starts after access and finishes its owner read befo
   expect(calls).toEqual(["owner", "clock", "native", "protected", String(NOW)]);
 });
 
+test("the authenticated reader publishes current coverage and hides work identities", async () => {
+  const data = knownFleet(NOW);
+  const first = data.outlook[0];
+  const source = first?.sources[0];
+  if (!first || !source) throw new Error("Missing source");
+  const reading: PrivateFleetInput = {
+    ...data,
+    history: [
+      {
+        ...first,
+        startAt: NOW - 60_000,
+        endAt: NOW,
+        measured: {
+          value: 120,
+          lower: 120,
+          upper: 120,
+          mixId: data.mixId,
+          observedAt: NOW,
+          validUntil: NOW + 1,
+        },
+        observedCoverage: {
+          mixId: data.mixId,
+          included: ["codex"],
+          excluded: ["claude", "gemini", "other", "grok"],
+          reportedAt: NOW,
+        },
+      },
+    ],
+  };
+  const allowed = await call(localReq(), undefined, async () => reading);
+  expect(allowed.status).toBe(200);
+  expect(allowed.body).toMatchObject({
+    fleetPace: {
+      version: 1,
+      history: [
+        {
+          observedRate: { value: 120 },
+          observedCoverage: { mixId: data.mixId, reportedAt: NOW },
+        },
+      ],
+      outlook: [{ observedRate: null }],
+    },
+  });
+  expect(JSON.stringify(allowed.body)).not.toContain("private-owner");
+  const denied = await call(localReq({ method: "GET" }), undefined, async () => {
+    throw new Error("protected source opened");
+  });
+  expect([denied.status, denied.body]).toEqual([403, DENIED]);
+});
+
 test("a private Claude failure cannot expose a historical reading that depended on Claude", async () => {
   const data = knownFleet(NOW);
   const first = data.outlook[0];
