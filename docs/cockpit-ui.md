@@ -617,6 +617,42 @@ unavailable on the public deployment.
   which probes a tool from every provisioned server rather than assuming a
   declared server is a reachable one.
 
+### Claude only while it replies (trial)
+
+`minsky config set cockpit.drivenSession.processPerReply true`, then restart the Cockpit. From then
+on a Claude chat started on the Cockpit's page has a process only during a reply:
+
+- A reply runs on when the Cockpit restarts or crashes. The page shows all of it once the server is
+  back. If the Mac restarts or Claude itself crashes, the page says that the reply was cut off.
+- An idle chat uses no memory. The first words of a reply come about 0.8 s later than otherwise.
+- **Stop** ends the reply and the commands it runs, and the chat goes on. With no reply running, it
+  does nothing.
+- A message sent during a reply goes into that reply. If it cannot, it is marked as kept and goes out
+  next. A message that a stopped reply had not taken in is marked as not sent.
+
+A chat keeps the way it was started with, also when the switch changes. Codex chats, Telegram, and
+the threads on tasks and asks are not part of the trial.
+
+The input, the output and the messages of the last reply are in `~/.local/state/minsky/drives/`,
+readable only by you. They are replaced by the next reply. 24 hours after the last one the chat's
+folder is removed, at the latest when a Cockpit next runs. The chat itself stays and goes on with the
+next message. Claude Code's own conversation files are separate and stay.
+
+One Cockpit runs all these chats: the first one that uses the state folder. Any other says "Another
+Cockpit runs this chat" on their pages, refuses to stop them, and starts new chats the usual way. When
+the first one has ended, another takes the chats over within 30 seconds, with their replies and
+messages. Which one it is stands in `drives/.owner-<number>`, as pid and start time. Cockpits that
+share the state folder must also share the database.
+
+Every 30 seconds the Cockpit looks into the folders for unfinished work, and logs what became of each
+such chat in the line `replies picked up`. A chat that cannot be opened is tried five times. Then its
+page says why, and the sweep `claude replies` counts as failed in `/api/sweeps`. After 24 hours it is
+tried once more. What it had not finished is removed only if the database answers that the chat does
+not exist, or if it can never be opened, for example because its workspace is gone. A chat whose
+folder cannot be read costs no other chat anything.
+
+Check it with `bun scripts/verify-claude-per-reply.ts`, or with the real Claude with `--live`.
+
 ### Reopening a drive
 
 If a drive never connects and retries run out, its tab shows an error and stays
@@ -919,7 +955,8 @@ minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 per-session WebSocket. A Codex drive that cannot start returns `503` with `{ error }`, which
 names the cause. Correct it and send the request again. A Claude Code drive that cannot start
 still returns `201`, with `status: "unrecoverable"`. Companions: `POST /api/driven-session/:id/stop`
-(graceful stop), `GET /api/driven-session` (registry snapshot, same row
+(graceful stop; for a chat of the trial above it ends the reply and not the chat, and answers `500`
+if that failed and `409` if another Cockpit runs the chat), `GET /api/driven-session` (registry snapshot, same row
 shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart
 gate; see `docs/architecture/cockpit.md`'s Operator endpoints table for
@@ -962,8 +999,9 @@ demonstrably idle. Liveness comes from the hook-fed presence signal
 
 A `409` body carries `{ refused: true, presence, reason, message }`, where
 `message` is operator-facing prose explaining the risk — render it rather than
-the reason code. `reason` is one of `live-writer`, `awaiting-human`,
-`possibly-wedged`, `no-telemetry`. A presence store that is unreachable refuses
+the reason code. `reason` is one of `live-writer`, `awaiting-human`, `possibly-wedged`,
+`live-elsewhere`, `roster-unknown`, `own-chat` (a chat of the Cockpit has it and cannot be opened) or
+`no-telemetry`. A presence store that is unreachable refuses
 as `no-telemetry` rather than admitting.
 
 **History replay:** the drive channel replays an attached conversation's on-disk history,

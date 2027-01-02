@@ -44,9 +44,13 @@ import {
   DEFAULT_HARNESS_KIND,
   DEFAULT_PERMISSION_MODE,
   DEFAULT_TRANSPORT_ID,
+  DRIVEN_OPERATOR_INPUT_EVENT_TYPE,
   TRANSPORT_ID_ACP,
+  TRANSPORT_ID_CLAUDE_PER_REPLY,
 } from "./driver-transport";
 import { ClaudeStreamJsonTransport } from "./claude-transport";
+import { ClaudeReplyTransport } from "./claude-reply-transport";
+import { stopUnopenedChat } from "./claude-reply-boot";
 import { driveTransport, driveSelectionError } from "./drive-auth";
 import type { PreparedCodexAdapter } from "./codex-drive-launch";
 import { HARNESS_KIND_CODEX } from "@minsky/domain/storage/schemas/driven-session-defaults";
@@ -121,20 +125,6 @@ export interface DrivenSessionSubscriber {
 /** Bounds the in-memory event log per session — generous, avoids unbounded
  * growth on a long-lived multi-turn session. */
 const MAX_EVENT_LOG = 2000;
-
-/**
- * Synthetic frame type for an operator turn sent through the composer
- * (mt#3372). Minsky-namespaced like the other host-synthesized frames
- * (`minsky_exit` / `minsky_error` / `minsky_unrecoverable`) so it can never
- * collide with an upstream event type.
- *
- * The frontend reducer matches this literal in
- * `web/lib/driven-session-accumulator.ts` rather than importing it: that module
- * is deliberately dependency-free so it bundles into the browser, and this one
- * pulls in node child-process machinery. Same hand-kept-in-sync arrangement the
- * existing `minsky_*` frame types already use.
- */
-export const DRIVEN_OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
 
 export interface DrivenSessionRecord {
   /**
@@ -278,9 +268,12 @@ export interface DrivenSessionRecord {
    * just the first.
    */
   readonly needsHistoryReplay: boolean;
-  /** When {@link resumeDrivenSession} started this driver. Its log has the turns since then, so the
-   * history sent beside it ends here. */
+  /** When {@link resumeDrivenSession} started this driver, or when the reply it found running began.
+   * Its log has the turns since then, so the history sent beside it ends here. */
   readonly resumedAt?: string;
+  /** The messages of the reply that was found running, or that still waited for one. A page that was
+   * open all along shows them already. */
+  readonly logStartsWith?: readonly string[];
 }
 
 export class DrivenSessionRegistry {
@@ -386,6 +379,14 @@ function appendEvent(record: DrivenSessionRecord, payload: Record<string, unknow
   }
 }
 
+/** Show something on the page of a drive that did not come from its driver. */
+export function tellDrivenSession(
+  record: DrivenSessionRecord,
+  payload: Record<string, unknown>
+): void {
+  appendEvent(record, payload);
+}
+
 function classifyExit(
   record: DrivenSessionRecord,
   code: number | null,
@@ -436,12 +437,15 @@ export function hasLiveSessionDriver(record: DrivenSessionRecord): boolean {
  *     live turn to interrupt, that is exactly the case the mt#3038 resume
  *     machinery exists to recover, not a reason to defer a restart.
  *
+ * A chat whose replies outlive the daemon (mt#7117) is left out too: a restart does not hurt it.
+ *
  * A freshly-spawned Claude Code record with NO events yet (before the transport's first
  * observed event, e.g. its `system`/`init` signal) counts as mid-turn: its
  * first turn is already in flight and has not reached a terminal event.
  */
 export function isDrivenSessionMidTurn(record: DrivenSessionRecord): boolean {
   if (isTerminalStatus(record.status) || record.status === "reconnecting") return false;
+  if (record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY) return false;
   if (record.transportId === TRANSPORT_ID_ACP)
     return record.openTurns > 0 || record.harnessSessionId === null;
   const last = record.eventLog[record.eventLog.length - 1];
@@ -492,6 +496,9 @@ const ACP_DRIVER_TRANSPORT_FACTORY: DriverTransportFactory = (overrides) =>
 const DRIVER_TRANSPORT_FACTORIES: Readonly<Record<string, DriverTransportFactory>> = {
   [DEFAULT_TRANSPORT_ID]: DEFAULT_DRIVER_TRANSPORT_FACTORY,
   [TRANSPORT_ID_ACP]: ACP_DRIVER_TRANSPORT_FACTORY,
+  // It starts no process through `spawnFn`: the pipe and the output file are the point of it.
+  [TRANSPORT_ID_CLAUDE_PER_REPLY]: ({ command, getAnthropicApiKey }) =>
+    new ClaudeReplyTransport({ command, getAnthropicApiKey }),
 };
 
 type SelectDriverTransportResult =
@@ -866,6 +873,7 @@ export function startDrivenSession(opts: StartDrivenSessionOptions): StartDriven
   const { transport } = selected;
 
   const spawnResult = transport.spawn({
+    localId,
     cwd: opts.cwd,
     permissionMode,
     authMode,
@@ -987,6 +995,8 @@ export interface DrivenSessionResumeSource {
   startedAt: string;
   /** The PRE-swap generation counter; the new record's is `previous.driverGeneration + 1`. */
   driverGeneration: number;
+  /** See `DriverTransportResumeOptions.nextCostRow`. */
+  nextCostRow?: number;
   /** The principal-selected model alias (mt#3040) from the original launch — preserved
    * across the resume so it doesn't silently fall back to the CLI's default. */
   model?: string | null;
@@ -1109,6 +1119,7 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     env: opts.env,
     localId: previous.localId,
     driverGeneration: previous.driverGeneration,
+    nextCostRow: previous.nextCostRow,
   });
 
   const failedResume = (reason: string) => {
@@ -1185,7 +1196,8 @@ export function resumeDrivenSession(opts: ResumeDrivenSessionOptions): StartDriv
     // Attached-from-disk or resumed: prior history is on disk, never in this
     // record's log (mt#3453).
     needsHistoryReplay: true,
-    resumedAt: new Date().toISOString(),
+    resumedAt: spawnResult.logStartsAt ?? new Date().toISOString(),
+    logStartsWith: spawnResult.logStartsWith,
     costHistory: [],
     openTurns: 0,
     subscribers: new Set(),
@@ -1444,14 +1456,22 @@ export function sendDrivenSessionInput(
  * a no-op against an already-terminal record (idempotent), and marking
  * `stopRequested` so a subsequent exit classifies as `"exited"`, not
  * `"crashed"` (see `classifyExit`).
+ *
+ * False when a running reply could not be stopped and runs on (mt#7117).
  */
 export function stopDrivenSession(
   record: DrivenSessionRecord,
   opts: { graceMs?: number } = {}
-): void {
-  if (isTerminalStatus(record.status)) return;
+): boolean {
+  // Not opened: the record has no driver, and its reply can run all the same, whatever its status.
+  if (record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY && !hasLiveSessionDriver(record)) {
+    return stopUnopenedChat(record.localId) === "done";
+  }
+  if (isTerminalStatus(record.status)) return true;
+  if (record.transport.stopReply) return record.transport.stopReply(record.proc) === "done";
   record.stopRequested = true;
   record.transport.stop(record.proc, opts);
+  return true;
 }
 
 /**

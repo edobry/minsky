@@ -802,6 +802,9 @@ cockpit:
   `http://localhost/…`, so the tray deliberately fails closed here. This is not a
   practical restriction: the daemon serves plain HTTP on loopback, and binding 80 needs root.
 
+- `cockpit.drivenSession.processPerReply` — optional, defaults to `false`. A trial: Claude chats
+  started on the Cockpit's page get a process only while they reply. Takes effect for new chats after
+  a restart of the Cockpit. See `docs/cockpit-ui.md`, "Claude only while it replies".
 - `cockpit.allowedHosts` — optional, defaults to `[]` (no extra hosts; loopback-only behavior). Environment override: `MINSKY_COCKPIT_ALLOWED_HOSTS` → comma-separated
   list, e.g. `MINSKY_COCKPIT_ALLOWED_HOSTS=my-node.tail1234.ts.net`.
 - A request whose `Host` matches an entry here is also, by construction, treated as arriving

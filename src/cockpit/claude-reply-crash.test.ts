@@ -1,0 +1,261 @@
+/**
+ * The per-reply transport (mt#7117) when a Cockpit dies, at each step of a reply. See ./testing/claude-reply-chat.ts.
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- named pipes, renames and hard links are the subject */
+import { describe, expect, test } from "bun:test";
+import { closeSync, constants, openSync, readFileSync, writeFileSync, writeSync } from "fs";
+import { ChatFolder, type ReplyFiles } from "./claude-reply-folder";
+import { isPresent, startReplyProcess } from "./claude-reply-process";
+import { findConversationFile } from "./claude-reply-transport";
+import {
+  REFUSED,
+  ENDED,
+  Cockpit,
+  base,
+  command,
+  conversation,
+  env,
+  folder,
+  noProcessLeft,
+  replyOver,
+  savedMessages,
+  starts,
+  until,
+  useStandIn,
+} from "./testing/claude-reply-chat";
+
+useStandIn();
+
+/** Everything the page shows of the reply, from the view of one Cockpit. */
+function shown(cockpit: Cockpit) {
+  return {
+    asked: cockpit.frames("minsky_operator_input").map((frame) => frame["text"]),
+    answers: cockpit.answers(),
+    refused: cockpit.frames(REFUSED).map((frame) => frame["text"]),
+  };
+}
+
+/** A chat whose last Cockpit is gone, with nothing sent yet. */
+function chatWithoutCockpit(): ChatFolder {
+  folder().open(crypto.randomUUID());
+  return folder();
+}
+
+function message(text: string) {
+  const id = crypto.randomUUID();
+  const content = [{ type: "text", text }];
+  const line = JSON.stringify({ type: "user", uuid: id, message: { role: "user", content } });
+  return { id, text, line };
+}
+
+function start(files: ReplyFiles): void {
+  const flag = findConversationFile(conversation(), env) ? "--resume" : "--session-id";
+  startReplyProcess(files, { command, args: [flag, conversation()], cwd: base, env });
+}
+
+function write(files: ReplyFiles, text: string): void {
+  const fd = openSync(files.path("in"), constants.O_RDWR | constants.O_NONBLOCK);
+  writeSync(fd, new TextEncoder().encode(text));
+  closeSync(fd);
+}
+
+async function nextCockpitAnswers(text: string, processes: number): Promise<Cockpit> {
+  const cockpit = new Cockpit(conversation());
+  await until("the answer", () => cockpit.answers().length > 0);
+  await until("no process", noProcessLeft);
+  await until("the reply is over", () => folder().current()?.ended() !== null);
+  expect(shown(cockpit)).toEqual({ asked: [text], answers: [`answer to ${text}`], refused: [] });
+  expect(savedMessages()).toEqual([text]);
+  expect(starts()).toHaveLength(processes);
+  return cockpit;
+}
+
+describe("when the Cockpit dies", () => {
+  test("after the message was accepted, before the reply was begun", async () => {
+    chatWithoutCockpit().enqueue(message("one"));
+    await nextCockpitAnswers("one", 1);
+  });
+
+  test("before the start", async () => {
+    const chat = chatWithoutCockpit();
+    chat.enqueue(message("one"));
+    expect(chat.claimNext()?.n).toBe(1);
+    await nextCockpitAnswers("one", 1);
+    expect(folder().current()?.n).toBe(2);
+  });
+
+  test("after the start, before it could write anything down", async () => {
+    const chat = chatWithoutCockpit();
+    chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    if (!files) throw new Error("not claimed");
+    start(files);
+    await nextCockpitAnswers("one", 1);
+    expect(folder().current()?.n).toBe(1);
+  });
+
+  test("while a start is under way that comes too late", async () => {
+    const chat = chatWithoutCockpit();
+    chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    if (!files) throw new Error("not claimed");
+    expect(files.settleNeverStarted()).toBe(true);
+    start(files);
+    await nextCockpitAnswers("one", 1);
+  });
+
+  test("while it wrote the first message", async () => {
+    const chat = chatWithoutCockpit();
+    const { name, line } = chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    if (!files) throw new Error("not claimed");
+    start(files);
+    expect(files.claimWrite(name)).toBe(true);
+    write(files, line.slice(0, 20));
+    await nextCockpitAnswers("one", 2);
+  });
+
+  test("after the first message was written, before that was written down", async () => {
+    const chat = chatWithoutCockpit();
+    const { name, line } = chat.enqueue(message("one"));
+    const files = chat.claimNext();
+    if (!files) throw new Error("not claimed");
+    start(files);
+    files.claimWrite(name);
+    write(files, `${line}\n`);
+    await nextCockpitAnswers("one", 1);
+  });
+
+  test("while it wrote a message into a running reply", async () => {
+    const first = new Cockpit();
+    first.send("slow 10");
+    await until("text", () => first.frames("stream_event").length > 1);
+    await first.die();
+    const chat = folder();
+    const { name, line } = chat.enqueue(message("two"));
+    const files = chat.current();
+    files?.claimWrite(name);
+    if (files) write(files, line.slice(0, 20));
+
+    const second = new Cockpit(conversation());
+    second.send("three");
+    await replyOver(2);
+    await until("no process", noProcessLeft);
+    expect(shown(second).answers[0]).toBe("answer to slow 10");
+    expect(savedMessages()).toEqual(["slow 10", "two", "three"]);
+    expect(shown(second).refused).toEqual([]);
+    expect(second.frames("minsky_input_kept").map((frame) => frame["text"])).toContain("three");
+  });
+
+  test("during the reply: it runs on, and is shown whole and once", async () => {
+    const first = new Cockpit();
+    first.send("slow 12");
+    await until("text", () => first.frames("stream_event").length > 2);
+    await first.die();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const second = new Cockpit(conversation());
+    expect(second.logStartsAt).toBe(folder().current()?.meta().startedAt ?? "none");
+    second.send("and more");
+    await until("the answer", () => second.answers().length > 0);
+    await replyOver(1);
+    expect(shown(second)).toEqual({
+      asked: ["slow 12"],
+      answers: ["answer to slow 12 + and more"],
+      refused: [],
+    });
+    expect(starts()).toHaveLength(1);
+    expect(noProcessLeft()).toBe(true);
+  });
+
+  test("between the end of the reply and the end of its process", async () => {
+    const first = new Cockpit();
+    first.send("slow 4");
+    await until("text", () => first.frames("stream_event").length > 1);
+    await first.die();
+    const output = folder().current()?.path("out.jsonl") ?? "";
+    await until("the result", () =>
+      (readFileSync(output, "utf8") as string).includes('"type":"result"')
+    );
+    expect(noProcessLeft()).toBe(false);
+    const second = await nextCockpitAnswers("slow 4", 1);
+    expect(second.costRows()).toEqual([0]);
+  });
+
+  test("after the process ended, before the reply was settled", async () => {
+    const first = new Cockpit();
+    first.send("slow 4");
+    await until("the result", () => first.frames("result").length > 0);
+    await first.die();
+    for (const { pid } of starts()) if (isPresent(pid)) process.kill(pid, "SIGTERM");
+    await until("no process", noProcessLeft);
+    const second = await nextCockpitAnswers("slow 4", 1);
+    // Expected no second report before. The first one may not have reached the database, so it is
+    // made again under the same number, and the database keeps one.
+    expect(first.costRows()).toEqual([0]);
+    expect(second.costRows()).toEqual([0]);
+    second.send("next");
+    await replyOver(2);
+    expect(second.costRows()).toEqual([0, 1]);
+  });
+
+  test("and Claude ended with it, as after a restart of the Mac: it says the reply was cut off", async () => {
+    const first = new Cockpit();
+    first.send("slow 50");
+    await until("text", () => first.frames("stream_event").length > 1);
+    await first.die();
+    for (const { pid } of starts()) process.kill(pid, "SIGKILL");
+    await until("no process", noProcessLeft);
+    const second = new Cockpit(conversation());
+    await until("the notice", () => second.frames(ENDED).length > 0);
+    expect(second.frames(ENDED)[0]?.["how"]).toBe("cut-off");
+    expect(shown(second)).toEqual({ asked: ["slow 50"], answers: [], refused: [] });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(starts()).toHaveLength(1);
+  });
+
+  test("a pid that went to another program is left alone", async () => {
+    const first = new Cockpit();
+    first.send("slow 50");
+    await until("text", () => first.frames("stream_event").length > 1);
+    await first.die();
+    for (const { pid } of starts()) process.kill(pid, "SIGKILL");
+    const other = Bun.spawn(["sleep", "60"]);
+    writeFileSync(folder().current()?.path("pid") ?? "", `${other.pid} Thu Jan 1 00:00:00 2026`);
+    const second = new Cockpit(conversation());
+    await until("the notice", () => second.frames(ENDED).length > 0);
+    expect(isPresent(other.pid)).toBe(true);
+    other.kill();
+    await other.exited;
+  });
+});
+
+test("a second start of the same reply ends without running Claude", async () => {
+  folder().open(crypto.randomUUID());
+  const files = folder().claimNext();
+  if (!files) throw new Error("not claimed");
+  const args = ["--session-id", conversation()];
+  const start = () => startReplyProcess(files, { command, args, cwd: base, env });
+  for (let i = 0; i < 5; i++) start();
+  await until("a start", () => starts().length > 0);
+  // One that comes when the first already runs.
+  start();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(starts()).toHaveLength(1);
+  expect(files.process()?.pid).toBe(starts()[0]?.pid ?? -1);
+});
+
+test("what a stop gave back is said again, and not sent, by the next Cockpit", async () => {
+  const chat = chatWithoutCockpit();
+  const waiting = chat.enqueue(message("not this"));
+  const files = chat.claimNext();
+  // It wrote down what it was about to give back, and ended before it had removed it.
+  const end = { at: new Date().toISOString(), how: "stopped" as const, nextTurn: 0 };
+  files?.end({ ...end, refused: [waiting.id] });
+  const cockpit = new Cockpit(conversation());
+  await until("the refusal", () => cockpit.frames(REFUSED).length > 0);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(shown(cockpit).refused).toEqual(["not this"]);
+  expect(starts()).toHaveLength(0);
+  expect(chat.waiting()).toEqual([]);
+});

@@ -54,7 +54,13 @@
  * - `minsky_unrecoverable` — the terminal frame of a drive that cannot be resumed.
  * - `minsky_history` — the saved turns from before this driver's event log.
  * - `minsky_input_refused` — a message that reached the server when the drive had
- *   no process. Shown as not sent, so that its text is not lost.
+ *   no process, or that a stopped reply never took in. Shown as not sent, so that its
+ *   text is not lost.
+ * - `minsky_input_kept` — a message the running reply could not take. It goes out next. The note
+ *   goes with `minsky_input_taken`, once Claude has the message, or when it is refused.
+ * - `minsky_stop_failed` — the reply could not be stopped and may run on.
+ * - `minsky_reply_ended` — a reply that was stopped (`how: "stopped"`) or broke off
+ *   (`"cut-off"`, with `error`) in a chat that goes on (mt#7117).
  *
  * Over ACP (Codex), which has none of the Claude Code frames above:
  *
@@ -83,6 +89,12 @@ import { SYNTHETIC_MODEL_SENTINEL } from "@minsky/domain/ai/dispatch-models";
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
+
+/** Begins the id of each block that shows a message the person sent. */
+const STOP_FAILED = "The reply could not be stopped. It may still be running.";
+export const OPERATOR_BLOCK = "driven:message:";
+/** Begins the id of a note about a message that waits for the next reply. */
+export const KEPT_BLOCK = "driven:kept:";
 
 /**
  * Session-lifecycle status derived purely from the event stream (no
@@ -199,7 +211,7 @@ interface ActiveTurnAccumulator {
  * The two are concatenated at READ time rather than merged on arrival so the
  * result does not depend on when the async history frame lands. Ids cannot
  * collide — history blocks carry a `:replay:` id namespace and live blocks a
- * `driven:turn:` one — so a turn can never appear in both halves.
+ * `driven:turn:`, {@link OPERATOR_BLOCK} or {@link KEPT_BLOCK} one — so a turn can never appear in both halves.
  */
 export function allDrivenBlocks(
   state: Pick<DrivenAccumulatorState, "historyBlocks" | "blocks">
@@ -299,6 +311,15 @@ function renderTurnBlock(
     timestamp,
     rawJsonlType: "assistant",
   };
+}
+
+/** Without the note about one message, or without all of them. */
+export function withoutKeptNote(
+  blocks: SessionContextSnapshotBlock[],
+  messageId: unknown = ""
+): SessionContextSnapshotBlock[] {
+  const note = `${KEPT_BLOCK}${String(messageId)}`;
+  return blocks.filter(({ id }) => !id.startsWith(note));
 }
 
 /** Append-or-replace-in-place a block by id, preserving array position on replace (chronological order comes from first-insertion position). */
@@ -700,7 +721,7 @@ export function foldDrivenSessionEvent(
       const text = typeof payload["text"] === "string" ? payload["text"] : "";
       const turnSeq = state.turnSeq + 1;
       const block: SessionContextSnapshotBlock = {
-        id: `driven:turn:${turnSeq}`,
+        id: `${OPERATOR_BLOCK}${turnSeq}`,
         type: "user-prompt",
         source: "observed",
         content: { role: "user", content: [{ type: "text", text }] },
@@ -727,11 +748,29 @@ export function foldDrivenSessionEvent(
       };
     }
 
+    case "minsky_reply_ended": {
+      return {
+        ...state,
+        activeTurn: null,
+        errorMessage: typeof payload["error"] === "string" ? payload["error"] : null,
+        interactionState: "awaiting-input",
+      };
+    }
+
+    case "minsky_stop_failed":
+      return { ...state, errorMessage: STOP_FAILED };
+
+    case "minsky_input_taken":
+      return { ...state, blocks: withoutKeptNote(state.blocks, payload["id"]) };
+
+    case "minsky_input_kept":
     case "minsky_input_refused": {
       const turnSeq = state.turnSeq + 1;
-      const text = `[Not sent] ${String(payload["text"] ?? "")}`;
+      const kept = type === "minsky_input_kept";
+      const label = kept ? "[Kept, goes out after this reply]" : "[Not sent]";
+      const text = `${label} ${String(payload["text"] ?? "")}`;
       const block: SessionContextSnapshotBlock = {
-        id: `driven:turn:${turnSeq}`,
+        id: kept ? `${KEPT_BLOCK}${String(payload["id"])}` : `driven:turn:${turnSeq}`,
         type: "user-prompt",
         source: "observed",
         content: { role: "user", content: [{ type: "text", text }] },
@@ -739,7 +778,9 @@ export function foldDrivenSessionEvent(
         turnIndex: turnSeq,
         rawJsonlType: "user",
       };
-      return { ...state, blocks: upsertBlock(state.blocks, block), turnSeq };
+      const id = payload["id"];
+      const before = kept || id === undefined ? state.blocks : withoutKeptNote(state.blocks, id);
+      return { ...state, blocks: upsertBlock(before, block), turnSeq };
     }
 
     // Codex has no `system`/`init` frame. The transport names the conversation instead.
@@ -782,7 +823,12 @@ export function foldDrivenSessionEvent(
         durationMs: typeof payload["duration_ms"] === "number" ? payload["duration_ms"] : undefined,
         numTurns: typeof payload["num_turns"] === "number" ? payload["num_turns"] : undefined,
       };
-      return { ...state, resultSummary: summary, interactionState: "awaiting-input" };
+      return {
+        ...state,
+        resultSummary: summary,
+        interactionState: "awaiting-input",
+        errorMessage: state.errorMessage === STOP_FAILED ? null : state.errorMessage,
+      };
     }
 
     case "minsky_exit": {

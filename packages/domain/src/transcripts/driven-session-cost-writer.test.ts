@@ -100,6 +100,15 @@ const BASE_INPUT: DrivenSessionCostWriteInput = {
 };
 
 describe("writeDrivenSessionCost", () => {
+  test("writes a turn that is reported twice once, when asked to", async () => {
+    const stores = makeStores();
+    const db = asPg({ ...makeDb(stores), execute: async () => stores.rows } as FakeDb);
+    const input = { ...BASE_INPUT, onlyOnce: true };
+    await writeDrivenSessionCost(db, input);
+    expect(await writeDrivenSessionCost(db, input)).toBe("written");
+    expect(stores.rows).toHaveLength(1);
+  });
+
   test("writes a row with all fields, converting totalCostUsd to a fixed-6dp string", async () => {
     const stores = makeStores();
     const outcome = await writeDrivenSessionCost(asPg(makeDb(stores)), BASE_INPUT);

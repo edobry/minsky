@@ -404,7 +404,8 @@ function wireDrivenSessionSocket(
   if (record.needsHistoryReplay && record.harnessSessionId) {
     // First of all, so a page that was open across a daemon restart knows that its old turns are
     // now part of the saved history.
-    ws.send(JSON.stringify({ type: "minsky_driver", generation: record.driverGeneration }));
+    const { driverGeneration: generation, logStartsWith: startsWith } = record;
+    ws.send(JSON.stringify({ type: "minsky_driver", generation, startsWith }));
     void sendReplayHistory(ws, record, codexSessionsRoot);
   }
 
@@ -489,7 +490,9 @@ function wireDrivenSessionSocket(
     if (parsed !== null && typeof parsed === "object") {
       const obj = parsed as Record<string, unknown>;
       if (obj["type"] === "stop") {
-        stopDrivenSession(record);
+        if (!stopDrivenSession(record) && ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: "minsky_stop_failed" }));
+        }
         return;
       }
       if (typeof obj["text"] === "string") {

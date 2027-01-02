@@ -37,7 +37,10 @@ import { emitSessionStartedEvent } from "../adapters/shared/commands/session/wor
 import { randomUUID } from "crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
-import type { AttachRefusalReason } from "@minsky/domain/conversation-run-state/attach-admissibility";
+import {
+  attachRefusalMessage,
+  type AttachRefusalReason,
+} from "@minsky/domain/conversation-run-state/attach-admissibility";
 import type {
   RosterClassification,
   RosterHolder,
@@ -58,6 +61,8 @@ import {
   drivenSessionRegistry,
   resumeDrivenSession,
   buildReconnectingDrivenSessionRecord,
+  hasLiveSessionDriver,
+  tellDrivenSession,
   missingCwdReason,
   probeSpawnCwdAsync,
   type DriverAuthMode,
@@ -70,7 +75,26 @@ import {
 } from "./driven-session-host";
 import { prepareCodexDrive } from "./codex-drive-launch";
 import { drivenSessionMcpServerNames } from "./driven-session-mcp-servers";
+import {
+  chatOfConversation,
+  chatsAreLoaded,
+  hasUnfinishedWork,
+  pickUpReplies,
+  type PickUpRepliesDeps,
+  withKnownConversation,
+} from "./claude-reply-boot";
+import { ReplyDriver } from "./claude-reply-driver";
+import { claimTrialChats, OTHER_OWNER } from "./claude-reply-owner";
+import { drivesRoot } from "./claude-reply-folder";
+import { exists } from "./claude-reply-files";
+import { TRANSPORT_ID_CLAUDE_PER_REPLY } from "./driver-transport";
+import {
+  isDrivenSessionSaved,
+  nextCostRowOf,
+  savedReplyChatOf,
+} from "@minsky/domain/transcripts/driven-session-registry-store";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
+import { getLoggableErrorSummary } from "@minsky/domain/schemas/error";
 import {
   getServerSessionProvider,
   getServerTaskService,
@@ -465,6 +489,8 @@ export function createDrivenResultObserver(
           durationApiMs: summary.durationApiMs,
           numTurns: summary.numTurns,
           modelUsage: summary.modelUsage,
+          // This one reports a result again when a restart comes in between.
+          ...(record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY ? { onlyOnce: true } : {}),
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -622,6 +648,8 @@ export interface LoadPersistedDrivenSessionsDeps {
    * it, asserting a 15s bound would cost 15s.
    */
   timeoutSignal?: (ms: number) => Promise<{ timedOut: true }>;
+  /** Pick up replies that ran on while no Cockpit did (mt#7117). Test seam. */
+  pickUpReplies?: typeof pickUpReplies;
 }
 
 /**
@@ -813,6 +841,7 @@ async function persistBootTerminalVerdict(
 export type ReconcileStage =
   | "resolve-db"
   | "list-rows"
+  | "chat-folder"
   | "cwd-probe"
   | "sessionDriver-probe"
   | "persist-verdict";
@@ -966,7 +995,10 @@ export const getBootReconciliationDb = createCachedSqlDbGetter({ cacheNegative: 
  * never got a harness session id linked — spawn-died-before-init, R1 delta
  * #2) — WITHOUT spawning anything (R1 delta #6, lazy-resume-only: a respawn
  * only happens later, via {@link orchestrateDrivenSessionResume} on an
- * operator action or client reconnect). Call once at daemon startup, after
+ * operator action or client reconnect). The one exception is a chat with a
+ * process per reply (mt#7117): once every row is registered, those with
+ * unfinished work are opened, which starts Claude if a message still waits.
+ * That step cannot fail or hold up the loading. Call once at daemon startup, after
  * persistence is confirmed ready. Never throws; a failure here means the
  * daemon boots with an empty registry (the pre-mt#3038 behavior), not a
  * crashed boot.
@@ -996,7 +1028,44 @@ export async function loadPersistedDrivenSessions(
   // outcome kind cannot be added with no line at all — the describer owns the
   // level, and this call site owns nothing it could forget.
   log[level](message);
+  const registry = deps.registry ?? drivenSessionRegistry;
+  const pickUp = deps.pickUpReplies ?? pickUpReplies;
+  await pickUp(replyChatDeps(registry)).catch((err: unknown) => {
+    log.error(`[driven-session] could not pick up replies: ${getLoggableErrorSummary(err)}`);
+  });
+  chatsAreLoaded();
   return outcome.kind === "loaded" ? outcome.count : 0;
+}
+
+/** How chats with a process per reply are looked at, opened and given up (mt#7117). */
+export function replyChatDeps(
+  registry: DrivenSessionRegistry,
+  // For both questions, and not the shared handle: that one stays empty for good after one failure,
+  // and a chat that only looks missing would have its unsent messages removed.
+  getDb: NonNullable<OrchestrateDrivenSessionResumeDeps["getDb"]> = getBootReconciliationDb
+): PickUpRepliesDeps {
+  return {
+    isOpen: (localId) => {
+      const record = registry.get(localId);
+      return (
+        record !== undefined && hasLiveSessionDriver(record) && record.proc instanceof ReplyDriver
+      );
+    },
+    resume: (localId) => orchestrateDrivenSessionResume(localId, { registry, getDb }),
+    isSaved: async (localId) => {
+      const db = await getDb();
+      if (!db) throw new Error(await describeServerPersistenceUnavailability());
+      return isDrivenSessionSaved(db, localId);
+    },
+    giveUp: (localId, reason) => {
+      const record = registry.get(localId);
+      if (!record) return;
+      const error =
+        `This chat could not be opened: ${reason}. Reload the page to try again. ` +
+        "A message that was not sent is kept.";
+      tellDrivenSession(record, { type: "minsky_reply_ended", how: "cut-off", error });
+    },
+  };
 }
 
 /**
@@ -1041,12 +1110,17 @@ export async function reconcilePersistedDrivenSessions(
     if (rowsResult.timedOut) {
       return { kind: "timed-out", stage: "list-rows", timeoutMs: stageTimeoutMs };
     }
-    const rows = rowsResult.value;
     const registry = deps.registry ?? drivenSessionRegistry;
     // Which per-row stages degraded, if any. Collected rather than logged
     // per-row: twenty wedged rows should produce one honest summary line, not
     // twenty lines an operator scrolls past.
     const degraded: ReconcileStage[] = [];
+    const rows = rowsResult.value.flatMap((saved) => {
+      const row = withKnownConversation(saved);
+      // Neither registered nor given up: opening its page looks again.
+      if (!row) degraded.push("chat-folder");
+      return row ? [row] : [];
+    });
     /** Rows persisted `exited` and skipped rather than registered (mt#4255). */
     let retired = 0;
 
@@ -1160,25 +1234,11 @@ export async function reconcilePersistedDrivenSessions(
           continue;
         }
       }
-      const record = buildReconnectingDrivenSessionRecord({
-        localId: row.localId,
-        harnessSessionId: row.harnessSessionId,
-        // mt#4935: carried forward from the persisted row, never re-derived
-        // to a default — a rehydrated record must report what it actually
-        // is, not what most rows happen to be.
-        harnessKind: row.harnessKind,
-        transportId: row.transportId,
-        harnessConversationId: row.harnessConversationId,
-        authMode: row.authMode as DriverAuthMode,
-        cwd: row.cwd,
-        permissionMode: row.permissionMode as PermissionMode,
-        taskId: row.taskId,
-        minskySessionId: row.minskySessionId,
-        status: resumable ? "reconnecting" : "unrecoverable",
-        unrecoverableReason,
-        driverGeneration: row.driverGeneration,
-        startedAt: row.startedAt.toISOString(),
-      });
+      const record = recordOf(
+        row,
+        resumable ? "reconnecting" : "unrecoverable",
+        unrecoverableReason
+      );
       registry.register(record);
 
       // mt#3269 — WRITE THE VERDICT BACK, for the unrecoverable case only.
@@ -1222,7 +1282,7 @@ export async function reconcilePersistedDrivenSessions(
     // `empty` is a DISTINCT outcome, not a zero-count `loaded` (mt#4103). It
     // used to log nothing at all, which made "nothing to load" and "never
     // finished" the same observation.
-    if (rows.length === 0) return { kind: "empty" };
+    if (rowsResult.value.length === 0) return { kind: "empty" };
     // `count` is rows REGISTERED, so a retired row is not counted as loaded
     // (mt#4255) — see the field's own docblock for why an all-retired run is
     // still `loaded` with `count: 0` rather than `empty`.
@@ -1230,6 +1290,33 @@ export async function reconcilePersistedDrivenSessions(
   } catch (err) {
     return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/** A saved drive as the registry lists it before it is opened. */
+function recordOf(
+  row: import("@minsky/domain/storage/schemas/driven-sessions-schema").DrivenSessionRow,
+  status: "reconnecting" | "unrecoverable",
+  unrecoverableReason: string | null = null
+): DrivenSessionRecord {
+  return buildReconnectingDrivenSessionRecord({
+    localId: row.localId,
+    harnessSessionId: row.harnessSessionId,
+    // mt#4935: carried forward from the persisted row, never re-derived
+    // to a default — a rehydrated record must report what it actually
+    // is, not what most rows happen to be.
+    harnessKind: row.harnessKind,
+    transportId: row.transportId,
+    harnessConversationId: row.harnessConversationId,
+    authMode: row.authMode as DriverAuthMode,
+    cwd: row.cwd,
+    permissionMode: row.permissionMode as PermissionMode,
+    taskId: row.taskId,
+    minskySessionId: row.minskySessionId,
+    status,
+    unrecoverableReason,
+    driverGeneration: row.driverGeneration,
+    startedAt: row.startedAt.toISOString(),
+  });
 }
 
 /** A Codex drive that crashed with its conversation known. Nothing about it is terminal: the cause
@@ -1278,6 +1365,10 @@ export interface OrchestrateDrivenSessionResumeDeps {
     import("@minsky/domain/storage/schemas/driven-sessions-schema").DrivenSessionRow | null
   >;
   withResumeLock?: typeof import("@minsky/domain/transcripts/driven-session-registry-store").withDrivenSessionResumeLock;
+  /** Whether this Cockpit owns the chats with a process per reply, or can (mt#7117). Test seam. */
+  claimTrialChats?: () => Promise<boolean>;
+  /** Test seam for the numbering of cost rows (mt#7117). */
+  nextCostRow?: typeof nextCostRowOf;
   registry?: DrivenSessionRegistry;
   spawnFn?: SpawnFn;
   env?: NodeJS.ProcessEnv;
@@ -1321,8 +1412,19 @@ export async function orchestrateDrivenSessionResume(
     deps.getPersisted ??
     (await import("@minsky/domain/transcripts/driven-session-registry-store"))
       .getDrivenSessionRecord;
-  const row = await getPersisted(db, localId);
-  if (!row) return { outcome: "not-found" };
+  const saved = await getPersisted(db, localId);
+  if (!saved) return { outcome: "not-found" };
+  if (
+    saved.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY &&
+    !(await (deps.claimTrialChats ?? claimTrialChats)())
+  ) {
+    const known = deps.registry ?? drivenSessionRegistry;
+    if (!known.get(localId)) known.register(recordOf(saved, "reconnecting"));
+    return { outcome: "unrecoverable", reason: OTHER_OWNER, retryable: true };
+  }
+  const row = withKnownConversation(saved);
+  // It may be readable a moment later, so the page is told to try again.
+  if (!row) return { outcome: "locked" };
 
   if (!row.harnessSessionId) {
     return {
@@ -1373,6 +1475,11 @@ export async function orchestrateDrivenSessionResume(
       minskySessionId: row.minskySessionId,
       startedAt: row.startedAt.toISOString(),
       driverGeneration: row.driverGeneration,
+      // Only this transport counts on. A failed read fails the attempt, which is made again.
+      nextCostRow:
+        row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY
+          ? await (deps.nextCostRow ?? nextCostRowOf)(db, row.localId)
+          : undefined,
       model: row.model,
       // mt#4935: carried forward from the persisted row (never re-derived
       // to a default) — a resume must drive under the SAME harness/
@@ -1397,6 +1504,13 @@ export async function orchestrateDrivenSessionResume(
     // A concurrent Codex upgrade may have finished while this caller read the old row.
     // Redial onto the published record before touching the stale pid or spawning again.
     const current = registry.get(localId);
+    // Opened meanwhile, by its page or at the start of this Cockpit.
+    if (
+      row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY &&
+      current &&
+      hasLiveSessionDriver(current)
+    )
+      return current;
     const crashed = isResumableCrash(current);
     if (
       row.harnessKind === HARNESS_KIND_CODEX &&
@@ -1445,7 +1559,9 @@ export async function orchestrateDrivenSessionResume(
         driverGeneration: crashed ? crashed.driverGeneration : row.driverGeneration,
       },
       // A crash between turns interrupted nothing, and the notice would cost a turn.
-      skipInterruptionNotice: crashed?.openTurns === 0,
+      // A chat with a process per reply is opened, not restarted, and a message would start one.
+      skipInterruptionNotice:
+        crashed?.openTurns === 0 || row.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY,
     });
     return ready ?? record;
   };
@@ -1499,6 +1615,10 @@ export interface OrchestrateDrivenSessionAttachDeps {
    * (mt#4869). Overridden in tests to avoid touching the real `~/.claude`.
    */
   classifyHolder?: (conversationId: string) => Promise<RosterClassification>;
+  /** The saved chat with a process per reply that has this conversation (mt#7117). Test seam. */
+  savedReplyChat?: typeof savedReplyChatOf;
+  /** Open that chat instead of attaching a second one. Test seam. */
+  resumeChat?: typeof orchestrateDrivenSessionResume;
   /** Mint the session driver's local id. Overridden in tests for a deterministic id. */
   newLocalId?: () => string;
 }
@@ -1562,6 +1682,17 @@ export async function orchestrateDrivenSessionAttach(
   const locate = deps.locateConversation ?? locateConversationTranscript;
   const located = await locate(conversationId);
   if (!located) return { outcome: "no-transcript" };
+  let own: string | null;
+  try {
+    own = await replyChatWith(conversationId, deps);
+  } catch (err) {
+    log.error(
+      `[driven-session] attach: no answer whose chat it is: ${getLoggableErrorSummary(err)}`
+    );
+    return refusedAttach("no-telemetry");
+  }
+  // While its reply runs, the holder of the conversation is that chat itself.
+  if (own && hasUnfinishedWork(own)) return openOwnChat(own, deps);
   if (!located.cwd) {
     // A transcript with no recoverable cwd cannot be resumed — `claude --resume`
     // has nowhere to run. Reported as no-transcript rather than refused: this is
@@ -1630,6 +1761,9 @@ export async function orchestrateDrivenSessionAttach(
     };
   }
 
+  // Nobody else holds it, so the chat it already has goes on. A second one would be a second writer.
+  if (own) return openOwnChat(own, deps);
+
   const withResumeLock =
     deps.withResumeLock ??
     (await import("@minsky/domain/transcripts/driven-session-registry-store"))
@@ -1678,6 +1812,50 @@ export async function orchestrateDrivenSessionAttach(
 
   if (!lockOutcome.acquired) return { outcome: "locked" };
   return { outcome: "attached", record: lockOutcome.result };
+}
+
+function refusedAttach(reason: AttachRefusalReason, why?: string): DrivenSessionAttachOutcome {
+  const message = why ?? attachRefusalMessage(reason);
+  return { outcome: "refused", reason, message, presence: "UNKNOWN" };
+}
+
+/**
+ * The chat with a process per reply that has this conversation (mt#7117). Between replies no
+ * process holds it, so nothing else would stop a second one from being attached. Its folder can be
+ * gone and its row behind, so all three places count. Rejects when the database cannot say.
+ */
+async function replyChatWith(
+  conversationId: string,
+  deps: OrchestrateDrivenSessionAttachDeps
+): Promise<string | null> {
+  const open = (deps.registry ?? drivenSessionRegistry)
+    .list()
+    .find(
+      (record) =>
+        record.transportId === TRANSPORT_ID_CLAUDE_PER_REPLY &&
+        record.harnessSessionId === conversationId
+    );
+  if (open) return open.localId;
+  const byFolder = chatOfConversation(conversationId);
+  if (byFolder) return byFolder;
+  // The folder of all such chats stays once there was one. Without it there is nothing to ask.
+  if (!deps.savedReplyChat && !exists(drivesRoot())) return null;
+  const db = await (deps.getDb ?? getContextInspectorDb)();
+  // Without a database the attach is refused further on.
+  return db ? (deps.savedReplyChat ?? savedReplyChatOf)(db, conversationId) : null;
+}
+
+async function openOwnChat(
+  localId: string,
+  deps: OrchestrateDrivenSessionAttachDeps
+): Promise<DrivenSessionAttachOutcome> {
+  const { getDb, withResumeLock, registry } = deps;
+  const resume = deps.resumeChat ?? orchestrateDrivenSessionResume;
+  const opened = await resume(localId, { getDb, withResumeLock, registry });
+  if (opened.outcome === "resumed") return { outcome: "attached", record: opened.record };
+  if (opened.outcome === "locked") return opened;
+  const why = opened.outcome === "unrecoverable" ? opened.reason : undefined;
+  return refusedAttach("own-chat", why);
 }
 
 /**

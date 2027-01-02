@@ -119,6 +119,51 @@ What follows for this record:
 - An unattended reviewer is automated use of a personal plan. Whether a given volume still counts as
   "ordinary, individual usage" is Anthropic's judgment, not something this record settles.
 
+## Amendment (2026-12-31): a third transport, on trial
+
+**A Claude chat can have its process only while it replies.** Eugene chose this as a trial behind a
+switch that is off by default (ask#16446). The status of this record is unchanged, and whether it
+becomes the standard way is his decision after the trial.
+
+- With the switch on, a restart or crash of the Cockpit no longer cuts off a reply of such a chat.
+- A chat between replies holds no memory. Measured with the Minsky tool server on 2026-12-31: 423 MB
+  before.
+- The first words of a reply come later: 1.2 s instead of 0.4 s in the median of ten replies each.
+- A reply that nobody follows ends as an idle process, which stays until a Cockpit runs again.
+- With the switch off nothing changes. The switch is `cockpit.drivenSession.processPerReply`.
+
+The Decision above names two implementations of `DriverTransport`, and one long-lived process for
+Claude Code. The trial adds a third, `claude-per-reply` (`src/cockpit/claude-reply-transport.ts`). It
+runs the same genuine binary under the same sign-in, so the seam in §Context is not touched. A drive
+keeps the transport it was started with, so turning the switch off strands no chat.
+
+**How a reply outlives the daemon.** Claude reads from a named pipe that it holds open for reading and
+writing itself, and writes to a file. Nothing has to stay alive to hold either end. The files are in
+`<state dir>/drives/<drive id>/`, readable by the user alone. The process writes down its own pid and
+start time before it becomes `claude`, through a hard link that works only once: so there is no moment
+at which a process runs that no record knows, and a reply can never have two. Every other step is one
+rename or one link as well, because a Cockpit can end at any moment.
+
+**One Cockpit owns these chats.** It writes its pid and start time into a file that only one can
+create, and another takes over once that process is gone. A Cockpit that is not the owner does nothing
+with them and says so. An earlier form of the trial let two Cockpits work on the same reply. That
+needed a claim for every step, and most faults found in review were in those claims.
+
+**What a message goes through.** It is on disk before it is accepted. Claude's echo of its id is the
+receipt. A message without a receipt when the process ends goes out with the next reply, unless the
+person stopped the reply or Claude failed on it: then the page shows it as not sent. After a crash in
+the middle of writing a message, nothing more is written into that pipe, because Claude ends on a
+broken line.
+
+**Limits.** Only Claude chats started on the Cockpit's page. Codex, Telegram, threads on tasks and
+asks, and the supervision of tasks keep their transports. A reply cut off by a crash of `claude` or a
+restart of the Mac is reported and not resumed. A command that a reply detached from itself outlives
+the reply, as it does with the present transport. Between replies no process holds the conversation,
+so Claude Code's roster cannot warn a second program that opens it in a terminal. Stop ends a reply
+and never the chat, so a chat of the trial stays in the list of drives across restarts.
+
+**Turned down:** a small helper process per chat that holds the pipes, for its memory (ask#16423).
+
 ## Alternatives considered
 
 - **Delegate supervision to Claude Code's daemon** (dispatch, reply, attach and subscribe over its

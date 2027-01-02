@@ -33,6 +33,7 @@ import {
   DEFAULT_HARNESS_KIND as DEFAULT_HARNESS_KIND_VALUE,
   DEFAULT_TRANSPORT_ID as DEFAULT_TRANSPORT_ID_VALUE,
   TRANSPORT_ID_ACP as TRANSPORT_ID_ACP_VALUE,
+  TRANSPORT_ID_CLAUDE_PER_REPLY as TRANSPORT_ID_CLAUDE_PER_REPLY_VALUE,
 } from "@minsky/domain/storage/schemas/driven-session-defaults";
 
 // ---------------------------------------------------------------------------
@@ -124,6 +125,23 @@ export const DEFAULT_TRANSPORT_ID: string = DEFAULT_TRANSPORT_ID_VALUE;
  * `driven-session-host.ts` stays free of domain imports per this module's
  * docblock invariant — see `DEFAULT_TRANSPORT_ID`'s identical rationale. */
 export const TRANSPORT_ID_ACP: string = TRANSPORT_ID_ACP_VALUE;
+
+/** Claude with a process only while it replies (mt#7117, ./claude-reply-transport.ts). */
+export const TRANSPORT_ID_CLAUDE_PER_REPLY: string = TRANSPORT_ID_CLAUDE_PER_REPLY_VALUE;
+
+/**
+ * Synthetic frame type for an operator turn sent through the composer
+ * (mt#3372). Minsky-namespaced like the other host-synthesized frames
+ * (`minsky_exit` / `minsky_error` / `minsky_unrecoverable`) so it can never
+ * collide with an upstream event type.
+ *
+ * The frontend reducer matches this literal in
+ * `web/lib/driven-session-accumulator.ts` rather than importing it: that module
+ * is deliberately dependency-free so it bundles into the browser, and this one
+ * pulls in node child-process machinery. Same hand-kept-in-sync arrangement the
+ * existing `minsky_*` frame types already use.
+ */
+export const DRIVEN_OPERATOR_INPUT_EVENT_TYPE = "minsky_operator_input";
 
 // ---------------------------------------------------------------------------
 // Normalized cost/usage shape — the "turn result" every transport reports,
@@ -255,18 +273,28 @@ export interface DriverTransportStartOptions {
   mcpConfig?: string | null;
   mcpServerNames?: readonly string[];
   env?: NodeJS.ProcessEnv;
+  /** The drive's own id. A transport that keeps files names them by it. */
+  localId?: string;
 }
 
 export interface DriverTransportResumeOptions extends DriverTransportStartOptions {
   /** REQUIRED — resuming is impossible without an id to resume. */
   harnessSessionId: string;
-  /** Context only, for transport-level log messages — no behavioral effect. */
-  localId?: string;
   driverGeneration?: number;
+  /** The number of the drive's next cost row, for a transport that goes on counting (mt#7117). */
+  nextCostRow?: number;
 }
 
 export type DriverTransportSpawnResult =
-  | { ok: true; proc: ProcessLike; argv: string[] }
+  | {
+      ok: true;
+      proc: ProcessLike;
+      argv: string[];
+      /** Set when the events begin with a reply that was already running: when that one started. */
+      logStartsAt?: string;
+      /** The messages those events begin with, as sent. */
+      logStartsWith?: readonly string[];
+    }
   | { ok: false; reason: string };
 
 /**
@@ -321,6 +349,11 @@ export interface DriverTransport {
   attach(proc: ProcessLike, cwd: string, onEvent: (event: DriverTransportEvent) => void): void;
   /** Send one user turn. Returns `false` for content-less input or a failed write. */
   sendUserTurn(proc: ProcessLike, text: string, images?: readonly DrivenInputImage[]): boolean;
+  /**
+   * Stop only the running reply, if one runs, and keep the drive open (mt#7117). A transport
+   * without it ends the drive with {@link stop}.
+   */
+  stopReply?(proc: ProcessLike): "done" | "failed";
   /**
    * Graceful stop: end the input side (so the session driver finishes its
    * current turn and exits on its own) with a forceful fallback after
