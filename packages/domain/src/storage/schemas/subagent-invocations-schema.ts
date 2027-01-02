@@ -291,8 +291,7 @@ export const subagentInvocationsTable = pgTable(
      * `tasks.dispatch-recover` command's auto-resume path. Null for an
      * original dispatch (attempt 1). No FK constraint (self-reference on a
      * table with no unique constraint on the natural retry-chain key) —
-     * treated as an informational pointer, same posture as
-     * `subagentSessionId`'s non-unique index.
+     * treated as an informational pointer for retry-chain lookups.
      *
      * @see mt#2831 — dispatch auto-recovery (this column's origin)
      */
