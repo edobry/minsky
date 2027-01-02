@@ -336,6 +336,10 @@ export const OTHER_TABLES: Record<string, string> = {
     "review_timing reviewer_convergence_metrics reviewer_findings reviewer_inflight_reviews " +
       "reviewer_submission_failures reviewer_webhook_events"
   ),
+  ...tables(
+    "supervisor appointments, transfer identities and evidence references, without chat text",
+    "supervisor_appointments supervisor_registers supervisor_transfer_receipts"
+  ),
 };
 
 /** One column of the database. `table` carries its schema unless that is `public`. */
