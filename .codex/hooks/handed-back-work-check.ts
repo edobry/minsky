@@ -29,6 +29,13 @@ import {
   classifyUserLineOrigin,
   OPERATOR_ORIGIN,
 } from "../../packages/domain/src/transcripts/user-line-origin";
+import {
+  CODEX_MESSAGE_TOOLS,
+  codexChatLinesFromFile,
+  messageToolJudgedText,
+  readCodexClosingText,
+  readCodexSinceLastTyped,
+} from "./codex-chat";
 import { logEvaluationRecord } from "./dispatcher";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
@@ -625,4 +632,257 @@ export function run(
     calibration: { ...record, judgedMessage: captureArtifact(judgedText) },
     ...(held && finding ? { additionalContext: renderHold(finding) } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Codex Stop and PreToolUse. Claude `run` stays the dispatcher entry.
+// ---------------------------------------------------------------------------
+
+export interface CodexHookPayload {
+  session_id: string;
+  transcript_path?: string | null;
+  cwd: string;
+  hook_event_name: string;
+  last_assistant_message?: string;
+  stop_hook_active?: boolean;
+  tool_name?: string;
+  tool_input?: Record<string, unknown>;
+  agent_id?: string;
+}
+
+export interface CodexHandedBackWorkDeps {
+  store: HoldStore;
+  holdEnabled: boolean;
+  nowMs: number;
+  logEvaluation: (record: Record<string, unknown>, cwd: string) => void;
+  readFile: (path: string, encoding: "utf8") => string;
+  /** Replay supplies the chat already parsed; live Stop still reads the file. */
+  transcriptLines?: TranscriptLine[];
+}
+
+function defaultCodexDeps(): CodexHandedBackWorkDeps {
+  return {
+    store: fileHoldStore(),
+    holdEnabled: HOLD_ENABLED,
+    nowMs: Date.now(),
+    logEvaluation: (record, cwd) => logEvaluationRecord(LOG_NAME, record, { fallbackCwd: cwd }),
+    readFile: readFileSync,
+  };
+}
+
+const CODEX_MESSAGE_TOOL_SET: ReadonlySet<string> = new Set(CODEX_MESSAGE_TOOLS);
+
+/** Codex holds once per stretch. Claude's second recheck is not copied. */
+function decideCodex(params: DecideParams): Decision {
+  const decision = decide(params);
+  if (!decision.recheck) return decision;
+  return { ...decision, outcome: "held-before", recheck: undefined };
+}
+
+function readCodexLines(
+  path: string | null | undefined,
+  readFile: CodexHandedBackWorkDeps["readFile"],
+  preloaded?: readonly TranscriptLine[]
+): { lines: TranscriptLine[]; problem?: string } {
+  if (preloaded) return { lines: [...preloaded] };
+  if (typeof path !== "string" || path.trim() === "") {
+    return { lines: [], problem: "no line of the chat could be read" };
+  }
+  try {
+    return { lines: codexChatLinesFromFile(path, readFile) };
+  } catch (err) {
+    return { lines: [], problem: `could not read the chat file: ${messageOf(err)}` };
+  }
+}
+
+function lookCodex(
+  input: CodexHookPayload,
+  text: string,
+  continued: boolean,
+  deps: CodexHandedBackWorkDeps
+): Looked {
+  const read = readCodexLines(input.transcript_path, deps.readFile, deps.transcriptLines);
+  if (read.problem || read.lines.length === 0) {
+    return {
+      outcome: "transcript-unreadable",
+      text,
+      problem: read.problem ?? "no line of the chat could be read",
+    };
+  }
+  const since = readCodexSinceLastTyped(read.lines);
+  if (!since) return { outcome: "no-typed-message", text };
+
+  let last: LastHold | null | "unknown" = "unknown";
+  let problem: string | undefined;
+  try {
+    last = deps.store.read(input.session_id);
+  } catch (err) {
+    problem = `could not read the record of holds: ${messageOf(err)}`;
+  }
+
+  const decision = decideCodex({
+    message: { text, asked: since.asked, stretch: since.stretch, calls: since.calls },
+    last,
+    continued,
+  });
+  const at = new Date(deps.nowMs).toISOString();
+  let next: LastHold | undefined;
+  if (decision.outcome === "hold" && deps.holdEnabled && decision.judgement) {
+    next = {
+      stretch: since.stretch,
+      kind: decision.judgement.finding.kind,
+      at,
+      followedUp: false,
+    };
+  } else if (last !== null && last !== "unknown" && (decision.afterHold || last.pendingStep)) {
+    next = { ...last, followedUp: true };
+    delete next.pendingStep;
+  }
+  if (next) {
+    try {
+      deps.store.write(input.session_id, next);
+    } catch (err) {
+      problem = `could not write the record of holds: ${messageOf(err)}`;
+      if (decision.outcome === "hold" && continued) decision.outcome = "held-before";
+    }
+  }
+  return {
+    outcome: decision.outcome,
+    text,
+    stretch: since.stretch,
+    decision,
+    ...(problem ? { problem } : {}),
+  };
+}
+
+function logCodex(
+  input: CodexHookPayload,
+  looked: Looked,
+  channel: string,
+  deps: CodexHandedBackWorkDeps
+): void {
+  const finding = looked.decision?.judgement?.finding;
+  const judgedText = elideQuotedAndCodeContexts(looked.text);
+  const suppressionReasons: string[] = [];
+  if (looked.outcome === "passed" && looked.decision?.judgement?.pass) {
+    suppressionReasons.push(looked.decision.judgement.pass);
+  }
+  if (looked.outcome === "held-before" || looked.outcome === "transcript-unreadable") {
+    suppressionReasons.push(looked.outcome);
+  }
+  deps.logEvaluation(
+    {
+      source: "live",
+      channel,
+      timestamp: new Date(deps.nowMs).toISOString(),
+      session_id: input.session_id,
+      stop_hook_active: input.stop_hook_active === true,
+      stretch: looked.stretch,
+      outcome: looked.outcome,
+      held: looked.outcome === "hold" && deps.holdEnabled,
+      matches: (finding?.phrases ?? []).slice(0, MAX_LOGGED_PHRASES).map((phrase) => ({
+        family: finding?.kind,
+        phrase: truncateToRenderedLength(phrase, MAX_LOGGED_PHRASE_CHARS),
+      })),
+      matchCount: finding?.phrases.length ?? 0,
+      suppressionReasons,
+      ...(looked.problem ? { problem: looked.problem } : {}),
+      ...captureFields(judgedText),
+    },
+    input.cwd
+  );
+}
+
+export function runCodexStop(
+  input: CodexHookPayload,
+  overrides: Partial<CodexHandedBackWorkDeps> = {}
+): { decision: "block"; reason: string } | null {
+  const deps = { ...defaultCodexDeps(), ...overrides };
+  if (input.agent_id) return null;
+  try {
+    const read = readCodexLines(input.transcript_path, deps.readFile, deps.transcriptLines);
+    const text = read.problem
+      ? (input.last_assistant_message ?? "")
+      : readCodexClosingText(read.lines, input.last_assistant_message);
+    const looked = lookCodex(input, text, input.stop_hook_active === true, deps);
+    logCodex(input, looked, "codex-stop", deps);
+    const finding = looked.decision?.judgement?.finding;
+    if (looked.outcome === "hold" && deps.holdEnabled && finding) {
+      return { decision: "block", reason: renderHold(finding) };
+    }
+    return null;
+  } catch (err) {
+    deps.logEvaluation(
+      {
+        source: "live",
+        channel: "codex-stop",
+        timestamp: new Date(deps.nowMs).toISOString(),
+        session_id: input.session_id,
+        outcome: "transcript-unreadable",
+        held: false,
+        problem: messageOf(err),
+      },
+      input.cwd
+    );
+    return null;
+  }
+}
+
+export function runCodexPreToolUse(
+  input: CodexHookPayload,
+  overrides: Partial<CodexHandedBackWorkDeps> = {}
+): {
+  hookSpecificOutput: {
+    hookEventName: "PreToolUse";
+    permissionDecision: "deny";
+    permissionDecisionReason: string;
+  };
+} | null {
+  const deps = { ...defaultCodexDeps(), ...overrides };
+  if (input.agent_id) return null;
+  const tool = input.tool_name;
+  if (typeof tool !== "string" || !CODEX_MESSAGE_TOOL_SET.has(tool)) return null;
+  try {
+    const text = messageToolJudgedText(tool, input.tool_input ?? {});
+    const looked = lookCodex(input, text, false, deps);
+    logCodex(input, looked, "codex-pretooluse", deps);
+    const finding = looked.decision?.judgement?.finding;
+    if (looked.outcome === "hold" && deps.holdEnabled && finding) {
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: renderHold(finding),
+        },
+      };
+    }
+    return null;
+  } catch (err) {
+    deps.logEvaluation(
+      {
+        source: "live",
+        channel: "codex-pretooluse",
+        timestamp: new Date(deps.nowMs).toISOString(),
+        session_id: input.session_id,
+        outcome: "transcript-unreadable",
+        held: false,
+        problem: messageOf(err),
+      },
+      input.cwd
+    );
+    return null;
+  }
+}
+
+if (import.meta.main) {
+  let output: unknown = null;
+  try {
+    const input = (await Bun.stdin.json()) as CodexHookPayload;
+    if (input.hook_event_name === "Stop") output = runCodexStop(input);
+    else if (input.hook_event_name === "PreToolUse") output = runCodexPreToolUse(input);
+  } catch {
+    // intentional-swallow: an unreadable payload holds nothing.
+    output = null;
+  }
+  if (output) process.stdout.write(JSON.stringify(output));
 }

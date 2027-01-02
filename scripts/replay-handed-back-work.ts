@@ -18,8 +18,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
+import { codexChatLinesFromFile } from "../.minsky/hooks/codex-chat";
 import { evaluationLogPath } from "../.minsky/hooks/dispatcher";
-import { run } from "../.minsky/hooks/handed-back-work-check";
+import { run, runCodexStop } from "../.minsky/hooks/handed-back-work-check";
 import type { AfterHold, HoldStore, LastHold } from "../.minsky/hooks/handed-back-work-check";
 import { isRealUserPrompt, parseTranscript, textFromContent } from "../.minsky/hooks/transcript";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
@@ -111,6 +112,75 @@ export function replayChat(
   return stops;
 }
 
+/** A Codex closing message: an assistant line that ended the turn. */
+function isCodexClosing(line: TranscriptLine): boolean {
+  if (line.type !== "assistant") return false;
+  const reason = (line.message as { stop_reason?: string } | undefined)?.stop_reason;
+  return reason === "end_turn";
+}
+
+/**
+ * Every Codex closing message of one chat in the range, as Stop would have decided it.
+ * Holds before the range still count for the rest of that stretch.
+ */
+export function replayCodexChat(
+  chat: string,
+  lines: TranscriptLine[],
+  range: { since: number; until: number }
+): ReplayedStop[] {
+  const store = memoryStore();
+  const stops: ReplayedStop[] = [];
+  lines.forEach((line, index) => {
+    if (!isCodexClosing(line)) return;
+    const at = Date.parse(line.timestamp ?? "");
+    if (!Number.isFinite(at) || !(at < range.until)) return;
+    const slice = lines.slice(0, index + 1);
+    runCodexStop(
+      {
+        session_id: chat,
+        transcript_path: "",
+        cwd: "",
+        hook_event_name: "Stop",
+        stop_hook_active: false,
+      },
+      {
+        store,
+        holdEnabled: true,
+        nowMs: at,
+        transcriptLines: slice,
+        readFile: () => {
+          throw new Error("replay supplies the chat lines");
+        },
+        logEvaluation: (record) => {
+          if (at < range.since) return;
+          const matches = (record["matches"] as Array<{ family: string; phrase: string }>) ?? [];
+          stops.push({
+            chat,
+            at: new Date(at).toISOString(),
+            outcome: String(record["outcome"]),
+            reasons: (record["suppressionReasons"] as string[]) ?? [],
+            phrases: matches.map((match) => match.phrase),
+            ...(matches[0] ? { kind: matches[0].family } : {}),
+          });
+        },
+      }
+    );
+  });
+  return stops;
+}
+
+function walkJsonl(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const found: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const stat = statSync(path);
+    if (stat.isDirectory()) found.push(...walkJsonl(path));
+    else if (name.endsWith(".jsonl")) found.push(path);
+  }
+  return found;
+}
+
 export interface LiveCounts {
   holds: number;
   /** Closing messages that followed a hold. */
@@ -163,7 +233,9 @@ function main(): void {
     },
   });
   if (!values.since) {
-    console.error("usage: --since <iso> [--until <iso>] [--chat <prefix>] [--list] [--show]");
+    console.error(
+      "usage: --since <iso> [--until <iso>] [--chat <prefix>] [--list] [--show] [--project <folder>]"
+    );
     process.exit(2);
   }
   const range = {
@@ -195,6 +267,31 @@ function main(): void {
   console.log(`${stops.length}\tstops looked at`);
   console.log(`${new Set(stops.map((stop) => stop.chat)).size}\tchats`);
   for (const [key, count] of [...tally].sort()) console.log(`${count}\t${key}`);
+
+  const codexHome = process.env["CODEX_HOME"]?.trim() || join(homedir(), ".codex");
+  const codexStops: ReplayedStop[] = [];
+  for (const path of walkJsonl(join(codexHome, "sessions"))) {
+    const chat = basename(path, ".jsonl");
+    if (values.chat && !chat.startsWith(values.chat) && !basename(path).startsWith(values.chat)) {
+      continue;
+    }
+    if (statSync(path).mtimeMs < range.since) continue;
+    try {
+      const lines = codexChatLinesFromFile(path);
+      codexStops.push(...replayCodexChat(chat, lines, range));
+    } catch {
+      // intentional-swallow: a chat that cannot be read is counted as unread below
+      console.log(`unread\t${chat.slice(0, 8)}`);
+    }
+  }
+  const codexTally = new Map<string, number>();
+  for (const { outcome, reasons, kind } of codexStops) {
+    const key = [outcome, outcome === "passed" ? reasons.join(", ") : kind].filter(Boolean);
+    codexTally.set(key.join("\t"), (codexTally.get(key.join("\t")) ?? 0) + 1);
+  }
+  console.log(`${codexStops.length}\tCodex closing messages looked at`);
+  console.log(`${new Set(codexStops.map((stop) => stop.chat)).size}\tCodex chats`);
+  for (const [key, count] of [...codexTally].sort()) console.log(`${count}\tCodex\t${key}`);
 
   const log = liveLogPath();
   if (existsSync(log)) {

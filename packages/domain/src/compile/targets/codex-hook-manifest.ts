@@ -26,7 +26,10 @@ import {
   CODEX_LEFT_OUT,
   CODEX_REGISTRATIONS,
   fromClaude,
+  isCodexStopEntry,
+  isCodexToolEntry,
   type CodexRegistration,
+  type CodexStopEntry,
   type CodexToolEntry,
   type ClaudeEntryKey,
   type LeftOutEntry,
@@ -269,9 +272,11 @@ function codexGroup(entry: CodexRegistration, seen: Set<string>): CodexGroup {
     }
     timeout = Math.min(timeout ?? CODEX_SESSION_END_MAX_SECONDS, CODEX_SESSION_END_MAX_SECONDS);
   }
-  const matcher = fromClaude(entry)
-    ? toCodexMatcher(entry.claudeMatcher, entry.leaveOut).matcher
-    : literalMatcher(entry, seen);
+  let matcher: string | undefined;
+  if (fromClaude(entry)) matcher = toCodexMatcher(entry.claudeMatcher, entry.leaveOut).matcher;
+  else if (isCodexStopEntry(entry)) matcher = undefined;
+  else if (isCodexToolEntry(entry)) matcher = literalMatcher(entry, seen);
+  else throw new Error("Invalid Codex-only registration");
   return {
     ...(matcher === undefined ? {} : { matcher }),
     hooks: [
@@ -368,7 +373,7 @@ function renderWithheld(
   turnedOn: readonly TurnedOnEntry[],
   counts: Record<CodexEntryClass, number>,
   diagnostics: readonly ManifestDiagnostic[],
-  native: readonly CodexToolEntry[]
+  native: readonly (CodexToolEntry | CodexStopEntry)[]
 ): string {
   const of = (c: CodexEntryClass) => entries.filter((e) => e.class === c);
   const list = (lines: string[]) => (lines.length > 0 ? lines : ["None."]);
@@ -384,8 +389,10 @@ function renderWithheld(
     ...(native.length
       ? [
           `This includes ${native.length} Codex-only registration${native.length === 1 ? "" : "s"} outside the Claude count.`,
-          ...native.map(
-            (e) => `- ${e.event} · \`${e.script}\` · ${e.codexTools.map(toolLabel).join(", ")}`
+          ...native.map((e) =>
+            isCodexStopEntry(e)
+              ? `- ${e.event} · \`${e.script}\` · no tool matcher`
+              : `- ${e.event} · \`${e.script}\` · ${e.codexTools.map(toolLabel).join(", ")}`
           ),
           "",
         ]
@@ -513,7 +520,7 @@ export function buildCodexHookManifest(
   }
 
   const json = renderJson(registrations);
-  const native = registrations.filter((e): e is CodexToolEntry => !fromClaude(e));
+  const native = registrations.filter((e): e is CodexToolEntry | CodexStopEntry => !fromClaude(e));
   const entries = claude.map(
     (entry): ClassifiedEntry =>
       turnedOn.some((key) => sameEntry(key, entry))

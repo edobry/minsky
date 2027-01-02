@@ -355,6 +355,13 @@ None of these used a model of the vendor's. The first two ran the real CLI with 
   trust, it lists nothing from the project's `hooks.json`, and gives no warning.
 - **Starting the app-server writes to the Codex home**: databases, the built-in skills, and the start of
   a plugin marketplace download. It created no `config.toml`.
+- **Handed-back-work texts reach the model (2027-01-02).** A `codex exec` run with a scripted local
+  model, an isolated Codex home, and this checkout's hook list. `--trust` and
+  `--dangerously-bypass-hook-trust` applied only to that isolated home. A closing step made Stop
+  continue the turn; the next model request carried the hold text as a `hook_prompt`. A namespaced
+  `message_user` / `request_user_input` call whose title gave a step was refused; the next model
+  request carried that refusal. The same call sent again was accepted by the check. Live hook trust
+  was not changed.
 
 ## Bounds
 

@@ -50,10 +50,28 @@ export interface CodexToolEntry
   leaveOut?: never;
 }
 
-export type CodexRegistration = TurnedOnEntry | CodexToolEntry;
+/** A Stop entry that only Codex runs. Stop has no tool matcher. */
+export interface CodexStopEntry
+  extends Pick<TurnedOnEntry, "script" | "timeout" | "statusMessage"> {
+  event: "Stop";
+  codexOnly: true;
+  claudeMatcher?: never;
+  leaveOut?: never;
+  codexTools?: never;
+}
+
+export type CodexRegistration = TurnedOnEntry | CodexToolEntry | CodexStopEntry;
 
 export function fromClaude(entry: CodexRegistration): entry is TurnedOnEntry {
-  return !("codexTools" in entry);
+  return !("codexTools" in entry) && !("codexOnly" in entry);
+}
+
+export function isCodexToolEntry(entry: CodexRegistration): entry is CodexToolEntry {
+  return "codexTools" in entry;
+}
+
+export function isCodexStopEntry(entry: CodexRegistration): entry is CodexStopEntry {
+  return "codexOnly" in entry;
 }
 
 export interface LeftOutEntry extends ClaudeEntryKey {
@@ -315,6 +333,14 @@ export const CODEX_REGISTRATIONS: readonly CodexRegistration[] = [
     timeout: 30,
     statusMessage: "Checking GitHub connector pull request writes...",
   },
+  // Codex message tools, appended after every earlier PreToolUse entry.
+  {
+    event: PRE,
+    script: "handed-back-work-check",
+    codexTools: ["request_user_input_async", "send_message_to_user_async", "request_user_input"],
+    timeout: 15,
+    statusMessage: "Checking for work handed back...",
+  },
   {
     event: POST,
     script: "typecheck-on-edit",
@@ -413,6 +439,14 @@ export const CODEX_REGISTRATIONS: readonly CodexRegistration[] = [
     script: "typecheck-on-stop",
     timeout: 60,
     statusMessage: "Final type check...",
+  },
+  // Stop has no tool. This entry is Codex-only and stays after the type check.
+  {
+    event: "Stop",
+    script: "handed-back-work-check",
+    timeout: 15,
+    statusMessage: "Checking for work handed back...",
+    codexOnly: true,
   },
 ];
 

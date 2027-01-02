@@ -150,6 +150,31 @@ describe("text that must not count", () => {
     ).toBeUndefined();
   });
 
+  test("Codex lookup tools count the same way as Claude's", () => {
+    expect(couldHaveLookedUp({ name: "exec_command", input: { cmd: "ls" } }, "unknown")).toBe(true);
+    expect(
+      couldHaveLookedUp(
+        { name: "exec_command", input: { cmd: "curl https://example.com/terms" } },
+        "lookup"
+      )
+    ).toBe(true);
+    expect(couldHaveLookedUp({ name: "exec_command", input: { cmd: "ls" } }, "lookup")).toBe(false);
+    expect(couldHaveLookedUp({ name: "web_search", input: { query: "terms" } }, "lookup")).toBe(
+      true
+    );
+    expect(couldHaveLookedUp({ name: "read_file", input: { path: "/a" } }, "unknown")).toBe(true);
+    expect(couldHaveLookedUp({ name: "grep_files", input: { pattern: "x" } }, "unknown")).toBe(
+      true
+    );
+    expect(couldHaveLookedUp({ name: "list_dir", input: { path: "." } }, "unknown")).toBe(true);
+    expect(couldHaveLookedUp({ name: "apply_patch", input: { patch: "x" } }, "unknown")).toBe(
+      false
+    );
+    expect(couldHaveLookedUp({ name: "request_user_input_async", input: {} }, "unknown")).toBe(
+      false
+    );
+  });
+
   test("a task notice and a subagent's hand-back do not end the stretch", () => {
     const check = calls("Bash", { command: "cmp a b" });
     expect(judge(check, notification(), says(ACCOUNT_CASE))).toBeUndefined();
