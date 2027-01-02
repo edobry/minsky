@@ -18,15 +18,26 @@ def _write(row):
     _out.write(json.dumps(row) + '\n')
 
 
+def _write_report(report, row):
+    # Pytest can keep a passing test's output out of the terminal log.
+    # Send only the warning, never the captured text or a replacement record.
+    for channel in ('capstdout', 'capstderr'):
+        if any(line.lstrip().startswith('SUBMISSION=') for line in getattr(report, channel, '').splitlines()):
+            row['submissionMarker'] = True
+            break
+    _write(row)
+
+
 def pytest_runtest_logreport(report):
     row = {'$report_type': 'TestReport', 'nodeid': report.nodeid, 'when': report.when, 'outcome': report.outcome}
     if hasattr(report, 'wasxfail'):
         row['wasxfail'] = str(report.wasxfail)
-    _write(row)
+    _write_report(report, row)
 
 
 def pytest_collectreport(report):
-    _write({'$report_type': 'CollectReport', 'nodeid': report.nodeid, 'outcome': report.outcome})
+    row = {'$report_type': 'CollectReport', 'nodeid': report.nodeid, 'outcome': report.outcome}
+    _write_report(report, row)
 
 
 def pytest_sessionfinish(session, exitstatus):

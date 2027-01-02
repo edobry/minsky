@@ -3172,11 +3172,11 @@
         },
         {
           "name": "start",
-          "description": "Start a new session",
+          "description": "Start a workspace or resume a READY task with its matching workspace UUID",
           "options": [
             {
               "flags": ["-t", "--task"],
-              "description": "Task ID to associate with the session (required if --description not provided)",
+              "description": "Task ID (required without --description). With the existing workspace UUID, a qualified ID such as mt#123 advances a READY implementation task to IN-PROGRESS.",
               "takesValue": true
             },
             {
@@ -3225,7 +3225,7 @@
             {
               "name": "sessionId",
               "required": false,
-              "description": "Session ID (optional, alternative to --task)"
+              "description": "Optional ID for a new workspace. To reuse a planning workspace, pass its full UUID here with --task and the matching qualified task ID."
             }
           ],
           "commandId": "session.start"
@@ -5593,6 +5593,41 @@
       "description": "PERSISTENCE commands",
       "subcommands": [
         {
+          "name": "preview-migrations",
+          "description": "Compare committed Minsky migrations with local origin/main. Source only. Does not check the target ledger, grant approval or apply migrations.",
+          "options": [
+            {
+              "flags": ["--project-id"],
+              "description": "Expected project UUID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--base-commit"],
+              "description": "Full verified origin/main commit ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--head-commit"],
+              "description": "Full committed workspace head ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--tree"],
+              "description": "Minsky tree only",
+              "takesValue": true,
+              "values": ["minsky"]
+            }
+          ],
+          "arguments": [
+            {
+              "name": "workspaceId",
+              "required": true,
+              "description": "Full registered workspace UUID"
+            }
+          ],
+          "commandId": "persistence.preview-migrations"
+        },
+        {
           "name": "migrate",
           "description": "Migrate session database between backends, or run schema migrations when no target is provided",
           "options": [
@@ -6057,7 +6092,7 @@
             },
             {
               "name": "get",
-              "description": "Fetch a single full Ask record by id — the ergonomic path for inspecting a specific Ask without pulling a whole `asks_list` page (mt#2748). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Use `asks_list` with `summary: true` to browse/filter across many Asks instead.",
+              "description": "Fetch a single full Ask record by id. This read does not claim an answer. Read the entire response.payload and response.note together before summarizing or acting. Keep the choice, written reply and any limits together. A note can narrow or redirect the work and never grants extra authority. On conflict, stop the broader action. For a numbered chat reply read only this Ask's response.inChat.part. Otherwise read the relevant words in response.inChat.message. The recorder's inChat.note is separate. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Use `asks_list` with `summary: true` to browse/filter across many Asks instead (mt#2748).",
               "arguments": [
                 {
                   "name": "id",
@@ -6137,7 +6172,7 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\". Optional homeResolutionPath tells Cockpit Home whether the operator can answer inline or should check a workspace first.",
               "options": [
                 {
                   "flags": ["--waiter-id"],
@@ -6187,6 +6222,12 @@
                   "flags": ["--downside-if-wrong"],
                   "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--parent-task-id"],
@@ -6255,7 +6296,7 @@
             },
             {
               "name": "wait-for-response",
-              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Wait for an answer, cancellation, expiry or timeout. A wake or ready signal carries no decision. With a waiterId, only the owner may act once on a successful claim. Read the entire response.payload and response.note together before summarizing or acting. Keep the choice, written reply and any limits together. A note can narrow or redirect the work and never grants extra authority. On conflict, stop the broader action. For a numbered chat reply read only this Ask's response.inChat.part. Otherwise read the relevant words in response.inChat.message. The recorder's inChat.note is separate. This command does not change task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
                   "flags": ["--until-answered"],
@@ -6263,7 +6304,7 @@
                 },
                 {
                   "flags": ["--claim"],
-                  "description": "Only after ready, claim the recorded operator decision once with its waiterId."
+                  "description": "Only after ready, claim the recorded operator decision once with its waiterId. Read response.payload and response.note together. The approval flag alone is insufficient."
                 },
                 {
                   "flags": ["--waiter-id"],
@@ -6323,6 +6364,12 @@
                   "flags": ["--metadata"],
                   "description": "Metadata keys to shallow-merge over existing metadata (editHistory and originalContent are reserved — provenance and the pre-edit content capture; caller-supplied values for either are ignored)",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--editor"],

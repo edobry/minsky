@@ -2,6 +2,11 @@ import "reflect-metadata";
 import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
+import {
+  ToolsSearchCommand,
+  ToolsSimilarCommand,
+} from "../shared/commands/tools/similarity-commands";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import { CommandMapper } from "../../mcp/command-mapper";
 import { createTestServer } from "../../mcp/test-support/create-test-server";
@@ -133,15 +138,7 @@ test("MCP lists accepted definitions once, while CLI includes hidden shared comm
 
 type Binding = { allowed?: ReadonlySet<string>; stale?: boolean };
 
-test("two clients sharing a daemon see independent scopes and recheck use after listing", async () => {
-  const caller = new AsyncLocalStorage<Binding>();
-  const current = () => {
-    const binding = caller.getStore();
-    return binding?.stale ? undefined : binding?.allowed;
-  };
-  const { mapper, server, registry } = fixture();
-  const contexts: Record<string, unknown>[] = [];
-  let calls = 0;
+function bindTransport(caller: AsyncLocalStorage<Binding>) {
   const bind = (binding: Binding) => (remote: InMemoryTransport) => {
     const transport: Transport = {
       start: () => remote.start(),
@@ -153,6 +150,19 @@ test("two clients sharing a daemon see independent scopes and recheck use after 
     remote.onerror = (error) => transport.onerror?.(error);
     return transport;
   };
+  return bind;
+}
+
+test("two clients sharing a daemon see independent scopes and recheck use after listing", async () => {
+  const caller = new AsyncLocalStorage<Binding>();
+  const current = () => {
+    const binding = caller.getStore();
+    return binding?.stale ? undefined : binding?.allowed;
+  };
+  const { mapper, server, registry } = fixture();
+  const contexts: Record<string, unknown>[] = [];
+  let calls = 0;
+  const bind = bindTransport(caller);
   const probe = () => {
     calls += 1;
     return { ok: true };
@@ -232,6 +242,112 @@ test("the catalog contains only metadata and needs a current restricted binding"
       count: 0,
       interface: mcpInterface,
     });
+  } finally {
+    await server.close();
+  }
+});
+
+test("search, similarity and use keep the distinct edits scoped to each connection", async () => {
+  const { mapper, server, registry } = fixture();
+  const getProvider = () => new FakePersistenceProvider();
+  const search = new ToolsSearchCommand(getProvider, { registry });
+  const similar = new ToolsSimilarCommand(getProvider, { registry });
+  const caller = new AsyncLocalStorage<Binding>();
+  const scope = () => caller.getStore()?.allowed;
+  const bind = bindTransport(caller);
+  const shared = "session.edit-file";
+  const direct = "session.edit_file";
+  const read = "session.read_file";
+  const invocations: string[] = [];
+  const run = (id: string) => {
+    if (!scope()?.has(id)) throw new Error(deniedMessage);
+    invocations.push(id);
+    return { ok: true };
+  };
+  try {
+    registry.registerCommand({
+      // These synthetic definitions use an injected provider and no developer checkout.
+      requiresSetup: false,
+      id: search.id,
+      name: search.name,
+      description: search.description,
+      category: CommandCategory.TOOLS,
+      parameters: search.parameters,
+      execute: (params, ctx) => search.execute(params, ctx),
+    });
+    registry.registerCommand({
+      requiresSetup: false,
+      id: similar.id,
+      name: similar.name,
+      description: similar.description,
+      category: CommandCategory.TOOLS,
+      parameters: similar.parameters,
+      execute: (params, ctx) => similar.execute(params, ctx),
+    });
+    registerSharedCommandsWithMcp(mapper, {
+      registry,
+      categories: [CommandCategory.DEBUG, CommandCategory.TOOLS],
+      discoveryScope: scope,
+    });
+    for (const id of [shared, direct, read]) {
+      mapper.addCommand({
+        name: id,
+        description: "Zircon operation",
+        handler: async () => run(id),
+      });
+    }
+    const defaults = [listId, search.id, similar.id, read];
+    const a: Binding = { allowed: new Set([...defaults, shared]) };
+    const b = { allowed: new Set([...defaults, direct]) };
+    const one = await connect(server, "test-client", bind(a));
+    const two = await connect(server, "claude-desktop", bind(b));
+    const ids = async (client: Client, name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: { ...args, json: true } });
+      const first = result.content[0];
+      if (result.isError || first?.type !== "text") throw new Error("Missing search result");
+      const parsed: { results: { id: string }[] } = JSON.parse(first.text);
+      return parsed.results.map((row) => row.id);
+    };
+    try {
+      const query = { query: "zircon", category: CommandCategory.SESSION, limit: 2 };
+      const pair = await Promise.all([
+        ids(one.client, search.id, query),
+        ids(two.client, "tools_search", query),
+      ]);
+      expect(pair).toEqual([
+        [shared, read],
+        [direct, read],
+      ]);
+      for (const toolId of [read, "session_read_file"]) {
+        const seed = { toolId, limit: 1 };
+        expect(await ids(one.client, similar.id, seed)).toEqual([shared]);
+        expect(await ids(two.client, "tools_similar", seed)).toEqual([direct]);
+      }
+      expect(await ids(one.client, similar.id, { toolId: direct })).toEqual([]);
+      expect(invocations).toEqual([]);
+      for (const [key, id] of [
+        ["session_edit-file", shared],
+        ["session_edit_file", direct],
+      ] as const) {
+        const allowed = id === shared ? one : two;
+        const denied = id === shared ? two : one;
+        for (const name of [key, id]) {
+          await expect(denied.client.callTool({ name, arguments: {} })).rejects.toThrow(
+            deniedMessage
+          );
+          expect((await allowed.client.callTool({ name, arguments: {} })).isError).not.toBe(true);
+        }
+      }
+      delete a.allowed;
+      expect(await ids(one.client, search.id, query)).toEqual([]);
+      expect(await ids(two.client, search.id, query)).toEqual([direct, read]);
+      await expect(one.client.callTool({ name: shared, arguments: {} })).rejects.toThrow(
+        deniedMessage
+      );
+      expect(invocations).toEqual([shared, shared, direct, direct]);
+    } finally {
+      await Promise.all([one.client.close(), two.client.close()]);
+    }
   } finally {
     await server.close();
   }
