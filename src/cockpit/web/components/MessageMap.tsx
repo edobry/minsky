@@ -175,7 +175,7 @@ export function MessageMap({ network, selected, contact, onSelect }: MessageMapP
                   stroke={PAPER}
                   strokeWidth="1.75"
                 />
-                {radius >= 15 && (
+                {radius >= 15 && !label?.countInLabel && (
                   <text
                     x={x}
                     y={y}
@@ -218,8 +218,8 @@ export function MessageMap({ network, selected, contact, onSelect }: MessageMapP
           <LegendItem color={EVEN} label="Equal" />
         </div>
         <p className="mt-1">
-          Larger circles mean more messages. Thicker arrows mean more traffic in that direction.{" "}
-          Select a circle to highlight outgoing (amber) and incoming (cyan) arrows.
+          Larger circles show busier conversations. Thicker arrows show more messages received in
+          that direction. Select a circle to highlight outgoing (amber) and incoming (cyan) arrows.
         </p>
       </div>
     </div>

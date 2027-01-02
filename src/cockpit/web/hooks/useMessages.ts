@@ -18,24 +18,26 @@
  * `@minsky/domain/transcripts/peer-message-correlation`, which is deliberately
  * dependency-free.
  *
- * Query key: ["messages"]
+ * The selected project and view have separate caches.
  * staleTime: 30s, refetchInterval: 60s (matches the widget's own polling
  * cadence — a shorter frontend interval would just re-fetch identical data).
  */
+import { useProject } from "../lib/project-context";
 import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetPayload } from "../lib/widget-client";
 import type { MessagesPayload } from "../../widgets/messages";
 
 export type { MessagesPayload, MessagesCoverage } from "../../widgets/messages";
 
-async function fetchMessages(): Promise<MessagesPayload> {
-  return fetchWidgetPayload<MessagesPayload>("messages");
-}
-
-export function useMessages() {
+export function useMessages(network = false) {
+  const project = useProject().selectedSlug ?? "all";
   return useQuery({
-    queryKey: ["messages"],
-    queryFn: fetchMessages,
+    queryKey: ["messages", network ? "network" : "feed", project],
+    queryFn: () =>
+      fetchWidgetPayload<MessagesPayload>(
+        "messages",
+        network ? { view: "network", project } : undefined
+      ),
     staleTime: 30_000,
     refetchInterval: 60_000,
   });

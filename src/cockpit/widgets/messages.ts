@@ -83,6 +83,10 @@ import {
   type PeerReceipt,
   type SentPeerMessage,
 } from "@minsky/domain/transcripts/peer-message-correlation";
+import { ALL_PROJECTS_PARAM, resolveCockpitProjectScope } from "../project-scope";
+import { isAllProjects } from "@minsky/domain/project/scope";
+import { readPeerMessageNetwork } from "@minsky/domain/transcripts/peer-message-network";
+import type { PeerNetworkSnapshot } from "@minsky/domain/transcripts/peer-network-projection";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import type { ConversationId } from "@minsky/domain/ids";
 
@@ -130,9 +134,10 @@ export interface MessagesCoverage {
   senderScanTruncated: boolean;
 }
 
-export type MessagesPayload =
+export type MessagesPayload = { network?: PeerNetworkSnapshot } & (
   | { status: "no-data"; coverage: MessagesCoverage }
-  | { status: "ok"; feed: PeerMessageFeed; coverage: MessagesCoverage };
+  | { status: "ok"; feed: PeerMessageFeed; coverage: MessagesCoverage }
+);
 
 /**
  * How many projection rows the sender scan reads, newest-first.
@@ -302,7 +307,8 @@ function projectReceipts(turns: ReceiverRef[], queued: QueuedRef[], lines: PeerL
 
 export function createMessagesWidget(
   getDb: () => Promise<MessagesDb | null>,
-  getProjectScopeDb?: () => Promise<ScopeResolverDb | null>
+  getProjectScopeDb?: () => Promise<ScopeResolverDb | null>,
+  readNetwork = readPeerMessageNetwork
 ): WidgetModule {
   return {
     id: "messages",
@@ -313,11 +319,20 @@ export function createMessagesWidget(
         const db = await getDb();
         if (!db) return { state: "degraded", reason: "DB not connected" };
 
-        const { resolveCockpitProjectScope } = await import("../project-scope");
-        const { isAllProjects } = await import("@minsky/domain/project/scope");
+        const includeHistory = ctx.query?.view === "network";
         const projectScope = await resolveCockpitProjectScope(ctx.query?.project, {
           getDb: getProjectScopeDb,
         });
+
+        // An unresolved slug normally falls back to all projects. Require
+        // an explicit selection for this private history, including "all".
+        if (
+          includeHistory &&
+          isAllProjects(projectScope) &&
+          ctx.query?.project !== ALL_PROJECTS_PARAM
+        ) {
+          return { state: "degraded", reason: "Choose a known project to view message history." };
+        }
 
         // --- Sender side, step 1: the projection is the index, never the source.
         // Deliberately unjoined so this stays the plain index scan the mt#4874
@@ -503,12 +518,16 @@ export function createMessagesWidget(
           senderScanTruncated,
         };
 
+        const history = includeHistory ? { network: await readNetwork(db, projectScope) } : {};
         if (sent.length === 0 && received.length === 0) {
-          return { state: "ok", payload: { status: "no-data", coverage } };
+          return { state: "ok", payload: { status: "no-data", coverage, ...history } };
         }
 
         const feed = correlatePeerMessages(sent, received);
-        return { state: "ok", payload: { status: "ok", feed, coverage } satisfies MessagesPayload };
+        return {
+          state: "ok",
+          payload: { status: "ok", feed, coverage, ...history } satisfies MessagesPayload,
+        };
       } catch (err) {
         return { state: "degraded", reason: describeWidgetDegradedReason("messages", err) };
       }

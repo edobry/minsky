@@ -35,6 +35,37 @@ describe("throwaway Postgres", () => {
     expect(args).toContain("--publish 127.0.0.1::5432 postgres:17");
   });
 
+  test("limits storage and supplies a password only to the create process in authenticated mode", async () => {
+    const handle = newHandle("private");
+    const secret = "synthetic-test-value";
+    const options = { password: secret, image: "pinned" };
+    const args = createArgs(handle, "private", "runner", options).join(" ");
+    expect(args).toContain(
+      "--env POSTGRES_HOST_AUTH_METHOD=scram-sha-256 --env POSTGRES_PASSWORD "
+    );
+    expect(args).not.toContain(secret);
+    expect(args).not.toContain("=trust");
+    expect(args).toContain("--memory-swap 1g");
+    expect(args).toContain("--tmpfs /var/lib/postgresql/data:size=512m");
+    expect(args).toContain("--log-driver none");
+    expect(args).toContain("--publish 127.0.0.1::5432 pinned");
+    expect(() => createArgs(handle, "private", "runner", { password: "" })).toThrow("empty");
+
+    const supplied: string[] = [];
+    const run: Docker = (command, password) => {
+      if (!command[0]) throw new Error("Expected a Docker subcommand");
+      if (password === secret) supplied.push(command[0]);
+      if (command.includes(secret)) throw new Error("credential in arguments");
+      if (command[0] === "create") return no("fixture stopped before starting");
+      if (command[0] === "container") return no("No such container");
+      return ok();
+    };
+    await expect(startThrowawayPostgres(handle, "private", "runner", run, options)).rejects.toThrow(
+      "fixture stopped before starting"
+    );
+    expect(supplied).toEqual(["create"]);
+  });
+
   test("marks its server as a throwaway unless told not to", () => {
     const tail = (options: { image: string; marked?: boolean }) =>
       createArgs(newHandle("p"), "p", "u", options).slice(-3);

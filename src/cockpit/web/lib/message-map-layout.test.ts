@@ -100,3 +100,49 @@ describe("layoutMessageMap", () => {
     }
   });
 });
+
+describe("labelling dense history", () => {
+  test("keeps the busiest conversations labelled, including counts when the circles shrink", () => {
+    const network = wheel(136);
+    for (const [i, node] of network.nodes.entries()) {
+      node.name = `Codex · ${String(i).padStart(6, "0")}`;
+      if (i < 8) {
+        node.sent += 128 - i * 10;
+        node.received += 128 - i * 10;
+      }
+    }
+    for (const width of [MAP_WIDTH, COMPACT_WIDTH]) {
+      const map = layoutMessageMap(network, width);
+      const leaders = network.nodes.slice(0, width === MAP_WIDTH ? 6 : 3);
+      for (const node of leaders) {
+        const point = map.get(node.id);
+        if (!point?.label) throw new Error("Busy conversation lost its label");
+        expect(point.label.text).toContain(node.name);
+        if (point.radius < 22) {
+          expect(point.label.countInLabel).toBe(true);
+          expect(point.label.text).toContain(`(${node.sent + node.received})`);
+        } else {
+          expect(point.label.countInLabel).toBe(false);
+        }
+      }
+      const labels = [...map.values()].flatMap((p) => (p.label ? [p.label] : []));
+      for (const point of map.values()) {
+        const label = point.label;
+        if (!label) continue;
+        const dx = point.radius + label.width / 2 + 5;
+        const dy = point.radius + 20 / 2 + 5;
+        const displaced = Math.abs(label.x - point.x) > dx || Math.abs(label.y - point.y) > dy;
+        if (displaced) expect(label.leader).toBe(true);
+      }
+      for (const [i, label] of labels.entries()) {
+        expect(label.x - label.width / 2).toBeGreaterThanOrEqual(0);
+        expect(label.x + label.width / 2).toBeLessThanOrEqual(width);
+        expect(label.x + label.width / 2 <= width - 60 || label.y >= 160).toBe(true);
+        for (const other of labels.slice(i + 1)) {
+          const gap = Math.abs(label.x - other.x) - (label.width + other.width) / 2;
+          expect(gap >= 0 || Math.abs(label.y - other.y) >= 20).toBe(true);
+        }
+      }
+    }
+  });
+});

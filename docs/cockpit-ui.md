@@ -450,33 +450,51 @@ The counts and matching use the full result even when older rows are hidden.
 
 ### Reading the network
 
-Open **Messages → Network** to see conversations linked by matched receipts.
-**Feed** is the default. Return to it to see both rows or investigate traffic
-outside the map. Switching views preserves the selected project.
+Open **Messages → Network** to see which conversations exchanged messages.
+The map preserves the project selected in Cockpit. **Feed** remains the
+default and shows the original transcript rows.
 
-Each circle represents a conversation. Activity determines its size. An arrow
-runs from the sending conversation to the receiving one and grows thicker with
-the count in that direction. One paired send and receipt count as **one**
-message. Repeated deliveries count separately. A two-way pair has traffic in
-both directions, which by itself says nothing about replies or work completed.
+Each circle represents a conversation. Larger circles have more traffic.
+Arrows point from sender to receiver. A thicker arrow means more recorded
+arrivals in that direction. A two-way pair has traffic in both directions.
+The map cannot tell you whether someone read a message, replied or did the work.
 
-The date picker uses the **UTC date of the receipt**. A send just before
-midnight can appear on the following day. Choose **All receipt dates** to
-include undated receipts. The counts outside the map cover the entire feed even
-when a day is selected. Unmatched, ambiguous, incomplete and same-conversation
-records stay out of the graph. Native Codex and Antigravity routes are outside
-this feed.
+A message keeps its sender and intended recipient. Each delivery attempt can
+have its own destination. Suppose Conductor sends one message to Rules. The
+first attempt times out. A retry reaches the new Rules conversation. The
+coverage counts one message and two attempts. The map draws one arrow to
+the conversation with the receipt. A timeout alone cannot establish failure.
+
+When stored history is available, the buttons above the map filter by source.
+
+- **Claude pairs** count a matching send and receipt once. Ambiguous and
+  unmatched rows remain in the feed.
+- **Codex** counts native receiver items in the imported snapshot. Each item
+  identifies two conversations. It cannot tell us which items shared an
+  original request or how many retries preceded a receipt.
+- **Antigravity** counts a mailbox request with a matching step in the
+  receiving conversation. The sender comes from the calling conversation.
+- **Minsky** counts receipts attached to recorded requests. A request with
+  no attempt and an attempt with no receipt appear only in the coverage.
+
+Use the **UTC date of the receipt** to narrow the map. A send just before
+midnight can appear on the next day. Choose **All receipt dates** to include
+undated arrivals. Coverage always shows the full set returned for the
+project. The map leaves out self-messages and records with unknown endpoints.
+A partial-history warning means older records may be missing.
 
 Select a circle or search the directory by name or ID. The contact list breaks
 down sent and received counts by sender kind. **Unknown kind** means the feed
 could not identify a sender type. **Agent (uncertain)** means the feed called
 a sender an agent but recorded an address that could belong to a Desktop chat.
-The map keeps the reported conversation IDs in both cases. A name is a label
-observed on a receipt and does not authenticate the sender.
+Names are labels. The map uses conversation IDs to distinguish them.
 
 Choose a contact to narrow the evidence to that pair. **See matching receipts**
-jumps to timestamps, sender kinds, message text and links to both conversations.
-**All conversations** returns to the directory with your search intact.
+jumps to timestamps and sender kinds. Claude pairs can include message text.
+Open **Delivery evidence** on a stored receipt to see the recorded IDs.
+**No linked transcript** means Cockpit has an address but no matching local
+transcript for this project and app. **All conversations** returns to the
+directory with your search intact.
 
 ### Reading a row
 
@@ -514,7 +532,7 @@ received counts cannot tell you how many messages failed.
 
 ### Coverage limits, stated on the page
 
-- Only local, imported transcripts are visible. Recent messages may still be
+- The feed covers local, imported transcripts. Recent messages may still be
   waiting for import. Incoming records require a conversation indexed by a
   regular peer turn or a queued peer record.
 - Coverage counts missing transcript lines and unreadable senders separately

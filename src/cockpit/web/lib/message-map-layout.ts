@@ -25,6 +25,7 @@ interface Body extends SimulationNodeDatum {
 }
 
 interface Label {
+  countInLabel: boolean;
   leader: boolean;
   x: number;
   y: number;
@@ -46,7 +47,8 @@ function placeLabel(
   point: MapPoint,
   points: Iterable<MapPoint>,
   boardWidth: number,
-  allowLeader: boolean
+  allowLeader: boolean,
+  count: number
 ): Label | undefined {
   const title = name.replace(/ supervisor$/i, "");
   const chars = Array.from(title);
@@ -55,11 +57,13 @@ function placeLabel(
   // is less useful than the full name in the adjacent directory.
   if (chars.length > limit && !allowLeader) return undefined;
   const suffix = 6;
-  const text =
+  const namePart =
     chars.length > limit
       ? `${chars.slice(0, limit - suffix - 1).join("")}…${chars.slice(-suffix).join("")}`
       : title;
-  const width = Array.from(text).length * 8.5 + 10;
+  const countInLabel = allowLeader && point.radius < 22;
+  const text = countInLabel ? `${namePart} (${count})` : namePart;
+  const width = Array.from(text).length * 8.6 + 12;
   const dy = point.radius + LABEL_HEIGHT / 2 + 5;
   const dx = point.radius + width / 2 + 5;
   const bounds = [...points];
@@ -72,8 +76,16 @@ function placeLabel(
   if (allowLeader) {
     // A dense core can leave no space beside even its busiest hub. The
     // outside gutter has room for a callout joined to the hub by a rule.
-    const edge = point.y > MAP_HEIGHT / 2 ? MAP_HEIGHT - LABEL_HEIGHT : LABEL_HEIGHT;
-    offsets.push([0, edge - point.y]);
+    for (const below of [point.y > MAP_HEIGHT / 2, point.y <= MAP_HEIGHT / 2]) {
+      const available = boardWidth - (below ? 0 : 64);
+      const slots = Math.max(1, Math.floor(available / width));
+      const centers = Array.from({ length: slots }, (_, i) => ((i + 0.5) * available) / slots);
+      centers.sort((a, b) => Math.abs(a - point.x) - Math.abs(b - point.x));
+      for (const gap of [LABEL_HEIGHT * 2, LABEL_HEIGHT * 0.8]) {
+        const edge = below ? MAP_HEIGHT - gap : gap;
+        for (const center of centers) offsets.push([center - point.x, edge - point.y]);
+      }
+    }
   }
   for (const [ox, oy] of offsets) {
     const x = Math.min(boardWidth - width / 2, Math.max(width / 2, point.x + ox));
@@ -93,7 +105,15 @@ function placeLabel(
       const vertical = Math.max(0, Math.abs(y - other.y) - LABEL_HEIGHT / 2);
       return Math.hypot(horizontal, vertical) < other.radius + 2;
     });
-    if (!occupied) return { x, y, width, text, leader: Math.abs(oy) > dy };
+    if (!occupied)
+      return {
+        x,
+        y,
+        width,
+        text,
+        countInLabel,
+        leader: Math.abs(x - point.x) > dx || Math.abs(y - point.y) > dy,
+      };
   }
   return undefined;
 }
@@ -140,7 +160,9 @@ export function layoutMessageMap(
   const top = Math.min(...ys);
   const scaleX = (boardWidth - GUTTER * 2) / Math.max(1, Math.max(...xs) - left);
   const scaleY = (MAP_HEIGHT - GUTTER * 2) / Math.max(1, Math.max(...ys) - top);
-  const shrink = Math.min(1, scaleX, scaleY);
+  // The simulation reserves 18 units of spacing around each circle. On a
+  // compressed board use some of that space for the circles themselves.
+  const shrink = Math.min(1, Math.min(scaleX, scaleY) * 1.3);
 
   for (const [index, body] of bodies.entries()) {
     const paired = bodies.length <= 2;
@@ -156,7 +178,15 @@ export function layoutMessageMap(
   // the complete names, including those with no room for an on-map label.
   for (const [rank, node] of nodes.slice(0, MAX_LABELS).entries()) {
     const point = points.get(node.id);
-    if (point) point.label = placeLabel(node.name, point, points.values(), boardWidth, rank < 3);
+    if (point)
+      point.label = placeLabel(
+        node.name,
+        point,
+        points.values(),
+        boardWidth,
+        rank < (boardWidth === COMPACT_WIDTH ? 4 : 8),
+        volume(node)
+      );
   }
   return points;
 }
