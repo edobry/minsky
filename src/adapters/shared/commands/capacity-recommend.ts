@@ -100,12 +100,24 @@ import {
 } from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import { localAccount } from "../../../commands/ops/codex-identity";
+import {
+  localDayEvidence,
+  type ResetService,
+} from "../../../commands/ops/conductor-reset-delivery";
 import { readPrivateReset, resetBinding } from "../../../commands/ops/reset-store";
-import { resetNoticeStateSchema } from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  currentResetDayChange,
+  resetNoticeStateSchema,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  coordinatorProgress,
+  type CoordinatorEvidence,
+} from "@minsky/domain/capacity/conductor-receipt";
+import { comparesReset, needsResetHistory } from "@minsky/domain/capacity/reset-coverage";
 import { currentResetOffer } from "@minsky/domain/capacity/reset-trigger";
 import { parseResetJournal, supervisorOutlook } from "@minsky/domain/capacity/reset-journal";
 import { readLocalResetHistory } from "../../../commands/ops/codex-reset-history";
-import type { ResetDecision } from "@minsky/domain/capacity/reset-pace";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -177,12 +189,16 @@ export interface RecommendCommandDeps {
    * chat that asks; the ranking and the reset strategy do not read it.
    */
   readonly resetOffers?: ResetOfferLookup;
+  /** Fetch the local public notice without requiring a matching account decision. */
+  readonly resetNotice?: () => Promise<ResetNoticeState | null>;
+  readonly coordinatorEvidence?: CoordinatorEvidence;
   /** Read only the account-bound assessment written by the local Conductor service. */
   readonly resetAdvice?: (
     account: string,
     windows: readonly KnownWindow[],
-    plan: string | null
-  ) => Promise<ResetDecision["outlook"] | undefined>;
+    plan: string | null,
+    credits: number | null
+  ) => Promise<ReturnType<typeof supervisorOutlook>>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -711,6 +727,16 @@ export async function recommendFromLocal(
   return { ...response, telemetry };
 }
 
+async function readCodexNotice(deps: RecommendCommandDeps) {
+  if (!deps.resetNotice) return null;
+  try {
+    return await deps.resetNotice();
+  } catch {
+    // intentional-swallow: an invalid public cache must not expose a path or veto ordinary advice.
+    return null;
+  }
+}
+
 async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | undefined) {
   if (!account || !deps.resetAdvice) return undefined;
   const { snapshot, verified } = account;
@@ -738,9 +764,37 @@ async function readCodexAdvice(deps: RecommendCommandDeps, account: Gathered | u
     return undefined;
   try {
     if (windows.some((r) => r.planType && r.planType !== account.codexPlan)) return undefined;
-    const outlook = await deps.resetAdvice(snapshot.accountRef, windows, account.codexPlan);
-    const now = deps.now();
-    return outlook && outlook.asOf <= now && now < outlook.expiresAt ? outlook : undefined;
+    const credits =
+      "availableResetCredits" in snapshot && typeof snapshot.availableResetCredits === "number"
+        ? snapshot.availableResetCredits
+        : null;
+    const outlook = await deps.resetAdvice(
+      snapshot.accountRef,
+      windows,
+      account.codexPlan,
+      credits
+    );
+    // The same public cache is also used after the private history comparison.
+    // Check time and ownership again after the asynchronous delivery lookup.
+    const current = (now: number) => {
+      if (
+        !outlook ||
+        !verified.matches(snapshot.accountRef) ||
+        !(outlook.asOf <= now && now < outlook.expiresAt)
+      )
+        return undefined;
+      const { currentPeriod, ...ordinary } = outlook;
+      if (
+        !currentPeriod ||
+        (currentPeriod.confirmedAt <= now &&
+          currentPeriod.observedAt <= now &&
+          now < currentPeriod.expiresAt &&
+          now < currentPeriod.resetAt)
+      )
+        return outlook;
+      return ordinary;
+    };
+    return current(deps.now()) ? current : undefined;
   } catch {
     // intentional-swallow: a local cache failure must neither expose paths nor veto ordinary work.
     return undefined;
@@ -934,8 +988,16 @@ async function adviseFromLocal(
   const openai = gathered.find((g) => g.provider === "openai")?.value;
   const withPromotions = async <T extends object>(r: T) => {
     // Read last, after the optional running-work inspection. A decision can expire during it.
-    const resetOutlook = await readCodexAdvice(deps, openai);
+    const advice = await readCodexAdvice(deps, openai);
+    const notice = await readCodexNotice(deps);
+    const event = currentResetDayChange(notice, deps.now());
+    const coordinator =
+      event && (await coordinatorProgress(event, deps.coordinatorEvidence, deps.now));
+    const now = deps.now();
+    const resetDay = event && currentResetDayChange(notice, now);
+    const resetOutlook = advice?.(now);
     return {
+      ...(resetDay && { resetDay: { ...resetDay, coordinator } }),
       ...(resetOutlook === undefined ? {} : { resetOutlook }),
       ...(blocks === undefined ? r : { ...r, promotions: blocks }),
       ...(resetOffers === undefined ? {} : { resetOffers }),
@@ -957,7 +1019,10 @@ async function adviseFromLocal(
   };
 }
 
-export const liveRecommendDeps = (): RecommendCommandDeps => {
+/** Only the trusted host can bind an enrolled service. Command input never selects a sender. */
+export const liveRecommendDeps = (
+  delivery: { dir: string; service?: ResetService } = { dir: defaultCapacityStateDir() }
+): RecommendCommandDeps => {
   let account: LiveAccountDeps | undefined;
   return {
     env: () => process.env,
@@ -974,6 +1039,7 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     now: () => Date.now(),
     timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     capture: liveCaptureDeps(),
+    coordinatorEvidence: localDayEvidence(delivery.dir, delivery.service),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
     pacePlans: (accountBinding) =>
@@ -986,41 +1052,53 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  * script shares the deps above and prints none of it, so it would only wait for the read. The
  * stored reading of unused limit resets is added here for the same reason.
  */
-const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
-  ...base,
-  resetAdvice: async (account, windows, plan) => {
-    if ((await localAccount()) !== account) return undefined;
-    const journal = await readPrivateReset("pace", parseResetJournal);
-    if (!journal) return undefined;
-    const recommendation = journal.decision.outlook.recommended;
-    const history =
-      recommendation === "elevated" || recommendation === "push"
+const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => {
+  // One bounded read per command, even if both public and account-specific advice are available.
+  let saved: Promise<ResetNoticeState | null> | undefined;
+  const resetNotice = () =>
+    (saved ??= readPrivateReset("notice", (v) => resetNoticeStateSchema.parse(v)));
+  return {
+    ...base,
+    resetNotice,
+    resetAdvice: async (account, windows, plan, credits) => {
+      if ((await localAccount()) !== account) return undefined;
+      const first = await readPrivateReset("pace", parseResetJournal);
+      if (!first) return undefined;
+      const at = base.now();
+      const history = needsResetHistory(first, at)
         ? await readLocalResetHistory(account, () => base.now())
         : null;
-    const notice = await readPrivateReset("notice", (value) => resetNoticeStateSchema.parse(value));
-    if ((await localAccount()) !== account) return undefined;
-    const now = base.now();
-    return supervisorOutlook(
-      journal,
-      resetBinding(account),
-      windows,
-      now,
-      currentResetOffer(notice, now),
-      history,
-      plan
-    );
-  },
-  resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
-  runningWork: async () =>
-    summarizeRunningWork(
-      await readRecentTranscripts(
-        nodeTranscriptFs,
-        join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
-        Date.now() - RUNNING_WINDOW_MS,
-        TRANSCRIPT_READ_LIMIT_MS
-      )
-    ),
-});
+      const journal = comparesReset(first, at)
+        ? await readPrivateReset("pace", parseResetJournal)
+        : first;
+      if (!journal) return undefined;
+      const notice = await resetNotice();
+      if ((await localAccount()) !== account) return undefined;
+      const now = base.now();
+      return supervisorOutlook(
+        journal,
+        resetBinding(account),
+        windows,
+        now,
+        currentResetOffer(notice, now),
+        history,
+        plan,
+        credits
+      );
+    },
+    resetOffers: (accountBinding) =>
+      fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
+    runningWork: async () =>
+      summarizeRunningWork(
+        await readRecentTranscripts(
+          nodeTranscriptFs,
+          join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+          Date.now() - RUNNING_WINDOW_MS,
+          TRANSCRIPT_READ_LIMIT_MS
+        )
+      ),
+  };
+};
 
 export function registerCapacityRecommendCommand(
   registry: SharedCommandRegistry = sharedCommandRegistry,

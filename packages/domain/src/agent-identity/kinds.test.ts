@@ -23,6 +23,7 @@ describe("normalizeClientInfoNameToKind", () => {
     ["codex_vscode", KNOWN_KINDS.CODEX],
     // Other known harnesses
     ["cursor", KNOWN_KINDS.CURSOR],
+    ["grok", KNOWN_KINDS.GROK],
     ["zed", KNOWN_KINDS.ZED],
     // Unknown / fallback
     ["unknown-harness", KNOWN_KINDS.UNKNOWN],

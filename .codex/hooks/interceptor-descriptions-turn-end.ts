@@ -27,6 +27,16 @@ const STAGE_HEALTH_NOTE =
  */
 export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescription])[] = [
   [
+    "handed-back-work-check",
+    {
+      description:
+        "Holds a closing message that hands back work or leaves a question unchecked. It can ask once more when the agent explains its own limit without checking whether you need to act.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("handed-back-work-check"), HOOK_OBSERVERS_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
     "retrospective-trigger-confirm",
     {
       description:

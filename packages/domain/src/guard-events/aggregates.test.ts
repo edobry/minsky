@@ -275,6 +275,52 @@ describe("assembleInterceptorAggregates", () => {
     expect(must(snapshot.calibrationReviewDue[0]).mappedGuardName).toBe("wall-of-text-detector");
   });
 
+  test("a partially available sweep preserves healthy review counts and names the gap", () => {
+    const snapshot = assembleInterceptorAggregates(
+      baseInput({
+        calibrationUnavailable: [{ logName: "failed", reason: "unreadable" }],
+        calibrationReviewDue: [
+          {
+            logName: "good",
+            mappedGuardName: "good",
+            reason: "past-threshold",
+            injectedFiresSinceLastReview: 12,
+          },
+        ],
+      })
+    );
+    expect(snapshot.calibrationUnavailable).toEqual([{ logName: "failed", reason: "unreadable" }]);
+    expect(snapshot.calibrationReviewDue).toHaveLength(1);
+    expect(snapshot.sourceFailures).not.toContain("calibration");
+  });
+
+  test("an entirely unavailable review cannot display a count of zero", () => {
+    const snapshot = assembleInterceptorAggregates(
+      baseInput({
+        calibrationByGuard: new Map([
+          [
+            "failed",
+            [
+              {
+                logName: "failed",
+                totalFires: 3,
+                firesSinceLastReview: null,
+                injectedFiresSinceLastReview: null,
+                reviewDue: null,
+                lastReviewedAt: null,
+                unavailable: "review",
+              },
+            ],
+          ],
+        ]),
+        calibrationReviewDue: null,
+        calibrationUnavailable: [{ logName: "failed", reason: "review" }],
+      })
+    );
+    expect(snapshot.sourceFailures).toContain("calibration");
+    expect(snapshot.calibrationUnavailable).toEqual([{ logName: "failed", reason: "review" }]);
+  });
+
   test("null review-due input (failed calibration source) degrades to an empty list", () => {
     const snapshot = assembleInterceptorAggregates(
       baseInput({ calibrationByGuard: null, calibrationReviewDue: null })

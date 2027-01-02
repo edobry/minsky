@@ -1,4 +1,11 @@
-import { resetSchema, type ResetView } from "./conductor-reset";
+import { readPaceHistory, type PaceHistory } from "./conductor-history";
+import {
+  refilledAtSchema,
+  resetDaySchema,
+  resetSchema,
+  type ResetDay,
+  type ResetView,
+} from "./conductor-reset";
 import { parseRouteTiming, type RouteTiming } from "@minsky/shared/work-outlook";
 import { z } from "zod";
 // Client for the private Conductor reading endpoints. The server projects
@@ -25,6 +32,9 @@ export type ReadingResult = {
   refresh?: Refresh;
   outlook?: RouteTiming;
   resetOutlook?: ResetView;
+  resetDay?: ResetDay;
+  refilledAt?: number;
+  paceHistory?: PaceHistory;
 } & (
   | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
   | { status: "unavailable"; reason: ReadingReason }
@@ -32,6 +42,15 @@ export type ReadingResult = {
 
 export type ClaudeUnavailableReason = ReadingReason;
 export type ClaudeFetch = ReadingResult;
+
+/** The same reasons in one or two words, for the first screen. */
+export const readingAlert: Record<ReadingReason, string> = {
+  "not-signed-in": "Signed out",
+  "no-reading": "No usage yet",
+  unavailable: "Unavailable",
+  denied: "No access",
+  network: "Offline",
+};
 
 export const codexReasonCopy: Record<ReadingReason, string> = {
   "not-signed-in": "Cockpit couldn’t verify a local Codex sign-in on this Mac.",
@@ -133,7 +152,11 @@ async function fetchReading(
       provider === "claude"
         ? refreshSchema.safeParse((body as Record<string, unknown>).refresh).data
         : undefined;
-    const extra = refresh ? { refresh } : {};
+    const resetDay =
+      provider === "codex"
+        ? resetDaySchema.safeParse((body as Record<string, unknown>).resetDay).data
+        : undefined;
+    const extra = { ...(refresh && { refresh }), ...(resetDay && { resetDay }) };
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
       const parsed = parseRouteTiming((body as Record<string, unknown>).outlook);
@@ -142,7 +165,19 @@ async function fetchReading(
         const resetOutlook = resetSchema.safeParse(
           (body as Record<string, unknown>).resetOutlook
         ).data;
-        return { status: "ok", text, ...timing, ...(resetOutlook && { resetOutlook }) };
+        const refilledAt = refilledAtSchema.safeParse(
+          (body as Record<string, unknown>).refilledAt
+        ).data;
+        const paceHistory = readPaceHistory((body as Record<string, unknown>).paceHistory);
+        return {
+          status: "ok",
+          text,
+          ...timing,
+          ...extra,
+          ...(resetOutlook && { resetOutlook }),
+          ...(paceHistory && { paceHistory }),
+          ...(refilledAt !== undefined && { refilledAt }),
+        };
       }
       const boost = parseNotice(notice);
       return {

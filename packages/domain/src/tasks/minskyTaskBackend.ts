@@ -285,7 +285,8 @@ export class MinskyTaskBackend implements TaskBackend {
           eq(tasksTable.kind, expected.kind),
           expected.projectId === null
             ? isNull(tasksTable.projectId)
-            : eq(tasksTable.projectId, expected.projectId)
+            : eq(tasksTable.projectId, expected.projectId),
+          expected.planningWorkspace?.predicate(taskId, expected.projectId)
         )
       )
       .returning({ id: tasksTable.id });
@@ -321,6 +322,7 @@ export class MinskyTaskBackend implements TaskBackend {
           kind,
           backend: this.name,
           tags,
+          projectId: this.projectOfNewTask(options),
           origin: options?.origin ?? null,
           createdAt: insertedAt,
           updatedAt: insertedAt,
@@ -379,7 +381,7 @@ export class MinskyTaskBackend implements TaskBackend {
           // same-project case, and uncorrectable on the MCP path, which injects
           // a boot singleton. Without this seam a task whose subject belongs to
           // another project could only ever be stamped with the server's.
-          projectId: options?.projectId ?? this.currentProjectId ?? null,
+          projectId: this.projectOfNewTask(options),
           // Creation channel (mt#5136): whatever the filing code path stamped;
           // an omission lands as NULL ("unknown"), never as a guessed value.
           origin: options?.origin ?? null,
@@ -448,7 +450,7 @@ export class MinskyTaskBackend implements TaskBackend {
           // same-project case, and uncorrectable on the MCP path, which injects
           // a boot singleton. Without this seam a task whose subject belongs to
           // another project could only ever be stamped with the server's.
-          projectId: options?.projectId ?? this.currentProjectId ?? null,
+          projectId: this.projectOfNewTask(options),
           // Creation channel (mt#5136): whatever the filing code path stamped;
           // an omission lands as NULL ("unknown"), never as a guessed value.
           origin: options?.origin ?? null,
@@ -489,10 +491,19 @@ export class MinskyTaskBackend implements TaskBackend {
       kind,
       backend: this.name,
       tags,
+      projectId: this.projectOfNewTask(options),
       origin: options?.origin ?? null,
       createdAt: now,
       updatedAt: now,
     };
+  }
+
+  /**
+   * The project a new row is stamped with. The task that create returns reports the same
+   * one, so that a caller need not read the row back to learn it.
+   */
+  private projectOfNewTask(options?: CreateTaskOptions): string | null {
+    return options?.projectId ?? this.currentProjectId ?? null;
   }
 
   async deleteTask(id: string, options?: DeleteTaskOptions): Promise<boolean> {

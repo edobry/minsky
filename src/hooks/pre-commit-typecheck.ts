@@ -19,6 +19,8 @@ import { safeShellQuote, type execAsync } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
 import {
   ALWAYS_CHECKED,
+  OWN_FOLDERS,
+  isTypecheckInput,
   type TypecheckTarget,
   defaultWorkspaceFs,
   listTypecheckProjects,
@@ -49,13 +51,16 @@ export type { TypecheckTarget };
  *
  * - **Each check:** `TYPECHECK_TIMEOUT_MS`, 60 s. It starts with the check, after the wait, so
  *   waiting is never reported as a check that timed out.
- * - **This step:** after 120 s nobody waits, and what is left then is at most six targets (two on
- *   every commit, four with folders of their own) for three lanes of at most 60 s each. So the
- *   step ends within 120 + 2 x 60 = 240 s, where it was 120 s without the wait.
+ * - **This step:** after 120 s nobody waits, and what is left then is at most seven targets (two
+ *   on every commit, five with folders of their own) for three lanes of at most 60 s each, which
+ *   is three rounds. So the step ends within 120 + 3 x 60 = 300 s, where it was 180 s without the
+ *   wait. `worstCaseStepMs` computes this from the lists themselves, and a test fails when a new
+ *   project moves it, so that this paragraph and the next are read again.
  * - **The commit phase of `session_commit`:** `DEFAULT_COMMIT_PHASE_TIMEOUT_MS`
  *   (`packages/domain/src/session/session-commands.ts`) was 10 minutes and is 12: raised by
- *   exactly this wait, so the room the other steps had is the same as before. A test holds the two
- *   numbers together.
+ *   exactly this wait. The 10 minutes were set against a sum of every step's own bound of 6 to 7
+ *   minutes, in which these checks counted for two rounds. They can now take three, one minute
+ *   more: 9 to 10 minutes with the wait, inside the 12. A test holds the numbers together.
  * - **The MCP call around it:** the shim cuts a call after 1920 s of silence
  *   (`REQUEST_TIMEOUT_MS`, `src/mcp/shim/client.ts`), and the client's own limit is longer. 12
  *   minutes for the commit phase and 15 for the push phase are below it.
@@ -63,6 +68,16 @@ export type { TypecheckTarget };
  *   terminal have no limit.
  */
 export const TYPECHECK_PLACE_WAIT_MS = 120_000;
+
+/**
+ * The longest this step can take: the wait for a place, then every target a commit can have, in
+ * rounds of {@link TYPECHECK_CONCURRENCY}, each check running into its own timeout.
+ */
+export function worstCaseStepMs(): number {
+  const targets = ALWAYS_CHECKED.length + Object.keys(OWN_FOLDERS).length;
+  const rounds = Math.ceil(targets / TYPECHECK_CONCURRENCY);
+  return TYPECHECK_PLACE_WAIT_MS + rounds * TYPECHECK_TIMEOUT_MS;
+}
 
 /** The places of this machine that the checks of a commit share with every other workspace. */
 export interface TypecheckPlaces {
@@ -81,29 +96,10 @@ export interface TypecheckPlaces {
  */
 const EXCLUDED_PREFIXES = ["services/", "infra/", "deploy/"];
 
-/**
- * The folders (or files) of each project that is not always checked. A project without an entry
- * is checked whenever code is staged, and a test fails until it gets one.
- */
-export const OWN_FOLDERS: Record<string, string[]> = {
-  "tsconfig.scripts.json": [
-    "scripts/",
-    "vite.config.ts",
-    "tailwind.config.ts",
-    "drizzle.pg.config.ts",
-  ],
-  "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
-  "packages/domain/tsconfig.json": ["packages/domain/"],
-  "packages/shared/tsconfig.json": ["packages/shared/"],
-};
+export { OWN_FOLDERS, isTypecheckInput };
 
 /** Every project extends the root tsconfig, and gets its dependencies from the root lockfile. */
 const SHARED_INPUTS = new Set(["tsconfig.json", "bun.lock"]);
-
-/** A staged path that can change the result of a type check. */
-export function isTypecheckInput(path: string): boolean {
-  return /(\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|json)|(^|\/)bun\.lock)$/.test(path);
-}
 
 /**
  * The targets for a commit.

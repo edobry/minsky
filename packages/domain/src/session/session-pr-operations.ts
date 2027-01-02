@@ -22,6 +22,7 @@ import { type RepositoryBackend } from "../repository/index";
 import { assertSessionMutable } from "./session-mutability";
 import { MassDeletionGuardError } from "./mass-deletion-gate";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
+import { prArtifactIdFromUrl } from "../provenance/pr-artifact-id";
 import { ProvenanceService, computePreliminaryTier } from "../provenance/provenance-service";
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
 import {
@@ -511,7 +512,7 @@ export async function sessionPrImpl(
           if (db) {
             const provenanceService = new ProvenanceService(db);
             await provenanceService.createProvenanceRecord({
-              artifactId: String(prInfo.number),
+              artifactId: prArtifactIdFromUrl(prInfo.url, prInfo.number),
               artifactType: "pr",
               taskId: sessionRecord?.taskId ?? undefined,
               sessionId,

@@ -180,19 +180,65 @@ The geometry is verified in a real browser by
 `scripts/verify-peek-pane-layout.ts`, because none of it can be asserted under
 happy-dom (no layout engine — every measurement reads 0).
 
+## Home (`/`)
+
+**Needs you** lists pending Asks. Open a request to answer it. Its primary
+action, priority, age and deadline help you decide where to start. When the
+Ask carries `homeResolutionPath: workspace` in metadata and names a parent or
+cited session, the primary action is **Check workspace first**. If that path
+is set and no session is named, Home shows **Workspace visit required**
+instead of a reply action. When it carries `homeResolutionPath: inline`, the
+ordinary reply control applies (for example **Write a reply**). Without that
+metadata, Home does not infer a requirement from the wording. If a request
+names a workspace shown on Home, its activity appears inside the request.
+Tapping that card still opens the Ask. When the Ask cites a workspace as
+evidence and the path is not inline, **Inspect workspace** opens that cite
+separately from answering. Home shows the requester's instructions beside
+the reply action. Use **Read full instructions** to expand a long question in
+place. A repeated title appears once. Missing instructions show **Workspace
+requirement unknown**. If the request came from another workspace, **Open
+parent workspace** opens it without answering the Ask.
+Above ten requests, open a group to see its
+filtered list. With a project selected, the link to pending Asks elsewhere
+clears the filter.
+
+**With agents** counts working, idle and recently stale workspaces. Open a
+row to inspect that workspace. **Stale** means the last signal is old.
+The work may still be running. Stale workspaces leave this overview after
+24 hours. Use **All agents** for the full list, including conversations,
+drives and groups of subagents.
+
+Read a track from 90 minutes ago on the left to now on the right. Each
+vertical mark is an event linked to that workspace. The text gives the
+number of matching events and the age of the latest one. **Activity or
+creation** gives the age of the workspace’s last activity record. When
+there is no such record, the service supplies the workspace creation time
+instead. That value never draws a mark on the track. Neither reading
+measures how much work is finished.
+
+Home samples the latest 100 events across the current view. When that cap
+is reached, the track covers only the sampled span, not the full 90 minutes,
+so unsampled time is not drawn as silence. Under a project filter the
+history is partial. Only events linked to a task in that project qualify, so
+an event linked only to the workspace drops out. **No matching events**
+means none in that sample. **Activity unavailable** means the feed could
+not be read.
+
+On phones the decisions come first. Main goals and service health below
+the overview can still need attention when the Ask queue is empty.
+
 ## Plant Board (`/plant`)
 
 A single whole-system view: all of Minsky on one board, laid out on the VSM
 five-organ skeleton in a process-engineering (P&ID) visual language. Reached via
-the **Plant** entry in the cockpit rail, or directly at `/plant`. (The home
-page is the triage radiator — needs-you band, fleet strip,
-substrate line — not a widget grid; navigation lives in the rail.
+the **Plant** entry in the cockpit rail, or directly at `/plant`.
+
 The `/agents` fleet table defaults to **needs-me-first** ordering:
 rows needing the operator — an open bound ask, or a non-terminal PR
 on a recently-active lane — rank above working/idle/done, with recency only
 within a band; the liveness dot and the needs-me badge are two independent
 status channels, and the absence of a badge is the calm state. An explicit
-`?ag_sort=` URL param still selects any other ordering.)
+`?ag_sort=` URL param still selects any other ordering.
 
 Its purpose is comprehension and observability-in-the-felt-sense: see the system's
 structure, watch it breathe, and build an intuitive model of its rhythms over time
@@ -285,6 +331,31 @@ defined in `src/cockpit/web/index.css` and documented in
 [`docs/brand-system.md`](brand-system.md) §2. They follow the brand system's
 semantic-token discipline — no raw hex on the surface.
 
+## Calibration reviews (`/interceptors`)
+
+Activity and costs cover the period shown on the page. The review count covers
+all calibration logs declared for this project, including logs with no matching
+catalog entry. A single interceptor can have several logs. The number of reviews
+due can therefore differ from the number of rows you see.
+
+Expand the excluded logs warning to see which counts are missing. Cockpit leaves
+a log out of the review count if the file is missing, unreadable, contains data
+but no valid records, or has unreadable review history. If only some logs can be
+checked, the count covers those logs. If none can be checked, the count is
+unavailable. A readable empty log really has zero records.
+
+Open an interceptor to see its logs. **Records** counts the observations in the
+current log. **New** counts records since the last review. **Counted as injected**
+uses the review command's convention, which includes records with no recorded
+suppression outcome. The figure alone cannot tell you how many messages a
+person saw.
+
+When review history cannot be read, the current total can still be known. If
+the log is shorter than at the last review, for example after rotation, the old
+review position is beyond the end of the file. Review is due, but neither count
+since that review can be calculated. Opening the page leaves the review position
+unchanged.
+
 ## Agents / unified run list (`/agents`)
 
 The Agents page merges every kind of active work into one list — Minsky workspace
@@ -311,17 +382,20 @@ header ("Collapsed rendering under a narrow filter").
 
 ## Services (`/services`)
 
-The home page shows service health as one calm line when everything is fine,
-and expands a service's full status card only when something is off. **Services**
-is the page for reading a healthy service: it always renders the MCP server,
-reviewer bot, ops daemon, cockpit daemon and embeddings cards, each with its
-normal healthy or anomalous presentation. The ops daemon's card lists the
-background loops it runs: whether each is enabled, whether it would write
-(`execute`) or only log its plan (`dry-run`), its interval, when it last ran
-and how many times it has failed since the daemon started. Reach it from the **Services** entry in the rail, from the command
-palette (Cmd-K, "Services"), or from the home page: each service name in the calm
-line links to that service's card (`/services#<widget-id>`), and `details →`
-opens the page itself.
+Home lists only services with a verified healthy reading. **Checking** means
+the first reading is still pending. **Unavailable** means Home could not verify
+the current reading, even if the last check succeeded. Neither means the
+service is down. An explicit alarm expands the status card. If the card lacks
+the data it needs, the **Alarm** link still opens the service.
+
+On Home, **Reviewer** opens `/reviewer`. Other service names link to their
+cards at `/services#<widget-id>`. The `details →` link opens **Services**,
+also available in the rail and command palette (Cmd-K, "Services").
+
+**Services** shows all five cards, including healthy ones. The Ops card lists
+each background loop, whether it is enabled, whether it can write (`execute`)
+or only log its plan (`dry-run`), its interval, its last run and the number of
+failures since the daemon started.
 
 Above the cards, Services shows the Mac’s most recent completed sleep since
 boot. The start time appears in your local time zone. The duration comes from
@@ -339,6 +413,17 @@ specific project is selected. Credentials and the cockpit's own system info stay
 on `/settings`.
 
 ## Answering asks (`/asks`)
+
+The pending count tells you how many open questions need your answer in the selected
+project. Two decisions about one task count separately. Routine notices and automated
+reviews stay out of the inbox. You can still look them up by ID or query their state.
+An urgent incident or a request explicitly handed to you remains visible.
+
+Expand a new decision or permission request to read **Why you** and **Why now**.
+The first explains which choice belongs to you. The second identifies what will change
+when you answer. Older questions may lack these explanations. The person responsible
+for the work checks that it still needs your answer. The asks supervisor handles
+questions with no clear owner or conflicting evidence.
 
 Choose an option in the inbox or open the ask to write your reply. Select **Add note**
 to give the requester context. Enter starts a new line in the note. **Remove note**
@@ -444,37 +529,61 @@ received counts cannot tell you how many messages failed.
 
 ## Driven sessions (`/driven/:id`)
 
-The drive surface of the harness-host ladder: the cockpit
-daemon spawns a genuine `claude` binary as a managed child and the SPA renders
-its live stream with an input composer. **Local daemon only** — never mounted on
-the public (Railway) deployment; the invariant is genuine binary + the
-operator's own credentials + the operator's own machine.
+Cockpit starts a drive on the local daemon using your signed-in Claude Code
+or Codex client. Your conversation opens at `/driven/:id`. This feature is
+unavailable on the public deployment.
 
 ### Launching
 
-- **From a task** — the task detail page (`/tasks/:id`) shows a **Start
-  session** button for tasks in a startable (non-terminal) status. One click
-  binds-or-creates the task's workspace via the real `session_start` machinery,
-  spawns the driven session with the workspace as its working directory, and
-  lands you in the live view at `/driven/:id`.
-- **Scratch** — the Agents page (`/agents`) has a **Start scratch session**
-  button: an untasked session in the daemon's own repo directory, clearly
-  labeled `Scratch:` in the run list.
-- Both launch buttons name the permission mode in their tooltip. The default is
-  `bypassPermissions` (headless print-mode sessions have no prompt UI to answer
-  with); for task-bound sessions the isolated workspace clone is the
-  containment.
-- **Model** — each task-detail launch control carries a model picker
-  beside the button. It defaults to **Sonnet** and offers the dispatch tiers
-  (Sonnet / Opus / Haiku / Fable) from the registry in
-  `packages/domain/src/ai/dispatch-models.ts`; the selection is passed to the
-  spawned binary as `--model` with the tier's full model name (for example
-  `claude-sonnet-5-6`), never a short alias. It is a defaulted-with-visible-override
-  control, not a required per-launch choice — leaving it untouched reproduces
-  the default behavior exactly. Reach for a stronger tier when the task
-  warrants it (e.g. "this one needs Fable").
-- **MCP tools** — a driven session is provisioned with the `minsky`
-  MCP server explicitly, via `--mcp-config` plus `--strict-mcp-config`, so the
+- **New conversation** in the navigation rail or on **Agents** starts Claude
+  Code in the daemon's repository. The shortcut **⌘⇧O** does the same.
+  Use the adjacent arrow and choose **Codex** to use your ChatGPT subscription.
+  You can also open the command palette with **⌘K** and choose
+  **New conversation with Codex**.
+- **Task detail** shows a launch action when the task's status allows it.
+  For example, a ready task offers **Start session**. Launching reuses or
+  creates the task's workspace and runs the client in that clone. Existing
+  workspace and drive links keep their destinations.
+  The model menu next to the launch button defaults to Sonnet. For Claude Code it offers Sonnet,
+  Opus, Haiku and Fable from `packages/domain/src/ai/dispatch-models.ts`.
+  Cockpit passes the full Claude model name to `--model`.
+  Choose **Codex · ChatGPT** to let Codex select its model. **Plan in session**
+  sends the planning command as soon as the conversation opens.
+- The choice applies to this drive. On reopen, Cockpit uses the saved
+  provider and billing mode. Check the label above the conversation. If
+  Cockpit cannot verify your subscription, check the local client sign-in
+  and the original account. Cockpit does not retry with a paid API key.
+- Drives ignore gateway and cloud settings in the Cockpit service's environment:
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`,
+  `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`. They would change who bills the
+  drive.
+- A subscription drive never uses an API key, also when the service's environment has one.
+  A drive with explicit API access uses the configured key of its provider. `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY` in the service's environment supplies that key and wins over a config file.
+- **Permissions** are separate from billing. Claude Code starts with
+  `bypassPermissions` by default, so it can act without interactive approval.
+  A scratch drive works directly in the daemon's repository. Codex keeps its
+  own approval settings. Cockpit routes Codex permission requests to Asks and
+  refuses them if the ask store is unavailable.
+- **Codex sign-in** requires Bun on the Cockpit service PATH and a private
+  file-based ChatGPT sign-in. An installed adapter must be
+  `@agentclientprotocol/codex-acp` 1.8.0 with a Codex CLI `^0.152.0`, in Minsky’s own
+  dependencies or the service account’s Bun global installation. The service account must own
+  those files, and no other account may have write access to them. Another project’s package
+  cannot be used. The refusal says which of these is not met.
+  When the service has no installed Codex adapter, starting or reopening a drive requires package registry access. Cockpit
+  prepares the pinned adapter privately without provider credentials.
+  Cockpit compares the login reported by Codex
+  with the verified email and workspace in that sign-in. On reopen it also
+  checks the saved conversation's owner. A token that Codex renews by itself does
+  not interrupt the drive. If another account or workspace signs in while the drive
+  is running, the next message is refused and the drive stops. Sign in to the original
+  account and reload the page to resume. If that fails, correct the reported cause
+  and reload again.
+- **A failed reply** shows its reason next to the drive's status. The drive stays
+  open, so you can send the message again.
+- **MCP tools** — Claude Code receives the `minsky`
+  MCP server via `--mcp-config` plus `--strict-mcp-config`, so the
   agent has the `mcp__minsky__*` toolset rather than shelling out to the CLI.
   This is required because the child's working directory is a workspace clone,
   and Claude Code resolves MCP servers per-project: the operator's `.mcp.json`
@@ -483,7 +592,7 @@ operator's own credentials + the operator's own machine.
   connectors and plugins the operator happens to have configured. Each session
   costs one additional `minsky mcp start` process (~57 MB RSS); if concurrent driven sessions routinely exceed ~4, revisit
   against the hosted-HTTP server option.
-- **Which servers** — `cockpit.drivenSession.mcpServers` selects the
+- **Which servers** — For Claude Code, `cockpit.drivenSession.mcpServers` selects the
   set, resolved by name against the operator's `.mcp.json` in the **daemon's**
   checkout (not the session clone, which never has one) and copied verbatim.
   Default `["minsky", "github"]`; override with
@@ -493,7 +602,7 @@ operator's own credentials + the operator's own machine.
   it.
 
   Two exclusions are deliberate. **`supabase` is resolvable but not a default**:
-  driven sessions run under `bypassPermissions` and can be triggered from a phone
+  Claude Code drives default to `bypassPermissions` and can run from a phone
   unattended, and that server carries `execute_sql` / `apply_migration` against
   the production project — adding it is an explicit operator decision.
   **Remote/OAuth servers are refused outright**, with a log line naming the
@@ -537,6 +646,24 @@ between those states over its life. The surfaced vocabulary is "drive view" (the
 input-capable surface) and "drivable" (a conversation the cockpit can currently
 send a turn to). Route strings, identifiers and code comments keep the old
 names — only user-facing copy follows the surfaced vocabulary.
+
+### Check the task and its owner before replying
+
+The conversation header links to the task and the selected workspace.
+The provider and conversation ID link to the conversation you are reading.
+That can be different from the conversation that owns the task.
+
+**Owner** says **This conversation** when you are reading the owner's
+history. From a related conversation, follow the owner's name to read
+that history. If Cockpit cannot verify the destination, it shows the
+claim without a link. **Claimed · owner unknown** means the task has
+a claim but no verified owner. **Unclaimed** requires an explicit empty
+claim. **Unavailable** means Cockpit cannot establish the answer.
+
+In a workspace with several conversations, the URL keeps the selected
+conversation. Follow the owner link and use Back to return to that
+selection and any linked turn. Opening a link never claims the task,
+starts a drive or sends a message.
 
 ### The conversation route accepts both id spaces
 
@@ -774,17 +901,24 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 | `{ "cwd": "/abs/dir" }` | Explicit-directory launch (the original shape).                                            |
 | `{}`                    | Scratch: cwd defaults to the daemon's own working directory; no task binding.              |
 
-Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
-`"model"` — a dispatch-model id from
+Any shape accepts `permissionMode` (`bypassPermissions` or `default`). Claude Code
+uses subscription access by default. For Codex, include
+`{"harnessKind":"codex","authMode":"subscription"}` and omit `model`.
+Explicit API access requires `authMode: "api-key"` and the matching configured key.
+See [drive authentication](architecture/cockpit.md) for supported combinations.
+
+For Claude Code, `model` accepts a dispatch-model id from
 `packages/domain/src/ai/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
 `"fable"`. When present it is resolved to a full model name (for example `"opus"` to
 `claude-opus-5-6`) and passed as the spawned binary's `--model` argument; an unrecognized id
 is rejected with `400` rather than silently falling back to the default. Omit it to inherit
 the CLI's own default model.
-Returns `201` with `{ sessionId, harnessSessionId, cwd, taskId,
+Returns `201` with `{ sessionId, harnessSessionId, harnessKind, authMode, cwd, taskId,
 minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
-per-session WebSocket. Companions: `POST /api/driven-session/:id/stop`
+per-session WebSocket. A Codex drive that cannot start returns `503` with `{ error }`, which
+names the cause. Correct it and send the request again. A Claude Code drive that cannot start
+still returns `201`, with `status: "unrecoverable"`. Companions: `POST /api/driven-session/:id/stop`
 (graceful stop), `GET /api/driven-session` (registry snapshot, same row
 shape), and `GET /api/driven-session/turn-active` (cheap "is any
 session mid-turn" signal consumed by the cockpit-tray watcher's pre-restart

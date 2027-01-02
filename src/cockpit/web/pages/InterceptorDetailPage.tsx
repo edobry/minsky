@@ -42,6 +42,7 @@ import {
   type InterceptorDetailPayload,
 } from "../hooks/useInterceptorAggregates";
 import {
+  CalibrationSummary,
   InterceptorCostFigure,
   InterceptorHealthPending,
   InterceptorStateChip,
@@ -184,20 +185,7 @@ function ActivitySection({
         <Field label="Calibration">
           <ul className="list-none p-0 m-0 flex flex-col gap-1">
             {row.calibration.map((log) => (
-              <li key={log.logName} className="font-mono text-[11px]">
-                {log.logName} — {log.totalFires} fires, {log.injectedFiresSinceLastReview} injected
-                since last review
-                {log.reviewDue && (
-                  <span className="ml-1 text-warn-amber">
-                    · review due ({log.reviewDueReason ?? "reason not recorded"})
-                  </span>
-                )}
-                {log.lastReviewedAt && (
-                  <span className="ml-1 text-muted-foreground/70">
-                    · reviewed {log.lastReviewedAt.slice(0, 10)}
-                  </span>
-                )}
-              </li>
+              <CalibrationSummary key={log.logName} log={log} />
             ))}
           </ul>
         </Field>

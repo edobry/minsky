@@ -25,10 +25,12 @@ From the repo root, pipe the proposed public fields as JSON on stdin to this loc
 ```bash
 # Replace this synthetic example with the proposed public fields.
 cat <<'JSON' | bun --preload reflect-metadata -e '
-  import { validateAsksCreateParams, validateAuthorizationApproveOptions } from "./src/adapters/shared/commands/asks";
+  import { validateAsksCreateParams, validateAuthorizationApproveOptions, validateFormLintNotViolated } from "./src/adapters/shared/commands/asks";
   import { validatePermissionQuestionNamesDownside } from "./src/adapters/shared/commands/asks-downside-check";
+  import { operatorNeedFor } from "./src/adapters/shared/commands/asks-operator-need";
+  import { validateWhyNotCovered } from "./src/adapters/shared/commands/asks-own-request";
   const input = await Bun.stdin.json();
-  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside]) {
+  for (const check of [validateAsksCreateParams, validateAuthorizationApproveOptions, validatePermissionQuestionNamesDownside, validateFormLintNotViolated, operatorNeedFor, validateWhyNotCovered]) {
     try { check(input); }
     catch { console.error(check.name, "rejected the proposed request"); process.exitCode = 1; }
   }
@@ -37,6 +39,9 @@ cat <<'JSON' | bun --preload reflect-metadata -e '
   "kind": "authorization.approve",
   "title": "Allow one overlapping edit?",
   "question": "Allow one exception to the overlap guard? A merge conflict could discard the rollback fix.",
+  "whyNotCovered": "The request was \"get the rollback fix merged today\" and does not mention the other change.",
+  "whyOperator": "The exception lifts a protection that the operator set.",
+  "whyNow": "The rollback fix is finished and waits only for this file.",
   "downsideIfWrong": "A merge conflict could discard the rollback fix.",
   "options": [
     {
@@ -54,18 +59,26 @@ JSON
 
 ## When filing fails
 
-In Codex, inspect `isError` and retain the original diagnostic privately **before** trying to parse any text as JSON. Prefer structured content. Treat malformed output, a thrown transport error or a result without a confirmed Ask ID as unconfirmed. Never print the raw envelope, receipt or private request. A parser exception can hide the server's explanation.
+Keep the gated action paused. A permission refusal or an operator decline is binding. In Codex, inspect `isError` and retain the original diagnostic privately before parsing text as JSON. Prefer structured content. Never print the raw envelope, receipt or private request.
 
-Stop the gated action in either case. Never refile or repeat recovery.
+- **An Ask ID was returned.** Keep that ID, even with warnings. Creation grants no permission. If the Ask has an answer, claim it before editing. To correct a warning, pass your current `waiterId` to `asks_edit` on that ID. If validation rejects the edit before writing, correct it and retry that edit. A successful edit naming the title, question, options or context refs ends the old receipt, even if the value is unchanged. Use the replacement `waiterId` for waits and claims and the new `waitCommand` when returned. Keep the old receipt only if the edit left it valid. If a required replacement is missing or the edit outcome is uncertain, stop the gated action and report it.
+- **The server rejected input before creation.** Require an explicit diagnostic identifying a field check that failed before any write. Correct the fields yourself. For example, shorten a long label, keeping the scope of consent in the label and moving the rationale to the description. Preserve the decision, risks, meaning of each choice, valid option values and original `waiterId` if present. Rerun the local checks above. When they pass, call `asks_create` with the corrected input and classify the response again. Skip receipt recovery for that rejection. Never switch to chat, override validation or retry unchanged input.
+- **Filing is uncertain.** A timeout, transport error, unreadable reply or generic error flag alone cannot establish rejection. A local check cannot tell you whether the server stored the Ask. Never resubmit. Only a create timeout with a retained receipt permits one `asks_list` lookup using just `waiterId` (see `work-completion.mdc §Blocking operator Asks`). Resume only with a unique `matched` ID. In every other uncertain case, stop the gated action and report the uncertainty.
 
-- **Confirmed rejection.** Only an explicit server validation error identifying a failed pre-write check establishes rejection. Name the rejected fields and test corrections offline. A receipt lookup cannot recover a write that never ran.
-- **Uncertain filing.** A timeout, transport error, unreadable reply or generic error flag alone leaves the write outcome unknown. Follow the single receipt lookup in `work-completion.mdc §Blocking operator Asks`. An empty lookup is inconclusive.
-
-Continue read-only diagnosis, including the local input checks above, and independent work. Report the specific failure and what still needs a decision in plain language. An offline rejection establishes an input defect, not whether the server stored a request.
+If a correction would change the decision or the same validation error persists after correction, stop retrying and diagnose it. Continue independent work.
 
 ## Content checklist
 
 Run this before posting an escalation:
+
+**Before anything else: did they already ask for this?** Find the principal's own words that started the work and read them against the step. If the request includes the step, do it and report it in one line; a real downside does not change that. A line such as "only after Eugene's yes" in a task, a brief or a memory is an agent's sentence until you find the principal's words behind it. If the step is not included, quote the request in `whyNotCovered` and say why, or say where you searched. `asks_create` refuses to file without it and shows the recorded words of the task. (2026-12-31, on ask#16516: _"Why do you need my permission for this? I explicitly asked you to get this working."_)
+
+**Check the decision in this question first.** Before `asks_create` or `AskUserQuestion`, search for what the person would decide. A passing /plan-task gate (p) in the same pass does not discharge this check. It covered the spec's decision. The question may raise another.
+
+- Search accepted records in `docs/architecture/adr-*.md`, Notion under the Minsky home page, and answered Asks. Search the subject and previous names, including related work outside the filing task. Do this before designing around an unsettled assumption too.
+- For a `direction.decide` or `authorization.approve` with a task, run `bun scripts/asks-prior-decisions.ts --task 'mt#N'` with the actual task number. It lists questions on that task, its parent and the tasks their specs name, including Asks named in those specs. Inspect relevant records privately by ID or with `--details`. Read the choice, date, full reply and note together. Check scope, later changes and who answered. A link alone proves no match. A failed source or incomplete lookup remains unknown.
+- If the answer still settles this question, carry it forward. If it is open, use the existing Ask and keep its owner and receipt. Never spend a prior approval again. Ask only for the part still undecided and say what changed. When a limit rules out an option, give the check and identify whose limit it is (vendor, our code or this machine). Call an untried option untried.
+- In the question or `contextRefs`, cite the governing record and state **match / extend / deviate** for the recommendation. Lead with any departure already made. If neither corpus governs, say “searched both corpora, none governs” and include the Ask search result. Keep the evidence brief. Never paste private replies or a list of irrelevant hits.
 
 1. **State the question in plain language**, not by referent. "Should I do A or B?" with A and B identified by label-only forces the user to look up what those labels mean. Restate the options inline.
 2. **Inline the full content of every option**, not just its name. A bulleted shape with one sentence each is the floor. If the options live in a spec or memory, copy the relevant text into the escalation — don't link. Copying the text is right; copying a NORMATIVE marker (`(recommended)`, `preferred`, a ranking) without its source is not — see item 4.
@@ -107,7 +120,7 @@ I need three decisions:
 6. **Options are the buttons.** Don't restate option prose in the body under [a]/[b] labels AND in the options array with different wording — the body says how to act; the options are the possible replies.
 7. **Every artifact the reader needs must be reachable by click.** Full URL for an external doc (`https://app.notion.com/p/<32-hex, no dashes>` for a Notion page — that form is what Notion's own API returns for a page, verified via a `notion-search` response rather than assumed, so re-derive it from a live response rather than this line if Notion ever changes shape; the GitHub URL for an issue or PR), `minsky://` deeplink for a Minsky entity. A bare id is a corpus citation, not a reader affordance — the convention that says "cross-link by page id, because titles drift" is correct for specs and memories and wrong here. This generalizes item 3, which covers only the portal-action case: the obligation is on every artifact the decision rests on, not just the one you are asking the principal to click through to. `asks_create` now appends the URL for a Notion page id you cue by name (mt#2918) and warns when it finds an artifact reference it cannot linkify — but it resolves only what it can recognize, so the obligation is still yours. Note what that warning does and does not say: it reports that a reference was not turned into a link, never that a destination was checked. Nothing probes reachability, deliberately (an HTTP status check returns 200 for any route-shaped URL on an SPA console, including a garbage id — see mt#2918's spec).
 
-8. **A non-empty `formWarnings` array is fix-before-ship, not advisory.** `asks_create` and `asks_edit` both hard-reject on a blocking check and both return warnings for the rest; either way, fix via `asks_edit` before the turn ends. The channel exists precisely because authors cannot self-assess their own form. `acknowledgeFormWarnings: true` is the sanctioned override for a genuinely long or complex ask — it is recorded for calibration review, not a silent bypass, so use it deliberately rather than to make a message go away.
+8. **A non-empty `formWarnings` array is fix-before-ship, not advisory.** Fix warnings on an existing Ask with `asks_edit` before the turn ends. If a blocking check rejected input before creation, correct it and retry creation as described in [When filing fails](#when-filing-fails). If creation is uncertain, never resubmit. The channel exists precisely because authors cannot self-assess their own form. `acknowledgeFormWarnings: true` is the sanctioned override for a genuinely long or complex ask — it is recorded for calibration review, not a silent bypass, so use it deliberately rather than to make a message go away.
 
 ## The cold-reader bar
 

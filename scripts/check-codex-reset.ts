@@ -1,14 +1,19 @@
 #!/usr/bin/env bun
 /** Public notice delivery only. A public report never confirms a private account refill. */
 import { z } from "zod";
+import { activeAnnouncement, readBulletin } from "@minsky/domain/capacity/reset-bulletins";
+import { readResetHour } from "@minsky/domain/capacity/reset-day";
+import { withResetDay } from "@minsky/domain/capacity/reset-day-changes";
 import {
   RESET_NOTICE_FRESH_MS,
+  currentResetDay,
   retryResetRead,
   updateResetNotice,
   type ResetNoticeState,
 } from "@minsky/domain/capacity/codex-reset-notice";
 import {
   fetchResetBeacon,
+  fetchResetEvidence,
   fetchResetStatus,
   readResetCache,
   writeResetCache,
@@ -19,6 +24,7 @@ export interface ResetCheckIo {
   now(): number;
   read(): Promise<ResetNoticeState | null>;
   beacon(now: number): Promise<ResetTransportResult>;
+  evidence?(now: number, remainingMs?: number): Promise<ResetTransportResult>;
   fetch(now: number): Promise<ResetTransportResult>;
   write(state: ResetNoticeState): Promise<void>;
 }
@@ -53,6 +59,71 @@ const beaconReport = z.object({
 function refreshBefore(state: ResetNoticeState, until: number) {
   const lead = RESET_POLL_MS + RESET_TICK_BUDGET_MS;
   return Math.min(state.nextCheckAt, Math.max(state.checkedAt + RESET_POLL_MS, until - lead));
+}
+
+function differentTopic(
+  { answer, publicationState }: z.infer<typeof beaconReport>,
+  post: NonNullable<ResetNoticeState["notice"]>
+) {
+  const unrelated = answer.posts.every(
+    (p) =>
+      p.postId !== post.id &&
+      /^[1-9]\d{0,19}$/.test(p.postId) &&
+      p.sourceUrl === `https://x.com/thsottiaux/status/${p.postId}` &&
+      p.authorHandle === "thsottiaux"
+  );
+  return (
+    unrelated &&
+    (answer.posts.length > 0 || (answer.state === "hinted" && publicationState === "hinted"))
+  );
+}
+
+function attributed(
+  report: z.infer<typeof beaconReport>,
+  post: NonNullable<ResetNoticeState["notice"]>
+) {
+  const { answer, publicationState } = report;
+  const [source] = answer.posts;
+  if (
+    answer.posts.length !== 1 ||
+    source?.postId !== post.id ||
+    source.publishedAt !== post.announcedAt ||
+    source.authorHandle !== "thsottiaux" ||
+    source.sourceUrl !== post.sourceUrl
+  )
+    return false;
+  return (
+    publicationState === "withdrawn" ||
+    (publicationState === "scheduled" &&
+      answer.state === "scheduled" &&
+      answer.deadline !== null &&
+      answer.deadline > post.announcedAt)
+  );
+}
+
+function comparison(state: ResetNoticeState, beacon: ResetTransportResult | null) {
+  const post = state.notice;
+  const parsed = beaconReport.safeParse(beacon?.kind === "ok" ? beacon.payload : null);
+  if (
+    !parsed.success ||
+    !post ||
+    parsed.data.calculatedAt !== state.beaconCursor ||
+    parsed.data.validUntil <= state.checkedAt ||
+    parsed.data.calculatedAt < post.announcedAt
+  )
+    return { comparison: "unknown" } as const;
+  if (differentTopic(parsed.data, post)) return { comparison: "other-post" } as const;
+  const { answer } = parsed.data;
+  if (state.corroboration === "disagreed" && attributed(parsed.data, post)) {
+    if (parsed.data.publicationState === "withdrawn") return { comparison: "withdrawn" } as const;
+    return {
+      comparison: "conflict",
+      ...(answer.deadline !== null && answer.deadline !== post.deadline
+        ? { otherDeadline: answer.deadline }
+        : {}),
+    } as const;
+  }
+  return { comparison: state.corroboration === "agreed" ? "same-post" : "unknown" } as const;
 }
 
 /** Compare two interpretations of the same post. This is still one source. */
@@ -91,22 +162,33 @@ function crossCheck(
   // Each tracker has its own clock. Remember the latest usable generation even
   // after recovering, so a cache replay cannot act like a fresh withdrawal.
   const generation = { beaconCursor: calculatedAt };
-  const [source] = answer.posts;
   const until = Math.min(post.deadline, state.cursor + RESET_NOTICE_FRESH_MS, validUntil);
+  if (!attributed(parsed.data, post)) {
+    return {
+      ...generation,
+      ...unavailable,
+      ...(valid ? { nextCheckAt: refreshBefore(state, until) } : {}),
+    };
+  }
+  // A copy of the old clock can outlive a verified in-place revision on both feeds.
+  // Keep it retired. A new, attributed withdrawal still has to be processed.
   if (
-    publicationState !== "scheduled" ||
-    answer.state !== "scheduled" ||
-    answer.deadline !== post.deadline ||
-    answer.posts.length !== 1 ||
-    !source ||
-    source.authorHandle !== "thsottiaux" ||
-    source.postId !== post.id ||
-    source.sourceUrl !== post.sourceUrl ||
-    source.publishedAt !== post.announcedAt
-  ) {
+    publicationState !== "withdrawn" &&
+    answer.deadline !== post.deadline &&
+    state.archive.some(
+      (old) =>
+        old.kind === "promise" &&
+        old.id === post.id &&
+        old.supersededBy === post.id &&
+        old.deadline === answer.deadline
+    )
+  )
+    return { ...generation, ...unavailable };
+  if (publicationState === "withdrawn" || answer.deadline !== post.deadline) {
+    const cause = publicationState === "withdrawn" ? "withdrawn" : "tracker-dispute";
     if (
       calculatedAt === state.beaconCursor &&
-      post.suspendedFor === "tracker-dispute" &&
+      post.suspendedFor === cause &&
       post.disputedAt !== undefined &&
       post.disputedAt >= calculatedAt
     )
@@ -119,12 +201,12 @@ function crossCheck(
         ? { nextCheckAt: refreshBefore(state, until) }
         : {}),
       health: "conflict",
-      reason: "tracker-dispute",
+      reason: cause,
       corroboration: "disagreed",
       notice: {
         ...post,
         status: "uncertain",
-        suspendedFor: "tracker-dispute",
+        suspendedFor: cause,
         disputedAt: Math.max(
           post.disputedAt ?? (post.suspendedFor ? post.updatedAt : 0),
           calculatedAt,
@@ -165,13 +247,42 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   const previous = mode === "tick" ? await io.read() : null;
   const started = io.now();
   if (previous && started < previous.checkedAt) throw new Error("reset reader clock regressed");
-  if (previous && started < previous.nextCheckAt) return { checked: false, state: previous };
+  const live = activeAnnouncement(previous, started);
+  const due = !previous?.bulletin || started >= previous.bulletin.nextAt;
+  if (previous && started < previous.nextCheckAt) {
+    if (!io.evidence || !live || !due) return { checked: false, state: previous };
+    // A follow-up tick must not freshen either schedule or move their retry clocks.
+    const page = await io.evidence(started);
+    const now = io.now();
+    if (now < started) throw new Error("reset reader clock regressed");
+    const state = { ...previous };
+    state.bulletin = readBulletin(state, previous, null, page, null, now, started);
+    await io.write(state);
+    return { checked: true, state };
+  }
 
   const backoff = previous?.beaconBackoff;
-  const [response, beacon] = await Promise.all([
+  const [response, beacon, concurrent] = await Promise.all([
     io.fetch(started),
     backoff && started < backoff.until ? null : io.beacon(started),
+    // A day also reads the recent posts: the author can give its hour in one of them.
+    io.evidence && due && (live || !previous || currentResetDay(previous, started))
+      ? io.evidence(started)
+      : null,
   ]);
+  let page = concurrent;
+  let pollAt = started;
+  if (!page && io.evidence && due && previous && !live) {
+    // A replacement can already have a reply. Keep this one extra read inside the
+    // original child deadline, leaving one second to validate and persist the result.
+    pollAt = io.now();
+    const remaining = RESET_TICK_BUDGET_MS - (pollAt - started) - 1000;
+    const next = updateResetNotice(previous, response, pollAt);
+    if (pollAt >= started && (activeAnnouncement(next, pollAt) || currentResetDay(next, pollAt))) {
+      page =
+        remaining > 0 ? await io.evidence(pollAt, remaining) : { kind: "error", reason: "network" };
+    }
+  }
   const received = io.now();
   if (received < started) throw new Error("reset reader clock regressed");
   const reading = updateResetNotice(previous, response, received);
@@ -179,6 +290,20 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
     ...reading,
     ...(beacon ? crossCheck(reading, beacon, previous) : { corroboration: "unavailable" as const }),
   };
+  if (state.resetDay && response.kind === "ok" && state.failures === 0) {
+    state.resetDay = readResetHour(
+      state.resetDay,
+      response.payload,
+      page?.kind === "ok" ? page.payload : null,
+      received
+    );
+    state.resetDayChanges = withResetDay(state.resetDayChanges ?? [], state.resetDay, received);
+  }
+  // An announced day rests on the primary feed alone. Read again before that reading
+  // expires, or the page would drop the day between two ordinary checks.
+  // A failed read keeps its own backoff.
+  if (state.failures === 0 && state.cursor !== null && currentResetDay(state, received))
+    state.nextCheckAt = refreshBefore(state, state.cursor + RESET_NOTICE_FRESH_MS);
   if (beacon?.kind === "error") {
     const failures = backoff?.failures ?? 0;
     state.beaconBackoff = {
@@ -190,6 +315,16 @@ export async function runResetCheck(io: ResetCheckIo, mode: "tick" | "preview" =
   } else {
     delete state.beaconBackoff;
   }
+  if (io.evidence)
+    state.bulletin = readBulletin(
+      state,
+      previous,
+      response,
+      page,
+      comparison(state, beacon),
+      received,
+      pollAt
+    );
   if (mode === "tick") await io.write(state);
   return { checked: true, state };
 }
@@ -207,6 +342,8 @@ async function main() {
       read: readResetCache,
       fetch: fetchResetStatus,
       beacon: fetchResetBeacon,
+      evidence: (at, remaining) =>
+        fetchResetEvidence(at, fetch, (ms) => AbortSignal.timeout(Math.min(ms, remaining ?? ms))),
       write: writeResetCache,
     },
     preview ? "preview" : "tick"
@@ -221,6 +358,13 @@ async function main() {
         reason: state.reason,
         status: state.notice?.status ?? null,
         deadline: state.notice?.deadline ?? null,
+        bound: state.notice?.bound ?? null,
+        resetDay: currentResetDay(state, Date.now()) ?? null,
+        post: state.notice?.id ?? null,
+        comparison: state.bulletin?.comparison,
+        archive: state.bulletin?.archive,
+        otherDeadline: state.bulletin?.otherDeadline ?? null,
+        feed: state.bulletin?.feed,
       })
     );
   }

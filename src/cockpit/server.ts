@@ -69,11 +69,14 @@ import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { createGrokReader } from "./conductor-grok-reading";
+import { readGrokUsage } from "../adapters/shared/commands/grok-usage";
 import { createAntigravityReader } from "./conductor-antigravity-reading";
 import { readAntigravityUsage } from "../adapters/shared/commands/capacity-plans";
 import { liveCodexReading } from "./conductor-codex-reading";
 import {
   evaluateConductorAccess,
+  GROK_READING_PATH,
   ANTIGRAVITY_READING_PATH,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
@@ -82,6 +85,7 @@ import {
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
 import { mountConductorPriorities, type AreaPrioritySources } from "./conductor-priorities";
+import { liveFleetHost, type FleetHost } from "../adapters/shared/commands/conductor-fleet";
 import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { getCachedPersistenceProvider } from "./db-providers";
@@ -523,12 +527,18 @@ export interface CockpitServerOptions {
   /** Test-only, together with a synthetic assessment. */
   overrideConductorRefresh?: () => Promise<void>;
   overrideConductorCodex?: typeof liveCodexReading;
+  overrideGrokUsage?: typeof readGrokUsage;
+  overrideGrokNow?: () => number;
   overrideConductorUsage?: typeof readAntigravityUsage;
   /**
    * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
    * the real route and its access rule without reading any local state. Never set in production.
    */
   overrideConductorPace?: ConductorPaceDeps["read"];
+  /** Trusted service composition. The default has no registered scheduling transaction. */
+  conductorFleet?: FleetHost;
+  /** Test-only replacement for the owner-checked service evidence. */
+  overrideConductorFleet?: ConductorPaceDeps["readFleet"];
   overrideAreaPriorities?: AreaPrioritySources;
   /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
@@ -694,6 +704,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
           // Every Conductor handler verifies the owner again before reading or saving.
           return [
             CONDUCTOR_CLAUDE_READING_PATH,
+            GROK_READING_PATH,
             ANTIGRAVITY_READING_PATH,
             CONDUCTOR_CODEX_READING_PATH,
             CONDUCTOR_PACE_PATH,
@@ -722,6 +733,23 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         }
         res.json(reading);
       });
+      const readGrok = createGrokReader(
+        opts.overrideGrokUsage ?? readGrokUsage,
+        opts.overrideGrokNow
+      );
+      app.post(GROK_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (!evaluateConductorAccess(req, { identityPolicy }, GROK_READING_PATH).allowed) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const reading = await readGrok();
+        if (!reading) {
+          res.status(503).json({ status: "unavailable" });
+          return;
+        }
+        res.json(reading);
+      });
       const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
       app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -742,9 +770,13 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       });
       mountConductorPriorities(app, { identityPolicy }, opts.overrideAreaPriorities);
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      const fleetHost =
+        opts.conductorFleet ?? (opts.overrideConductorPace ? undefined : liveFleetHost());
       mountConductorPaceRoute(app, {
+        ...(fleetHost ? { fleetHost } : {}),
         identityPolicy,
         ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
+        ...(opts.overrideConductorFleet ? { readFleet: opts.overrideConductorFleet } : {}),
       });
     }
   }

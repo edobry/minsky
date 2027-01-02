@@ -114,11 +114,36 @@ per-widget enable flag, no new widget architecture.
 `.minsky/hooks/guard-health-escalation-detector.ts`. ADR-028-registered (added directly to
 `GUARD_REGISTRY`'s `UserPromptSubmit` family; no dispatcher/settings.json changes needed
 beyond the family's shared host-cap budget bump, per the "Dispatcher host-cap
-budget model" section of the guard-dispatcher framework doc). Reads `getGuardHealthSummary()` and,
-only when overall escalation is `"critical"`, injects a warning naming every critical guard, its
-streak, its last error message, and a `[infra]`/`[logic]` cause-class tag when known. A
-per-session cooldown — see "Failure-class distinction + escalation cooldown" below — bounds
-re-injection rather than repeating it every turn.
+budget model" section of the guard-dispatcher framework doc). Only when overall escalation is
+`"critical"`, it injects a warning naming every critical guard, its streak, its last error message,
+and a `[infra]`/`[logic]` cause-class tag when known. A per-session cooldown — see "Failure-class
+distinction + escalation cooldown" below — bounds re-injection rather than repeating it every turn.
+
+Every message waits for this hook, and the decision log it needs for recoveries has no rotation and
+passes 1 GB. So it does not call `getGuardHealthSummary()`, which reads that log whole. It computes
+the same summary (`computeGuardHealthSummary`) from the failure log and as much of the decision log
+as the warning depends on, read from the end in blocks of 256 KiB (`scanDecisionsBackward` in
+`fire-log.ts`):
+
+1. **Nothing**, if the failures alone make no guard critical: a clean decision can only end a
+   streak. Also nothing if they make exactly one guard critical and this chat was told of that same
+   signature within the cooldown: whether or not the guard has recovered, there is nothing to say.
+   With two or more the log is read, because the recovery of one changes the signature and the
+   others have to be named again.
+2. **Back to the last failure** of every guard without a recovery, plus 10 minutes in case rows are
+   out of order. Older rows cannot end the streak. A streak ages out after 24 hours, so this is at
+   most a day of rows.
+3. **Further back**, only when a note is about to be shown and it names a guard that has been quiet
+   for an hour with no clean run found so far: the note tells a guard that is still broken from one
+   that never ran clean. The scan stops at the first clean run. For a guard that never had one, it
+   reads the whole log, once: `everRanClean` keeps the answer in
+   `guard-health-escalation-notify/clean-runs.json`, for all chats, with the size of the log it holds
+   for. The next search reads only what was added. Another log file in its place, or a lost memo,
+   means searching again.
+
+What counts as a recovery is the same as for `debug_systemInfo`: a valid row with `guardOutcome:
+"decided"`, later than the guard's last failure. A missing or unreadable decision log counts as no
+recovery, so the warning stays.
 
 ## Test write-isolation
 

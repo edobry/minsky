@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { nextEligibleAt, REFRESH_TICK_WATCHDOG_MS } from "@minsky/domain/capacity/claude-refresh";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
+import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import { log } from "../utils/logger";
 
 export interface VisitRefresh {
@@ -13,17 +14,74 @@ export interface VisitRefresh {
 }
 
 /** Internal timing only. The public response is projected separately. */
-export type VisitAssessment = ProviderAssessment & { readonly visitDueAt?: number };
+export type VisitAssessment = ProviderAssessment & {
+  readonly visitDueAt?: number;
+  readonly visitChecking?: true;
+};
 export type RequestRefresh = () => Promise<void>;
 
 const UNAVAILABLE: VisitRefresh = { state: "unavailable", earliestAt: null };
 const UPDATING: VisitRefresh = { state: "updating", earliestAt: null };
 
+type Reservation = { readonly raw: string; readonly alive: (pid: number) => boolean };
+
+// During a check the collector deliberately records an incomplete halt, then
+// removes it only after attestation. Keep eligibility closed throughout. The
+// private display can recognise that one reservation on the verified ledger.
+function activeReservation(
+  assessment: ProviderAssessment,
+  policy: RefreshPolicyState | "unreadable" | null,
+  client: Reservation | undefined
+) {
+  if (
+    !client ||
+    !policy ||
+    policy === "unreadable" ||
+    !policy.enabled ||
+    !policy.enrolled ||
+    policy.halted !== "incomplete" ||
+    assessment.kind !== "assessment" ||
+    assessment.provider !== "anthropic" ||
+    assessment.automaticChecks !== "stopped" ||
+    assessment.collection.status !== "collected" ||
+    !assessment.observations.length ||
+    policy.checkedAt !== policy.attempts.at(-1)
+  )
+    return false;
+  const elapsed = assessment.assessedAt - policy.checkedAt;
+  if (elapsed < 0 || elapsed >= REFRESH_TICK_WATCHDOG_MS) return false;
+  try {
+    const ledger = refreshLedgerSchema.safeParse(JSON.parse(client.raw)).data;
+    return (
+      !!ledger &&
+      ledger.enabled &&
+      ledger.halted === "incomplete" &&
+      ledger.account === policy.account &&
+      ledger.checkedAt === policy.checkedAt &&
+      ledger.attempts.at(-1) === ledger.checkedAt &&
+      ledger.clientPid !== undefined &&
+      client.alive(ledger.clientPid)
+    );
+  } catch {
+    // intentional-swallow: missing evidence preserves the existing halt.
+    return false;
+  }
+}
+
+export function clientIsRunning(pid: number) {
+  // Signal zero only checks the process. It cannot interrupt or start a client.
+  return process.kill(pid, 0);
+}
+
 export function visitTiming(
   assessment: ProviderAssessment,
   policy: RefreshPolicyState | "unreadable" | null,
-  liveFetchedAt: number | null
+  liveFetchedAt: number | null,
+  client?: Reservation
 ): VisitAssessment {
+  if (assessment.kind === "assessment" && activeReservation(assessment, policy, client)) {
+    return { ...assessment, automaticChecks: "unknown", visitChecking: true };
+  }
   // Use the exact ledger that the assessment verified against the signed-in account.
   if (
     liveFetchedAt === null ||
@@ -46,6 +104,7 @@ export function visitTiming(
 export function createVisitRefresh(start: RequestRefresh, failed: () => void) {
   let pending = false;
   return (assessment: VisitAssessment, visit: boolean): VisitRefresh => {
+    if (assessment.visitChecking) return UPDATING;
     const earliestAt = assessment.visitDueAt;
     if (
       assessment.kind !== "assessment" ||
@@ -122,6 +181,27 @@ export function createVisitRequest(host: VisitHost): RequestRefresh {
 }
 
 /**
+ * Starts the helper and resolves to its exit code.
+ *
+ * The helper leads its own process group. The tray stops Cockpit by signalling Cockpit's whole
+ * group, and a helper killed midway costs a failed check and its backoff. A helper that outlives
+ * Cockpit loses this watchdog, so `--request` also limits itself to the same time.
+ */
+export function launchVisitCheck(argv: string[], home: string, cwd: string): Promise<number> {
+  // A named constant: the installed bun-types do not know `detached`, which the runtime supports.
+  const options = {
+    cwd,
+    env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" },
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    timeout: REFRESH_TICK_WATCHDOG_MS,
+    detached: true,
+  } as const;
+  return Bun.spawn(argv, options).exited;
+}
+
+/**
  * Match the local Ops launcher. Only the trusted source checkout has this helper.
  * No inherited client tokens, request parameters, shell, standard input or output.
  */
@@ -133,13 +213,6 @@ export const requestVisitRefresh = createVisitRequest({
   requireReadable: (path) => accessSync(path, constants.R_OK),
   run(argv) {
     const home = homedir();
-    return Bun.spawn(argv, {
-      cwd: join(home, ".local/state/minsky/conductor"),
-      env: { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" },
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      timeout: REFRESH_TICK_WATCHDOG_MS,
-    }).exited;
+    return launchVisitCheck(argv, home, join(home, ".local/state/minsky/conductor"));
   },
 });

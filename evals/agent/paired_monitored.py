@@ -197,6 +197,7 @@ class Measurement:
     # An ordinary Parent accepts only exact parent.Observed values.
     observed: parent.Observed
     proof: dict
+    acknowledge: object = None
 
 
 class MonitoredObserver(obs.Observer):
@@ -204,8 +205,10 @@ class MonitoredObserver(obs.Observer):
     fields = obs.PROJECTION | {"monitor"}
 
     def __init__(self, ownership, approval, *, custody, journal, resources, claim, recover,
-                 paging, verify_pageouts, read, **kwargs):
+                 paging, verify_pageouts, read, validated=None, **kwargs):
         require(callable(paging) and callable(read))
+        require(validated is None or callable(validated))
+        self._validated = validated
         self._reader = read
         super().__init__(ownership, approval, paging=paging, read=self._timed_read, **kwargs)
         self._identity = dict(custody=custody, journal=journal, resources=resources)
@@ -287,7 +290,16 @@ class MonitoredObserver(obs.Observer):
         obs.remaining(min(limit, expires))
         if recovery:
             self._used.add(self._proof["clearance"]["receipt"])
-        return Measurement(result, self._proof)
+        acknowledge = None
+        if self._validated is not None:
+            commit = self._validated(phase, deepcopy(self._proof))
+            require(callable(commit))
+
+            def acknowledge():
+                obs.remaining(min(limit, expires))
+                require(commit() is True)
+
+        return Measurement(result, self._proof, acknowledge)
 
 
 class MonitoredParent(parent.Parent):
@@ -304,17 +316,23 @@ class MonitoredParent(parent.Parent):
     def _check_observation(self, req, sample):
         if type(sample) is not Measurement:
             return None
-        self._proof = sample.proof
+        self._proof, self._acknowledge = sample.proof, sample.acknowledge
         return super()._check_observation(req, sample.observed)
 
     def _same_paging(self, paging):
         # Retain the baseline even when both authorities approved a change.
         return paging == (self._paging[0], self._proof["pageouts"])
 
+    def _record(self, phase, decision):
+        # The parent has checked the request, cancellation and deadline. Confirm
+        # this pair before advancing the cursor or marking handback finished.
+        if decision == "allow" and self._acknowledge is not None:
+            self._acknowledge()
+        super()._record(phase, decision)
+
     def answer(self, challenge):
-        self._proof = None
-        reply = super().answer(challenge)
-        return reply | {"monitor": self._proof}
+        self._proof = self._acknowledge = None
+        return super().answer(challenge) | {"monitor": self._proof}
 
 
 class MonitoredGate(wire.Gate):

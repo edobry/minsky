@@ -49,8 +49,8 @@ export {
   parseLsofCwdOutput,
   defaultLsofRunner,
 } from "./attachment-lsof";
-export type { SessionPsEntry } from "./session-ps";
-export { buildSessionPsReport } from "./session-ps";
+export type { SessionPsEntry, SessionPsDeps, WorkspacePathStat } from "./session-ps";
+export { buildSessionPsReport, workspaceDirectoryExists } from "./session-ps";
 
 // Export session focus-adapter domain layer (mt#2285)
 export type {

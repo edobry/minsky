@@ -14,7 +14,11 @@ import type { FsLike } from "./interfaces/fs-like";
 import { createRealFs } from "./interfaces/real-fs";
 import { createFileIfNotExists } from "./init/file-system";
 import { mergeProjectConfigYaml } from "./init/config-merge";
-import { registerWithClient, type RegistrationResult } from "./mcp/registration";
+import {
+  previewClientRegistration,
+  registerWithClient,
+  type RegistrationResult,
+} from "./mcp/registration";
 import {
   resolveExistingPostgresConnection,
   type ResolveExistingConnectionDeps,
@@ -126,8 +130,9 @@ export interface SetupResult {
   preservedLocalConfigKeys: string[];
   /**
    * Outcome of the daemon-ensuring step (mt#4707), or `undefined` when the
-   * step did not apply — a non-`claude-code` client, or a caller that injected
-   * no implementation.
+   * step did not apply — a client that still writes `mcp start`, or a caller
+   * that injected no implementation. Claude Code, Cursor, and Grok write the
+   * local-daemon shim, so those clients run this step.
    */
   localDaemon?: LocalDaemonEnsureOutcome;
   /**
@@ -212,10 +217,14 @@ export async function performSetup(
   // it after the write would make every one of them false, which is the exact
   // defect mt#4337 fixed on the `setup local-http` path.
   //
-  // SCOPED TO `claude-code` (SC3): it is the only registrar that emits the
-  // shim form (`mcp shim --url <daemon>`), so it is the only one whose written
-  // config is inert without a daemon. The other seven spawn their own stdio
-  // server and must not gain a daemon dependency as a side effect.
+  // SCOPED TO clients that emit the shim form (`mcp shim --url <daemon>`):
+  // Claude Code, Cursor, and Grok. Their written config is inert without a daemon.
+  // The remaining registrars spawn their own stdio server and must not gain a
+  // daemon dependency as a side effect.
+  //
+  // Also skipped when the resulting client config has no local-daemon shim:
+  // a foreign `minsky` entry left alone with no retained shim would otherwise
+  // start an unused process. A retained `minsky-server` shim still needs it.
   //
   // The written config is CORRECT either way — this makes it live. So a daemon
   // that cannot be ensured is reported, not fatal; see the `unavailable`
@@ -228,8 +237,20 @@ export async function performSetup(
   // module already strips at the seam, arriving through tense rather than
   // through a forwarded string.
   let localDaemon: LocalDaemonEnsureOutcome | undefined;
-  if (client === "claude-code" && setupDeps.ensureLocalDaemon !== undefined) {
-    localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
+  if (
+    (client === "claude-code" || client === "cursor" || client === "grok") &&
+    setupDeps.ensureLocalDaemon !== undefined
+  ) {
+    const planned = await previewClientRegistration(
+      repoPath,
+      { transport, port: mcpConfig.port, host: mcpConfig.host },
+      client,
+      fileSystem,
+      options.overwrite === true
+    );
+    if (planned.usesLocalDaemonShim) {
+      localDaemon = await setupDeps.ensureLocalDaemon(repoPath);
+    }
   }
 
   // 4. Register with the MCP client — writes the harness config file (e.g. .cursor/mcp.json)

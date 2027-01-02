@@ -51,6 +51,8 @@ export function upcomingReset(view: ResetView | undefined, now: number) {
   if (
     !view ||
     !hasAnnouncement(view, now) ||
+    view.expiresAt === null ||
+    view.expiresAt <= now ||
     (view.status !== "scheduled" && view.status !== "uncertain") ||
     view.confirmation === "observed" ||
     view.deadline === null ||
@@ -65,7 +67,7 @@ export function upcomingReset(view: ResetView | undefined, now: number) {
 }
 
 // Keep the comparison with the binding limit, even when the notice is below the first screen.
-export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
+export function resetImpact(view: ResetView, lane: WorkLane, now: number, reassessAt?: number) {
   if (!hasAnnouncement(view, now)) return null;
   const { deadline } = view;
   const compare =
@@ -80,15 +82,30 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
     (lane.state === "available" || lane.state === "low") &&
     (lane.kind === "runs-out" || lane.kind === "on-pace");
   if (!compare) return null;
+  const moment =
+    view.bound === "by"
+      ? "the reset deadline"
+      : view.bound === "at"
+        ? "the scheduled reset"
+        : "the announced reset";
   const covered = lane.until >= deadline;
-  if (!covered && lane.kind !== "runs-out") return null;
+  const recheck = !covered && lane.kind === "on-pace" && lane.until === reassessAt;
+  if (!covered && lane.kind !== "runs-out" && !recheck) return null;
   return (
     <span className="flex flex-wrap items-baseline gap-x-2">
-      {covered ? (
-        <span className="font-medium">Should last through the announced reset.</span>
+      {recheck ? (
+        <span>
+          Recheck the 5h limit at{" "}
+          <time data-recheck="" dateTime={new Date(lane.until).toISOString()}>
+            {local.format(lane.until)}
+          </time>
+          . Coverage through {moment} is unknown.
+        </span>
+      ) : covered ? (
+        <span className="font-medium">Should last through {moment}.</span>
       ) : (
         <strong className="text-warn-amber">
-          Runs out {timeLeft(deadline - lane.until)} before the announced reset.
+          May run out {timeLeft(deadline - lane.until)} before {moment}.
         </strong>
       )}
       <a
@@ -97,7 +114,7 @@ export function resetImpact(view: ResetView, lane: WorkLane, now: number) {
         target="_blank"
         rel="noopener noreferrer"
       >
-        <time dateTime={new Date(deadline).toISOString()}>
+        <time data-comparison-time="" dateTime={new Date(deadline).toISOString()}>
           {deadlineLabel(view)} {local.format(deadline)}
         </time>
         <span>· @thsottiaux</span>
@@ -110,12 +127,15 @@ export function CodexResetOutlook({
   view,
   now,
   lane,
+  adjacent = false,
   compared = false,
 }: {
   view: ResetView;
   now: number;
   lane?: WorkLane;
   /** The attributed announcement is already next to the measured Codex run-out. */
+  /** The chart already labels the announcement next to its weekly renewal. */
+  adjacent?: boolean;
   compared?: boolean;
 }) {
   if (!hasAnnouncement(view, now)) return null;
@@ -143,11 +163,22 @@ export function CodexResetOutlook({
   const issued = applied && view.appliedAt != null ? local.format(view.appliedAt) : null;
   const minutes = active && applied === "reduced" && issued ? view.appliedMinutesPerHour : null;
   return (
-    <section aria-label="Codex reset" className="border-b py-4 text-sm">
-      <div className="grid gap-3 lg:grid-cols-[1.5fr_1fr] lg:gap-6">
-        <div className="space-y-1">
+    <section
+      aria-label="Codex reset"
+      className={adjacent ? "pt-0.5 text-xs" : "border-b py-4 text-sm"}
+    >
+      <div
+        className={
+          adjacent
+            ? "flex flex-wrap justify-between gap-x-3 gap-y-1"
+            : "grid gap-3 lg:grid-cols-[1.5fr_1fr] lg:gap-6"
+        }
+      >
+        <div className={adjacent ? "flex flex-wrap items-baseline gap-x-2" : "space-y-1"}>
           <div className="flex items-baseline gap-2">
-            <h2 className="font-semibold">{compared ? "Codex pace" : "Codex reset"}</h2>
+            <h2 className={adjacent ? "sr-only" : "font-semibold"}>
+              {compared ? "Codex pace" : "Codex reset"}
+            </h2>
             {!compared && (
               <a
                 className="text-xs text-muted-foreground underline underline-offset-2"
@@ -159,7 +190,9 @@ export function CodexResetOutlook({
               </a>
             )}
           </div>
-          {!compared && <p className="font-medium tabular-nums">{timing(view, now)}</p>}
+          {!compared && (
+            <p className={adjacent ? "sr-only" : "font-medium tabular-nums"}>{timing(view, now)}</p>
+          )}
           {view.confirmation !== "observed" &&
             (view.status === "scheduled" || view.status === "uncertain") &&
             deadline !== null &&
@@ -168,7 +201,15 @@ export function CodexResetOutlook({
             )}
           {lane && resetImpact(view, lane, now)}
           {current && (
-            <p className="mt-2">
+            <p
+              className={
+                adjacent
+                  ? view.confirmation !== "pending" || usablePoints === null || expiresAt === null
+                    ? "sr-only"
+                    : "text-foreground"
+                  : "mt-2"
+              }
+            >
               {view.confirmation !== "pending" || usablePoints === null || expiresAt === null ? (
                 "No estimate for extra work"
               ) : (
@@ -185,7 +226,13 @@ export function CodexResetOutlook({
             </p>
           )}
         </div>
-        <div className="border-t pt-2 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+        <div
+          className={
+            adjacent
+              ? "flex flex-wrap items-baseline gap-x-3 text-foreground"
+              : "border-t pt-2 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"
+          }
+        >
           {" "}
           {!showPace && applied && (
             <p className="mt-1">
@@ -195,13 +242,27 @@ export function CodexResetOutlook({
           )}
           {showPace && (
             <>
-              <div className="grid grid-cols-2 gap-2">
+              <div className={adjacent ? "flex flex-wrap gap-x-3" : "grid grid-cols-2 gap-2"}>
                 <strong>
-                  <span className="block text-xs text-muted-foreground font-normal">In use </span>
+                  <span
+                    className={
+                      adjacent
+                        ? "text-muted-foreground font-normal"
+                        : "block text-xs text-muted-foreground font-normal"
+                    }
+                  >
+                    In use{" "}
+                  </span>
                   {active && applied ? pace[applied] : "Unconfirmed"}
                 </strong>
                 <span>
-                  <span className="block text-xs text-muted-foreground">Recommended </span>
+                  <span
+                    className={
+                      adjacent ? "text-muted-foreground" : "block text-xs text-muted-foreground"
+                    }
+                  >
+                    Recommended{" "}
+                  </span>
                   {pace[view.recommended]}
                 </span>
               </div>
@@ -219,7 +280,7 @@ export function CodexResetOutlook({
           )}
         </div>
       </div>
-      <details className="mt-2 text-muted-foreground">
+      <details className={adjacent ? "text-muted-foreground" : "mt-2 text-muted-foreground"}>
         <summary className="cursor-pointer py-1 text-xs font-medium hover:text-foreground">
           Reset details
         </summary>

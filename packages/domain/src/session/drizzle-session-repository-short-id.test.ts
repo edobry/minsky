@@ -154,6 +154,39 @@ function createFakeMintDb(opts: { preClaimedShortIds?: string[] } = {}) {
 }
 
 describe("DrizzleSessionRepository — ws#N short id minting (mt#2967)", () => {
+  it("skips a number held by an uncommitted cloud insert before touching the unique index", async () => {
+    const fake = createFakeMintDb();
+    const repo = new DrizzleSessionRepository(fake.db);
+    const claims: string[] = [];
+    await repo.addSession(makeRecord({ sessionId: "other-task" }), async (candidate) => {
+      claims.push(candidate);
+      return candidate !== "ws#1";
+    });
+    expect(claims).toEqual(["ws#1", "ws#2"]);
+    expect(fake.rowsBySessionId.get("other-task")?.shortId).toBe("ws#2");
+    await repo.addSession(makeRecord({ sessionId: "ordinary-start" }));
+    expect(fake.rowsBySessionId.get("ordinary-start")?.shortId).toBe("ws#3");
+  });
+
+  it("never inserts on a failed reservation or when every candidate is busy", async () => {
+    const fake = createFakeMintDb();
+    const repo = new DrizzleSessionRepository(fake.db);
+    const busy: string[] = [];
+    await expect(
+      repo.addSession(makeRecord({ sessionId: "busy" }), async (candidate) => {
+        busy.push(candidate);
+        return false;
+      })
+    ).rejects.toThrow("Failed to allocate");
+    expect(busy).toEqual(["ws#1", "ws#2", "ws#3", "ws#4", "ws#5"]);
+    await expect(
+      repo.addSession(makeRecord({ sessionId: "failed" }), async () => {
+        throw new Error("reservation failed");
+      })
+    ).rejects.toThrow();
+    expect(fake.rowsBySessionId.size).toBe(0);
+  });
+
   it("mints ws#1 then ws#2 on sequential addSession calls against the real minting path", async () => {
     const fake = createFakeMintDb();
     const repo = new DrizzleSessionRepository(fake.db);

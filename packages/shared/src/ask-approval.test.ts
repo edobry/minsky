@@ -1,5 +1,35 @@
 import { describe, test, expect } from "bun:test";
-import { APPROVAL_TOKEN, APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "./ask-approval";
+import {
+  APPROVAL_TOKEN,
+  APPROVAL_TOKEN_EXAMPLES,
+  evaluateAskRows,
+  isApproveShapedToken,
+} from "./ask-approval";
+
+describe("operator approval", () => {
+  const ask = { id: "change", kind: "authorization.approve", state: "responded" };
+  const yes = { responder: "operator", payload: { chosen: "approve" } };
+
+  test("a typed yes without the question cannot authorize the action", () => {
+    const response = { ...yes, inChat: { questionShownBefore: false } };
+    const result = evaluateAskRows([{ ...ask, response }], ask.id);
+    expect(result.verdict).toBe("not-approved");
+    expect(result.detail).toContain("question");
+  });
+
+  test("a shown question still requires an operator and an approving choice", () => {
+    const response = { ...yes, inChat: { questionShownBefore: true } };
+    const verdict = (answer: typeof yes) =>
+      evaluateAskRows([{ ...ask, response: answer }], ask.id).verdict;
+    expect(verdict(response)).toBe("approved");
+    expect(verdict({ ...response, responder: "agent" })).toBe("not-approved");
+    expect(verdict({ ...response, payload: { chosen: "decline" } })).toBe("not-approved");
+  });
+
+  test("an ordinary operator decision needs no chat receipt", () => {
+    expect(evaluateAskRows([{ ...ask, response: yes }], ask.id).verdict).toBe("approved");
+  });
+});
 
 describe("APPROVAL_TOKEN", () => {
   test("accepts the documented approve-shaped tokens, case-insensitively", () => {
