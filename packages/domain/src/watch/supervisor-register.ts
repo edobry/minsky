@@ -8,6 +8,12 @@ export function registerPath(home: string, override?: string): string {
 }
 
 export const APP = z.enum(["claude", "antigravity", "codex", "grok"]);
+export const GOAL_OWNER_APPS = ["claude", "codex", "grok"] as const;
+export type GoalOwnerApp = (typeof GOAL_OWNER_APPS)[number];
+
+export function isGoalOwnerApp(app: string | null | undefined): app is GoalOwnerApp {
+  return app === "claude" || app === "codex" || app === "grok";
+}
 export const label = z
   .string()
   .min(1)
@@ -112,7 +118,7 @@ const areas = new Map([
 
 export interface GoalOwner {
   area: string;
-  app: "codex" | "claude" | "grok";
+  app: GoalOwnerApp;
   holder: string;
   since: string;
 }
@@ -133,7 +139,7 @@ export function goalOwner(
   if (
     !row ||
     row.phase !== "active" ||
-    (row.app !== "codex" && row.app !== "claude" && row.app !== "grok") ||
+    !isGoalOwnerApp(row.app) ||
     !row.holder ||
     !UUID_RE.test(row.holder) ||
     !(Date.parse(row.since) <= nowMs) ||

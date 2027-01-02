@@ -17,6 +17,17 @@ describe("prBackgroundWait", () => {
     expect(wait?.waitCommand).toContain("--session-id 's-1'");
   });
 
+  test("gives Grok Build and Cursor callers the Shell waitCommand to avoid the MCP lock (mt#7283)", () => {
+    for (const actor of ["com.cursor.cursor:proc:3e1fa3cc", "com.spacex.grok:conv:abc-123"]) {
+      const wait = prBackgroundWait({ task: "mt#7283", sessionId: "s-1", callerActorId: actor });
+      expect(wait?.waitCommand).toBe(
+        "minsky session pr drive --task 'mt#7283' --review-timeout-seconds 1800 --checks-timeout-seconds 1800"
+      );
+      expect(wait?.waitNext).toContain("Shell");
+      expect(wait?.waitNext).not.toContain("run_in_background:true");
+    }
+  });
+
   test("gives nothing to another client, or with nothing to name", () => {
     expect(
       prBackgroundWait({ task: "mt#1", callerActorId: "com.openai.codex:conv:x" })

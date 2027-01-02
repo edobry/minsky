@@ -1084,7 +1084,9 @@ export async function readGoals(
     if (!roster.ok) return { ok: false, reason: `the list of running chats: ${roster.reason}` };
     const resolved = await resolveMarks(marks, roster.conversations, sources.register, query.nowMs);
     const bindings = new Map(resolved.map((mark) => [mark.taskId, mark]));
-    const codex = resolved.flatMap((m) => (m.owner?.app === "codex" ? [m.owner] : []));
+    const nonClaude = resolved.flatMap((m) =>
+      m.owner?.app === "codex" || m.owner?.app === "grok" ? [m.owner] : []
+    );
     const conversationIds = [...new Set(resolved.flatMap((mark) => mark.conversationId ?? []))];
 
     what = "the goals and their steps";
@@ -1095,8 +1097,8 @@ export async function readGoals(
       query.noticeMs
     );
     const calls =
-      sources.activity && codex.length > 0
-        ? supervisorCalls(await sources.activity(), codex, STRETCH_MS, query.nowMs)
+      sources.activity && nonClaude.length > 0
+        ? supervisorCalls(await sources.activity(), nonClaude, STRETCH_MS, query.nowMs)
         : [];
     const goals = assembleGoals(
       resolved,
@@ -1108,7 +1110,7 @@ export async function readGoals(
     what = "what the chats said";
     const said = new Map<string, ReadonlyMap<string, number>>();
     for (const conversationId of query.marks ? [] : conversationIds) {
-      if (!codex.some((owner) => owner.holder === conversationId))
+      if (!nonClaude.some((owner) => owner.holder === conversationId))
         said.set(conversationId, await sources.explained(conversationId));
     }
     return {
