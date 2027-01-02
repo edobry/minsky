@@ -10,7 +10,9 @@ import { describe, expect, test } from "bun:test";
 import type { Ask } from "@minsky/domain/ask/types";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { ProjectScope } from "@minsky/domain/project/scope";
-import { loadCohort, pendingOperatorAsks } from "./attention";
+import { createAttentionWidget, loadCohort, pendingOperatorAsks } from "./attention";
+
+const KIND_NOTIFY = "coordination.notify";
 
 function ask(overrides: Partial<Ask> & Pick<Ask, "id" | "state">): Ask {
   return {
@@ -145,6 +147,102 @@ describe("loadCohort — project-scope wiring (mt#4727)", () => {
 // ---------------------------------------------------------------------------
 
 describe("pendingOperatorAsks — the header count and the cohort cannot drift", () => {
+  test("the count and current window use a single read of each state", async () => {
+    const first = ask({
+      id: "first",
+      state: "suspended",
+      serviceStrategy: "scheduled",
+      windowKey: "now",
+    });
+    const next = ask({
+      id: "next",
+      state: "suspended",
+      serviceStrategy: "scheduled",
+      windowKey: "later",
+    });
+    let snapshots = 0;
+    const repo = {
+      ...repoWith([]),
+      listByState: async (state: string) =>
+        state === "suspended" && snapshots++ === 0 ? [first, next] : [],
+    };
+    const widget = createAttentionWidget(async () => ({
+      repo,
+      activeWindowKey: "now",
+      getDb: async () => null,
+    }));
+
+    expect(await widget.fetch({ id: "attention" })).toMatchObject({
+      state: "ok",
+      payload: { totalPending: 2, cohort: [{ id: "first" }] },
+    });
+    expect(snapshots).toBe(1);
+  });
+
+  test("keeps a live waiting caller and a human escalation even for machine-first kinds", async () => {
+    const repo = repoWith([
+      ask({
+        id: "waiting",
+        state: "suspended",
+        kind: "quality.review",
+        metadata: { blockingWaitDigest: "waiting-for-this-operator" },
+      }),
+      ask({
+        id: "fallback",
+        state: "routed",
+        kind: "capability.escalate",
+        metadata: {
+          escalationFailure: { step: "build", error: "missing access", failedAt: "2026-08-30" },
+        },
+      }),
+      ask({ id: "ordinary", state: "suspended", kind: KIND_NOTIFY }),
+      ask({
+        id: "noise",
+        state: "suspended",
+        kind: KIND_NOTIFY,
+        metadata: { blockingWaitDigest: "legacy-metadata" },
+      }),
+    ]);
+
+    expect((await pendingOperatorAsks(repo)).map(({ id }) => id).sort()).toEqual([
+      "fallback",
+      "waiting",
+    ]);
+  });
+
+  test("only human actions count, including urgent notices, in both window views", async () => {
+    const windowKey = "morning";
+    const pending = { state: "suspended", windowKey, serviceStrategy: "scheduled" } as const;
+    const repo = repoWith([
+      ask({
+        ...pending,
+        id: "notice",
+        kind: KIND_NOTIFY,
+        forceImmediate: true,
+        metadata: { severity: "error", source: "reviewer-failure-alert" },
+      }),
+      ask({ ...pending, id: "incident", kind: KIND_NOTIFY, severity: "incident" }),
+      ask({ ...pending, id: "review", kind: "quality.review" }),
+      ask({ ...pending, id: "automatic", kind: "capability.escalate" }),
+      ask({ ...pending, id: "elsewhere", routingTarget: "reviewer", severity: "incident" }),
+      ask({ ...pending, id: "permission", kind: "authorization.approve", title: "Ship?" }),
+      ask({ ...pending, id: "another", kind: "authorization.approve", title: "Ship?" }),
+      ask({ ...pending, id: "question", kind: "information.retrieve" }),
+      ask({ ...pending, id: "help", kind: "stuck.unblock" }),
+      // The two state reads can straddle a transition. Count a record once.
+      ask({ ...pending, id: "moving", state: "routed" }),
+      ask({ ...pending, id: "moving" }),
+    ]);
+    const expected = ["another", "help", "incident", "moving", "permission", "question"];
+    for (const items of [
+      await pendingOperatorAsks(repo),
+      await loadCohort(repo, null),
+      await loadCohort(repo, windowKey),
+    ]) {
+      expect(items.map((item) => item.id).sort()).toEqual(expected);
+    }
+  });
+
   test("a woken (routed) operator ask is COUNTED, not merely listed", async () => {
     // The seeded fixture AT3 calls for. Before the fix the header ran its own
     // `listByState("suspended")`, so it reported 2 while the cohort listed 3.

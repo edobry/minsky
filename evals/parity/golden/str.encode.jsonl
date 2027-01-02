@@ -1,0 +1,114 @@
+{"schema":2,"target":{"module":"builtins","fn":"str.encode"},"source":null,"python":"3.13.18","inputs":"13 hand-picked, then 100 generated (fast-check, seed 1958410362)","coverage":null}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["a"],"outcome":{"ok":true,"value":{"b":"61"}}}
+{"args":["\u00e9"],"outcome":{"ok":true,"value":{"b":"c3a9"}}}
+{"args":["\u65e5\u672c\u8a9e"],"outcome":{"ok":true,"value":{"b":"e697a5e69cace8aa9e"}}}
+{"args":["\ud83d\ude00"],"outcome":{"ok":true,"value":{"b":"f09f9880"}}}
+{"args":["\u0000"],"outcome":{"ok":true,"value":{"b":"00"}}}
+{"args":["\ud83d"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 0: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\ude00"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ude00' in position 0: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["a\ud83db"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode character '\\ud83d' in position 1: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\ufeff"],"outcome":{"ok":true,"value":{"b":"efbbbf"}}}
+{"args":[null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'NoneType' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"5"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'int' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"01"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'bytes' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["P_^&f'#"],"outcome":{"ok":true,"value":{"b":"505f5e26662723"}}}
+{"args":["\t\n\r"],"outcome":{"ok":true,"value":{"b":"090a0d"}}}
+{"args":["\u0000"],"outcome":{"ok":true,"value":{"b":"00"}}}
+{"args":["None"],"outcome":{"ok":true,"value":{"b":"4e6f6e65"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["\udb04\udd9f\n"],"outcome":{"ok":true,"value":{"b":"f391869f0a"}}}
+{"args":["\ud808\uddfc\u1b79"],"outcome":{"ok":true,"value":{"b":"f09287bce1adb9"}}}
+{"args":[{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'tuple' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\udbbc\ude9d\ud8d8\udfe6name"],"outcome":{"ok":true,"value":{"b":"f3bf8a9df1868fa66e616d65"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["\u0622"],"outcome":{"ok":true,"value":{"b":"d8a2"}}}
+{"args":["Icy"],"outcome":{"ok":true,"value":{"b":"496379"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["]+b1Of[h"],"outcome":{"ok":true,"value":{"b":"5d2b62314f665b68"}}}
+{"args":["\udbc1\udf60\udbcb\ude4c\ud99c\udcac\uda39\udd92"],"outcome":{"ok":true,"value":{"b":"f4809da0f482b98cf1b782acf29e9692"}}}
+{"args":["|"],"outcome":{"ok":true,"value":{"b":"7c"}}}
+{"args":["Qzc%j:S"],"outcome":{"ok":true,"value":{"b":"517a63256a3a53"}}}
+{"args":["c*4yO `"],"outcome":{"ok":true,"value":{"b":"632a34794f2060"}}}
+{"args":["S51+8"],"outcome":{"ok":true,"value":{"b":"5335312b38"}}}
+{"args":["z#]%$to"],"outcome":{"ok":true,"value":{"b":"7a235d2524746f"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["$moG'1C"],"outcome":{"ok":true,"value":{"b":"246d6f47273143"}}}
+{"args":["\ud959\udf1a\ud8ee\udd5e\udafa\udca3\uda61\udf90\uda6a\udec2"],"outcome":{"ok":true,"value":{"b":"f1a69c9af18ba59ef38ea2a3f2a89e90f2aaab82"}}}
+{"args":["\udb0b\udd64\ud86b\uded7"],"outcome":{"ok":true,"value":{"b":"f392b5a4f0aabb97"}}}
+{"args":["\ud807\udd29\ud811\udc03\ud822\uddf1"],"outcome":{"ok":true,"value":{"b":"f091b4a9f0949083f098a7b1"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["0Y"],"outcome":{"ok":true,"value":{"b":"3059"}}}
+{"args":["\ufeff"],"outcome":{"ok":true,"value":{"b":"efbbbf"}}}
+{"args":["\uda67\udd77\ud832\uddaa\udb9c\udfe2\udb24\udee0\udaa5\udf80\ud966\udf6b"],"outcome":{"ok":true,"value":{"b":"f2a9b5b7f09ca6aaf3b78fa2f3998ba0f2b99e80f1a9adab"}}}
+{"args":["\u0130"],"outcome":{"ok":true,"value":{"b":"c4b0"}}}
+{"args":["caller"],"outcome":{"ok":true,"value":{"b":"63616c6c6572"}}}
+{"args":["}kVS$:"],"outcome":{"ok":true,"value":{"b":"7d6b5653243a"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["\ud86b\udcf1\ud8b3\udd88\udbc3\udd57\ud8a8\udde5\ud975\ude32"],"outcome":{"ok":true,"value":{"b":"f0aab3b1f0bcb688f480b597f0ba87a5f1ad98b2"}}}
+{"args":["\ud855\udc07\ud993\udda5\ud816\udcb0\uda15\udc26\udbf7\udd06\uda0a\udc3a"],"outcome":{"ok":true,"value":{"b":"f0a59087f1b4b6a5f095a2b0f29590a6f48db486f292a0ba"}}}
+{"args":["\ud8c1\ude3b\ud9f0\udf41\ud866\udc36\ud9d3\udf25\uda26\udd4c\udb20\udd6b"],"outcome":{"ok":true,"value":{"b":"f18098bbf28c8d81f0a9a0b6f284bca5f299a58cf39885ab"}}}
+{"args":[{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'tuple' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud93e\udd24\ud9d1\ude6a\udbc4\udf88"],"outcome":{"ok":true,"value":{"b":"f19fa4a4f28499aaf4818e88"}}}
+{"args":["A"],"outcome":{"ok":true,"value":{"b":"41"}}}
+{"args":["\ud81a\ude79\u1360,*"],"outcome":{"ok":true,"value":{"b":"f096a9b9e18da02c2a"}}}
+{"args":["~z6"],"outcome":{"ok":true,"value":{"b":"7e7a36"}}}
+{"args":["\ud860\ude6c\udaf4\udfba\ud8ac\udc1e"],"outcome":{"ok":true,"value":{"b":"f0a889acf38d8ebaf0bb809e"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["'"],"outcome":{"ok":true,"value":{"b":"27"}}}
+{"args":["lqag7D+"],"outcome":{"ok":true,"value":{"b":"6c71616737442b"}}}
+{"args":["\u01ea\ua532"],"outcome":{"ok":true,"value":{"b":"c7aaea94b2"}}}
+{"args":["\t\n\r"],"outcome":{"ok":true,"value":{"b":"090a0d"}}}
+{"args":["\\"],"outcome":{"ok":true,"value":{"b":"5c"}}}
+{"args":["None"],"outcome":{"ok":true,"value":{"b":"4e6f6e65"}}}
+{"args":["w\u0301/"],"outcome":{"ok":true,"value":{"b":"77cc812f"}}}
+{"args":["q?@"],"outcome":{"ok":true,"value":{"b":"713f40"}}}
+{"args":[{"t":[{"t":[]},["%/U?}",{"t":["\ud9d5\ude69\udb65\ude2e\udbb0\udfba\uda75\uded7\ud9fc\udddd",true]},[],{"s":[]}],[{"t":[{"z":["",null]}]},{"s":[false,null,true]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"descriptor 'encode' for 'str' objects doesn't apply to a 'tuple' object","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\ud83d\ude00"],"outcome":{"ok":true,"value":{"b":"f09f9880"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":[" "],"outcome":{"ok":true,"value":{"b":"20"}}}
+{"args":["\u0085"],"outcome":{"ok":true,"value":{"b":"c285"}}}
+{"args":["'"],"outcome":{"ok":true,"value":{"b":"27"}}}
+{"args":["na"],"outcome":{"ok":true,"value":{"b":"6e61"}}}
+{"args":["\ua630\u0003\u0013\ud994\udd43"],"outcome":{"ok":true,"value":{"b":"ea98b00313f1b58583"}}}
+{"args":["1.0"],"outcome":{"ok":true,"value":{"b":"312e30"}}}
+{"args":["\ud90b\udc78\udaee\udce6\ud921\udfa6\ud9eb\udc23\udb28\ude3b\uda80\udc3e"],"outcome":{"ok":true,"value":{"b":"f192b1b8f38ba3a6f1989ea6f28ab0a3f39a88bbf2b080be"}}}
+{"args":["\ud808\udd9e"],"outcome":{"ok":true,"value":{"b":"f092869e"}}}
+{"args":["\uda50\udeac\ud86a\udfdc"],"outcome":{"ok":true,"value":{"b":"f2a48aacf0aaaf9c"}}}
+{"args":["\u8530\ud8c8\udcf7"],"outcome":{"ok":true,"value":{"b":"e894b0f18283b7"}}}
+{"args":["F+Z#"],"outcome":{"ok":true,"value":{"b":"462b5a23"}}}
+{"args":["KKdhxB\"#"],"outcome":{"ok":true,"value":{"b":"4b4b646878422223"}}}
+{"args":["\udabc\udffb\ud9fa\udc38\uda68\udffc\udb10\udf89\udb34\ude5a\udb71\udd98"],"outcome":{"ok":true,"value":{"b":"f2bf8fbbf28ea0b8f2aa8fbcf3948e89f39d899af3ac9698"}}}
+{"args":["\ud869\udf5a\udbc2\udccf\u14d3\uda31\udd37"],"outcome":{"ok":true,"value":{"b":"f0aa9d9af480a38fe19393f29c94b7"}}}
+{"args":["\uffff"],"outcome":{"ok":true,"value":{"b":"efbfbf"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["\ud83c\udcbc\ud834\udd03\ud822\udfc8"],"outcome":{"ok":true,"value":{"b":"f09f82bcf09d8483f098af88"}}}
+{"args":["\u0004\udbff\udff9"],"outcome":{"ok":true,"value":{"b":"04f48fbfb9"}}}
+{"args":["\udaae\udedf\udb0f\udda4\udbff\udffa\u0002\ud862\udcea\udbff\udffe"],"outcome":{"ok":true,"value":{"b":"f2bbab9ff393b6a4f48fbfba02f0a8a3aaf48fbfbe"}}}
+{"args":["\ua621\ud803\udd08"],"outcome":{"ok":true,"value":{"b":"ea98a1f090b488"}}}
+{"args":["\ud82c\uddf0\u04e4"],"outcome":{"ok":true,"value":{"b":"f09b87b0d3a4"}}}
+{"args":["05"],"outcome":{"ok":true,"value":{"b":"3035"}}}
+{"args":["\udbff\udff7\u000e\u0003\ud894\ude48\udbff\udff6\ud93e\ude9f"],"outcome":{"ok":true,"value":{"b":"f48fbfb70e03f0b58988f48fbfb6f19faa9f"}}}
+{"args":["caller"],"outcome":{"ok":true,"value":{"b":"63616c6c6572"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["a"],"outcome":{"ok":true,"value":{"b":"61"}}}
+{"args":["\ua17f\ud802\udc5e"],"outcome":{"ok":true,"value":{"b":"ea85bff090a19e"}}}
+{"args":["\udae5\udd09\udaec\udf05ap"],"outcome":{"ok":true,"value":{"b":"f3899489f38b8c856170"}}}
+{"args":["\udbd8\udef7\ud9da\ude41"],"outcome":{"ok":true,"value":{"b":"f4868bb7f286a981"}}}
+{"args":["\ud9b4\udde6\uda75\udd4f\ud87c\udc72\udb37\udcea\ud882\udc32"],"outcome":{"ok":true,"value":{"b":"f1bd87a6f2ad958ff0af81b2f39db3aaf0b0a0b2"}}}
+{"args":["\ud945\ude3c\ud9b2\udcf6\udacf\ude49\u33d0\ud92b\udc7a\ud8a7\ude9d"],"outcome":{"ok":true,"value":{"b":"f1a198bcf1bca3b6f383b989e38f90f19ab1baf0b9ba9d"}}}
+{"args":[""],"outcome":{"ok":true,"value":{"b":""}}}
+{"args":["@)\\"],"outcome":{"ok":true,"value":{"b":"40295c"}}}
+{"args":["Z!}"],"outcome":{"ok":true,"value":{"b":"5a217d"}}}
+{"args":["\udbbd\udfbb\udaa5\udeaa\ud93c\udc3d\uda08\uddd5"],"outcome":{"ok":true,"value":{"b":"f3bf9ebbf2b99aaaf19f80bdf2928795"}}}
+{"args":["I_}U"],"outcome":{"ok":true,"value":{"b":"495f7d55"}}}
+{"args":["\u65e5\u672c\u8a9e"],"outcome":{"ok":true,"value":{"b":"e697a5e69cace8aa9e"}}}
+{"args":["NK"],"outcome":{"ok":true,"value":{"b":"4e4b"}}}
+{"args":["-1"],"outcome":{"ok":true,"value":{"b":"2d31"}}}
+{"args":["WW$9>>"],"outcome":{"ok":true,"value":{"b":"575724393e3e"}}}
+{"args":["\ud83d\ud83d"],"outcome":{"ok":false,"error":{"type":"UnicodeEncodeError","message":"'utf-8' codec can't encode characters in position 0-1: surrogates not allowed","mro":["UnicodeEncodeError","UnicodeError","ValueError","Exception","BaseException"]}}}
+{"args":["\udab4\udc13\uda8a\udf01\ud969\udd3a\ud960\udd72"],"outcome":{"ok":true,"value":{"b":"f2bd8093f2b2ac81f1aa94baf1a885b2"}}}
+{"args":["hk.o`J"],"outcome":{"ok":true,"value":{"b":"686b2e6f604a"}}}

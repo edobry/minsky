@@ -1366,17 +1366,22 @@ describe("createAgentsWidget — activity bound applied to the row source (mt#31
  * the same workspace. The two surfaces must agree.
  *
  * The stub fails every merge query and serves only the derived existence check,
- * distinguished by its projection (exactly `agentSessionId` + `startedAt`;
+ * distinguished by its projection (native ID, provider for the header, and start time;
  * run-merge's projections are all wider). `mergeConversationRows` catches its
  * own failures and degrades to an empty result, which is precisely the
  * merge-unavailable state under test.
  */
-function makeMergeHostileDb(transcriptRows: Array<{ agentSessionId: string; startedAt: null }>) {
+function makeMergeHostileDb(
+  transcriptRows: Array<{ agentSessionId: string; harness: string; startedAt: null }>
+) {
   return {
     select: (fields: Record<string, unknown>) => {
       const keys = Object.keys(fields ?? {});
       const isDerivedProbe =
-        keys.length === 2 && keys.includes("agentSessionId") && keys.includes("startedAt");
+        keys.length === 3 &&
+        keys.includes("agentSessionId") &&
+        keys.includes("harness") &&
+        keys.includes("startedAt");
       if (!isDerivedProbe) {
         // Any merge query — reject so mergeConversationRows degrades to empty.
         const reject = () => Promise.reject(new Error("merge unavailable"));
@@ -1406,7 +1411,10 @@ describe("createAgentsWidget — mt#3529 derived conversation fallback", () => {
     const widget = createAgentsWidget(
       async () => makeSessionProvider([session]),
       async () => makeTaskProvider({}),
-      async () => makeMergeHostileDb([{ agentSessionId: CONV, startedAt: null }]) as never
+      async () =>
+        makeMergeHostileDb([
+          { agentSessionId: CONV, harness: "claude_code", startedAt: null },
+        ]) as never
     );
 
     const data = await widget.fetch({ id: "agents" });
@@ -1423,7 +1431,10 @@ describe("createAgentsWidget — mt#3529 derived conversation fallback", () => {
     const widget = createAgentsWidget(
       async () => makeSessionProvider([session]),
       async () => makeTaskProvider({}),
-      async () => makeMergeHostileDb([{ agentSessionId: CONV, startedAt: null }]) as never
+      async () =>
+        makeMergeHostileDb([
+          { agentSessionId: CONV, harness: "claude_code", startedAt: null },
+        ]) as never
     );
 
     const data = await widget.fetch({ id: "agents" });

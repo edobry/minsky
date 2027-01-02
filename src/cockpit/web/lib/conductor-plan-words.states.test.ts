@@ -34,6 +34,48 @@ describe("an assignment without a shared-week pace target", () => {
     read.levels.map((level) => (level.level === name ? { ...level, ...fields } : level));
   const oldAge = 31 * 60_000;
 
+  const reserve = {
+    ...plan,
+    stopLinePercent: { known: true, value: 95 },
+    reservePoints: { known: true, value: 5 },
+  };
+  const noRoster = { state: "none", reason: "not-in-plan" };
+  test("a reserve without a roster or pace leaves the shared week usable below its stop", () => {
+    const fresh = {
+      plan: reserve,
+      roster: noRoster,
+      levels: levelsWith("shared-week", { usedPercent: 0 }),
+      verdict: { value: "no-pace-target", usedPercent: 0 },
+    };
+    expect(checkPaceRead({ ...assignment, ...fresh })).toMatchObject({
+      state: "read",
+      read: { verdict: fresh.verdict, plan: { reservePoints: reserve.reservePoints } },
+    });
+    expect(
+      view({ ...fresh, plan: { ...reserve, stopLinePercent: { known: true, value: 90 } } })
+    ).toMatchObject({ verdict: "North only", tone: "calm" });
+  });
+
+  test.each([
+    ["no roster record", { roster: undefined }],
+    ["roster for a missing plan", { roster: { state: "none", reason: "no-plan" } }],
+    ["incomplete roster", { roster: { state: "none" } }],
+    ["missing reserve", { plan: { ...reserve, reservePoints: absent } }],
+    ["negative reserve", { plan: { ...reserve, reservePoints: { known: true, value: -1 } } }],
+    ["missing stop", { plan: { ...reserve, stopLinePercent: absent } }],
+    ["stop beyond reserve", { plan: { ...reserve, stopLinePercent: { known: true, value: 96 } } }],
+    ["stop reached", { plan: { ...reserve, stopLinePercent: { known: true, value: 61 } } }],
+    ["daily share", { plan: { ...reserve, dailySharePoints: { known: true, value: 5 } } }],
+    ["expired reserve", { plan: { ...reserve, validUntil: { known: true, value: now } } }],
+    ["stale meter", { levels: levelsWith("shared-week", { readAt: now - oldAge, ageMs: oldAge }) }],
+    ["exhausted short window", { levels: levelsWith("five-hour", { usedPercent: 100 }) }],
+  ] as const)("rejects a reserve-only verdict with %s", (_reason, changes) => {
+    expect(view({ plan: reserve, roster: noRoster, ...changes })).toMatchObject({
+      verdict: "Can't tell.",
+      tone: "cant-tell",
+    });
+  });
+
   test("reports the assignment when the reading and instructions agree", () => {
     expect(view({})).toMatchObject({ verdict: "North only", tone: "calm" });
   });

@@ -9,8 +9,11 @@ import { mountAskRoutes } from "../src/cockpit/routes/asks";
 import { FakeAskRepository, type CreateAskInput } from "@minsky/domain/ask/repository";
 import type { BlockingWait } from "@minsky/domain/ask/blocking-wait";
 import { registerAsksCommands } from "../src/adapters/shared/commands/asks";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { CommandCategory } from "../src/adapters/shared/command-registry";
 import { registerSharedCommandsWithMcp } from "../src/adapters/mcp/shared-command-integration";
+
+import { type FixtureResult, tookAnswer, withheldAnswer } from "./lib/background-ask-fixture";
 
 class FixtureRepository extends FakeAskRepository {
   created = 0;
@@ -51,6 +54,8 @@ let elapsed = 0;
 let recoveryDelay = 0;
 let originalId = "";
 const delayMs = 180_000;
+const DECISION = { chosen: "approve", option: "approve" };
+const CHANGE_OF_PLAN = "Fix the check instead. Leave the exception unused.";
 let interrupted = false;
 let release!: () => void;
 const held = new Promise<void>((resolve) => {
@@ -64,7 +69,7 @@ async function operatorResponse(id = originalId) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal: AbortSignal.timeout(5000),
-    body: JSON.stringify({ payload: { chosen: "approve", option: "approve" } }),
+    body: JSON.stringify({ payload: DECISION, note: CHANGE_OF_PLAN }),
   });
   if (!response.ok) throw new Error(`Operator HTTP ${response.status}`);
 }
@@ -92,6 +97,12 @@ try {
   await server.connectTransport(st);
   await client.connect(ct);
   const { tools } = await client.listTools();
+  const waitTool = tools.find((t) => t.name.replace(/[.-]/g, "_") === "asks_wait_for_response");
+  const claimText = JSON.stringify(waitTool?.inputSchema.properties?.claim ?? {});
+  for (const field of ["response.payload", "response.note"]) {
+    if (!waitTool?.description?.includes(field) || !claimText.includes(field))
+      throw new Error("The wait and claim instructions must name both fields");
+  }
   // Codex normalizes names in the tool namespace. Use the actual advertised wire name.
   async function invoke<T>(
     alias: string,
@@ -111,6 +122,10 @@ try {
     kind: "authorization.approve",
     title,
     question: "May I proceed with the isolated replay?",
+    whyOperator: "Only the fixture owner can authorize the simulated change.",
+    whyNow: "The replay is waiting for this simulated permission.",
+    whyNotCovered: "A made-up replay has no request behind it. Searched this script.",
+    downsideIfWrong: "The replay would replace the last saved fixture report.",
     options: [
       { label: "Proceed", value: "approve" },
       { label: "Decline", value: "decline" },
@@ -181,22 +196,46 @@ try {
   if (row.id === other.id) throw new Error("Wrong filing");
   originalId = row.id;
   const wait = (claim = false) =>
-    invoke<BlockingWait>("asks_wait_for_response", { id: row.id, waiterId, claim });
+    invoke<BlockingWait & { mayAct?: string }>("asks_wait_for_response", {
+      id: row.id,
+      waiterId,
+      claim,
+    });
+  const expected = { id: row.id, approved: true, payload: DECISION, note: CHANGE_OF_PLAN };
   let renewals = 0;
   let status: BlockingWait;
   do {
     status = await wait();
+    if (!withheldAnswer(status, expected))
+      throw new Error("A renewal exposed the decision before its claim");
     if (++renewals > 10) throw new Error("Wait did not converge");
   } while (status.status === "pending");
   if (status.status !== "ready" || elapsed !== delayMs || renewals < 3)
     throw new Error(`Unexpected wait outcome ${status.status} after ${elapsed}`);
   release();
   const results = await Promise.all([wait(true), wait(true)]);
-  const continuations = results.filter(
-    (r) => r.status === "answered" && r.approved && r.id === row.id
-  ).length;
-  if (repo.created !== 2 || continuations !== 1 || !results.some((r) => r.status === "unarmed"))
+  // This fixture has just one permitted plan. Its note redirects the approval.
+  const followThrough = (result: FixtureResult) =>
+    tookAnswer(result, expected) ? "fix-check" : undefined;
+  const claimed = results.find((r) => r.status === "answered");
+  if (!claimed?.response) throw new Error("The expected claim was missing");
+  const { response, ...flagOnly } = claimed;
+  const choiceOnly = { ...flagOnly, response: { ...response, note: undefined } };
+  const changedNote = { ...flagOnly, response: { ...response, note: "Wait for review." } };
+  if ([flagOnly, choiceOnly, changedNote].some(followThrough))
+    throw new Error("A partial or different answer triggered a continuation");
+  const plans = results.map(followThrough).filter((plan) => plan !== undefined);
+  if (plans.length !== 1 || plans[0] !== "fix-check")
+    throw new Error("Expected one fix and no use of the exception");
+  if (repo.created !== 2 || !results.some((r) => r.status === "unarmed"))
     throw new Error("Expected one decision");
+  if (
+    !withheldAnswer(
+      results.find((r) => r.status === "unarmed"),
+      expected
+    )
+  )
+    throw new Error("A failed claim included an answer");
   console.log(
     JSON.stringify({
       created: repo.created,
@@ -206,11 +245,17 @@ try {
       earlyRecovery: "id only",
       elapsed,
       renewals,
-      continuations,
+      continuations: plans.length,
+      followThrough: plans[0],
+      completeAnswer: true,
       interrupted,
       replay: "unarmed",
     })
   );
+} catch (error) {
+  // The MCP process logger handles uncaught errors, so a failed assertion needs its own exit code.
+  process.exitCode = 1;
+  console.error(getLoggableErrorSummary(error));
 } finally {
   release();
   await client.close();

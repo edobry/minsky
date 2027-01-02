@@ -25,9 +25,12 @@ import { claudeSkillsTarget } from "./targets/claude-skills";
 import { claudeAgentsTarget } from "./targets/claude-agents";
 import { cursorRulesTsTarget } from "./targets/cursor-rules-ts";
 import { claudeHooksTarget } from "./targets/claude-hooks";
+import { cursorHooksTarget } from "./targets/cursor-hooks";
 import { codexHooksTarget } from "./targets/codex-hooks";
 import { codexAgentsTarget } from "./targets/codex-agents";
 import { codexSkillsTarget } from "./targets/codex-skills";
+import { antigravityHooksTarget } from "./targets/antigravity-hooks";
+import { antigravityRulesTarget } from "./targets/antigravity-rules";
 import { claudeMdTarget } from "./targets/claude-md";
 import { agentsMdTarget } from "./targets/agents-md";
 import { claudeRulesTarget } from "./targets/claude-rules";
@@ -252,6 +255,7 @@ export function createMinskyCompileService(): MinskyCompileService {
   service.registerTarget(claudeAgentsTarget);
   service.registerTarget(cursorRulesTsTarget);
   service.registerTarget(claudeHooksTarget);
+  service.registerTarget(cursorHooksTarget);
   // Codex harness targets (mt#3854). Registered unconditionally so
   // `--target codex-hooks` works anywhere — including the first run in a
   // workspace that has no `.codex/` yet, which is how the directory gets
@@ -259,8 +263,10 @@ export function createMinskyCompileService(): MinskyCompileService {
   // presence-gated question `minskyCompileTargetsFromPresence` answers.
   service.registerTarget(codexHooksTarget);
   service.registerTarget(codexAgentsTarget);
-  // Bare compile selects this only when declared in compile.targets.
+  // Bare compile selects these only when declared in compile.targets.
   service.registerTarget(codexSkillsTarget);
+  service.registerTarget(antigravityRulesTarget);
+  service.registerTarget(antigravityHooksTarget);
   service.registerTarget(claudeMdTarget);
   service.registerTarget(agentsMdTarget);
   service.registerTarget(claudeRulesTarget);

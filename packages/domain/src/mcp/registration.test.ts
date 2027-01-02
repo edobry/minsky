@@ -19,6 +19,7 @@ import {
   JunieRegistrar,
   CodexRegistrar,
   OpenHandsRegistrar,
+  GrokRegistrar,
   getRegistrar,
   registerWithClient,
   detectJsonIndent,
@@ -71,6 +72,26 @@ describe("CursorRegistrar", () => {
         path.join("/home/user/my-project", ".cursor", "mcp.json")
       );
     });
+  });
+});
+
+describe("GrokRegistrar", () => {
+  const registrar = new GrokRegistrar();
+
+  test("writes the same project mcp.json Cursor and Grok Build both read", () => {
+    expect(registrar.name).toBe("grok");
+    expect(registrar.configPath("/project")).toBe(path.join("/project", ".cursor", "mcp.json"));
+  });
+
+  test("emits the local-daemon shim, matching Cursor after mt#6884", () => {
+    const parsed = JSON.parse(registrar.generateConfig("stdio"));
+    expect(parsed.mcpServers["minsky"].command).toBe("minsky");
+    expect(parsed.mcpServers["minsky"].args).toEqual([
+      "mcp",
+      "shim",
+      "--url",
+      "http://127.0.0.1:48765/mcp",
+    ]);
   });
 });
 
@@ -481,9 +502,17 @@ describe("getRegistrar", () => {
     expect(r.name).toBe("openhands");
   });
 
-  test("throws descriptive error for unsupported client listing all 8 clients", () => {
+  test("returns GrokRegistrar for 'grok'", () => {
+    const r = getRegistrar("grok");
+    expect(r).toBeInstanceOf(GrokRegistrar);
+    expect(r.name).toBe("grok");
+  });
+
+  test("throws descriptive error for unsupported client listing all 9 clients", () => {
+    // Updating test expectation: grok is now a supported --client value (mt#6883).
+    // Previously the list ended at openhands and named 8 clients.
     expect(() => getRegistrar("unknown")).toThrow(
-      'MCP client "unknown" is not yet supported. Supported clients: cursor, claude-desktop, claude-code, vscode, windsurf, junie, codex, openhands'
+      'MCP client "unknown" is not yet supported. Supported clients: cursor, claude-desktop, claude-code, vscode, windsurf, junie, codex, openhands, grok'
     );
   });
 });

@@ -50,6 +50,7 @@ export const SENSITIVE_KEY_PATTERNS: readonly string[] = [
   "secret_key",
   "serviceRoleKey",
   "service_role_key",
+  "clientSecret",
 ];
 
 // Generic words: matched only as exact key OR after separator. R6 finding —
@@ -83,6 +84,9 @@ const COMPOUND_CAMEL = [
   // Supabase service-role secret (mt#2680) — `serviceRoleKey` lowercases to
   // "servicerolekey", which none of the generic patterns match.
   "servicerolekey",
+  // OAuth client secrets: "secret" alone matches only after a separator, so
+  // `clientSecret` and `oauthClientSecret` need an entry of their own.
+  "clientsecret",
 ];
 
 // Compound separator terms with [-_] support: matches both snake_case and

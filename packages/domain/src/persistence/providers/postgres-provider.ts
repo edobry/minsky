@@ -42,6 +42,20 @@ import {
   resolvePostgresTlsConnection,
   type PostgresTlsDeps,
 } from "../postgres-tls";
+import { getConfigurationProvider, isConfigurationInitialized } from "../../configuration";
+
+function postgresConnectionStringSource(): string | undefined {
+  if (!isConfigurationInitialized()) return undefined;
+  return getConfigurationProvider().getEffectiveValues()["persistence.postgres.connectionString"]
+    ?.source;
+}
+
+function tlsDepsWithSource(tlsDeps?: PostgresTlsDeps): PostgresTlsDeps {
+  return {
+    ...tlsDeps,
+    connectionStringSource: tlsDeps?.connectionStringSource ?? postgresConnectionStringSource(),
+  };
+}
 
 // Per-process pool size, DERIVED from a measured budget rather than picked
 // (mt#4308). Minsky shares a single Supabase/Supavisor transaction-mode pooler
@@ -333,7 +347,10 @@ export function buildPostgresClient(
     onnotice: logPostgresNotice,
   };
   // Fails closed here, before anything is built.
-  const verifiedTls = resolvePostgresTlsConnection(pgConfig.connectionString, tlsDeps);
+  const verifiedTls = resolvePostgresTlsConnection(
+    pgConfig.connectionString,
+    tlsDepsWithSource(tlsDeps)
+  );
   const socketTimeoutMs = resolveSocketTimeoutMs(pgConfig.idleTimeout);
   // Installed on every path, TLS included (mt#3603). postgres-js hands the
   // factory its parsed options, so `opts.ssl` tells the socket whether it will

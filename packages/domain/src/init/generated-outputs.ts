@@ -52,6 +52,10 @@ export const REGENERATE_COMMAND = "minsky compile";
 
 const PROJECT_CONFIG_PATH = ".minsky/config.yaml";
 const AGENTS_FILE = MONOLITHIC_TARGET_OUTPUTS["agents.md"];
+/** May hold a person's part beside Minsky's, so that the compile wrote one says nothing. */
+const SHARED_FILES: readonly string[] = [".agents/hooks.json"];
+/** Each decides whether any of Minsky's checks run in its app. */
+const HOOK_LISTS: readonly string[] = [".codex/hooks.json", ".agents/hooks.json"];
 
 /**
  * Where each compile target writes, relative to the project root. A folder ends in `/`.
@@ -66,8 +70,15 @@ export const TARGET_OUTPUT_PATHS: Readonly<Record<string, readonly string[]>> = 
   "claude-rules": [".claude/rules/"],
   "claude-agents": [".claude/agents/"],
   "claude-hooks": [".claude/hooks/"],
+  "cursor-hooks": [".cursor/hooks.json", ".cursor/hooks/", ".cursor/hooks.withheld.md"],
   "codex-hooks": [".codex/hooks/", ".codex/hooks.json", ".codex/hooks.withheld.md"],
   "codex-agents": [".codex/agents/"],
+  "antigravity-rules": [".agents/rules/"],
+  "antigravity-hooks": [
+    ".agents/hooks.json",
+    ".agents/minsky-hooks.json",
+    ".agents/minsky-hook.sh",
+  ],
 };
 
 /** The `.minsky/` folders a project may have, which are its own. */
@@ -106,7 +117,10 @@ export function declaredTargetsForInit(
     }
     if (sources.skills) wanted.add("claude-skills");
     if (sources.agents) wanted.add("claude-agents");
-    if (sources.hooks) wanted.add("claude-hooks");
+    if (sources.hooks) {
+      wanted.add("claude-hooks");
+      wanted.add("cursor-hooks");
+    }
   }
   if (client === "codex") {
     if (sources.skills) wanted.add("codex-skills");
@@ -115,6 +129,7 @@ export function declaredTargetsForInit(
   if (sources.rules && (client === "cursor" || choice.ruleFormat === "cursor")) {
     wanted.add("cursor-rules-ts");
   }
+  if (sources.hooks && client === "cursor") wanted.add("cursor-hooks");
   return mergeDeclaredTargets(existing, [...wanted]);
 }
 
@@ -277,7 +292,7 @@ export async function recordGeneratedOutputs(
       const ours =
         file === AGENTS_FILE
           ? (await readMonolithicOwnership(filePath, fileSystem)) === "generated"
-          : written.has(file) ||
+          : (written.has(file) && !SHARED_FILES.includes(file)) ||
             (await carriesMinskyMark(filePath, MINSKY_OUTPUT_MARKS[place], fileSystem));
       (ours ? generatedFiles : handWritten).push(file);
     }
@@ -492,21 +507,24 @@ export async function compileDeclaredTargets(
   }));
 
   // The compiler deliberately omits user-owned files from the staleness check.
-  // A skipped AGENTS.md means Codex lacks the declared rules, even if skills compiled.
-  const noteProtectedInstructions = (result: DeclaredCompileResult): void => {
-    const skipped = result.skippedForeignOutputs?.find(
-      (entry) => path.basename(entry.path) === AGENTS_FILE
-    );
-    if (skipped) failures.push({ subject: AGENTS_FILE, reason: skipped.reason });
+  // A skipped AGENTS.md means Codex lacks the declared rules, even if skills compiled. A skipped
+  // hook list means that no check runs in its app.
+  const noteProtectedFiles = (result: DeclaredCompileResult): void => {
+    for (const { path: file, reason } of result.skippedForeignOutputs ?? []) {
+      const name = path.isAbsolute(file) ? path.relative(repoPath, file) : file;
+      if (name === AGENTS_FILE || HOOK_LISTS.includes(name)) {
+        failures.push({ subject: name, reason });
+      }
+    }
   };
-  noteProtectedInstructions(written);
+  noteProtectedFiles(written);
 
   // A compile can end without an error and still leave an output missing or out of date. The
   // comparison is the one `minsky compile --check` runs.
   if (failures.length === 0) {
     try {
       const checked = await compile(repoPath, true);
-      noteProtectedInstructions(checked);
+      noteProtectedFiles(checked);
       const stale = (checked.targets ?? [{ target: targets.join(", "), ...checked }]).filter(
         (target) => target.stale
       );

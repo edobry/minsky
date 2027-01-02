@@ -32,6 +32,9 @@
 // required NO dispatcher/settings.json changes beyond the family's shared
 // host-cap budget bump (hook-files.mdc "Dispatcher host-cap budget model").
 //
+// Every message waits for this check, so it reads the decision log only as far
+// as the warning depends on it: see `promptWarning`.
+//
 // @see mt#2812 — this task (original)
 // @see mt#3072 — the cooldown + causeClass additions (this revision)
 // @see .minsky/hooks/guard-health.ts — the shared record/read/aggregate module
@@ -43,13 +46,98 @@
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { getGuardHealthSummary, STALE_ESCALATION_WINDOW_MS } from "./guard-health";
-import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
-import type { GuardHealthSummary } from "./guard-health";
+import { scanDecisionsBackward, withFireLog, type DecisionScan } from "./fire-log";
 import {
+  computeGuardHealthSummary,
+  readGuardHealthEvents,
+  STALE_ESCALATION_WINDOW_MS,
+  type GuardHealthEvent,
+  type GuardHealthSummary,
+  type GuardInvocation,
+} from "./guard-health";
+import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
+import {
+  everRanClean,
+  isEscalationCoolingDown,
   shouldNotifyEscalation,
   escalationSignature,
 } from "./guard-health-escalation-notify-store";
+
+/**
+ * How much older than a guard's last failure a row must be before the scan may
+ * stop. Rows are appended as they are stamped; in 4,967,032 of them the largest
+ * step back in time was 1.7 seconds.
+ */
+const ROW_ORDER_MARGIN_MS = 10 * 60 * 1000;
+
+export interface EscalationReads {
+  failures(): GuardHealthEvent[];
+  decisions: DecisionScan;
+  /** Any clean run in the whole log, see `everRanClean`. */
+  ranClean(guardNames: readonly string[]): ReadonlyMap<string, number>;
+  coolingDown(signature: string): boolean;
+  /** Decides and records, see `shouldNotifyEscalation`. */
+  notify(signature: string): boolean;
+}
+
+const asInvocations = (latest: ReadonlyMap<string, number>): GuardInvocation[] =>
+  Array.from(latest, ([guardName, at]) => ({ guardName, timestamp: new Date(at).toISOString() }));
+
+/**
+ * The warning for this prompt, or null. A clean decision can only end a streak,
+ * and only one made after the guard's last failure, so the log is read in steps:
+ *
+ * 1. Not at all if the failures alone make no guard critical, or if the one
+ *    guard they make critical was named to this chat within the cooldown.
+ *    Recovered or not, there is nothing to say. With two or more, the recovery
+ *    of one changes the signature and the rest has to be named again.
+ * 2. Back to the last failure of each guard that has no recovery yet. A streak
+ *    ends after 24 hours, so this never goes back further than a day.
+ * 3. Further only for a note that is about to be shown and names a guard that
+ *    has been quiet: its text says whether the guard ever ran clean. The answer is
+ *    remembered, so a later note reads only what was added since.
+ */
+export function promptWarning(reads: EscalationReads, now: Date): string | null {
+  const failures = reads.failures();
+  const possible = computeGuardHealthSummary(failures, now);
+  if (possible.escalation !== "critical") return null;
+  if (possible.criticalGuards.length === 1 && reads.coolingDown(escalationSignature(possible))) {
+    return null;
+  }
+
+  const lastFailures = possible.criticalGuards.map((name): [string, number] => [
+    name,
+    Date.parse(possible.byGuard[name]?.lastEvent?.timestamp ?? ""),
+  ]);
+  const recent = reads.decisions(possible.criticalGuards, (latest, oldestMs) =>
+    lastFailures.every(
+      ([name, failedAt]) =>
+        (latest.get(name) ?? -Infinity) > failedAt || oldestMs < failedAt - ROW_ORDER_MARGIN_MS
+    )
+  );
+  const summary = computeGuardHealthSummary(failures, now, asInvocations(recent));
+  if (summary.escalation !== "critical") return null;
+  if (!reads.notify(escalationSignature(summary))) return null;
+
+  const unexplained = summary.criticalGuards.filter((name) => {
+    const entry = summary.byGuard[name];
+    return entry?.stale && entry.liveness === "dormant";
+  });
+  if (unexplained.length === 0) return buildCriticalWarning(summary);
+  const ever = reads.ranClean(unexplained);
+  return buildCriticalWarning(
+    computeGuardHealthSummary(failures, now, asInvocations(new Map([...recent, ...ever])))
+  );
+}
+
+const readsFor = (sessionId: string): EscalationReads => ({
+  failures: () => readGuardHealthEvents(),
+  decisions: (guardNames, enough) =>
+    withFireLog((source) => scanDecisionsBackward(source, guardNames, enough)) ?? new Map(),
+  ranClean: (guardNames) => withFireLog((source) => everRanClean(guardNames, source)) ?? new Map(),
+  coolingDown: (signature) => isEscalationCoolingDown(sessionId, signature),
+  notify: (signature) => shouldNotifyEscalation(sessionId, signature),
+});
 
 export interface UserPromptSubmitInput extends ClaudeHookInput {
   prompt: string;
@@ -250,11 +338,8 @@ export function buildCriticalWarning(summary: GuardHealthSummary): string | null
  */
 export function run(input: ClaudeHookInput, _ctx: DispatchContext): GuardOutcome | null {
   try {
-    const summary = getGuardHealthSummary();
-    const warning = buildCriticalWarning(summary);
-    if (!warning) return null;
-    if (!shouldNotifyEscalation(input.session_id, escalationSignature(summary))) return null;
-    return { additionalContext: warning };
+    const warning = promptWarning(readsFor(input.session_id), new Date());
+    return warning ? { additionalContext: warning } : null;
   } catch {
     return null;
   }
@@ -274,9 +359,8 @@ if (import.meta.main) {
   }
 
   try {
-    const summary = getGuardHealthSummary();
-    const warning = buildCriticalWarning(summary);
-    if (warning && shouldNotifyEscalation(sessionId, escalationSignature(summary))) {
+    const warning = promptWarning(readsFor(sessionId), new Date());
+    if (warning) {
       const output: HookOutput = {
         hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: warning },
       };

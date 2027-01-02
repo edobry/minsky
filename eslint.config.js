@@ -256,9 +256,18 @@ export default freshImportChecks([
       // report.js that `eslint .` would otherwise lint (gitignored, local only).
       "cockpit-android/**/build/**",
       "cockpit-android/.gradle/**",
-      // The Harbor benchmark harness is a Python project; its one Bun report script
-      // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
-      "evals/**",
+      // The Harbor benchmark harness is a Python project; its older Bun scripts are not
+      // part of Minsky's TypeScript build. evals/parity is: it holds the TypeScript that
+      // replaces that Python and the checks of one against the other. The pattern is
+      // `evals/*` and not `evals/**` because a folder ignored as a whole cannot have a
+      // subfolder taken out of the ignore again.
+      "evals/*",
+      "!evals/parity/",
+      // A ported module lies beside the Python it replaces. Of evals/agent only the
+      // TypeScript files directly in it are ported; its subfolders are not yet.
+      "!evals/agent/",
+      "evals/agent/*",
+      "!evals/agent/*.ts",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",

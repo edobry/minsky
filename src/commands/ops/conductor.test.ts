@@ -1,3 +1,9 @@
+import { Database } from "bun:sqlite";
+import { coordinationJournal } from "../../../packages/domain/src/capacity/coordination-journal";
+import {
+  emptyCoordination,
+  type CoordinationState,
+} from "../../../packages/domain/src/capacity/coordination-cycle";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
@@ -263,6 +269,169 @@ describe("the notices tick", () => {
     const failure = "Conductor notice retry: not-configured";
     const deliver = () => Promise.reject(new Error(failure));
     expect(await run(() => exiting(0), deliver)).toEqual({ deliveries: 1, failure });
+  });
+
+  test("runs the injected comparison inside the existing loop with no new child or operational send", async () => {
+    using db = new Database(":memory:");
+    const holder = {
+      holder: "office",
+      identity: { issuer: "guide", tenure: "one", generation: "1" },
+    };
+    const journal = coordinationJournal(db, {
+      expected: holder,
+      initial: emptyCoordination,
+      current: () => holder,
+      decode: (row) => row as CoordinationState,
+    });
+    const at = Date.UTC(2026, 11, 30, 1);
+    const observations: string[] = [];
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => ({}),
+      () => {
+        observations.push("child");
+        return exiting(0);
+      },
+      () => at,
+      () => {
+        observations.push("deliver");
+        return Promise.resolve();
+      },
+      null,
+      {
+        journal,
+        interchat: null,
+        read: () => {
+          observations.push("compare");
+          return Promise.resolve({
+            operationId: "night",
+            programs: [],
+            events: [],
+            audiences: [],
+            current: [],
+            duties: [],
+            holds: [],
+            evidence: [],
+            pace: { now: at, directions: [], checks: [], duties: [], notice: null },
+            queue: {
+              identity: holder.identity,
+              evidenceId: "bound",
+              pace: "paused",
+              requirements: [],
+              offerExpiresAt: at + 1_000,
+              input: { assessedAt: at, jobs: [], resources: [], holds: [] },
+            },
+          });
+        },
+      }
+    );
+    const loop = loops.find((item) => item.name === noticesName);
+    await loop?.tick({} as AppContainerInterface);
+    expect(observations).toEqual(["child", "deliver", "compare"]);
+    expect(journal.current()).toMatchObject({
+      revision: 1,
+      state: {
+        schedule: { uses: [] },
+        report: { admission: "held", proposals: 0 },
+      },
+    });
+  });
+
+  test("compares once after notice delivery without starting another job", async () => {
+    const events: string[] = [];
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => false,
+      () => ({}),
+      () => {
+        events.push("evaluate");
+        return exiting(0);
+      },
+      () => 1_000,
+      async () => {
+        events.push("deliver");
+      },
+      null,
+      async () => {
+        events.push("compare");
+      }
+    );
+    const notices = loops.find((loop) => loop.name === noticesName);
+    await notices?.tick({} as AppContainerInterface);
+    expect(events).toEqual(["evaluate", "deliver", "compare"]);
+  });
+
+  test("keeps the comparison pending until notice delivery settles", async () => {
+    const entered = Promise.withResolvers<void>();
+    const delivery = Promise.withResolvers<void>();
+    let comparisons = 0;
+    const tick = createNoticesTick(
+      () => exiting(0),
+      () => {
+        entered.resolve();
+        return delivery.promise;
+      },
+      () => {
+        comparisons++;
+        return Promise.resolve();
+      }
+    );
+    const running = tick();
+    await entered.promise;
+    expect(comparisons).toBe(0);
+    delivery.resolve();
+    await running;
+    expect(comparisons).toBe(1);
+  });
+
+  test("an incomplete or failed check cannot authorize a new comparison", async () => {
+    for (const code of [NOTICES_INCOMPLETE_EXIT, 1]) {
+      const events: string[] = [];
+      const tick = createNoticesTick(
+        () => exiting(code),
+        () => {
+          events.push("deliver");
+          return Promise.resolve();
+        },
+        () => {
+          events.push("compare");
+          return Promise.resolve();
+        }
+      );
+      await expect(tick()).rejects.toThrow(childFailed);
+      expect(events).toEqual(code === NOTICES_INCOMPLETE_EXIT ? ["deliver"] : []);
+    }
+  });
+
+  test("a delivery failure leaves the comparison untouched", async () => {
+    let compared = false;
+    const tick = createNoticesTick(
+      () => exiting(0),
+      () => Promise.reject(new Error("missing receiver")),
+      () => {
+        compared = true;
+        return Promise.resolve();
+      }
+    );
+    await expect(tick()).rejects.toThrow("missing receiver");
+    expect(compared).toBe(false);
+  });
+
+  test("reports a comparison failure without repeating the delivery", async () => {
+    let delivered = 0;
+    const tick = createNoticesTick(
+      () => exiting(0),
+      () => {
+        delivered++;
+        return Promise.resolve();
+      },
+      () => Promise.reject(new Error("comparison unavailable"))
+    );
+    await expect(tick()).rejects.toThrow("comparison unavailable");
+    expect(delivered).toBe(1);
   });
 
   test("an injected enrollment never reaches the real channel", async () => {

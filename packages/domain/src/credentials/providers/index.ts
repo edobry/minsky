@@ -18,6 +18,7 @@ import { openaiProvider } from "./openai";
 import { cohereProvider } from "./cohere";
 import { mistralProvider } from "./mistral";
 import { nvidiaProvider } from "./nvidia";
+import { tailscaleProvider } from "./tailscale";
 
 const REGISTRY: ReadonlyMap<string, CredentialProvider> = new Map([
   [supabaseProvider.id, supabaseProvider],
@@ -33,6 +34,7 @@ const REGISTRY: ReadonlyMap<string, CredentialProvider> = new Map([
   [cohereProvider.id, cohereProvider],
   [mistralProvider.id, mistralProvider],
   [nvidiaProvider.id, nvidiaProvider],
+  [tailscaleProvider.id, tailscaleProvider],
 ]);
 
 export const KNOWN_PROVIDER_IDS: readonly string[] = Array.from(REGISTRY.keys());

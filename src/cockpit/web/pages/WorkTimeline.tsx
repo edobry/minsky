@@ -3,7 +3,7 @@ import type { ResetView } from "../lib/conductor-reset";
 import { CodexResetOutlook } from "./CodexResetOutlook";
 import { rateLabel, type Series } from "../lib/conductor-series";
 import type { Projection } from "../lib/conductor-projection";
-import { CombinedTime } from "./CombinedTime";
+import { CombinedTime, CoverageHeading, coverageAt } from "./CombinedTime";
 import type { WorkLane, WorkRoute } from "@minsky/shared/work-outlook";
 import { cn } from "../lib/utils";
 import {
@@ -19,7 +19,7 @@ import {
 import type { upcomingReset } from "./CodexResetOutlook";
 import { useId, useState, type ReactNode } from "react";
 import { CircleAlert, CirclePause, CircleCheck } from "lucide-react";
-import { isAged, type PlanRow } from "../lib/conductor";
+import { isAged, type Alert, type PlanRow } from "../lib/conductor";
 import {
   localDateTime as dated,
   FIVE_HOURS,
@@ -40,13 +40,27 @@ export const serviceNames: Record<WorkRoute, string> = {
 };
 const muted = "text-xs text-muted-foreground";
 const order: WorkRoute[] = ["claude", "codex", "gemini", "other", "grok"];
-const EMPTY = "Out of quota";
+
+/** The bar fills once when the page opens. The reset it stands for is a recorded event. */
+export const refillMotion = "origin-left motion-safe:animate-refill";
 
 export type Comparison = {
   route: WorkRoute;
   rows: PlanRow[];
   pending?: boolean;
   message?: ReactNode;
+  /** A small sign beside the name. Unlike a message, it does not stand in for an estimate. */
+  mark?: ReactNode;
+  /** Marks for the first screen. The message states the same in full. */
+  alerts?: Alert[];
+  /** Added to the limit mark when a confirmed limit outlives the counter. */
+  limitNote?: string;
+  /** Suggested for compatible work while others have room too. */
+  recommended?: string;
+  /** End of the day for which a reset is announced without an hour. */
+  dueUntil?: number;
+  /** The current week was refilled within the last day. */
+  refilledAt?: number;
   checking?: boolean;
   details?: ReactNode;
   stamped?: boolean;
@@ -76,7 +90,9 @@ function Balance({
   first,
   name,
   open,
+  refilled,
 }: {
+  refilled: boolean;
   pace?: Series;
   row: PlanRow;
   now: number;
@@ -131,7 +147,8 @@ function Balance({
             className={cn(
               "h-full rounded-sm bg-current",
               value > 0 && "min-w-px",
-              previous && "opacity-70"
+              previous && "opacity-70",
+              refilled && refillMotion
             )}
             style={{ width: value + "%" }}
           />
@@ -170,13 +187,33 @@ function Balance({
   );
 }
 
-function State({ lane }: { lane: WorkLane }) {
+// A short interruption says nothing about how much of the week remains.
+// A matched exhaustion can still bind after the displayed counter rebounds.
+export function limitStatus(lane: WorkLane, rows: PlanRow[], now: number) {
+  const empty = lane.state === "empty";
+  const affected = rows.filter(
+    (row) =>
+      !issueOf(row, now) &&
+      !isAged(row, now) &&
+      row.left !== null &&
+      (empty ? row.left === 0 : row.left <= NEAR_EMPTY)
+  );
+  const durations = new Set(affected.map((r) => r.durationMinutes));
+  if (lane.kind === "used-up" && lane.durationMinutes !== null) durations.add(lane.durationMinutes);
+  const week = durations.has(WEEK);
+  const short = durations.has(FIVE_HOURS);
+  const label =
+    week && short ? "Both limits" : week ? "Weekly limit" : short ? "5-hour limit" : "Limit";
+  return label + (empty ? " reached" : " nearly reached");
+}
+
+function State({ lane, rows, now }: { lane: WorkLane; rows: PlanRow[]; now: number }) {
   const style = "inline-flex items-center gap-1 text-xs font-medium";
-  if (lane.state === "empty")
+  if (lane.state === "empty" || lane.state === "low")
     return (
-      <span className={cn(style, "text-warn-red")}>
-        <CircleAlert aria-hidden size={13} />
-        {EMPTY}
+      <span className={cn(style, lane.state === "empty" ? "text-warn-red" : "text-warn-amber")}>
+        <CircleAlert aria-hidden size={13} className="shrink-0" />
+        {limitStatus(lane, rows, now)}
       </span>
     );
   if (lane.state === "held")
@@ -184,13 +221,6 @@ function State({ lane }: { lane: WorkLane }) {
       <span className={cn(style, "text-warn-amber")}>
         <CirclePause aria-hidden size={13} />
         Budget pause
-      </span>
-    );
-  if (lane.state === "low")
-    return (
-      <span className={cn(style, "text-warn-amber")}>
-        <CircleAlert aria-hidden size={13} />
-        Almost out
       </span>
     );
   if (lane.state === "available")
@@ -212,17 +242,27 @@ function Pace({ lane, entry, now }: { lane: WorkLane; entry: Comparison; now: nu
   const empty = lane.state === "empty";
   const until = lane.until;
   const runsOut = lane.kind === "runs-out";
+  const matching = entry.rows.filter(
+    (row) =>
+      row.resetAt === renewal &&
+      !issueOf(row, now) &&
+      !isAged(row, now) &&
+      (empty
+        ? row.left === 0
+        : lane.state !== "low" || (row.left !== null && row.left <= NEAR_EMPTY))
+  );
   const windowMinutes =
-    lane.durationMinutes ?? entry.rows.find((row) => row.resetAt === renewal)?.durationMinutes;
-  const constraint = windowMinutes === FIVE_HOURS ? "5h limit" : "Week";
+    lane.durationMinutes ?? (matching.length === 1 ? matching[0]?.durationMinutes : null);
+  const constraint =
+    windowMinutes === FIVE_HOURS ? "5h limit" : windowMinutes === WEEK ? "Week" : "Limit";
   const durationText = until !== null ? timeLeft(until - now) : "";
   const note = paused
     ? "Paused by budget"
     : empty
-      ? EMPTY
+      ? null
       : datedBalance
         ? "Last reading only"
-        : lane.state === "unknown" && (!ag || !reportsAll)
+        : lane.state === "unknown" && ((lane.route !== "claude" && !ag) || !reportsAll)
           ? "Unconfirmed"
           : "No time estimate";
 
@@ -233,7 +273,7 @@ function Pace({ lane, entry, now }: { lane: WorkLane; entry: Comparison; now: nu
     const restricted = lane.state === "low" || empty || paused;
     return (
       <>
-        <span className="sr-only">{note}</span>
+        {note && <span className="sr-only">{note}</span>}
         {reset && (
           <span className={restricted ? "block font-medium" : "sr-only"}>
             {constraint} · {reset}
@@ -293,6 +333,7 @@ function BalanceRow({
     rows.every((row) => !issueOf(row, now) && !isAged(row, now)) &&
     rows.some((row) => row.resetAt == null);
   const windows = rowsOf(item);
+  const plot = open && (windows.length > 0 || !!entry.announcement);
   const previousLow = rows.find(
     (r) => isAged(r, now) && !issueOf(r, now) && r.left !== null && r.left <= NEAR_EMPTY
   );
@@ -332,22 +373,25 @@ function BalanceRow({
             {previousLow.left === 0 ? "Out at last check" : "Almost out at last check"}
           </span>
         ) : (
-          <State lane={lane} />
+          <State lane={lane} rows={rows} now={now} />
         )}
+        {entry.mark}
         {!incompleteRenewals &&
           lane.state === "unknown" &&
           !pending &&
           rows.some((r) => !issueOf(r, now) && !isAged(r, now)) && (
-            <span className="text-xs font-medium text-warn-amber">Not counted</span>
+            <span className="text-xs font-medium text-warn-amber">
+              {route === "claude" ? "Balance only" : "Not counted"}
+            </span>
           )}
       </th>
       {windows.length === 0 ? (
         <td
-          colSpan={2}
+          colSpan={plot ? 2 : open ? 4 : 3}
           className={cn(
             muted,
-            "col-start-1 row-start-2 py-2 leading-5 lg:col-start-2",
-            !open && "col-span-full"
+            "row-start-2 min-w-0 py-2 leading-5 [overflow-wrap:anywhere] lg:col-start-2",
+            plot ? "col-start-1" : "col-span-full"
           )}
         >
           {message ?? (pending ? "Checking…" : "No reading available")}
@@ -362,10 +406,11 @@ function BalanceRow({
             name={label}
             pace={entry.history?.find((series) => series.duration === row.durationMinutes)}
             open={open}
+            refilled={entry.refilledAt !== undefined && row.durationMinutes === WEEK}
           />
         ))
       )}
-      {open && <Track onInspect={inspect} item={item} now={now} days={days} />}
+      {plot && <Track onInspect={inspect} item={item} now={now} days={days} />}
       {windows.length > 0 && (
         <td
           className={cn(
@@ -412,24 +457,35 @@ function BalanceRow({
   );
 }
 
-export function WorkTimeline({
-  entries,
-  lanes,
-  now,
-}: {
-  lanes: readonly WorkLane[];
-  entries: Comparison[];
-  now: number;
-}) {
-  const [open, setOpen] = useState(true);
-  const [inspect, chooseEvent] = useState<Inspect>();
-  const ordered = order.flatMap((route) => {
+export function comparisonLanes(
+  entries: Comparison[],
+  lanes: readonly WorkLane[]
+): ComparisonLane[] {
+  return order.flatMap((route) => {
     const entry = entries.find((e) => e.route === route);
     const lane = lanes.find((l) => l.route === route);
     const label = serviceNames[route];
     const name = route === "gemini" ? "Gemini" : route === "other" ? "Other models" : label;
     return entry && lane ? [{ entry, lane, label, name }] : [];
   });
+}
+
+export function WorkTimeline({
+  entries,
+  lanes,
+  now,
+  fallback,
+  children,
+}: {
+  fallback: string;
+  children?: ReactNode;
+  lanes: readonly WorkLane[];
+  entries: Comparison[];
+  now: number;
+}) {
+  const [open, setOpen] = useState(true);
+  const [inspect, chooseEvent] = useState<Inspect>();
+  const ordered = comparisonLanes(entries, lanes);
   const count = (state: WorkLane["state"]) =>
     ordered.filter(({ lane }) => lane.state === state).length;
   const anyReadings = ordered.some(({ entry }) => entry.rows.length > 0);
@@ -452,21 +508,32 @@ export function WorkTimeline({
   );
   const showForecast = anyReadings || ordered.some(({ entry }) => entry.announcement);
   const expanded = showForecast && open;
+  const coverage = coverageAt(ordered, now);
   return (
-    <figure
-      aria-label="Capacity across providers"
-      className="mt-4 rounded-xl border bg-card px-2.5 sm:px-5"
-    >
-      {anyReadings && (
-        <figcaption className="sr-only">
-          <span>Capacity left</span>
-          <span>
-            Room on {count("available")} of {ordered.length} allowances
+    <figure aria-label="Capacity across providers">
+      <figcaption className="mb-3">
+        <CoverageHeading
+          steps={coverage.steps}
+          total={ordered.length}
+          fallback={fallback}
+          now={now}
+        />
+        {children}
+        {anyReadings && (
+          <span className="sr-only">
+            <span>Capacity left</span>{" "}
+            <span>
+              Room on {count("available")} of {ordered.length} allowances
+            </span>
+            {missing > 0 && <span> · {missing} unconfirmed</span>}
           </span>
-          {missing > 0 && <span> · {missing} unconfirmed</span>}
-        </figcaption>
-      )}
-      <div role={expanded ? "group" : undefined} aria-label={expanded ? heading : undefined}>
+        )}
+      </figcaption>
+      <div
+        className="rounded-xl border bg-card px-2.5 sm:px-5"
+        role={expanded ? "group" : undefined}
+        aria-label={expanded ? heading : undefined}
+      >
         {showForecast && (
           <CapacityForecast
             items={ordered}
@@ -477,7 +544,15 @@ export function WorkTimeline({
             toggle={() => setOpen(!open)}
           />
         )}
-        {expanded && <CombinedTime items={ordered} now={now} days={days} grid={forecastGrid} />}
+        {expanded && (
+          <CombinedTime
+            coverage={coverage}
+            items={ordered}
+            now={now}
+            days={days}
+            grid={forecastGrid}
+          />
+        )}
         {expanded && <Axis days={days} />}
         <table id={id} aria-label="Remaining capacity" className="block w-full text-left">
           <thead className="sr-only">

@@ -46,7 +46,7 @@ function renderAskRoute() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[`/ask/${ASK_ID}`]}>
         <TabsProvider>
@@ -60,6 +60,7 @@ function renderAskRoute() {
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return queryClient;
 }
 
 describe("AskPage settle convention (mt#2410)", () => {
@@ -97,7 +98,13 @@ describe("AskPage settle convention (mt#2410)", () => {
   // Updating test expectation (mt#6158): the settle used to be driven by Defer,
   // which is gone. An answer is what consumes an ask, so it drives it now.
   test("answering an ask closes its tab and lands on /asks", async () => {
-    renderAskRoute();
+    const client = renderAskRoute();
+    const counts = [
+      ["plant-board", "open-ask-count", "minsky"],
+      ["plant-board", "open-ask-count", "unscoped"],
+      ["project-triage", "pending", "minsky"],
+    ];
+    for (const key of counts) client.setQueryData(key, 1);
 
     // Detail loaded; the ask's entity tab opened on visit (the short id
     // appears in both the breadcrumb and the tab label).
@@ -113,6 +120,7 @@ describe("AskPage settle convention (mt#2410)", () => {
     });
     expect(screen.queryByText("0a1b2c3d…")).toBeNull();
     expect(screen.getByText("ASKS LIST STUB")).toBeDefined();
+    for (const key of counts) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   });
 
   test("Back is plain navigation — the unconsumed ask's tab persists", async () => {

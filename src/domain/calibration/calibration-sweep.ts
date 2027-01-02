@@ -4341,6 +4341,7 @@ const CALIBRATION_NAME_TO_GUARD_NAME: Readonly<Record<string, string>> = {
   "operator-deferral": "operator-deferral-detector",
   "untaken-action": "turn-end-untaken-action-scan",
   "retrospective-completeness": "retrospective-completeness-detector",
+  "handed-back-work": "handed-back-work-check",
 };
 
 /**

@@ -28,6 +28,7 @@ import {
   changedBetween,
   compileOutputs,
   moveNeedsCompile,
+  GENERATED_FILES_CURRENT,
   reportCompile,
   rewrittenRange,
   type CompileResult,
@@ -229,6 +230,11 @@ describe("reportCompile", () => {
     const { code, text } = exitCode(skipped, { CI: "true" });
     expect(code).toBe(0);
     expect(text).toBe("Minsky: made-up: run bun install");
+  });
+
+  test("only success says the sentence that a cloud machine's start hook looks for", () => {
+    expect(exitCode(OK, {}).text).toBe(GENERATED_FILES_CURRENT);
+    expect(exitCode(FAILED, {}).text).not.toContain(GENERATED_FILES_CURRENT);
   });
 
   test("success and a skipped compile exit 0", () => {

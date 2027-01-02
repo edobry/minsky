@@ -1,4 +1,5 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
+import type { Writable } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
 import { clientCancelSignal } from "./call-signal";
@@ -45,6 +46,7 @@ import { reportCodexCall, type CodexCallObserver } from "./codex-call-diagnostic
 import {
   injectCaller,
   listedSchema,
+  offloadIfSingleLockWait,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
   ASK_TOOLS_NEEDING_CALLER,
@@ -151,6 +153,12 @@ export interface MinskyMCPServerOptions {
    * @default "stdio"
    */
   transportType?: MCPTransportType;
+
+  /**
+   * Where the stdio transport writes, from `reserveStdoutForProtocol`.
+   * @default process.stdout
+   */
+  protocolOutput?: Writable;
 
   /**
    * HTTP transport configuration (required if transportType is "http")
@@ -912,7 +920,7 @@ export class MinskyMCPServer {
 
     // Create transport based on configuration
     if (this.options.transportType === "stdio") {
-      this.transport = new StdioServerTransport();
+      this.transport = new StdioServerTransport(process.stdin, this.options.protocolOutput);
       log.debug("Created stdio transport");
     } else {
       // For HTTP transport, we'll create transports on-demand in handleHttpRequest
@@ -1078,14 +1086,24 @@ export class MinskyMCPServer {
     return server;
   }
 
-  /**
-   * Handle HTTP requests for StreamableHTTP transport
-   * This handles both GET and POST requests on a single endpoint
-   */
+  /** A retired or unknown ID requires a fresh initialize before dispatch. */
+  private rejectExpiredTransport(res: Response): void {
+    res.status(404).json({
+      jsonrpc: "2.0",
+      error: { code: -32001, message: "Session not found" },
+      id: null,
+    });
+  }
+
+  /** Handle HTTP requests for the StreamableHTTP transport. */
   async handleHttpRequest(req: Request, res: Response): Promise<void> {
     if (this.exitCommitted) {
-      // Dropped before anything runs, so a client can safely send it again. The shim does, until
-      // the next server answers (mt#5927). An error reply would be passed on as the call's result.
+      if (req.method === "POST" && req.headers["mcp-session-id"]) {
+        // The body parser finished before this handler. Reject before dispatch.
+        // One second is the shortest whole-second delay covering the 200 ms flush.
+        res.set("Connection", "close").set("Retry-After", "1");
+        return this.rejectExpiredTransport(res);
+      }
       req.socket.destroy();
       return;
     }
@@ -1161,20 +1179,7 @@ export class MinskyMCPServer {
       session = this.httpSessions.get(sessionId)!;
       session.lastActiveAt = Date.now();
     } else if (sessionId && !this.httpSessions.has(sessionId)) {
-      // Session ID provided but not found — reject with 404 JSON-RPC -32001
-      // "Session not found". This matches the MCP Streamable HTTP spec and the
-      // SDK's own webStandardStreamableHttp behavior: the session resource does
-      // not exist on this instance (e.g. stale ID after a restart). 404 tells
-      // compliant clients the condition is retryable via a fresh initialize.
-      res.status(404).json({
-        jsonrpc: "2.0",
-        error: {
-          code: -32001,
-          message: "Session not found",
-        },
-        id: null,
-      });
-      return;
+      return this.rejectExpiredTransport(res);
     } else {
       // No session ID: only accept initialize requests (or batches containing one).
       // Any other request without a session ID is a protocol violation — the client
@@ -1723,14 +1728,11 @@ export class MinskyMCPServer {
             new SingleConnectionCapabilityRegistry(server);
 
           const { handler } = tool;
-          const result = await this.restart.run(() =>
-            handler(
-              request.params.arguments || {},
-              progress,
-              callerCapabilities,
-              clientCancelSignal(ctx.mcpReq.signal)
-            )
-          );
+          const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+          const sig = clientCancelSignal(ctx.mcpReq.signal);
+          const result =
+            offloadIfSingleLockWait(tool.name, args, server, agentId) ??
+            (await this.restart.run(() => handler(args, progress, callerCapabilities, sig)));
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)
           this.writeAgentIdToSession(request.params.arguments || {}, agentId).catch((err) => {

@@ -149,7 +149,9 @@ const claimsSchema = z.object({
   email: z.string().optional(),
   email_verified: z.boolean().optional(),
   iat: z.number().optional(),
-  [OPENAI_AUTH_CLAIM]: z.object({ chatgpt_plan_type: z.unknown() }).optional(),
+  [OPENAI_AUTH_CLAIM]: z
+    .object({ chatgpt_plan_type: z.unknown(), chatgpt_account_id: z.unknown().optional() })
+    .optional(),
 });
 type Claims = z.infer<typeof claimsSchema>;
 
@@ -166,6 +168,22 @@ const codexSchema = z.object({
   auth_mode: z.literal("chatgpt"),
   tokens: z.object({ id_token: z.string() }),
 });
+
+/** Compare the adapter login in memory only. Neither identity leaves this check. */
+export function matchesCodexLogin(content: unknown, account: string, email: string): boolean {
+  const parsed = codexSchema.safeParse(content);
+  if (!parsed.success || !email.trim()) return false;
+  try {
+    const claims = claimsOf(parsed.data.tokens.id_token);
+    return (
+      verifiedLogin(claims) === email.trim().toLowerCase() &&
+      claims[OPENAI_AUTH_CLAIM]?.chatgpt_account_id === account
+    );
+  } catch {
+    // intentional-swallow: malformed claims cannot establish identity or enter diagnostics.
+    return false;
+  }
+}
 
 interface CodexSignIn {
   readonly plan: SignInPlan;

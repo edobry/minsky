@@ -38,7 +38,7 @@
 // failure a longer sweep interval would produce and strictly better than silence.
 //
 // Override: MINSKY_HOOK_OVERRIDE=inject-ask-responses (ADR-028 D3 — no new per-guard
-// env var is minted, per CLAUDE.md §Hook Files).
+// env var is minted, per `hook-files.mdc §Hook Files`).
 //
 // @see mt#3564 — this task
 // @see .minsky/hooks/stamp-ask-conversation.ts — the attribution writer

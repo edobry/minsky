@@ -22,7 +22,7 @@ repository:
 
 # What a bare `minsky compile` writes, whether or not the outputs are there yet.
 compile:
-  shortText: codex
+  shortText: true
   targets:
     - claude-skills
     - codex-skills
@@ -32,8 +32,11 @@ compile:
     - claude-rules
     - claude-agents
     - claude-hooks
+    - cursor-hooks
     - codex-hooks
     - codex-agents
+    - antigravity-rules
+    - antigravity-hooks
 
 # Checked right before each merge: the pull request together with the newest base branch.
 # docs/merge-check.md says what a refusal means and how a person switches this off.
@@ -41,3 +44,8 @@ merge:
   combinationCheck:
     command: "bun scripts/check-merge-combination.ts"
     timeoutSeconds: 360
+
+# The Tailnet tag of Claude cloud machines that ask for a key through the
+# Minsky connector.
+claudeCloud:
+  workerTag: tag:minsky-claude-cloud

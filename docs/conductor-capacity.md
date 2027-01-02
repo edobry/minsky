@@ -509,18 +509,77 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Reading allowances in Cockpit
 
-Start with the headline. It names the options with confirmed room or says
-how many there are. When several can take work, Conductor recommends one for
-compatible jobs. It gives preference to the longest supported interval among
-measured options. It does not switch jobs. Switching can change the pace, and
-two subscriptions can be in use at once. Adding their percentages or their
-estimated hours would overstate what is available.
+The first screen draws each provider in one row. The bar and its number say how much of the
+week is left, and a thin bar below it shows the five-hour limit. A broken bar is an old
+reading, with its age under the number. An empty dashed outline means that there is no
+reading. A dark notch in Claude’s bar marks the points your plan keeps in reserve.
 
-**Capacity left** compares Claude, Codex, Gemini on Antigravity, Other
-models on Antigravity and Grok Build in that order. All bars use the same
-0–100% scale. A full bar means the entire allowance for that window remains.
-Week and 5h are separate limits. Either can stop work. The two model groups
-on Antigravity also have separate limits.
+The line covers the next seven days. The round arrow marks the next weekly renewal. A filled
+part is time measured at the current pace, up to a limit or to a renewal that needs a new
+reading. A dashed box is the day of an announced reset without an hour, and a dashed line is
+one with a time.
+
+Short marks under the name say what needs a look, such as “Checks stopped”, “Check billing”,
+“5h used up”, “Paused”, “Plan expired”, “Boost offered” or “Reset today”. A week that is used up
+or nearly so has an icon beside its number instead. A dashed outline without a mark is only
+waiting for a reading. The provider’s name and the marks open History and planning, which states
+everything in full. The mark of an announced reset opens the post instead. Screen readers get each full statement from its mark, and the exact values
+and times from the bars.
+
+The opening comparison estimates how long Minsky can keep its current
+pace. **Observed** is the rate of completed, accepted work in the last
+measured interval. **Pace set** is the rate applied across Minsky. A plan
+alone cannot establish that setting. The two rates can lead to different
+answers.
+
+When the same mix of work can be compared across providers, the chart
+uses reference jobs per hour. **Available** shows the rates each provider
+could sustain independently. **Feasible** shows how much can run together
+after shared limits and commitments. Exempt work still uses capacity.
+
+For example, suppose 10 jobs per hour are available, 8 can run together,
+the setting is 6 and recent use was 5.5. A drop to 7 still covers both.
+At 5.75 the setting is too high, but current use can continue. A drop to
+4 is the first shortfall at current pace. Four jobs per hour can continue.
+
+The headline uses a complete, current measurement and follows successive
+forecasts for the same work. **At least** means the forecast ends while
+capacity still covers use. Overlapping ranges make the answer uncertain.
+If a shortfall starts first, the chart shades it only while the evidence
+supports it. A recovery has its own time. If the shortfall lasts through
+the forecast, the chart gives the end time. Work beyond that time or a
+missing interval is uncertain.
+
+If only some providers can be compared, the chart names them and shows
+their subtotal. Without a measured comparison, **Together** gives the time
+until the first limit or renewal at each timed provider’s own rate. One
+timed provider gets its own name. **Codex +6h** means six more hours of
+Codex’s existing work after that first event. **Until renewal** calls for
+another reading then. No job transfer or refill is assumed. An untimed
+allowance keeps its balance.
+
+Compare Claude, Codex, Gemini on Antigravity, Other models on Antigravity
+and Grok Build in that order. An allowance is the quota for one period.
+The weekly and five-hour percentages each show how much of that limit
+remains. Either limit can stop work. A provider at its five-hour limit may
+still have most of its week left. The two Antigravity groups have separate
+limits. The percentages cannot be added across providers or periods.
+
+Claude’s weekly reading remains useful without an hourly target. For
+example, with 99.7% left and 5 points reserved, 94.7 points remain before
+the worker limit. That alone gives no duration.
+
+When the reading ages, the number beside the bar stays at the last
+measurement. Below it, **5 min** gives the age and **≈89.5–89.6% now**
+shows how much would remain if recent rates held. The estimate uses
+rates from the same week and plan. One supported rate gives one number.
+Without a supported rate, you see just the measurement and its age.
+The range carries no probability and cannot authorize more work.
+
+### History and planning
+
+Open **History and planning** to inspect the underlying readings, plan
+and alternative scenarios. **Back to capacity** returns to the comparison.
 
 **Forecast across providers** normally opens with the next 24 hours.
 When a Codex reset has been announced, the chart opens on **7 days** if
@@ -552,22 +611,36 @@ lack estimates. The chart assumes each keeps its own recent workload. For
 example, if two allowances last two and eight hours, they support two hours
 together, followed by six hours on the second one. It assumes no job moves.
 
-When the service supplies a matching projection, **If Codex resets** shows
-what would change if a full Codex week replaced the current week at the
-announced time. The dashed forecast uses the same recent pace. It keeps
-any interruption before the announcement, and a five-hour limit can still
-stop work. The regular weekly renewal belongs to the ordinary forecast
-only. Actual readings supersede this scenario.
+**If Codex resets** shows what would change if a full week replaced the
+current week at the announced time. The dashed line uses the same recent
+pace. **Scheduled for** gives a specific time. **Due by** gives a deadline.
+The reset could happen earlier, so a gap before the deadline is possible.
+Gaps shorter than a minute show as **<1 min**.
+
+If the five-hour limit renews first, check it again at the time shown.
+A new reading is needed to tell whether Codex can keep going through the
+deadline. There is no dashed extension in this case. When a comparison
+expires, the extension disappears. The first screen always covers seven days,
+so the solid bar does not grow. The
+ordinary forecast still uses the regular weekly renewal. New readings
+supersede the comparison.
 
 **Pace and decisions** shows recorded history on the left of Now. Choose an
 allowance and switch between **Pace**, in percentage points of that allowance
-per hour, and **Balance**, the percentage left. Gaps can mean there is too
-little evidence. Dated markers include changes to targets, budget choices,
+per hour, and **Balance**, the percentage left. A dashed target can appear
+even when there is no measured pace history in the selected range. A recent
+measurement in the reset estimate can still be available. Dated markers include changes to targets, budget choices,
 recommendations, issued instructions, planned resets and observed refills.
 Select a marker to inspect the evidence. If it contains several changes,
 select it again to cycle through them, or open **All changes** for the list.
 The first observation, confirmation and announced deadline can all differ.
 An instruction alone cannot establish the actual pace.
+
+If Codex refills early, the chart can show both weeks when the service
+confirms which week replaced the previous one. The line stops at the last
+reading of the old week and starts again at the first reading of the new
+week. The gap marks time without observations. Only measurements within
+the new week can describe the current weekly pace.
 
 Claude and Codex can supply an optional `outlook` beside the existing
 reading. The page matches the provider, observations and renewals to the
@@ -609,7 +682,10 @@ For a missing reading, check that the unified 2.x CLI is installed and
 signed in with `grok login` on the host.
 
 **Not counted** beside a positive Grok balance can mean the CLI did not
-confirm that pay-as-you-go is disabled. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
+confirm that pay-as-you-go is disabled. When billing is unverified,
+Conductor shows the CLI’s pay-as-you-go reading if available. Even when
+the CLI reports zero, [Usage & Billing](https://grok.com/dashboard/usage)
+can show additional usage. Check [additional usage credits](https://docs.grok.com/build/agents-window/help/account-and-billing/overages)
 before assigning work. Zero spending so far does not establish a spending
 cap. The balance alone cannot authorize a worker or predict how long it
 can run.
@@ -661,6 +737,16 @@ collector protects against a crash by recording the attempt as incomplete.
 Cockpit recognises a recent live attempt on the same verified enrollment.
 That display preserves the collector's crash protection. A stopped check
 still shows a warning and the time of the last saved reading.
+
+A check that a visit starts keeps running to its end even if Cockpit restarts
+or stops, and ends itself after about a minute at most. If a check is cut off
+all the same (killed, overrunning that limit, the Mac losing power, Ops forced to
+stop), the warning can show until the next scheduled run, within a minute or two.
+The checker then goes on by itself and tries again after a wait of 10 to 60
+minutes. See [the history guide](conductor-history.md) for the details.
+A warning that stays has another cause.
+`bun --no-env-file scripts/refresh-claude-usage.ts --status` names it and says
+whether `--rearm` may lift it.
 
 - **Age is a stated condition, not a lock.** The research-runs planner, the
   renewal comparison, and the Fable reset comparison use
@@ -859,8 +945,15 @@ When the plan is unknown, the answer gives one of these reasons:
 | `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-Minsky returns and logs no login, account id, token or cost. Minsky reads the other sign-ins
-locally without writing, renewing a token or making a request.
+Minsky omits logins, account IDs and tokens. The Grok row can include
+the CLI’s `payAsYouGo` mode, `usedCents` and `limitCents`. Unknown amounts
+are `null`. The command shows dollar amounts when it explains a billing
+warning. These figures describe the CLI meter. Check the dashboard for
+account usage and [invoices](https://grok.com/dashboard/billing#invoices)
+for charges.
+
+Minsky reads the other sign-ins locally without writing, renewing a token
+or making a request.
 
 Limits:
 

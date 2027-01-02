@@ -82,6 +82,7 @@ import {
 } from "../widgets/RunDetail";
 import { cn } from "../lib/utils";
 import { relativeTime } from "../lib/format";
+import { ConversationAddressLink } from "../widgets/ConversationContextHeader";
 import {
   ConversationPresenceChip,
   ConversationActivityLine,
@@ -257,6 +258,10 @@ export function ConversationPage() {
   // raw id for copy/reference ALONGSIDE a human name; when the heading IS the
   // raw id, repeating it verbatim underneath adds nothing and reads as a bug.
   const showIdSubline = label !== resolved;
+  const reader = {
+    agentSessionId: resolved,
+    harness: overviewQuery.data?.conversationMeta.harness,
+  };
 
   // mt#4961, SC5 — when the generated title was last attempted, so a
   // stale-looking title (this task's originating incident: titled at 2 turns,
@@ -282,8 +287,15 @@ export function ConversationPage() {
         chrome={
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 flex-col gap-0.5">
-              <h1 className="truncate text-lg font-semibold" title={label}>
-                {label}
+              <h1
+                className="line-clamp-2 break-words text-lg font-semibold leading-tight"
+                title={label}
+              >
+                {showIdSubline || !overviewQuery.data ? (
+                  label
+                ) : (
+                  <ConversationAddressLink reader={reader} />
+                )}
               </h1>
               {titleAttemptedAt && (
                 <span
@@ -294,11 +306,7 @@ export function ConversationPage() {
                   titled {relativeTime(titleAttemptedAt)}
                 </span>
               )}
-              {showIdSubline && (
-                <span className="font-mono text-xs text-muted-foreground" title={resolved}>
-                  {resolved}
-                </span>
-              )}
+              {showIdSubline && <ConversationAddressLink reader={reader} />}
             </div>
             {/*
               Publish (mt#4024). The affordance opens a confirmation that states

@@ -22,6 +22,7 @@ import {
   TYPECHECK_CONCURRENCY,
   TYPECHECK_PLACE_WAIT_MS,
   type TypecheckTarget,
+  worstCaseStepMs,
 } from "./pre-commit-typecheck";
 
 type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
@@ -699,6 +700,18 @@ describe("runTypecheckTargets with the places of the whole machine", () => {
     // Ten minutes were the bound before the checks waited for places.
     expect(DEFAULT_COMMIT_PHASE_TIMEOUT_MS).toBeGreaterThanOrEqual(
       10 * 60 * 1000 + TYPECHECK_PLACE_WAIT_MS
+    );
+  });
+
+  test("the longest the step can take is the figure its comment gives", () => {
+    // Seven targets in three lanes are three rounds: 120 s of waiting and 3 x 60 s of checks.
+    // A project added to OWN_FOLDERS can add a round. When this number moves, correct the
+    // comment on TYPECHECK_PLACE_WAIT_MS and look at the commit phase's bound again.
+    expect(worstCaseStepMs()).toBe(300_000);
+    // The other steps of the commit phase have bounds of their own that sum to about five
+    // minutes (see DEFAULT_COMMIT_PHASE_TIMEOUT_MS). That much must be left for them.
+    expect(DEFAULT_COMMIT_PHASE_TIMEOUT_MS - worstCaseStepMs()).toBeGreaterThanOrEqual(
+      5 * 60 * 1000
     );
   });
 });

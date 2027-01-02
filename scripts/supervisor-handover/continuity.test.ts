@@ -39,6 +39,169 @@ function check(changes = {}, previous: unknown[] = []) {
   return checkContinuity(register, { observations: [{ ...current, ...changes }], previous });
 }
 
+describe("current supervisor waits", () => {
+  const running = { receiver: "running" };
+  const currentSleep = { turn: "open-turn", call: "sleep-call" };
+  const asleep = { ...running, currentSleep };
+  const review = "review";
+
+  test("reviews only the independent action left uncovered during the same sleep", () => {
+    const held = check({ ...asleep, eligibility: "waiting" });
+    expect(held).toMatchObject([{ decision: QUIET, reason: "waiting", newBoundary: false }]);
+
+    const step = "another-task";
+    const independent = check({ ...asleep, step }, held);
+    expect(independent).toMatchObject([
+      { decision: review, reason: "verify uncovered work during sleep", newBoundary: false },
+    ]);
+    expect(independent[0]).not.toHaveProperty("currentSleep");
+    const resumed = check({ ...running, step, progress: true }, independent);
+    expect(resumed).toMatchObject([{ decision: QUIET, reason: "confirmed progress" }]);
+  });
+
+  test("an open turn alone proves neither sleep nor progress", () => {
+    const open = check(running);
+    expect(open).toMatchObject([{ decision: QUIET, reason: "turn open", progressed: false }]);
+    expect(check({}, open)).toMatchObject([{ decision: CHECK, newBoundary: true }]);
+  });
+
+  test.each(["waiting", "stop", "exhausted"])("preserves the scoped reason %s", (eligibility) => {
+    for (const observation of [running, asleep]) {
+      expect(check({ ...observation, eligibility })).toMatchObject([
+        { decision: QUIET, reason: eligibility },
+      ]);
+    }
+  });
+
+  test.each([
+    { history: {}, contacts: [] },
+    { history: absorbed, contacts: [WAKE] },
+  ])("keeps a running terminal command quiet without sleep evidence %j", (sample) => {
+    const open = check({ ...running, ...sample.history });
+    expect(open).toMatchObject([
+      {
+        decision: QUIET,
+        reason: "turn open",
+        newBoundary: false,
+        contacts: sample.contacts,
+        followed: false,
+        progressed: false,
+      },
+    ]);
+  });
+
+  test("keeps a running worker quiet without sleep evidence or another contact", () => {
+    expect(check({ ...running, executor: "active", ...absorbed })).toMatchObject([
+      {
+        decision: QUIET,
+        reason: "work active",
+        newBoundary: false,
+        contacts: [WAKE],
+        followed: false,
+      },
+    ]);
+  });
+
+  test.each([{ eligibility: "unknown" }, { executor: "unknown" }])(
+    "keeps verified pickup after a contact when the current scope is uncertain %j",
+    (patch) => {
+      const evidence = { ...asleep, ...absorbed, ...patch, progress: true };
+      const verified = check(evidence);
+      expect(verified).toMatchObject([
+        { decision: QUIET, progressed: true, contradictory: false, contacts: [WAKE] },
+      ]);
+
+      const returned = check({ ...absorbed }, verified);
+      expect(returned).toMatchObject([
+        {
+          decision: QUIET,
+          progressed: true,
+          contradictory: false,
+          contacts: [WAKE],
+          followed: false,
+        },
+      ]);
+    }
+  );
+
+  test("an uncertain sleep preserves a receipt until pickup can be verified", () => {
+    const pending = check({ ...asleep, ...absorbed, eligibility: "unknown" });
+    expect(pending).toMatchObject([
+      { decision: UNCERTAIN, contradictory: false, contacts: [WAKE], progressed: false },
+    ]);
+    expect(check({ ...absorbed, progress: true }, pending)).toMatchObject([
+      { decision: QUIET, progressed: true, contacts: [WAKE], followed: false },
+    ]);
+  });
+
+  test("keeps a voluntary sleep with an active executor quiet", () => {
+    expect(check({ ...asleep, executor: "active" })).toMatchObject([
+      { decision: QUIET, reason: "work active" },
+    ]);
+  });
+
+  test.each([
+    { patch: { eligibility: "waiting", executor: "unknown" }, reason: "waiting" },
+    { patch: { eligibility: "unknown", executor: "active" }, reason: "work active" },
+  ])(
+    "a sleep keeps a hold or an active executor quiet when other scope is uncertain %j",
+    (sample) => {
+      const quiet = { decision: QUIET, reason: sample.reason, newBoundary: false };
+      expect(check({ ...running, ...sample.patch })).toMatchObject([quiet]);
+      expect(check({ ...asleep, ...sample.patch })).toMatchObject([quiet]);
+    }
+  );
+
+  test.each([
+    { receiver: "idle" },
+    { fresh: false },
+    { holder: OTHER },
+    { step: undefined },
+    { executor: "unknown" },
+    { eligibility: "unknown" },
+    { currentSleep: { ...currentSleep, call: "" } },
+    { currentSleep: { ...currentSleep, turn: TURN } },
+    { currentSleep: { ...currentSleep, turn: WAKE }, automations: [STATUS] },
+  ])("rejects an unverified sleep or scope %j", (patch) => {
+    expect(check({ ...asleep, ...patch })).toMatchObject([
+      { decision: UNCERTAIN, newBoundary: false, progressed: false },
+    ]);
+  });
+
+  test("a prior completed turn cannot become the current sleep on a newer boundary", () => {
+    const observed = check({ ...running, ordinary: currentSleep.turn });
+    const contradicted = check(asleep, observed);
+    expect(contradicted).toMatchObject([
+      { decision: UNCERTAIN, newBoundary: false, ordinary: currentSleep.turn },
+    ]);
+  });
+
+  test("verified pickup stays quiet while a later wait is outstanding", () => {
+    expect(check({ ...asleep, progress: true })).toMatchObject([
+      { decision: QUIET, reason: "confirmed progress", progressed: true },
+    ]);
+  });
+
+  test("a sleep never spends or renews a contact allowance", () => {
+    const waiting = check({ ...asleep, ...absorbed });
+    expect(waiting).toMatchObject([
+      { decision: review, followed: false, contacts: [WAKE], progressed: false },
+    ]);
+    const away = check({ ...asleep, step: "other-step" }, waiting);
+    const back = check({ ...asleep, automations: [STATUS] }, away);
+    expect(back).toMatchObject([{ contacts: [WAKE], decision: review, followed: false }]);
+    const completed = check(absorbed, back);
+    expect(completed).toMatchObject([{ decision: "follow-up", followed: true }]);
+    expect(check(absorbed, completed)).toMatchObject([{ decision: review, followed: true }]);
+  });
+
+  test("a rejected sleep carrying a receipt keeps that history unresolved", () => {
+    const rejected = check({ ...asleep, ...absorbed, fresh: false });
+    expect(rejected).toMatchObject([{ contradictory: true, decision: UNCERTAIN }]);
+    expect(check({}, rejected)).toMatchObject([{ contradictory: true, decision: UNCERTAIN }]);
+  });
+});
+
 describe("idle work", () => {
   test("finds a new idle boundary without a subsequent call", () => {
     const first = check();

@@ -1,6 +1,6 @@
 import type { SimilarityBackend, SimilarityItem, SimilarityQuery } from "../../similarity/types";
 import { sharedCommandRegistry } from "../../../../../src/adapters/shared/command-registry";
-import type { SharedCommand } from "../../../../../src/adapters/shared/command-registry";
+import type { SearchTool } from "./tool-search-catalog";
 import { createLogger } from "@minsky/shared/logger";
 
 const log = createLogger();
@@ -15,10 +15,7 @@ export class ToolKeywordBackend implements SimilarityBackend {
   readonly name = "tool-keywords";
 
   constructor(
-    private readonly registry: Pick<
-      typeof sharedCommandRegistry,
-      "getAllCommands"
-    > = sharedCommandRegistry
+    private readonly registry: { getAllCommands(): SearchTool[] } = sharedCommandRegistry
   ) {}
 
   async isAvailable(): Promise<boolean> {
@@ -62,7 +59,7 @@ export class ToolKeywordBackend implements SimilarityBackend {
     scoredTools.sort((a, b) => b.score - a.score);
     const results = scoredTools.slice(0, limit);
 
-    log.debug(`Keyword search for "${queryText}" found ${results.length} tools`);
+    log.debug(`Keyword search found ${results.length} tools`);
     return results;
   }
 
@@ -218,7 +215,7 @@ export class ToolKeywordBackend implements SimilarityBackend {
    * Calculate relevance score for a tool based on keywords and intent
    */
   private calculateToolScore(
-    tool: SharedCommand,
+    tool: SearchTool,
     keywords: string[],
     intentKeywords: Record<string, string[]>,
     originalQuery: string

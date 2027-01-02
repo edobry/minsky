@@ -115,9 +115,17 @@ import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
-import { readPullRequestState, staleReviewReason } from "./boot-recovery";
+import { readPullRequestSnapshot, readPullRequestState, staleReviewReason } from "./boot-recovery";
 import { withTimeout } from "./with-timeout";
+import { UnavailableDiffError } from "./diff-reconstruction";
+import { alertReviewFailure } from "./failure-alert";
 import {
+  publishRecoveredSizeFailure,
+  reportDiffTooLargeCircuit,
+  type SizeNoticeOverrides,
+} from "./diff-too-large-notice";
+import {
+  isDiffTooLargeCircuit,
   listOpenCircuitsForPRs,
   markCircuitAlerted,
   submissionFailureKey,
@@ -379,14 +387,8 @@ export async function detectMissingReview(
 export type RunReviewFn = typeof runReview;
 
 /**
- * The `ReviewDomainDeps` keys a retrigger reports as missing (mt#4998).
- *
- * Every key of the type, deliberately: they all originate from the same
- * `DomainServices` boot, so in production they are present or absent together,
- * and enumerating the type rather than the two observed symptoms means a key
- * added to `ReviewDomainDeps` later is covered without a second edit here.
- * `satisfies` pins it to the type, so dropping a key from `ReviewDomainDeps`
- * fails the build rather than silently narrowing this check.
+ * Report all the dependencies from the same domain boot on a retrigger.
+ * Keep this list in sync with ReviewDomainDeps (mt#4998).
  */
 const MISSING_DOMAIN_DEP_KEYS = [
   "taskService",
@@ -395,6 +397,9 @@ const MISSING_DOMAIN_DEP_KEYS = [
   "askLookup",
   "sessionLookup",
 ] as const satisfies readonly (keyof ReviewDomainDeps)[];
+
+type RetriggerNoticeDeps = SizeNoticeOverrides &
+  Partial<Pick<SweeperDeps, "askEmitter" | "octokit" | "botLogin">>;
 
 /**
  * Retrigger a review for a missed PR by calling runReview directly.
@@ -428,7 +433,8 @@ export async function retriggerViaRunReview(
   pr: MissingReviewPR,
   runReviewFn: RunReviewFn = runReview,
   db?: ReviewerDb,
-  reviewDomainDeps?: ReviewDomainDeps
+  reviewDomainDeps?: ReviewDomainDeps,
+  noticeDeps?: RetriggerNoticeDeps
 ): Promise<void> {
   const deliveryId = `sweeper-${Date.now()}-${pr.number}`;
   log.info("sweeper.retrigger_start", {
@@ -514,6 +520,25 @@ export async function retriggerViaRunReview(
       headSha: pr.headSha,
       ...extractPgErrorContext(err),
     });
+    if (err instanceof UnavailableDiffError) {
+      const target = { owner, repo, prNumber: pr.number, headSha: err.headSha || pr.headSha };
+      if (db) {
+        await alertReviewFailure(
+          db,
+          { ...target, deliveryId, stage: "sweeper", sizeRefusal: true, message: err.message },
+          { askEmitter: noticeDeps?.askEmitter }
+        );
+      }
+      const { octokit, botLogin } = noticeDeps ?? {};
+      await publishRecoveredSizeFailure(
+        config,
+        target,
+        octokit && botLogin
+          ? (p, signal) => readPullRequestSnapshot(octokit, botLogin, p, signal)
+          : undefined,
+        noticeDeps
+      );
+    }
   }
 }
 
@@ -522,7 +547,7 @@ export async function retriggerViaRunReview(
 // ---------------------------------------------------------------------------
 
 /** Dependencies injectable for tests. */
-export interface SweeperDeps {
+export interface SweeperDeps extends SizeNoticeOverrides {
   approvalLogger?: Pick<ReviewerLogger, "info" | "error">;
   octokit: Octokit;
   botLogin: string;
@@ -908,6 +933,11 @@ async function startMissingReviews(
           consecutiveCount: open.consecutiveCount,
         });
 
+        if (isDiffTooLargeCircuit(open)) {
+          await reportDiffTooLargeCircuit(deps, db, m, open);
+          continue;
+        }
+
         if (stoppedByFailedReviews(open)) {
           await reportStoppedReview(config, deps, db, m, open);
           continue;
@@ -1017,7 +1047,16 @@ async function startMissingReviews(
       if (work && !work.startsReviews) return false;
 
       const dispatch = () =>
-        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
+        retriggerViaRunReview(
+          config,
+          pr.owner,
+          pr.repo,
+          pr,
+          runReviewFn,
+          db,
+          reviewDomainDeps,
+          deps
+        );
       // Not awaited. It reports its own errors and never throws.
       void (work ? work.review(dispatch) : dispatch());
       return true;

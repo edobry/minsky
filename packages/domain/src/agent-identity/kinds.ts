@@ -14,6 +14,7 @@ export const KNOWN_KINDS = {
   CLAUDE_DESKTOP: "com.anthropic.claude-desktop",
   CODEX: "com.openai.codex",
   CURSOR: "com.cursor.cursor",
+  GROK: "com.spacex.grok",
   ZED: "app.zed.zed",
   MINSKY_NATIVE_SUBAGENT: "minsky.native-subagent",
   GITHUB_APP: "github-app",
@@ -37,6 +38,9 @@ const CLIENT_INFO_NAME_TO_KIND: Record<string, KnownKind> = {
   codex_vscode: KNOWN_KINDS.CODEX,
   // Cursor — expected convention (clientInfo.name not yet empirically verified)
   cursor: KNOWN_KINDS.CURSOR,
+  // Grok Build currently reports clientInfo.name "Cursor"; the shim rewrites
+  // that to grok when MOLTEN_GLASS_* is in the shim environment (mt#6883).
+  grok: KNOWN_KINDS.GROK,
   // Zed — expected convention (clientInfo.name not yet empirically verified)
   zed: KNOWN_KINDS.ZED,
 };

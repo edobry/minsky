@@ -1,0 +1,111 @@
+{"schema":2,"target":{"module":"agent.js_profiles","fn":"otest_counts"},"source":{"path":"agent/js_profiles.py","sha256":"69cd25e19e838216aa6b94cc07da8c2c399bd66fe1fbfad1b34cfcb2167abc4f"},"python":"3.13.18","inputs":"10 hand-picked, then 100 generated (fast-check, seed 1216057284)","coverage":{"coveredFunctions":["otest_counts","otest_counts.<locals>.<genexpr>"],"uncoveredLines":[],"unenteredFunctions":{"executed_tests":[170,175],"failing_files":[177,183],"test_file":[185,188]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["build finished!\nTypeError: x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1\u001b[31 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: \u0663 failing: 1 skipped: 0"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"1"}],["skipped",{"i":"0"}]]}}}
+{"args":["passing: 1 failing: 2 skipped: 3\nFAIL b\nFAIL a\nFAIL b\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: 1 failing: 2 skipped: 3\nFAIL a\rb \nFAIL \ud83d\ude00\nFAIL \uff5a"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL b > a | t\npassing: 1 failing: 2passing: 1 failing: 2 skipped: 3\u001b[1;31\u001b[1;31x"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["FAIL \uff5a\u0085\nFAIL \ud83d\ude00\nFAIL  a \n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b[1;31m\r"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u2028FAIL \uff5a\u0085\n\u001bFAILED x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b[1;31m"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b\u2028\u001b[1;31passing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \npassing: 1 failing: 2 skipped: 3 FAIL x\nFAIL \ud83d\ude00\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["xFAIL \uff5a\u0085\npassing: 1 failing: 2"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: 1  failing: 2 skipped: 3passing: \u0663 failing: 0 skipped: 12"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["passing: 1  failing: 2 skipped: 3passing: \u0663 failing: 0 skipped: 12\u001b[1;31mFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["passing: 1 failing: 2 skipped: 3\u001b[1;31FAIL b > a | t\nFAIL \n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[" FAIL x\n\u2028 FAIL x\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAIL b > a | t\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[1;31mFAIL  a \n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: \u0663 failing: 0 skipped: 12FAIL a\nFAIL \ud83d\ude00\n\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["FAIL \ud83d\ude00\npassing: 1 failing: 2 skipped: 3\u2028"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[1;31\u001b[FAIL a\rb\nFAIL a\rb\n\u001b[1;31mpassing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[" FAIL x\nFAIL \ud83d\ude00\nx FAIL x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: \u0663 failing: 0 skipped: 12FAILED x\npassing: \u0663 failing: 0 skipped: 12\u001b[\u001b[\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL \n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL \n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1 failing: 2 skipped: 3FAIL  a \n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL a\rb\npassing: \u0663 failing: 0 skipped: 12\u001b[1;31mFAIL \uff5a\u0085\npassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\r"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[" FAIL x\npassing: 1 failing: 2FAIL  a \nFAIL a\rb\n\u2028"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \nFAIL \ud83d\ude00\n\u001b[passing: 1 failing: 2 skipped: 3FAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \nFAIL \ud83d\ude00\n\rpassing: 1 failing: 2\u001bpassing: 1 failing: 2"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: \u0663 failing: 0 skipped: 12passing: \u0663 failing: 0 skipped: 12FAIL \uff5a\u0085\npassing: 1 failing: 2\u001b[\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL b > a | t\nFAIL a\rb\nFAIL  a \nFAIL a\rb\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAILED x\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1 failing: 2 skipped: 3FAILED x\nFAIL \nFAIL  a \n\u2028"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[" FAIL x\nFAIL \uff5a\u0085\nxpassing: \u0663 failing: 0 skipped: 12\u001b[FAIL a\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["FAILED x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL a\rb\nFAIL b > a | t\npassing: 1 failing: 2 skipped: 3FAIL a\rb\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u2028FAIL b > a | t\n\u001b[1;31m\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u2028FAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL b > a | t\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nFAIL \uff5a\u0085\nFAIL a\nFAIL b > a | t\n\u001b[1;31m"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nxpassing: \u0663 failing: 0 skipped: 12FAIL b > a | t\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["passing: 1 failing: 2 skipped: 3passing: \u0663 failing: 0 skipped: 12\rFAIL  a \npassing: \u0663 failing: 0 skipped: 12\u001b["],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["\u001b"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAILED x\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[" FAIL x\n\rFAIL \ud83d\ude00\n\u001b[1;31passing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAILED x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL \npassing: 1 failing: 2\u001b\r\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAIL \n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\r\u001b["],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL a\rb\n\u001bpassing: 1 failing: 2"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1  failing: 2 skipped: 3\u001b["],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[1;31mpassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\n FAIL x\npassing: 1  failing: 2 skipped: 3\r"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\nFAIL a\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\r"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["xFAILED x\npassing: \u0663 failing: 0 skipped: 12\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\nFAIL  a \n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: \u0663 failing: 0 skipped: 12FAIL \n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":["passing: 1 failing: 2"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAILED x\n\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"812"}],["failing",{"i":"0"}],["skipped",{"i":"3"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAILED x\nFAILED x\npassing: 1 failing: 2 skipped: 3FAIL \npassing: 1 failing: 2 skipped: 3\u001b[1;31"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\u001b"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u2028passing: 1 failing: 2passing: \u0663 failing: 0 skipped: 12FAIL  a \n\u001b[1;31\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[" FAIL x\n FAIL x\nFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \nFAIL  a \n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\npassing: \u0663 failing: 0 skipped: 12\u001b[1;31passing: 1  failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1 failing: 2\u001b[1;31m"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\nFAIL \n\u001b[1;31m"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL a\nFAIL \uff5a\u0085\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAILED x\nFAIL b > a | t\n\u001b FAIL x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n\rpassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":[""],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[1;31\u001b[FAIL a\rb\nxpassing: \u0663 failing: 0 skipped: 12passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL \ud83d\ude00\n\u2028passing: \u0663 failing: 0 skipped: 12passing: \u0663 failing: 0 skipped: 12\u2028"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"3"}],["failing",{"i":"0"}],["skipped",{"i":"12"}]]}}}
+{"args":["FAIL a\rb\npassing: \u0663 failing: 0 skipped: 12FAIL b > a | t\npassing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"1"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["FAIL \nFAIL \n\u001b\u2028 FAIL x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["passing: 1 failing: 2"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\r"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[1;31"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[1;31m"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[passing: 1 failing: 2 skipped: 3"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["\u001b[42mpassing\u001b[0m: 812 \u001b[41mfailing\u001b[0m: 0 \u001b[43mskipped\u001b[0m: 3\n\u001b[42mpassing\u001b[0m: 810 \u001b[41mfailing\u001b[0m: 2 \u001b[43mskipped\u001b[0m: 3\n\u001b[41mFAIL\u001b[0m O > crypto facade > resolve session key | MailDetailsBlob\nAssertionError: x\n\n\u001b[41mFAIL\u001b[0m O > MailIndexer | processNewMail\nError: y\n"],"outcome":{"ok":true,"value":{"d":[["passing",{"i":"810"}],["failing",{"i":"2"}],["skipped",{"i":"3"}]]}}}
+{"args":["\u001b[1;31\u001b\u2028\rFAILED x\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL b > a | t\n"],"outcome":{"ok":true,"value":{"d":[]}}}
+{"args":["FAIL  a \n"],"outcome":{"ok":true,"value":{"d":[]}}}

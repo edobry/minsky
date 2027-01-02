@@ -43,13 +43,13 @@ export function conditionalProjection(
   rows: PlanRow[],
   timing: RouteTiming | undefined,
   now: number
-): Projection | undefined {
+): Projection | { reassessAt: number } | undefined {
   const scenario = view?.conditionalCoverage;
   const basis = view?.paceBasis;
   const rate = view?.recentPointsPerHour;
   if (
     !view ||
-    !scenario?.after ||
+    !scenario ||
     !basis ||
     !rate ||
     view.status !== "scheduled" ||
@@ -75,13 +75,57 @@ export function conditionalProjection(
   )
     return;
 
+  // A matching passive sample may follow the saved decision. matchesEvidence
+  // checks its timestamp against the current rows and the render clock.
   const { before, after, deadline, windows } = scenario;
   const week = windows.find((w) => w.durationMinutes === WEEK);
   if (
     !week ||
     week.resetAt !== basis.resetAt ||
     week.usedPercent !== basis.usedPercent ||
-    week.resetAt < deadline ||
+    week.resetAt < deadline
+  )
+    return;
+
+  const short = windows.find((w) => w.durationMinutes === FIVE_HOURS);
+  const limit =
+    timing?.route === "codex"
+      ? timing.windows.find((w) => w.durationMinutes === FIVE_HOURS && w.scope !== "model")
+      : undefined;
+  if (
+    short &&
+    (!limit ||
+      limit.observedAt !== short.observedAt ||
+      limit.resetAt !== short.resetAt ||
+      (limit.kind !== "runs-out" && limit.kind !== "on-pace") ||
+      short.usedPercent === 100)
+  )
+    return;
+
+  // The five-hour window can end before the announced reset. Its renewal is a
+  // checkpoint on the ordinary lane, never evidence for an extension.
+  if (after === null) {
+    if (
+      scenario.unavailableReason !== "short-limit" ||
+      !short ||
+      limit?.kind !== "on-pace" ||
+      limit.runsOutAt !== null ||
+      lane.kind !== "on-pace" ||
+      lane.durationMinutes !== FIVE_HOURS ||
+      lane.until !== short.resetAt ||
+      lane.resetAt !== short.resetAt ||
+      before?.durationMinutes !== FIVE_HOURS ||
+      before.endCause !== "reassess" ||
+      before.startAt !== view.asOf ||
+      before.endAt !== short.resetAt ||
+      before.endAt <= now ||
+      before.endAt >= deadline
+    )
+      return;
+    return { reassessAt: before.endAt };
+  }
+  if (
+    scenario.unavailableReason !== undefined ||
     after.startAt !== deadline ||
     after.endCause === "assumed-reset" ||
     after.endAt > deadline + WEEK * minute
@@ -104,20 +148,8 @@ export function conditionalProjection(
       return;
   } else if (lane.state !== "empty" || week.usedPercent !== 100) return;
 
-  const short = windows.find((w) => w.durationMinutes === FIVE_HOURS);
-  if (short) {
-    const limit =
-      timing?.route === "codex" &&
-      timing.windows.find((w) => w.durationMinutes === FIVE_HOURS && w.scope !== "model");
-    if (
-      !limit ||
-      limit.observedAt !== short.observedAt ||
-      limit.resetAt !== short.resetAt ||
-      (limit.kind !== "runs-out" && limit.kind !== "on-pace") ||
-      short.usedPercent === 100 ||
-      after.endAt > (limit.runsOutAt ?? short.resetAt)
-    )
-      return;
+  if (short && limit) {
+    if (after.endAt > (limit.runsOutAt ?? short.resetAt)) return;
     if (
       after.durationMinutes === FIVE_HOURS &&
       (after.endAt !== (limit.runsOutAt ?? short.resetAt) ||

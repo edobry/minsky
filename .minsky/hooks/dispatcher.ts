@@ -1147,6 +1147,8 @@ export async function runDispatcher(
   const dispatchStartMs = nowMs();
   const hostBudgetMs = ctx.budgets?.overallBudgetMs ?? Number.POSITIVE_INFINITY;
   for (const reg of matched) {
+    // Without the chat's record such a guard judges an empty one, and speaks all the same.
+    if (reg.needsTranscript && !input.transcript_path) continue;
     const evalStartMs = nowMs();
     const override = checkOverride(reg.name, process.env, { knownGuardNames, stderrWrite });
     if (override.overridden) {

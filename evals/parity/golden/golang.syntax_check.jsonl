@@ -1,0 +1,23 @@
+{"schema":2,"target":{"module":"agent.golang","fn":"syntax_check"},"source":{"path":"agent/golang.py","sha256":"caf83a0ce9f2b95727b6391b3f92794f199c7e9c086179f303029cc70cfced14"},"python":"3.13.18","inputs":"2 hand-picked, then 20 generated (fast-check, seed 1360433891)","coverage":{"coveredFunctions":["syntax_check"],"uncoveredLines":[],"unenteredFunctions":{"check_files":[80,87],"control":[54,56],"executed":[59,62],"failing":[65,77],"test_command":[35,38],"toolchain":[90,112],"vet_command":[41,44]}}}
+{"args":[[]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt"]}}
+{"args":[["internal","cmd"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","internal","cmd"]}}
+{"args":[["{\\~M+H","\ud800\uddee\ud822\ude26\u16dc"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","{\\~M+H","\ud800\uddee\ud822\ude26\u16dc"]}}
+{"args":[["BNAOMe7q",""]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","BNAOMe7q",""]}}
+{"args":[[]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt"]}}
+{"args":[["\u1271","\ud803\udf76","\u13c0\ud83d\udc81\ud800\udf0b\ud800\udd7a","'I9jR4#Z"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","\u1271","\ud803\udf76","\u13c0\ud83d\udc81\ud800\udf0b\ud800\udd7a","'I9jR4#Z"]}}
+{"args":[["z}56h?","lH)$I"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","z}56h?","lH)$I"]}}
+{"args":[[""]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt",""]}}
+{"args":[["","K|\\(yY/"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","","K|\\(yY/"]}}
+{"args":[["]TIHS","QtYPq;`+"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","]TIHS","QtYPq;`+"]}}
+{"args":[["\u2a89",""]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","\u2a89",""]}}
+{"args":[["\\FgI#"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","\\FgI#"]}}
+{"args":[[""]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt",""]}}
+{"args":[["","\"","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u0085"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","","\"","\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u0085"]}}
+{"args":[["","w","iF!|@n"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","","w","iF!|@n"]}}
+{"args":[["Hz[) ~"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","Hz[) ~"]}}
+{"args":[["None\"","%","10","-1"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","None\"","%","10","-1"]}}
+{"args":[["\"a1.0"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","\"a1.0"]}}
+{"args":[["]","0\t\n\r",""]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","]","0\t\n\r",""]}}
+{"args":[["4i","RsjI","'","\u0130"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","4i","RsjI","'","\u0130"]}}
+{"args":[["JGS{K"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","JGS{K"]}}
+{"args":[["\ud804\udca5\ud804\udcba\ud808\udd5b\u16a7"]],"outcome":{"ok":true,"value":["sh","-c","gofmt -e -l \"$@\" >/dev/null","gofmt","\ud804\udca5\ud804\udcba\ud808\udd5b\u16a7"]}}

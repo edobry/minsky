@@ -3,8 +3,12 @@
 # Fires when a workflow on main fails, and keeps ONE open P0 GitHub issue per
 # failing workflow (mt#2480): the first failure files it, later failures add a
 # comment with their SHA and run URL, and a failure after it was closed files a
-# new one. A passing run neither comments on nor closes it. The logic is in
-# scripts/ci/main-watch-alert.ts.
+# new one. The logic is in scripts/ci/main-watch-alert.ts.
+#
+# Once an hour a second job closes each issue whose workflow passes again, once the
+# jobs that failed have passed too (mt#7152, scripts/ci/main-watch-close.ts). It costs
+# 24 short runs a day. Reacting to every passing run instead would start a runner about
+# 350 times a day, because a condition on a job cannot see whether an issue is open.
 #
 # This is layer 3 of the mt#1938 three-layer enforcement stack (see
 # .minsky/hooks/SPEC.md §Layered enforcement model):
@@ -54,6 +58,10 @@ on:
       - "npm staleness"
     types: [completed]
     branches: [main]
+  schedule:
+    # Off the start of the hour, when GitHub delays scheduled runs the most.
+    - cron: "23 * * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -61,7 +69,8 @@ permissions:
 
 jobs:
   detect-main-red:
-    # Start a runner only for a failure; a cancelled run is not one.
+    # Start a runner only for a failure; a cancelled run is not one. For the other
+    # two triggers there is no conclusion, so this job is skipped.
     if: >-
       github.event.workflow_run.conclusion == 'failure' ||
       github.event.workflow_run.conclusion == 'timed_out' ||
@@ -100,3 +109,31 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           HEAD_COMMIT_MESSAGE: ${{ github.event.workflow_run.head_commit.message }}
         run: bun scripts/ci/main-watch-alert.ts
+
+  close-recovered:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      # To list the workflows and their runs. The other job does not need it.
+      actions: read
+    concurrency:
+      group: main-watch-close
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      # No `bun install`: the script imports only built-ins.
+      - name: Close the issues of workflows that pass again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: bun scripts/ci/main-watch-close.ts --execute
