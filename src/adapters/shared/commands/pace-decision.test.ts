@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { getTableColumns } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
-import { livePaceDecision, readPaceDecision } from "./pace-decision";
+import { livePaceDecision, readPaceDecision, withPaceDecision } from "./pace-decision";
 
 const ID = "99999999-2222-4333-8444-555555555555";
 const PROJECT = "88888888-2222-4333-8444-555555555555";
@@ -37,6 +37,32 @@ function database(projectId: string, competing: boolean) {
 }
 
 describe("personal pace decision evidence", () => {
+  test("confirmation holds the decision through the append and never waits for a writer", async () => {
+    const { db, queries } = database(PROJECT, false);
+    let active = false;
+    const source = {
+      transaction: async (work: (tx: typeof db) => Promise<unknown>) => {
+        active = true;
+        try {
+          return await work(db);
+        } finally {
+          active = false;
+        }
+      },
+    };
+    let called = false;
+    await withPaceDecision(source as never, PROJECT, ID, (decision) => {
+      expect(active).toBe(true);
+      expect(queries[0]?.sql).toMatch(/LOCK TABLE .* IN SHARE MODE NOWAIT/);
+      expect(queries).toHaveLength(3);
+      expect(decision?.ask.id).toBe(ID);
+      called = true;
+      return null;
+    });
+    expect(active).toBe(false);
+    expect(called).toBe(true);
+  });
+
   test("a missing project cannot read an unscoped decision", async () => {
     expect(await livePaceDecision(undefined, ID)).toBeNull();
   });

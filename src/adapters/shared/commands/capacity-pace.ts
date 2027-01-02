@@ -14,6 +14,9 @@
  * @see packages/domain/src/capacity/pace-read-types.ts
  * @see docs/conductor-pace.md
  */
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolveClaudeJsonPath } from "@minsky/domain/mcp/claude-code-paths";
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type {
@@ -50,7 +53,7 @@ import { processMcpTransports, type McpServerTransport } from "../../../mcp/tran
 import { buildEntityLink } from "../entity-link-build";
 import { loadEntityLinkBases } from "../entity-links";
 import { resolveCallerTrust, resolveHostReadTrust } from "./capacity";
-import { livePaceDecision, type PaceDecision } from "./pace-decision";
+import { confirmPaceDecision, livePaceDecision, type PaceDecision } from "./pace-decision";
 import { paceRefusal, personalPacePlan, personalRequest, summaryOf } from "./personal-pace-plan";
 
 export const CAPACITY_PACE_PLAN_COMMAND_ID = "capacity.pace-plan";
@@ -87,6 +90,11 @@ export interface PaceCommandDeps {
   readonly now: () => number;
   readonly source: PaceSource;
   readonly decision?: (id: string) => Promise<PaceDecision | null>;
+  readonly fenceDecision?: (
+    id: string,
+    append: (decision: PaceDecision | null) => StoredPacePlan | null
+  ) => Promise<StoredPacePlan | null>;
+  readonly captureAccount?: () => () => boolean;
 }
 
 const unknownRead = (reason: PaceReadUnknownReason, assembledAt: number) => ({
@@ -264,10 +272,33 @@ export const livePaceSource = (): PaceSource => ({
   },
 });
 
+/** Watch the same generation of the signed-in state that the existing
+ * selective reader verifies. No file contents or paths leave the adapter. */
+function captureAccount(): () => boolean {
+  const path = resolveClaudeJsonPath(process.env, homedir());
+  const generation = lstatSync(path, { bigint: true });
+  return () => {
+    if (!generation.isFile() || resolveClaudeJsonPath(process.env, homedir()) !== path)
+      return false;
+    const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return (
+      !!current &&
+      current.isFile() &&
+      current.dev === generation.dev &&
+      current.ino === generation.ino &&
+      current.ctimeNs === generation.ctimeNs &&
+      current.mtimeNs === generation.mtimeNs &&
+      current.size === generation.size
+    );
+  };
+}
+
 export const livePaceDeps = (
   container?: CommandExecutionContext["container"]
 ): PaceCommandDeps => ({
   decision: (id) => livePaceDecision(container, id),
+  fenceDecision: (id, append) => confirmPaceDecision(container, id, append),
+  captureAccount,
   env: () => process.env,
   transports: () => processMcpTransports.transports(),
   now: () => Date.now(),

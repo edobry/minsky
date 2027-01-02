@@ -22,7 +22,9 @@ export interface PacePlanGuard {
   readonly previous: StoredPacePlan | null;
   /** Recheck the independent decision after asynchronous filesystem preparation. */
   readonly revalidate: () => Promise<boolean>;
-  /** Recheck the request at the synchronous write, after opening the store. */
+  /** Run the synchronous append while the operator decision cannot change. */
+  readonly fence: (append: () => StoredPacePlan | null) => Promise<StoredPacePlan | null>;
+  /** Check the request and account generation immediately before and after insertion. */
   readonly authorized: () => boolean;
 }
 
@@ -95,30 +97,44 @@ export function createFilePacePlanStore(stateDir: string): Required<PacePlanStor
     }
     const db = file.open();
     try {
-      let stored: StoredPacePlan | null = null;
-      db.transaction((): void => {
-        if (guard) {
-          // Read under the same write lock as the append. Another caller may have
-          // changed the plan while the command was verifying the operator decision.
-          const current = readPlans(db, binding).at(-1) ?? null;
-          if (!isDeepStrictEqual(current, guard.previous) || !guard.authorized()) return;
+      // Never wait for another SQLite writer while holding the operator decision.
+      if (guard) db.exec("PRAGMA busy_timeout = 0");
+      const revoked = new Error("Pace authorization changed");
+      const commit = (): StoredPacePlan | null => {
+        // Bun types immediate() as void. Only return the staged plan after COMMIT succeeds.
+        let stored: StoredPacePlan | null = null;
+        const write = db.transaction(() => {
+          if (guard) {
+            // Read under the same write lock as the append. Another caller may have
+            // changed the plan while the command was verifying the operator decision.
+            const current = readPlans(db, binding).at(-1) ?? null;
+            if (!isDeepStrictEqual(current, guard.previous) || !guard.authorized()) return;
+          }
+          const last = db
+            .query<
+              { seq: number; plans: number },
+              [string]
+            >("SELECT coalesce(max(seq), 0) AS seq, count(*) AS plans FROM pace_plans_v1 WHERE binding = ?")
+            .get(binding);
+          if ((last?.plans ?? 0) >= MAX_PLANS_PER_BINDING) {
+            throw new Error("pace plan history limit reached");
+          }
+          const seq = (last?.seq ?? 0) + 1;
+          db.query(
+            "INSERT INTO pace_plans_v1 (binding, seq, recorded_at, plan) VALUES (?, ?, ?, ?)"
+          ).run(binding, seq, now, JSON.stringify(parsed));
+          if (guard && !guard.authorized()) throw revoked;
+          stored = { seq, recordedAt: now, plan: parsed };
+        });
+        try {
+          write.immediate();
+          return stored;
+        } catch (error) {
+          if (error === revoked) return null;
+          throw error;
         }
-        const last = db
-          .query<
-            { seq: number; plans: number },
-            [string]
-          >("SELECT coalesce(max(seq), 0) AS seq, count(*) AS plans FROM pace_plans_v1 WHERE binding = ?")
-          .get(binding);
-        if ((last?.plans ?? 0) >= MAX_PLANS_PER_BINDING) {
-          throw new Error("pace plan history limit reached");
-        }
-        const seq = (last?.seq ?? 0) + 1;
-        db.query(
-          "INSERT INTO pace_plans_v1 (binding, seq, recorded_at, plan) VALUES (?, ?, ?, ?)"
-        ).run(binding, seq, now, JSON.stringify(parsed));
-        stored = { seq, recordedAt: now, plan: parsed };
-      }).immediate();
-      return stored;
+      };
+      return guard ? await guard.fence(commit) : commit();
     } finally {
       db.close(false);
     }

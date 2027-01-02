@@ -72,7 +72,10 @@ export function withPersonalDaemonRequest(
   next: () => void
 ): void {
   const call = body as { method?: unknown; params?: { name?: unknown } } | null;
-  const pacePlan = call?.method === "tools/call" && call.params?.name === "capacity_pace-plan";
+  const name = call?.params?.name;
+  const pacePlan =
+    call?.method === "tools/call" &&
+    (name === "capacity.pace-plan" || name === "capacity_pace-plan");
   runRequest(response, next, pacePlan);
 }
 

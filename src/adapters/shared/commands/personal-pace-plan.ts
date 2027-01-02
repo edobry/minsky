@@ -97,24 +97,46 @@ export async function personalPacePlan(
       };
     }
     if (confirmation !== expected) return refused("preview-changed");
+    const fence = deps.fenceDecision;
+    const unchanged = deps.captureAccount?.();
+    if (!fence || !unchanged) return refused("confirmation-unavailable");
+    let currentWeek = history.weekly;
+    let committed: StoredPacePlan | null = null;
     const written = await store.recordIfUnchanged(account.binding, now, plan, {
       previous,
       revalidate: async () => {
         const refreshed = await deps.source.history(account.nativeId, deps.now(), null);
         if (!authorized() || !isDeepStrictEqual(await deps.source.account(), account)) return false;
-        const latest = await readDecision(source.id);
-        return (
-          latest !== null &&
-          isDeepStrictEqual(latest, decision) &&
-          approvedPaceDecision(plan, latest, refreshed.weekly, deps.now())
-        );
+        currentWeek = refreshed.weekly;
+        return unchanged();
       },
-      authorized: () => authorized() && plan.validUntil !== null && deps.now() < plan.validUntil,
+      fence: async (append) => {
+        try {
+          return await fence(source.id, (latest) => {
+            if (
+              !latest ||
+              !isDeepStrictEqual(latest, decision) ||
+              !approvedPaceDecision(plan, latest, currentWeek, deps.now())
+            )
+              return null;
+            committed = append();
+            return committed;
+          });
+        } catch (error) {
+          // SQLite may already have committed when the read-only Postgres
+          // transaction's completion reply is lost. Reconcile that exact row.
+          if (!committed) throw error;
+          return committed;
+        }
+      },
+      authorized: () =>
+        authorized() && unchanged() && plan.validUntil !== null && deps.now() < plan.validUntil,
     });
     if (!written) return refused("confirmation-stale");
     const after = await store.history(account.binding);
     if (
       !authorized() ||
+      !unchanged() ||
       !isDeepStrictEqual(after, [...rows, written]) ||
       !isDeepStrictEqual(written.plan, plan)
     )

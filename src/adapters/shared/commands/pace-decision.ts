@@ -4,7 +4,11 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { and, eq, gte, ne, or, sql } from "drizzle-orm";
 import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
-import { pacePlanSchema, type PacePlan } from "@minsky/domain/capacity/pace-plan";
+import {
+  pacePlanSchema,
+  type PacePlan,
+  type StoredPacePlan,
+} from "@minsky/domain/capacity/pace-plan";
 import { LAST_READING_MAX_AGE_MS } from "@minsky/domain/capacity/planning-balance";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
 import { SHARED_SCOPE, WEEK_MINUTES } from "@minsky/domain/capacity/reset-use";
@@ -15,7 +19,12 @@ import { trySqlDatabase } from "./resolve-sql-database";
 
 const RESERVE = "share-reserve-five";
 const LABEL = "Share with workers, keep 5% for me";
-const WEEK_OPTIONS = [RESERVE, "share-no-reserve", "personal-week"];
+const WEEK_BALLOT = [
+  { value: RESERVE, label: LABEL },
+  { value: "share-no-reserve", label: "Share with workers, no personal reserve" },
+  { value: "personal-week", label: "Keep this week for me" },
+];
+const WEEK_OPTIONS = WEEK_BALLOT.map(({ value }) => value);
 const OPERATOR = "operator";
 const CHOICE = "direction.decide";
 
@@ -25,6 +34,8 @@ type PaceAsk = Pick<
   | "shortId"
   | "projectId"
   | "kind"
+  | "title"
+  | "question"
   | "routingTarget"
   | "state"
   | "respondedAt"
@@ -55,6 +66,35 @@ export async function livePaceDecision(
   );
   if (!db) return null;
   return readPaceDecision(db, project, id);
+}
+
+type CommitPlan = (decision: PaceDecision | null) => StoredPacePlan | null;
+
+/** A new Ask can supersede the original, so locking just its row is insufficient.
+ * Do not queue behind a writer. The callback is synchronous and SQLite also
+ * refuses contention immediately. All file preparation precedes this transaction. */
+export function withPaceDecision(
+  db: PostgresJsDatabase,
+  project: string,
+  id: string,
+  append: CommitPlan
+): Promise<StoredPacePlan | null> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE ${asksTable} IN SHARE MODE NOWAIT`);
+    const decision = await readPaceDecision(tx, project, id);
+    return append(decision);
+  });
+}
+
+export async function confirmPaceDecision(
+  container: CommandExecutionContext["container"],
+  id: string,
+  append: CommitPlan
+): Promise<StoredPacePlan | null> {
+  const project = await resolveCurrentProjectScope(container, "capacity.pace-plan");
+  if (!project) return null;
+  const db = await trySqlDatabase(container, "capacity.pace-plan could not verify the decision");
+  return db ? withPaceDecision(db, project, id, append) : null;
 }
 
 export async function readPaceDecision(
@@ -130,6 +170,33 @@ function choseReserve(payload: unknown): boolean {
   );
 }
 
+/** Match the issued weekly ballot exactly. Its reset comes from the account's
+ * shared reading. Never infer permission from a keyword or an option alone. */
+function isClaudeWeek(ask: PaceAsk, end: number): boolean {
+  if (end % 60_000 !== 0 || ask.title !== "How should Conductor use Claude’s new week?")
+    return false;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(end);
+  const field = (name: string) => parts.find((p) => p.type === name)?.value;
+  const minutes = field("minute") === "00" ? "" : `:${field("minute")}`;
+  const period = field("dayPeriod") === "AM" ? "a.m." : "p.m.";
+  const reset = `${field("month")} ${field("day")} at ${field("hour")}${minutes} ${period} Eastern`;
+  return (
+    ask.question ===
+    `How should Conductor allocate Claude until ${reset}? ` +
+      "Your previous five-point reserve ended at today’s refill. " +
+      "I recommend sharing the new week with eligible workers while keeping the last five percentage points for you. " +
+      "Sharing leaves less for your own work. All options allow $0 in extra charges, with no credits, paid fallback or manual resets. " +
+      "Existing holds still apply. I’ll keep general Claude assignments paused until you answer and revisit this if conditions change."
+  );
+}
+
 export function approvedPaceDecision(
   plan: PacePlan,
   decision: PaceDecision,
@@ -153,20 +220,17 @@ export function approvedPaceDecision(
     ask.metadata?.editHistory !== undefined
   )
     return false;
-  const choices = ask.options ?? [];
-  if (
-    choices.length !== WEEK_OPTIONS.length ||
-    !WEEK_OPTIONS.every((value) => choices.some((c) => c.value === value)) ||
-    !choices.some((c) => c.value === RESERVE && c.label === LABEL)
-  )
-    return false;
+  // This ballot has no option descriptions. An added qualification or duplicate
+  // label changes what the operator was offered.
+  if (!isDeepStrictEqual(ask.options, WEEK_BALLOT)) return false;
   const at = Date.parse(ask.respondedAt);
   const end = plan.validUntil;
   if (
     end === null ||
     !Number.isFinite(at) ||
     !(Date.parse(ask.createdAt) <= at) ||
-    !sameWeek(weekly, at, end, now)
+    !sameWeek(weekly, at, end, now) ||
+    !isClaudeWeek(ask, end)
   )
     return false;
   const approved = pacePlanSchema.parse({

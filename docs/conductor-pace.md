@@ -20,7 +20,9 @@ minsky observability capacity pace-plan '<plan as JSON>' --execute  # records it
 Over standalone stdio MCP the tool is `capacity_pace-plan` with the same `plan` and `execute`.
 On the authenticated personal daemon, use the same tool in two calls. Read access alone cannot
 record a plan. The supported choice is “Share with workers, keep 5% for me”, selected by the
-owner in Cockpit for the current Claude week.
+owner in Cockpit for the current Claude week. The daemon checks the original weekly ballot,
+including its title, question and Eastern reset time, against the signed-in week's readings.
+Reusing the labels on an unrelated question cannot authorize a plan.
 
 1. Send the plan for preview. Use the selected label for both `name` and `why`, strategy
    `other`, `setBy` equal to `Eugene`, the Ask UUID in `source.id` with `source.kind` equal to
@@ -30,6 +32,12 @@ owner in Cockpit for the current Claude week.
 2. Check the returned plan and what it would replace. Send the same plan with `execute` set to
    true and the returned `confirmation`. The daemon checks the current owner response,
    signed-in account, weekly readings and previous plan again. A restart requires a fresh preview.
+
+During confirmation the daemon briefly holds a Postgres share lock on Asks for the final
+decision read and the SQLite append. This includes newly submitted decisions. A concurrent
+writer already holding the table prevents confirmation. Other Ask writers may wait until
+the transaction ends. The append will not wait for a busy plan store. A change to the
+signed-in account file during confirmation invalidates the operation.
 
 If the reply is lost, read `capacity_pace` before continuing. An identical current plan returns
 `already-recorded` without adding another entry. A newer decision or changed prior plan needs
