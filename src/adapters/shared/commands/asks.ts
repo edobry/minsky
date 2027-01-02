@@ -6,7 +6,7 @@
  *
  * - `asks.list` — read-only inspection of Asks with optional state/kind filters.
  *   Supports a `summary` projection mode (mt#2748) that returns lightweight
- *   rows (id/kind/state/title/routingTarget/parentTaskId/createdAt/routedAt)
+ *   rows (id/shortId/kind/state/title/routingTarget/parentTaskId/createdAt/routedAt)
  *   instead of full records — default stays full-body for back-compat (see
  *   `asks.get` below for the ergonomic single-record path).
  * - `asks.get` — read-only fetch of a single full Ask record by id or

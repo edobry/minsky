@@ -4,13 +4,17 @@
  * Split out of `./asks.test.ts`, which sits at its max-lines ceiling.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
+import { sharedCommandRegistry } from "../command-registry";
+import { registerAsksCommands } from "./asks";
 import { toAskSummary } from "./asks-summary-projection";
 
 const KIND_DIRECTION_DECIDE = "direction.decide" as const;
 const FIXTURE_RESPONDER_ID = "com.anthropic.claude-code:proc:abc123";
 const FIXTURE_QUESTION = "Which approach should we ship?";
+const SHORT_ID_PATTERN = /^ask#\d+$/;
 
 function buildFixtureAsk(overrides: Partial<Ask> = {}): Ask {
   return {
@@ -41,6 +45,12 @@ function buildFixtureAsk(overrides: Partial<Ask> = {}): Ask {
   };
 }
 
+function unregisterAsks() {
+  for (const { id } of sharedCommandRegistry.getAllCommands()) {
+    if (id.startsWith("asks.")) sharedCommandRegistry.unregisterCommand(id);
+  }
+}
+
 describe("toAskSummary", () => {
   test("includes only the documented summary columns", () => {
     const ask = buildFixtureAsk();
@@ -57,6 +67,7 @@ describe("toAskSummary", () => {
       createdAt: ask.createdAt,
       routedAt: ask.routedAt,
     });
+    expect(summary.shortId).toMatch(SHORT_ID_PATTERN);
   });
 
   test("omits the multi-KB body fields (question/options/contextRefs/metadata)", () => {
@@ -79,5 +90,33 @@ describe("toAskSummary", () => {
     const bytes = new TextEncoder().encode(JSON.stringify(summaries)).length;
 
     expect(bytes).toBeLessThan(50_000);
+  });
+});
+
+describe("asks.list summary rows", () => {
+  afterAll(unregisterAsks);
+
+  test("carry shortId matching ask#N and omit body fields", async () => {
+    unregisterAsks();
+    const repo = new FakeAskRepository();
+    repo.seed(buildFixtureAsk());
+    registerAsksCommands(undefined, { repo });
+
+    const command = sharedCommandRegistry.getCommand("asks.list");
+    if (!command) throw new Error("asks.list is not registered");
+    const result = (await command.execute(
+      { state: "suspended", summary: true, allProjects: true },
+      {}
+    )) as { asks: Array<Record<string, unknown>>; summary?: boolean };
+
+    expect(result.summary).toBe(true);
+    expect(result.asks).toHaveLength(1);
+    const row = result.asks[0];
+    expect(row?.shortId).toBe("ask#6866");
+    expect(String(row?.shortId)).toMatch(SHORT_ID_PATTERN);
+    expect(row?.question).toBeUndefined();
+    expect(row?.options).toBeUndefined();
+    expect(row?.contextRefs).toBeUndefined();
+    expect(row?.metadata).toBeUndefined();
   });
 });
