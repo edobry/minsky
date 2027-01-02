@@ -1,7 +1,8 @@
 // Tests for the replay of the Stop check on work handed back to the person (mt#5635).
 import { describe, expect, test } from "bun:test";
 import type { TranscriptLine } from "../.minsky/hooks/transcript";
-import { countLiveLog, liveLogPath, replayChat } from "./replay-handed-back-work";
+import { countLiveLog, liveLogPath, replayChat, replayCodexChat } from "./replay-handed-back-work";
+import { parseCodexRolloutRecords, codexChatLines } from "../.minsky/hooks/codex-chat";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
 const A_STEP = "Please open Terminal and run the installer.";
@@ -89,6 +90,67 @@ describe("replayChat", () => {
     const lines = [typed("Install it.", 0), said(A_STEP), stopped(1), said(A_STEP), stopped(9)];
     const stops = replayChat(CHAT, lines, { since: 0, until: Date.parse(at(5)) });
     expect(stops.map((stop) => [stop.at, stop.outcome])).toEqual([[at(1), "hold"]]);
+  });
+});
+
+describe("replayCodexChat", () => {
+  const TS = "2026-12-29T18:22:00.000Z";
+  const records = (...items: unknown[]) =>
+    parseCodexRolloutRecords(
+      [{ type: "session_meta", payload: { id: CHAT, source: "vscode" } }, ...items]
+        .map((row) => JSON.stringify(row))
+        .join("\n")
+    );
+  const user = (text: string, id: string) => ({
+    type: "response_item",
+    timestamp: TS,
+    payload: {
+      type: "message",
+      role: "user",
+      id,
+      content: [{ type: "input_text", text }],
+      internal_chat_message_metadata_passthrough: {
+        content_item_metadata: [{ provenance: { type: "user" } }],
+      },
+    },
+  });
+  const assistant = (text: string) => ({
+    type: "response_item",
+    timestamp: TS,
+    payload: {
+      type: "message",
+      role: "assistant",
+      phase: "final_answer",
+      content: [{ type: "output_text", text }],
+    },
+  });
+
+  test("holds a Codex closing step once per typed stretch", () => {
+    const lines = codexChatLines(
+      records(
+        user("Install it.", "u1"),
+        assistant(A_STEP),
+        {
+          type: "response_item",
+          timestamp: TS,
+          payload: {
+            type: "message",
+            role: "assistant",
+            phase: "commentary",
+            content: [{ type: "output_text", text: A_STEP }],
+          },
+        },
+        assistant(A_STEP),
+        user("Try again.", "u2"),
+        assistant(A_STEP)
+      )
+    );
+    const stops = replayCodexChat(CHAT, lines, ALL);
+    expect(stops.map((stop) => [stop.outcome, stop.kind])).toEqual([
+      ["hold", "step"],
+      ["held-before", "step"],
+      ["hold", "step"],
+    ]);
   });
 });
 

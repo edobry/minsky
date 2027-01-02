@@ -656,6 +656,8 @@ export interface CodexHandedBackWorkDeps {
   nowMs: number;
   logEvaluation: (record: Record<string, unknown>, cwd: string) => void;
   readFile: (path: string, encoding: "utf8") => string;
+  /** Replay supplies the chat already parsed; live Stop still reads the file. */
+  transcriptLines?: TranscriptLine[];
 }
 
 function defaultCodexDeps(): CodexHandedBackWorkDeps {
@@ -679,8 +681,10 @@ function decideCodex(params: DecideParams): Decision {
 
 function readCodexLines(
   path: string | null | undefined,
-  readFile: CodexHandedBackWorkDeps["readFile"]
+  readFile: CodexHandedBackWorkDeps["readFile"],
+  preloaded?: readonly TranscriptLine[]
 ): { lines: TranscriptLine[]; problem?: string } {
+  if (preloaded) return { lines: [...preloaded] };
   if (typeof path !== "string" || path.trim() === "") {
     return { lines: [], problem: "no line of the chat could be read" };
   }
@@ -697,7 +701,7 @@ function lookCodex(
   continued: boolean,
   deps: CodexHandedBackWorkDeps
 ): Looked {
-  const read = readCodexLines(input.transcript_path, deps.readFile);
+  const read = readCodexLines(input.transcript_path, deps.readFile, deps.transcriptLines);
   if (read.problem || read.lines.length === 0) {
     return {
       outcome: "transcript-unreadable",
@@ -796,7 +800,7 @@ export function runCodexStop(
   const deps = { ...defaultCodexDeps(), ...overrides };
   if (input.agent_id) return null;
   try {
-    const read = readCodexLines(input.transcript_path, deps.readFile);
+    const read = readCodexLines(input.transcript_path, deps.readFile, deps.transcriptLines);
     const text = read.problem
       ? (input.last_assistant_message ?? "")
       : readCodexClosingText(read.lines, input.last_assistant_message);

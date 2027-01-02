@@ -136,7 +136,8 @@ necessary. An earlier request may still be visible even when the agent changes c
   figure that says whether the check helps. It counts wording only: a step that stands is
   `still: true` although the agent did its part.
 
-`scripts/replay-handed-back-work.ts` runs the check over recorded chats and counts the live log:
+`scripts/replay-handed-back-work.ts` runs the check over recorded Claude chats and Codex chats
+and counts the live log. Codex counts are printed separately and carry no transcript text:
 
 ```
 bun scripts/replay-handed-back-work.ts --since 2026-12-22T00:00Z --list
