@@ -91,6 +91,15 @@ export class ParameterProcessor {
 
     // Assign positional arguments to their corresponding parameters
     argumentMappings.forEach((mapping, index) => {
+      if (mapping.options.variadic) {
+        const slice = positionalArgs.slice(index);
+        if (slice.length === 1 && Array.isArray(slice[0])) {
+          result[mapping.name] = slice[0];
+        } else if (slice.length > 0) {
+          result[mapping.name] = slice;
+        }
+        return;
+      }
       if (index < positionalArgs.length) {
         result[mapping.name] = positionalArgs[index];
       }

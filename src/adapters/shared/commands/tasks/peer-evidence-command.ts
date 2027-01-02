@@ -11,9 +11,15 @@ import { CLAIMS_NOTE } from "./claims-command";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
+/** CLI positional / comma-separated; MCP passes a string array. */
+export function normalizeTaskIdsParam(taskIds: string | string[]): string[] {
+  const parts = (Array.isArray(taskIds) ? taskIds : [taskIds]).flatMap((chunk) => chunk.split(","));
+  return parts.map((s) => s.trim()).filter((s) => s.length > 0);
+}
+
 const peerEvidenceParams = {
   taskIds: {
-    schema: z.array(z.string()).min(1),
+    schema: z.union([z.string().min(1), z.array(z.string()).min(1)]),
     description:
       "One or more task identifiers to check (aliases allowed). " +
       `At most ${MAX_TASK_PEER_EVIDENCE_BATCH} are read per call; extras set batchTruncated.`,
@@ -53,7 +59,17 @@ export function createTasksPeerEvidenceCommand(getPersistenceProvider: () => unk
     parameters: peerEvidenceParams,
 
     async execute(params) {
-      const { taskIds } = params;
+      const taskIds = normalizeTaskIdsParam(params.taskIds);
+      if (taskIds.length === 0) {
+        return {
+          note: CLAIMS_NOTE,
+          guidance: "",
+          asOf: new Date().toISOString(),
+          entries: [],
+          storageOperations: 0,
+          error: "taskIds must include at least one identifier",
+        };
+      }
       try {
         const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
         if (!provider?.getDatabaseConnection) {

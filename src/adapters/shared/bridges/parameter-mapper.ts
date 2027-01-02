@@ -142,21 +142,11 @@ function formatOptionFlag(name: string, alias?: string, schemaType?: string): st
  * Format an argument name based on requirements
  */
 function formatArgumentName(name: string, required: boolean, variadic?: boolean): string {
-  let argName = name;
-
-  // Make optional arguments appear in square brackets
+  const ellipsis = variadic ? "..." : "";
   if (!required) {
-    argName = `[${argName}]`;
-  } else {
-    argName = `<${argName}>`;
+    return `[${name}${ellipsis}]`;
   }
-
-  // Add ellipsis for variadic arguments
-  if (variadic) {
-    argName += "...";
-  }
-
-  return argName;
+  return `<${name}${ellipsis}>`;
 }
 
 /**

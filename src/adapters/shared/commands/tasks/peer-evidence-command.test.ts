@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createTasksPeerEvidenceCommand } from "./peer-evidence-command";
+import { createTasksPeerEvidenceCommand, normalizeTaskIdsParam } from "./peer-evidence-command";
 import type { CommandExecutionContext } from "../../command-registry";
 
 const MCP = { interface: "mcp", format: "json" } as CommandExecutionContext;
@@ -11,6 +11,13 @@ const baseParams = {
   workspacesPerTask: undefined,
   projectScope: undefined,
 };
+
+describe("normalizeTaskIdsParam", () => {
+  test("splits comma-separated CLI strings and trims", () => {
+    expect(normalizeTaskIdsParam("mt#1, mt#2")).toEqual(["mt#1", "mt#2"]);
+    expect(normalizeTaskIdsParam(["mt#3", "mt#4"])).toEqual(["mt#3", "mt#4"]);
+  });
+});
 
 describe("tasks.peer.evidence command (mt#6942)", () => {
   test("registers readsPresence and returns the claims note when persistence is absent", async () => {

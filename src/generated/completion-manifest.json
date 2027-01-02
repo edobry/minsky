@@ -2770,7 +2770,8 @@
                 {
                   "name": "taskIds",
                   "required": true,
-                  "description": "One or more task identifiers to check (aliases allowed). At most 9 are read per call; extras set batchTruncated."
+                  "description": "Task identifiers to check (repeat for several; comma-separated also accepted via MCP)",
+                  "variadic": true
                 }
               ],
               "commandId": "tasks.peer.evidence"
