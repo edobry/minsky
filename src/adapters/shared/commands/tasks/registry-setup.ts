@@ -227,6 +227,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
   } = require("./deps-visualization-commands");
   const { createTasksAvailableCommand, createTasksRouteCommand } = require("./routing-commands");
   const { createTasksDispatchCommand } = require("./dispatch-command");
+  const { createTasksDispatchCloudCommand, realCloudDeps } = require("./dispatch-cloud-command");
   const { createTasksDispatchRecoverCommand } = require("./dispatch-recover-command");
   const { createPrepareClaudeHandoffCommand } = require("./prepare-claude-handoff-command");
   const { createTasksOrchestrateCommand } = require("./orchestrate-command");
@@ -325,6 +326,10 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTaskGraphService,
       getTaskService,
       getTracker
+    ),
+    // A task to a worker in Claude's cloud (mt#7019).
+    createTasksDispatchCloudCommand(
+      realCloudDeps(getTaskService, getSessionProvider, getPersistenceProvider)
     ),
     // Prepare-only Claude worker handoff for a non-Claude supervisor (mt#5591).
     createPrepareClaudeHandoffCommand(

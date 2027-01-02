@@ -22,29 +22,24 @@
 import "reflect-metadata";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import {
-  CustomConfigFactory,
-  getConfiguration,
-  initializeConfiguration,
-} from "@minsky/domain/configuration";
 import { claudeSessionUrl } from "@minsky/domain/session/cloud/claude-session";
 import { writeStartMessage } from "@minsky/domain/session/cloud/join-message";
 import {
-  createWorkerKey,
-  deleteWorkerKey,
   storedClientSecret,
   WORKER_KEY_SECONDS,
   WorkerKeyError,
 } from "@minsky/domain/tailscale/worker-keys";
-import { regionRelayHosts } from "@minsky/domain/tailscale/relays";
 import { runClaudeCloudRequest } from "../../src/adapters/shared/commands/session/claude-cloud";
 import {
   connectClaudeWorkspace,
   type ConnectDeps,
 } from "../../src/adapters/shared/commands/session/claude-tailnet-connect";
-import { spawnClaude } from "./claude-process";
+import {
+  loadCloudConfig,
+  realConnectDeps,
+  workerKeys,
+} from "../../src/adapters/shared/commands/session/claude-cloud-provider";
 
-const CLAUDE_LIMIT_MS = 120_000;
 const SESSION_NAME = "Minsky cloud workspace";
 const USAGE = `Usage: connect-claude.ts start --tag tag:<name> --environment env_<id> [--directory <path>] [--execute]
        connect-claude.ts resume --tag tag:<name> --session session_<id> [--directory <path>] [--execute]
@@ -209,46 +204,18 @@ export async function runConnectClaude(
   }
 }
 
-/** Never throws: a program that is not there is a failed result, as in a shell. */
-async function runProgram(
-  command: string[],
-  timeoutMs: number
-): Promise<{ exitCode: number; stdout: string }> {
-  try {
-    const child = Bun.spawn(command, { timeout: timeoutMs, stdout: "pipe", stderr: "ignore" });
-    const stdout = await new Response(child.stdout).text();
-    return { exitCode: await child.exited, stdout };
-  } catch {
-    // intentional-swallow: see above.
-    return { exitCode: 127, stdout: "" };
-  }
-}
-
 function realDeps(): ConnectClaudeDeps {
   const print = (line: string) => console.log(line);
+  let cockpitUrl: string | undefined;
   return {
     keys: async () => {
-      await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-      const clientSecret = storedClientSecret(getConfiguration());
-      return {
-        create: (tag) => createWorkerKey({ clientSecret, tag }, fetch),
-        remove: (key) => deleteWorkerKey({ clientSecret, key }, fetch),
-      };
+      const config = await loadCloudConfig(process.cwd());
+      cockpitUrl = config.mcp?.entityLinks?.cockpitUrl;
+      const clientSecret = storedClientSecret(config);
+      return workerKeys(async () => clientSecret);
     },
-    connection: (keys) => ({
-      keys,
-      claude: {
-        now: Date.now,
-        spawn: (command) => spawnClaude(command, CLAUDE_LIMIT_MS),
-      },
-      tailscale: (args, timeoutMs) => runProgram(["tailscale", ...args], timeoutMs),
-      now: Date.now,
-      sleep: (ms) => Bun.sleep(ms),
-      relayHosts: () => regionRelayHosts(),
-      // The configuration is there: `keys` has read it before a connection is made.
-      cockpitUrl: getConfiguration().mcp?.entityLinks?.cockpitUrl,
-      onProgress: print,
-    }),
+    // `keys` has read the configuration before a connection is made.
+    connection: (keys) => realConnectDeps({ keys, cockpitUrl, onProgress: print }),
     now: Date.now,
     print,
     printError: (line) => console.error(line),

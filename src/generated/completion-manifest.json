@@ -2438,6 +2438,34 @@
           "commandId": "tasks.dispatch"
         },
         {
+          "name": "dispatch-cloud",
+          "description": "Give a READY task to a worker in Claude's cloud: workspace, session, connection and assignment in one call. The same call with instructions wakes that worker; with wait it waits for its end.",
+          "options": [
+            {
+              "flags": ["--instructions"],
+              "description": "First call: added at the end of the assignment. Later calls: required, and sent to the same worker exactly as they stand.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--wait"],
+              "description": "Send nothing; wait until the worker has reported, the task is IN-REVIEW, the machine has stopped, or the time is over. Meant for a terminal, in the background."
+            },
+            {
+              "flags": ["--timeout-seconds"],
+              "description": "With wait: how long at most. 1800 when not given.",
+              "takesValue": true
+            }
+          ],
+          "arguments": [
+            {
+              "name": "taskId",
+              "required": true,
+              "description": "The task: READY for its first worker, or one whose text already names a cloud worker."
+            }
+          ],
+          "commandId": "tasks.dispatch-cloud"
+        },
+        {
           "name": "prepare-claude-handoff",
           "description": "Prepare (never run) a Claude worker handoff for a Codex supervisor: a validated task session, a bounded lean prompt and launch steps. Starts no model, changes no task status and is idempotent per task. For a caller already inside Claude Code, use tasks_dispatch instead.",
           "options": [

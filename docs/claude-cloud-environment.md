@@ -70,6 +70,52 @@ scope `auth_keys` and only the tag of Claude machines, `tag:minsky-claude-cloud`
 under `tailscale.oauthClientSecret`.
 `scripts/cloud-workspace/import-sealed-credential.ts` stores it without showing it.
 
+## Handing a task to a cloud worker
+
+One call, on the Mac: the MCP tool `tasks_dispatch-cloud`, or in a terminal
+
+```bash
+minsky tasks dispatch-cloud mt#<n> [--instructions "<what to add>"]
+```
+
+On a READY task it starts the task's workspace and a new cloud session named after the task,
+connects the machine, and sends the assignment
+(`packages/domain/src/session/cloud/worker-assignment.ts`). The answer holds the session's link
+and id, the machine's name, the workspace id and a `waitCommand`. It needs the setting
+`claudeCloud.workerTag`, the stored credential of provider `tailscale` and a signed-in `claude`,
+and it runs in the main checkout, not in a workspace.
+
+**Waiting.** `minsky tasks dispatch-cloud mt#<n> --wait` sends nothing. Run it in the
+background. It ends as `reported` (when there are more `## Worker report` sections than before,
+printing the one with the latest time in its heading, or the last one when times cannot be
+read), `pull-request` (the task became IN-REVIEW), `stopped` (no device of that name answered
+a ping on the private network for 10 minutes) or `timeout` (`--timeout-seconds`, 1800 when not
+given).
+
+**Waking.** The same call on a task that already has a worker (IN-PROGRESS or IN-REVIEW) needs
+`--instructions`, connects the machine again and sends exactly those to the same session. It
+never starts a second one. Only one non-wait call runs at a time for a task in the same
+process; `wait` is not blocked by it.
+
+**What the task remembers.** One line under `## Cloud worker` in the task's text, written
+before Claude is called, with a state: `starting` (workspace and start time), `not started`
+(workspace only), or the session (id, link, machine, workspace, time of the last assignment,
+number of reports before it). Writes fail if the line changed since it was read, so of two
+concurrent calls only one proceeds. More than one `## Cloud worker` section, or more than one
+line of ours in it, is treated as unreadable. This is a stopgap until the workspace's record
+has a place for it.
+
+**When it does not go through.** A start that surely reached nobody writes `not started`: the
+same call again starts a session in the same workspace, also while the task is IN-PROGRESS. An
+unconfirmed start without a session id leaves `starting`: a later call refuses to start a
+second one, names since when, and points to `https://claude.ai/code`; remove the line if no
+session exists. If the session id is known but its line cannot be written, the call tries once
+more and otherwise puts the link and id into its answer. After a failed connection no
+assignment was sent, and the same call goes on with the same session. An unconfirmed message
+(including an error thrown while sending) is reported and not sent again. When Claude says the
+session is archived or not found, repeating will not help: remove the line under
+`## Cloud worker` to start a new worker.
+
 ## Connecting a session
 
 Run it on the Mac, in a checkout that Claude Code already trusts. A new session takes its

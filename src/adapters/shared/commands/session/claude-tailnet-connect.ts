@@ -100,6 +100,35 @@ interface Peer {
   TailscaleIPs?: unknown;
 }
 
+/**
+ * In what `tailscale status --json` says, the addresses of the devices with this
+ * name and tag that are online, or null without a status.
+ */
+export function onlineAddresses(
+  statusJson: string,
+  deviceName: string,
+  workerTag: string
+): string[] | null {
+  let peers: Peer[];
+  try {
+    const parsed = JSON.parse(statusJson) as {
+      BackendState?: unknown;
+      Peer?: Record<string, Peer> | null;
+    };
+    if (parsed.BackendState !== "Running") return null;
+    peers = Object.values(parsed.Peer ?? {});
+  } catch {
+    // intentional-swallow: null is the answer for a client that gives no status.
+    return null;
+  }
+  return peers.flatMap(({ HostName, Online, Tags, TailscaleIPs }) => {
+    const tagged = Array.isArray(Tags) && Tags.includes(workerTag);
+    const address = Array.isArray(TailscaleIPs) ? TailscaleIPs[0] : undefined;
+    const matches = HostName === deviceName && Online === true && tagged;
+    return matches && typeof address === "string" ? [address] : [];
+  });
+}
+
 /** One call of `connectClaudeWorkspace`. */
 class Connection {
   readonly deviceName: string;
@@ -180,24 +209,7 @@ class Connection {
   private async onlineDevices(deadline = Infinity): Promise<string[] | null> {
     const status = await this.ask(["status", "--json"], STATUS_LIMIT_MS, deadline);
     if (status === null) return null;
-    let peers: Peer[];
-    try {
-      const parsed = JSON.parse(status.stdout) as {
-        BackendState?: unknown;
-        Peer?: Record<string, Peer> | null;
-      };
-      if (parsed.BackendState !== "Running") return null;
-      peers = Object.values(parsed.Peer ?? {});
-    } catch {
-      // intentional-swallow: null is the answer for a client that gives no status.
-      return null;
-    }
-    return peers.flatMap(({ HostName, Online, Tags, TailscaleIPs }) => {
-      const tagged = Array.isArray(Tags) && Tags.includes(this.request.workerTag);
-      const address = Array.isArray(TailscaleIPs) ? TailscaleIPs[0] : undefined;
-      const matches = HostName === this.deviceName && Online === true && tagged;
-      return matches && typeof address === "string" ? [address] : [];
-    });
+    return onlineAddresses(status.stdout, this.deviceName, this.request.workerTag);
   }
 
   /**
