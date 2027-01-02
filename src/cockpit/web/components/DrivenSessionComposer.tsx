@@ -1,6 +1,6 @@
 /**
  * DrivenSessionComposer (mt#2751, Rung 2B) — operator input for a driven
- * session. Sends `{"text": ...}` on submit (mt#2750 channel protocol) and
+ * conversation. The draft channel checks the recipient. The host sends
  * `{"type": "stop"}` on the Stop action; composer state reflects the
  * session's `interactionState` (mt#2751 success criterion 3).
  *
@@ -13,18 +13,19 @@ import { Button } from "./ui/button";
 import { cn } from "../lib/utils";
 import type { DrivenSessionInteractionState } from "../lib/driven-session-accumulator";
 
-export interface DrivenSessionComposerProps {
+import { useUnassignedDrafts, type ConversationDraftComposer } from "../hooks/useConversationDraft";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "./ui/dialog";
+
+export type DrivenSessionComposerProps = {
   interactionState: DrivenSessionInteractionState;
-  /**
-   * Deliver the operator's text.
-   *
-   * May return a promise. When it does, the input is cleared only AFTER that
-   * promise resolves, and the text is PRESERVED if it rejects — a failed send
-   * that also wipes what the operator typed leaves them with no retry path
-   * and nothing to retry from (PR #2437 R1 BLOCKING). A caller that returns
-   * `void` keeps the original clear-immediately behavior.
-   */
-  onSend: (text: string) => void | Promise<unknown>;
+
   /**
    * Stop the in-flight turn. OPTIONAL: when omitted the Stop button is not
    * rendered at all. A host that has nothing to stop — the entity discussion
@@ -41,17 +42,26 @@ export interface DrivenSessionComposerProps {
    * primed command through the channel directly, mt#3375.)
    */
   initialText?: string;
-  /**
-   * Accessible label for the input. Defaults to the driven-session wording
-   * this component was built for; a different host passes its own so a
-   * screen reader is not told it is addressing a "driven session" when it is
-   * addressing something else (mt#3365).
-   */
+  /** A host such as an Ask can name the actual recipient of the reply. */
   ariaLabel?: string;
-  /** Placeholder shown when the composer is accepting input. Defaults to the
-   * driven-session wording, for the same reason as `ariaLabel`. */
+  /** Prompt shown when the composer is accepting input. */
   idlePlaceholder?: string;
-}
+} & (
+  | {
+      /**
+       * Deliver the operator's text.
+       *
+       * May return a promise. When it does, the input is cleared only AFTER that
+       * promise resolves, and the text is PRESERVED if it rejects — a failed send
+       * that also wipes what the operator typed leaves them with no retry path
+       * and nothing to retry from (PR #2437 R1 BLOCKING). A caller that returns
+       * `void` keeps the original clear-immediately behavior.
+       */
+      onSend: (text: string) => void | Promise<unknown>;
+      draft?: never;
+    }
+  | { draft: ConversationDraftComposer; onSend?: never; initialText?: never }
+);
 
 /**
  * Placeholder per interaction state. `streaming` is NOT a disabled state
@@ -62,19 +72,53 @@ export interface DrivenSessionComposerProps {
 const PLACEHOLDER_BY_STATE: Record<DrivenSessionInteractionState, string> = {
   "awaiting-input": "Send a message…",
   streaming: "Assistant is responding — your message will queue",
-  exited: "Session has ended.",
+  exited: "This drive has ended.",
 };
+
+/** Tab-local recovery is separate from the conversation and has no send action. */
+export function UnassignedDrafts() {
+  const drafts = useUnassignedDrafts();
+  if (!drafts.length) return null;
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" variant="outline" className="self-start">
+          Unassigned drafts
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Unassigned drafts</DialogTitle>
+          <DialogDescription>
+            Cockpit couldn’t confirm a recipient for these drafts. Nothing here was sent. Copy any
+            text you want to keep before reloading or closing this tab.
+          </DialogDescription>
+        </DialogHeader>
+        <ul className="min-w-0 divide-y divide-border">
+          {drafts.map(({ id, text }) => (
+            <li key={id} className="whitespace-pre-wrap py-3 text-sm [overflow-wrap:anywhere]">
+              {text}
+            </li>
+          ))}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function DrivenSessionComposer({
   interactionState,
   onSend,
+  draft,
   onStop,
   className,
   initialText,
   ariaLabel,
   idlePlaceholder,
 }: DrivenSessionComposerProps) {
-  const [text, setText] = useState(initialText ?? "");
+  const [localText, setLocalText] = useState(initialText ?? "");
+  const text = draft?.text ?? localText;
+  const setText = draft?.setText ?? setLocalText;
   const [sending, setSending] = useState(false);
   // Only a terminated session refuses input. While the assistant is streaming
   // the composer stays open and the message queues — the transport has no
@@ -85,7 +129,7 @@ export function DrivenSessionComposer({
   // host (mt#3365), preventing a double-submit while delivery is pending. It
   // is about THIS send, not about the assistant's turn.
   const inputDisabled = interactionState === "exited" || sending;
-  const canSend = !inputDisabled && text.trim().length > 0;
+  const canSend = !inputDisabled && text.trim().length > 0 && (draft?.canSend ?? Boolean(onSend));
   const canStop = interactionState !== "exited";
   const placeholder =
     interactionState === "awaiting-input" && idlePlaceholder
@@ -94,7 +138,12 @@ export function DrivenSessionComposer({
 
   function submit(): void {
     const trimmed = text.trim();
-    if (!trimmed || inputDisabled) return;
+    if (!canSend) return;
+    if (draft) {
+      draft.submit();
+      return;
+    }
+    if (!onSend) return;
     const result = onSend(trimmed);
     if (result && typeof (result as Promise<unknown>).then === "function") {
       // Await the caller's delivery before destroying the operator's draft.
@@ -129,7 +178,35 @@ export function DrivenSessionComposer({
   }
 
   return (
-    <form onSubmit={handleSubmit} className={cn("flex items-end gap-2", className)}>
+    <form onSubmit={handleSubmit} className={cn("flex flex-wrap items-end gap-2", className)}>
+      {draft?.separate.map((item, index) => (
+        <details key={item.id} className="w-full text-xs">
+          <summary>
+            <span role="status">
+              {item.status === "sending"
+                ? "Sending… · Separate reply"
+                : item.status === "uncertain"
+                  ? "Delivery uncertain · Separate reply"
+                  : item.status === "failed"
+                    ? "Not sent · Separate reply"
+                    : "Separate unsent draft from launch"}
+            </span>
+            {draft.separate.length > 1 ? ` ${index + 1}` : ""}
+          </summary>
+          <p className="whitespace-pre-wrap break-words">{item.text}</p>
+        </details>
+      ))}
+      {draft?.earlier.map((item) => (
+        <details key={item.id} className="w-full text-xs">
+          <summary>
+            {item.status === "uncertain" ? "Delivery uncertain" : "Not sent"} · Previous reply
+          </summary>
+          <p className="whitespace-pre-wrap break-words">{item.text}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => draft.dismiss(item.id)}>
+            Dismiss
+          </Button>
+        </details>
+      ))}
       <textarea
         // Named so the mt#3737 geometry script can ask about THIS control
         // rather than "the first textarea on the page" — the assertion is
@@ -142,8 +219,8 @@ export function DrivenSessionComposer({
         disabled={inputDisabled}
         placeholder={placeholder}
         rows={2}
-        aria-label={ariaLabel ?? "Message to this session"}
-        className="flex-1 resize-none rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+        aria-label={ariaLabel ?? "Message to this conversation"}
+        className="min-w-0 flex-1 resize-none rounded-md border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
       />
       <div className="flex flex-col gap-1.5">
         <Button type="submit" size="sm" disabled={!canSend}>
@@ -155,6 +232,11 @@ export function DrivenSessionComposer({
           </Button>
         ) : null}
       </div>
+      {draft?.delivery && (
+        <span role="status" className="w-full text-xs text-muted-foreground">
+          {draft.delivery}
+        </span>
+      )}
     </form>
   );
 }

@@ -9,7 +9,8 @@
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryScope } from "../test-utils/query-client";
 
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
 import {
@@ -30,8 +31,11 @@ import { RESOLVE_PROPOSAL_FENCE } from "../lib/resolve-proposal";
 
 const originalFetch = global.fetch;
 
-afterEach(() => {
+const clients = createTestQueryScope();
+
+afterEach(async () => {
   cleanup();
+  await clients.clear();
   global.fetch = originalFetch;
 });
 
@@ -68,9 +72,7 @@ function stubFetch(thread: unknown, opts: { threadOk?: boolean; status?: number 
 }
 
 function renderPanel(props: Partial<EntityThreadPanelProps> = {}) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  const client = clients.create({ disableMutationRetry: true });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -306,8 +308,7 @@ describe("EntityThreadPanel", () => {
   });
 
   test("labels the input for the entity, not for a driven session", async () => {
-    // The shared composer's default aria-label says "driven session"; a screen
-    // reader on the ask page must not be told that.
+    // The shared composer addresses a conversation. An Ask needs its own label.
     stubFetch({
       localId: THREAD_LOCAL_ID,
       entityType: "ask",
@@ -320,6 +321,7 @@ describe("EntityThreadPanel", () => {
       expect(screen.getByLabelText(/Ask a question about this ask/i)).toBeDefined();
     });
     expect(screen.queryByLabelText(/driven session/i)).toBeNull();
+    expect(screen.queryByLabelText(/Message to this conversation/i)).toBeNull();
   });
 });
 

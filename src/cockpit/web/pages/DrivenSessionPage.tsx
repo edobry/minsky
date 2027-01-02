@@ -23,7 +23,7 @@ import { useTabs } from "../lib/tabs";
 import { ConversationView } from "../widgets/ConversationView";
 import { useDrivenSession } from "../hooks/useDrivenSession";
 import { DrivenSessionStatusBar } from "../components/DrivenSessionStatusBar";
-import { DrivenSessionComposer } from "../components/DrivenSessionComposer";
+import { DrivenSessionComposer, UnassignedDrafts } from "../components/DrivenSessionComposer";
 import { ErrorState } from "../components/ErrorState";
 
 export function DrivenSessionPage() {
@@ -112,6 +112,7 @@ export function DrivenSessionPage() {
         </span>
       </div>
 
+      <UnassignedDrafts />
       <DrivenSessionStatusBar
         status={driven.status}
         resultSummary={driven.resultSummary}
@@ -146,7 +147,7 @@ export function DrivenSessionPage() {
 
       <DrivenSessionComposer
         interactionState={driven.interactionState}
-        onSend={driven.sendText}
+        draft={driven.draft}
         onStop={driven.stop}
       />
     </div>

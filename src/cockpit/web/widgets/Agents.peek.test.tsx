@@ -20,7 +20,8 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createTestQueryScope } from "../test-utils/query-client";
 import { Agents, type AgentRow } from "./Agents";
 import { StubWebSocket, firstStubWs } from "../lib/stub-websocket";
 import { ProjectProvider } from "../lib/project-context";
@@ -123,7 +124,7 @@ function stubNetwork(agents: AgentRow[]) {
 }
 
 function renderAgents() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = clients.create();
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -142,8 +143,11 @@ beforeEach(() => {
   globalThis.WebSocket = StubWebSocket;
 });
 
-afterEach(() => {
+const clients = createTestQueryScope();
+
+afterEach(async () => {
   cleanup();
+  await clients.clear();
   globalThis.WebSocket = originalWebSocket;
   globalThis.fetch = originalFetch;
   StubWebSocket.instances = [];
@@ -179,17 +183,50 @@ describe("Agents row expansion (mt#2912)", () => {
     expect(firstStubWs().url).toBe("/api/driven-session/drv-workspace-1/ws");
     firstStubWs().simulateOpen();
 
-    const textarea = await screen.findByLabelText("Message to this session");
+    // The reply follows its conversation even when another driver takes over.
+    const textarea = (await screen.findByLabelText(
+      "Message to this conversation"
+    )) as HTMLTextAreaElement;
+    // An open socket does not yet name a recipient. Confirm it before submit.
+    fireEvent.change(textarea, { target: { value: "answering from the peek" } });
+    fireEvent.click(screen.getByText("Send"));
+    expect(firstStubWs().sent).toHaveLength(0);
+    firstStubWs().simulateMessage({
+      type: "minsky_draft_target",
+      projectId: "ledger",
+      harnessKind: "claude-code",
+      harnessSessionId: "invoice-answer",
+      driverGeneration: 0,
+    });
+    await waitFor(() =>
+      expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(false)
+    );
     fireEvent.change(textarea, { target: { value: "answering from the peek" } });
     fireEvent.click(screen.getByText("Send"));
 
     await waitFor(() => expect(firstStubWs().sent).toHaveLength(1));
-    expect(JSON.parse(firstStubWs().sent[0] ?? "{}")).toEqual({ text: "answering from the peek" });
+    const submitted = JSON.parse(firstStubWs().sent[0] ?? "{}");
+    expect(submitted).toEqual({
+      type: "minsky_draft_input",
+      projectId: "ledger",
+      harnessKind: "claude-code",
+      harnessSessionId: "invoice-answer",
+      driverGeneration: 0,
+      text: "answering from the peek",
+      submissionId: expect.any(String),
+    });
+    expect(textarea.value).toBe("answering from the peek");
+    firstStubWs().simulateMessage({
+      type: "minsky_draft_receipt",
+      submissionId: submitted.submissionId,
+      accepted: true,
+    });
+    await waitFor(() => expect(textarea.value).toBe(""));
 
     // Collapsing the row tears the peek (and its WS connection) down again —
     // expanding it back open doesn't leak a second stale connection.
     fireEvent.click(screen.getByLabelText("Collapse drive view"));
-    await waitFor(() => expect(screen.queryByLabelText("Message to this session")).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText("Message to this conversation")).toBeNull());
   });
 
   test("a row with neither subagents nor a driven binding renders no expand affordance", async () => {
@@ -210,7 +247,7 @@ describe("Agents row expansion (mt#2912)", () => {
     fireEvent.click(screen.getByLabelText("Expand subagents and drive view"));
 
     await waitFor(() => expect(screen.getByText("another child task")).toBeDefined());
-    expect(await screen.findByLabelText("Message to this session")).toBeDefined();
+    expect(await screen.findByLabelText("Message to this conversation")).toBeDefined();
     expect(screen.getByLabelText("Collapse subagents and drive view")).toBeDefined();
   });
 });

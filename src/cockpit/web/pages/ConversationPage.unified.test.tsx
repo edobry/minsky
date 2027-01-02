@@ -196,7 +196,8 @@ function renderWithTabBar(routeId: string) {
  * being mounted regardless of which host mounted it.
  */
 function queryComposer(): HTMLElement | null {
-  return screen.queryByLabelText(/Message to this session/i);
+  // Guard against both the old label and the conversation-aware composer.
+  return screen.queryByLabelText(/Message to this (?:conversation|session)/i);
 }
 
 describe("AT5 — a conversation reached before its init frame", () => {
