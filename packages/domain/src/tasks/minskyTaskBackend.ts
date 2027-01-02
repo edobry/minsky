@@ -285,7 +285,8 @@ export class MinskyTaskBackend implements TaskBackend {
           eq(tasksTable.kind, expected.kind),
           expected.projectId === null
             ? isNull(tasksTable.projectId)
-            : eq(tasksTable.projectId, expected.projectId)
+            : eq(tasksTable.projectId, expected.projectId),
+          expected.planningWorkspace?.predicate(taskId, expected.projectId)
         )
       )
       .returning({ id: tasksTable.id });
