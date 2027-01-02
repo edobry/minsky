@@ -14,6 +14,7 @@ import adapterSource from "../grok-hook-adapter.txt";
 import {
   buildCursorHookManifest,
   CURSOR_HOOK_LIST_DESCRIPTION,
+  GROK_SUPERVISOR_MAIL_DELIVER_REL,
   type ClaudeHooksBlock,
 } from "./cursor-hook-manifest";
 import type {
@@ -99,7 +100,15 @@ function makeCursorHooksTarget(): MinskyCompileTarget {
           ],
         };
       }
-      const manifest = buildCursorHookManifest(settings.hooks ?? {});
+      let includeSupervisorMail = false;
+      try {
+        await fs.access(join(workspacePath, GROK_SUPERVISOR_MAIL_DELIVER_REL));
+        includeSupervisorMail = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
+        includeSupervisorMail = false;
+      }
+      const manifest = buildCursorHookManifest(settings.hooks ?? {}, { includeSupervisorMail });
       const adapter = adapterSource.startsWith("#!")
         ? adapterSource
         : `#!/usr/bin/env bun\n${adapterSource}`;

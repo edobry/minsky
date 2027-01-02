@@ -38,6 +38,12 @@ describe("normalizeGrokHookInput", () => {
       "mcp__terminal__run_in_terminal"
     );
   });
+
+  test("maps matcher-group run_terminal_command to Bash", () => {
+    expect(
+      normalizeGrokHookInput({ tool_name: "run_terminal_command", tool_input: {} }).tool_name
+    ).toBe("Bash");
+  });
 });
 
 describe("translateClaudeHookOutput", () => {

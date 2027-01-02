@@ -67,7 +67,7 @@ export interface TranslatedHookOutput {
 }
 
 function mapToolName(toolName: string): string {
-  if (toolName === "Shell") return "Bash";
+  if (toolName === "Shell" || toolName === "run_terminal_command") return "Bash";
   if (toolName === "Task") return "Agent";
   if (toolName === "run_in_terminal") return "mcp__terminal__run_in_terminal";
   if (toolName.startsWith("MCP:")) {
@@ -182,13 +182,31 @@ async function runAdapter(hookPath: string): Promise<void> {
     translated.permission = "deny";
     translated.exitCode = 2;
   }
+  const deny = translated.permission === "deny";
   process.stdout.write(
     JSON.stringify({
       permission: translated.permission,
-      ...(translated.user_message ? { user_message: translated.user_message } : {}),
+      ...(translated.user_message
+        ? { user_message: translated.user_message, reason: translated.user_message }
+        : {}),
       ...(translated.agent_message ? { agent_message: translated.agent_message } : {}),
       ...(translated.additional_context
-        ? { additional_context: translated.additional_context }
+        ? {
+            additional_context: translated.additional_context,
+            additionalContext: translated.additional_context,
+          }
+        : {}),
+      ...(deny
+        ? {
+            decision: "deny",
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              ...(translated.user_message
+                ? { permissionDecisionReason: translated.user_message }
+                : {}),
+            },
+          }
         : {}),
     })
   );
