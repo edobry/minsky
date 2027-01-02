@@ -75,12 +75,13 @@ describe("Mac service release", () => {
     expect(() => verifyPinnedRelease(pin, release, files.slice(1))).toThrow();
   });
 
-  test("binds the web page, daemon, shim and six detached jobs to one revision", () => {
+  test("binds the web page, daemon, shim and seven detached jobs to one revision", () => {
     const files = inventory();
     const manifest = makeMacRelease(input, files, generated);
     expect(manifest.commit).toBe(commit);
     expect(manifest.files.map((file) => file.path)).toContain("dist/mcp-shim.js");
-    expect(manifest.files.filter((file) => file.path.startsWith("dist/ops/"))).toHaveLength(6);
+    // Updating test expectation: idle Grok observation adds observe-grok-usage to macJobs.
+    expect(manifest.files.filter((file) => file.path.startsWith("dist/ops/"))).toHaveLength(7);
     expect(makeMacRelease(input, files.toReversed(), generated)).toEqual(manifest);
     expect(() => verifyMacRelease(manifest, files)).not.toThrow();
   });

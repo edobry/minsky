@@ -681,6 +681,13 @@ read stops the timer. Returning to the tab or reconnecting checks again.
 For a missing reading, check that the unified 2.x CLI is installed and
 signed in with `grok login` on the host.
 
+Enrolled local Ops also runs `observe-grok-usage.ts` every five minutes
+while chats and Conductor are idle. That child waits for the Grok client
+and its helper to exit before the next read. A missing identity, unknown
+trial or cleanup witness leaves Grok unavailable. The scheduled renewal is
+a cue to check, never a refill. One normalized change is stored for the
+coordinator. Claude and Codex keep their own clocks and holds.
+
 **Not counted** beside a positive Grok balance can mean the CLI did not
 confirm that pay-as-you-go is disabled. When billing is unverified,
 Conductor shows the CLI’s pay-as-you-go reading if available. Even when

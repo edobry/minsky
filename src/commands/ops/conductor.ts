@@ -340,6 +340,19 @@ export function conductorLoops(
         20_000
       ),
     },
+    {
+      name: "capacity-grok-usage",
+      envPrefix: "CAPACITY_GROK_USAGE",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The Grok usage client can take 60s and historically 42s more to close its helper.
+      // Keep it off the 3s sampler. Five minutes leaves the 120s child deadline room.
+      defaultIntervalMs: 5 * MINUTE,
+      tick: createConductorTick(
+        () => spawnJob(command("observe-grok-usage.ts"), { ...options, ipc: () => {} }),
+        120_000
+      ),
+    },
   ];
   if ("pin" in config && refresh()) {
     // The child independently checks enrollment, binary and durable budget every tick.

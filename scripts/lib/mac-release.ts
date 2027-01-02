@@ -24,6 +24,7 @@ export const macJobs = [
   "notice-capacity",
   "check-codex-reset",
   "assess-codex-reset",
+  "observe-grok-usage",
   "refresh-claude-usage",
 ] as const;
 
