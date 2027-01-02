@@ -57,7 +57,9 @@ function independentHistory(reading: FleetReading | null) {
   function removeDependentRate<
     T extends { sources: readonly { route: string }[]; measured: unknown },
   >(row: T) {
-    return row.sources.some((s) => s.route === "claude") ? { ...row, measured: null } : row;
+    return row.sources.some((s) => s.route === "claude")
+      ? { ...row, measured: null, observedCoverage: undefined }
+      : row;
   }
   return "mix" in reading
     ? { ...reading, history: reading.history.map(removeDependentRate) }

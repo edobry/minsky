@@ -208,6 +208,24 @@ async function recorded(
   })();
 }
 
+function withholdStaleCurrent<
+  T extends {
+    history: readonly { measured: { validUntil: number } | null; observedCoverage?: unknown }[];
+  },
+>(fleet: T | null, checkedAt: number) {
+  const last = fleet?.history.at(-1);
+  if (!fleet || !last?.observedCoverage) return fleet;
+  if (last.measured && last.measured.validUntil > checkedAt) return fleet;
+  return {
+    ...fleet,
+    history: fleet.history.map((row, index) =>
+      index === fleet.history.length - 1
+        ? { ...row, measured: null, observedCoverage: undefined }
+        : row
+    ),
+  };
+}
+
 /** Complete the owner-checked Codex calculation before the caller fixes asOf.
  * The native read, the protected queue and both consumers share that instant. */
 export async function prepareConductorFleet(host: FleetHost) {
@@ -235,7 +253,8 @@ export async function prepareConductorFleet(host: FleetHost) {
       work: work?.work ?? null,
     });
     const checkedAt = host.now();
-    const { queue, fleet, native } = snapshot;
+    const { queue, native } = snapshot;
+    const fleet = withholdStaleCurrent(snapshot.fleet, checkedAt);
     const current =
       Number.isSafeInteger(checkedAt) &&
       checkedAt >= asOf &&

@@ -939,6 +939,157 @@ test("an appointment that expired while reading cannot produce a current offer",
   expect(result.fleet).toBeNull();
 });
 
+function acceptedJob(id: string, accepted: boolean, attempts: readonly string[] = [id]) {
+  return {
+    workUnit: id,
+    decision: id,
+    kind: "review",
+    size: "s",
+    accepted,
+    attempts,
+  };
+}
+
+async function censusHost(
+  update: (
+    census: NonNullable<NonNullable<Awaited<ReturnType<ReadFleetWork>>["work"]>["accepted"]>
+  ) => NonNullable<NonNullable<Awaited<ReturnType<ReadFleetWork>>["work"]>["accepted"]> | null = (
+    census
+  ) => census
+) {
+  const host = await matchedHost();
+  const readWork: ReadFleetWork = async (project, now) => {
+    const reading = await host.project.readWork(project, now);
+    if (!reading.work || !reading.authority?.roster) throw new Error("Missing protected work");
+    const mix = reading.work.forecast?.mix;
+    if (!mix) throw new Error("Missing mix");
+    const census = {
+      projectId,
+      revision: reading.authority.revision,
+      mix,
+      included: ["claude", "codex"] as const,
+      excluded: ["gemini", "other", "grok"] as const,
+      startAt: at - 60_000,
+      endAt: at,
+      reportedAt: at,
+      validUntil: expiresAt,
+      routes: [
+        {
+          route: "claude" as const,
+          complete: true,
+          jobs: [acceptedJob("claude-accepted", true, ["claude-accepted", "claude-retry"])],
+        },
+        {
+          route: "codex" as const,
+          complete: true,
+          jobs: [acceptedJob("codex-accepted", true), acceptedJob("codex-rejected", false)],
+        },
+      ],
+    };
+    return {
+      authority: {
+        ...reading.authority,
+        roster: {
+          mix,
+          included: ["claude", "codex"],
+          excluded: ["gemini", "other", "grok"],
+        },
+      },
+      work: { ...reading.work, accepted: update(census) },
+    };
+  };
+  return { ...host, project: { projectId, readWork } };
+}
+
+test("a complete independent census measures current accepted work without a new price", async () => {
+  await using host = await censusHost();
+  await using baselineHost = await matchedHost();
+  const baseline = await (await prepareConductorFleet(baselineHost))(at);
+  const read = await prepareConductorFleet(host);
+  const result = await read(at);
+  if (!result.fleet || !result.queue || !baseline.fleet || !baseline.queue)
+    throw new Error("Expected identified mix");
+  const pace = projectFleet(priceFleet(result.fleet).input)?.fleetPace;
+  const last = pace?.history.at(-1);
+  expect(last).toMatchObject({
+    endAt: at,
+    observedRate: { value: 120, basis: "measured", observedAt: at },
+    observedCoverage: {
+      mixId: pace?.mixId,
+      included: ["claude", "codex"],
+      excluded: ["gemini", "other", "grok"],
+      reportedAt: at,
+    },
+  });
+  expect(pace?.outlook[0]?.observedRate).toBeNull();
+  expect(pace?.outlook[0]).not.toHaveProperty("observedCoverage");
+  expect(result.queue.input.jobs).toEqual(baseline.queue.input.jobs);
+  const baselineRate = projectFleet(priceFleet(baseline.fleet).input)?.fleetPace.outlook[0]
+    ?.availableRate?.value;
+  if (baselineRate === undefined) throw new Error("Expected baseline supply");
+  expect(pace?.outlook[0]?.availableRate?.value).toBe(baselineRate);
+  const wire = JSON.stringify(pace);
+  expect(wire).not.toContain("claude-accepted");
+  expect(wire).not.toContain("claude-retry");
+  expect(wire).not.toContain("codex-rejected");
+});
+
+test("rejections alone establish zero and missing census keeps the current rate unknown", async () => {
+  await using zeroHost = await censusHost((census) => ({
+    ...census,
+    routes: [
+      { route: "claude", complete: true, jobs: [acceptedJob("claude-rejected", false)] },
+      { route: "codex", complete: true, jobs: [] },
+    ],
+  }));
+  const zero = await (await prepareConductorFleet(zeroHost))(at);
+  if (!zero.fleet) throw new Error("Expected identified mix");
+  expect(
+    projectFleet(priceFleet(zero.fleet).input)?.fleetPace.history.at(-1)?.observedRate?.value
+  ).toBe(0);
+  await using missing = await matchedHost();
+  const unknown = await (await prepareConductorFleet(missing))(at);
+  if (!unknown.fleet) throw new Error("Expected identified mix");
+  const history = projectFleet(priceFleet(unknown.fleet).input)?.fleetPace.history ?? [];
+  expect(history.every((row) => row.endAt < at || row.observedRate === null)).toBe(true);
+  expect(history.at(-1)?.observedCoverage).toBeUndefined();
+});
+
+test("an incomplete or expired census omits current coverage and keeps earlier history", async () => {
+  await using broken = await censusHost((census) => ({
+    ...census,
+    routes: census.routes.slice(0, 1),
+  }));
+  const omitted = await (await prepareConductorFleet(broken))(at);
+  if (!omitted.fleet) throw new Error("Expected identified mix");
+  expect(
+    projectFleet(priceFleet(omitted.fleet).input)?.fleetPace.history.at(-1)?.observedCoverage
+  ).toBeUndefined();
+  await using host = await censusHost();
+  let now = at;
+  const read = await prepareConductorFleet({ ...host, now: () => now });
+  const current = await read(at);
+  if (!current.fleet) throw new Error("Expected current measurement");
+  expect(
+    projectFleet(priceFleet(current.fleet).input)?.fleetPace.history.at(-1)?.observedCoverage
+  ).toBeDefined();
+  now = expiresAt;
+  const stale = await read(at);
+  expect(stale.fleet).toBeNull();
+  await using short = await censusHost((census) => ({ ...census, validUntil: at + 5 }));
+  let later = at;
+  const shortRead = await prepareConductorFleet({ ...short, now: () => later });
+  later = at + 5;
+  const expired = await shortRead(at);
+  if (!expired.fleet) throw new Error("Expected remaining outlook");
+  expect(
+    projectFleet(priceFleet(expired.fleet).input)?.fleetPace.history.at(-1)?.observedCoverage
+  ).toBeUndefined();
+  expect(
+    projectFleet(priceFleet(expired.fleet).input)?.fleetPace.history.at(-1)?.observedRate
+  ).toBeNull();
+});
+
 test("a single expired exemption lease does not suspend its independent neighbor", async () => {
   await using host = await matchedHost();
   let now = at;
