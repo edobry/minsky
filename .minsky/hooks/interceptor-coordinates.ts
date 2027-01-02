@@ -682,6 +682,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // only ever advisory: it has no deny path at all (mt#4494).
   ["warn-main-workspace-mutation", structuralInjector],
   ["warn-peer-task-activity", structuralInjector],
+  ["visible-chat-claim", structuralInjector],
   ["warn-stale-forward-reference", structuralInjector],
 
   // -------------------------------------------------------------------------

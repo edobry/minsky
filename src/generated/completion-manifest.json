@@ -8608,12 +8608,12 @@
             },
             {
               "flags": ["--last-messages"],
-              "description": "The last messages between the principal and you, word for word, oldest first. Only the last 6000 characters are used.",
+              "description": "The last messages between the principal and you, word for word, oldest first. Label each turn with Person, User, Eugene, Assistant, Agent or Claude, optionally with a timestamp or markdown. Unlabelled text and other speaker labels are checked as assistant lines. Only the last 6000 characters are used.",
               "takesValue": true
             },
             {
               "flags": ["--conversation-id"],
-              "description": "Id of the chat the message is for. Only written to the log.",
+              "description": "Id of the chat the message is for. Used to check assistant lines in lastMessages against visible transcript text, and written to the log.",
               "takesValue": true
             },
             {

@@ -242,6 +242,7 @@ bootstrap requirement.
 | `unrendered-result-field-scan.ts`               | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | side-effecting (recorder)                                     | plant | advisory   |
 | `validate-task-spec.ts`                         | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read)                               | decides-only (derived: no fs write, no spawn)                 | plant | —          |
 | `verify-subagent-model.ts`                      | standalone-hook  | decideModelCheck                                                                                | side-effecting (derived: writes fs / spawns)                  | plant | —          |
+| `visible-chat-claim.ts`                         | standalone-hook  | runCheck, visibleTextsInWindow                                                                  | side-effecting (injector+recorder)                            | plant | advisory   |
 | `wall-of-text-detector.ts`                      | dispatcher-guard | measureWallOfText, findOpeningPromptIndex                                                       | side-effecting (recorder)                                     | plant | preference |
 | `warn-main-workspace-mutation.ts`               | standalone-hook  | parseModifiedTracked, decideMutation, buildAdvisory                                             | side-effecting (injector+recorder)                            | plant | advisory   |
 
@@ -494,6 +495,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `turn-end-own-work-check.ts`                  | movable        | yes         |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
 | `turn-end-unwaited-ask-check.ts`              | movable        | yes         |
+| `visible-chat-claim.ts`                       | movable        | no          |
 | `two-strikes-record.ts`                       | movable        | no          |
 | `unchecked-unknown.ts`                        | immovable      | —           |
 | `warn-bare-prohibition-dispatch.ts`           | already-domain | —           |

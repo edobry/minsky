@@ -27,6 +27,17 @@ import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilitie
  */
 const CROSS_CUTTING_ARG_KEYS: ReadonlySet<string> = new Set(["debug", "json"]);
 
+/** principal.compose lastMessages can hold unverified assistant prose — never log it verbatim. */
+export function argsForExecutionLog(
+  methodName: string,
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  if (methodName !== "principal.compose" && methodName !== "principal_compose") return args;
+  const lastMessages = args["lastMessages"];
+  if (typeof lastMessages !== "string") return args;
+  return { ...args, lastMessages: `[omitted ${lastMessages.length} chars]` };
+}
+
 /**
  * Walk through common Zod wrappers to reach an object shape (mt#2778, PR
  * #1911 R1 BLOCKING): a tool registered with a WRAPPED object schema —
@@ -530,7 +541,7 @@ export class CommandMapper {
           const input = review ? readArgs(args) : undefined;
           this.executionLog.debug(`Executing MCP command${suffix}`, {
             methodName: normalizedName,
-            ...(!review && { args: args || {} }),
+            ...(!review && { args: argsForExecutionLog(normalizedName, args || {}) }),
             hasProjectContext: !!capturedContext,
           });
           validating = false;
@@ -553,7 +564,7 @@ export class CommandMapper {
           this.executionLog.error(`MCP command execution failed${suffix}`, {
             methodName: normalizedName,
             error: getLoggableErrorSummary(error),
-            ...(!review && { args: args || {} }),
+            ...(!review && { args: argsForExecutionLog(normalizedName, args || {}) }),
           });
           throw error;
         }

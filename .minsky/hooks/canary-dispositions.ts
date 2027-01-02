@@ -297,6 +297,7 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
   ["warn-main-workspace-mutation", pending()],
   ["warn-peer-task-activity", pending()],
   ["warn-stale-forward-reference", pending()],
+  ["visible-chat-claim", pending()],
 ]);
 
 // ---------------------------------------------------------------------------
@@ -367,6 +368,7 @@ export const FIRE_LOG_INSTRUMENTATION: ReadonlyMap<string, FireLogInstrumentatio
   ["ask-permission-bridge", INSTRUMENTED_BY_5081],
   ["block-github-mcp-pr-writes", INSTRUMENTED_BY_5081],
   ["bridge-memory-retirement", INSTRUMENTED_BY_5081],
+  ["visible-chat-claim", INSTRUMENTED_BY_5081],
   ["check-prompt-watermark", INSTRUMENTED_BY_5081],
   ["deploy-verification-after-merge", INSTRUMENTED_BY_5081],
   ["drive-pr-to-convergence", INSTRUMENTED_BY_5081],

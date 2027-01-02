@@ -20,6 +20,13 @@ import { join } from "node:path";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
 import { buildComposeArgv, buildComposeInput, type ComposeSheet } from "./compose-instructions";
+import {
+  parseLastMessages,
+  verifyLastMessages,
+  type LastMessagesCheck,
+  type VisibleChatEvidence,
+} from "./visible-chat";
+import type { VisibleChatReader } from "./visible-transcript";
 
 /** The agent is answered after this long, composed or not. */
 export const COMPOSE_TIMEOUT_MS = 45_000;
@@ -107,12 +114,14 @@ export interface ComposeDeps {
   removeWorkDir: (dir: string) => Promise<void>;
   now: () => number;
   logEvent: (fields: ComposeLogFields) => void;
+  /** Restricted to the named conversation. Missing means evidence is unavailable. */
+  readVisibleChat?: VisibleChatReader;
 }
 
 export interface ComposeRequest {
   sheet: ComposeSheet;
   lastMessages: string;
-  /** The chat the message is for. Only logged. */
+  /** The chat the message is for. Drives visible-chat verification and is logged. */
   conversationId?: string;
   signal?: AbortSignal;
 }
@@ -125,6 +134,7 @@ export type ComposeResult =
       inputTokens: number;
       outputTokens: number;
       model: string | null;
+      lastMessagesCheck?: LastMessagesCheck;
     }
   | {
       composed: false;
@@ -135,6 +145,7 @@ export type ComposeResult =
       inputTokens: number | null;
       outputTokens: number | null;
       model: string | null;
+      lastMessagesCheck?: LastMessagesCheck;
     };
 
 /** The part of a started process the run needs. */
@@ -308,6 +319,32 @@ function readRun(run: ComposeRunResult): Outcome {
   };
 }
 
+async function evidenceFor(
+  request: ComposeRequest,
+  deps: ComposeDeps
+): Promise<VisibleChatEvidence> {
+  if (request.signal?.aborted) return { status: "unavailable", reason: "cancelled" };
+  const conversationId = request.conversationId?.trim();
+  if (!conversationId) return { status: "unavailable", reason: "no conversation id" };
+  if (!deps.readVisibleChat) return { status: "unavailable", reason: "no evidence reader" };
+  return deps.readVisibleChat(conversationId);
+}
+
+async function verifiedRequest(
+  request: ComposeRequest,
+  deps: ComposeDeps
+): Promise<{ request: ComposeRequest; check?: LastMessagesCheck }> {
+  const hasAssistant = parseLastMessages(request.lastMessages).some(
+    (entry) => entry.role === "assistant"
+  );
+  if (!hasAssistant) return { request };
+  const verified = verifyLastMessages(request.lastMessages, await evidenceFor(request, deps));
+  return {
+    request: { ...request, lastMessages: verified.forWriter },
+    check: verified.check,
+  };
+}
+
 async function runWriter(request: ComposeRequest, deps: ComposeDeps): Promise<Outcome> {
   let workDir: string;
   try {
@@ -350,7 +387,8 @@ export async function composeMessage(
   deps: ComposeDeps
 ): Promise<ComposeResult> {
   const startedMs = deps.now();
-  const outcome = await runWriter(request, deps);
+  const verified = await verifiedRequest(request, deps);
+  const outcome = await runWriter(verified.request, deps);
   const seconds = Math.round((deps.now() - startedMs) / 100) / 10;
   deps.logEvent({
     event: COMPOSE_LOG_EVENT,
@@ -362,6 +400,7 @@ export async function composeMessage(
     outputTokens: outcome.outputTokens,
     model: outcome.model,
   });
+  const check = verified.check ? { lastMessagesCheck: verified.check } : {};
   if (!outcome.ok) {
     return {
       composed: false,
@@ -371,6 +410,7 @@ export async function composeMessage(
       inputTokens: outcome.inputTokens,
       outputTokens: outcome.outputTokens,
       model: outcome.model,
+      ...check,
     };
   }
   return {
@@ -380,5 +420,6 @@ export async function composeMessage(
     inputTokens: outcome.inputTokens,
     outputTokens: outcome.outputTokens,
     model: outcome.model,
+    ...check,
   };
 }

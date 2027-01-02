@@ -30,21 +30,25 @@ On the command line the first part is the argument and the others are options:
 `--name=text` and put `--` before the argument, because a text that starts with `-` is otherwise
 read as an option.
 
-| Parameter        | Part of the sheet                                                                         |
-| ---------------- | ----------------------------------------------------------------------------------------- |
-| `asked`          | 1. What Eugene last asked or wanted, in their words.                                      |
-| `trueNow`        | 2. What is true now (facts, with numbers and links that matter).                          |
-| `decisions`      | 3. Decisions made for Eugene, each with its reason, and what else was possible.           |
-| `needed`         | 4. What is needed from Eugene, with choices.                                              |
-| `problems`       | 5. What went wrong, what is not checked, what is still open.                              |
-| `words`          | 6. Words Eugene may not know, each with a plain explanation.                              |
-| `lastMessages`   | The last messages between the principal and the agent. The last 6000 characters are used. |
-| `conversationId` | Optional. The chat the message is for. Only logged.                                       |
+| Parameter        | Part of the sheet                                                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `asked`          | 1. What Eugene last asked or wanted, in their words.                                                                                                       |
+| `trueNow`        | 2. What is true now (facts, with numbers and links that matter).                                                                                           |
+| `decisions`      | 3. Decisions made for Eugene, each with its reason, and what else was possible.                                                                            |
+| `needed`         | 4. What is needed from Eugene, with choices.                                                                                                               |
+| `problems`       | 5. What went wrong, what is not checked, what is still open.                                                                                               |
+| `words`          | 6. Words Eugene may not know, each with a plain explanation.                                                                                               |
+| `lastMessages`   | The last messages between the principal and the agent. The last 6000 characters are used.                                                                  |
+| `conversationId` | Optional. The chat the message is for. Assistant lines in `lastMessages` are checked against visible transcript text from this chat, and the id is logged. |
 
 All six parts are required; an empty part is written as "None".
 
 On success the result carries `composed: true`, `message`, `seconds`, `inputTokens`,
-`outputTokens` and `model` (the model the CLI says it ran).
+`outputTokens` and `model` (the model the CLI says it ran). When `lastMessages` contains
+assistant entries, the result also carries `lastMessagesCheck`: `evidence` is `checked` or
+`unavailable`, and `withheldAssistantPositions` lists the 1-based entries that were not given
+to the writer. The withheld text is not copied into the result or into a warning. MCP debug
+logging omits the raw `lastMessages` body; the compose event log carries only metadata.
 
 On any failure the result carries `composed: false`, a `reason`, a `detail`, `seconds` and the
 error text `Not composed (<reason>: <detail>). Post your own message.` It also carries
@@ -132,9 +136,9 @@ to be stored some other way; that is not built.
 This line carries no part of the sheet, of the last messages or of the composed message.
 
 That holds for this line only. When the server's log level is debug, the MCP layer logs every
-tool call's arguments, and it masks them by key name. None of this tool's parameter names are
-masked, so at debug level the whole sheet and the last messages are written to the server's log.
-At the default level (info) they are not.
+tool call's arguments, and it masks them by key name. At debug level the sheet parts are still
+logged, but `lastMessages` is replaced by a length placeholder. At the default level (info)
+they are not.
 
 ## Limits
 

@@ -40,6 +40,8 @@ import {
   type TelegramTopicDb,
 } from "@minsky/domain/notify/principal-channel";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import { trySqlDatabase } from "./resolve-sql-database";
+import { createStoredVisibleChatReader } from "@minsky/domain/principal/visible-transcript";
 import {
   COMPOSE_TIMEOUT_MS,
   composeMessage,
@@ -104,13 +106,17 @@ const principalComposeParams = {
   lastMessages: {
     schema: z.string().trim().min(1),
     description:
-      "The last messages between the principal and you, word for word, oldest first. Only the " +
-      `last ${COMPOSE_LAST_MESSAGES_LIMIT} characters are used.`,
+      "The last messages between the principal and you, word for word, oldest first. Label each " +
+      "turn with Person, User, Eugene, Assistant, Agent or Claude, optionally with a timestamp " +
+      "or markdown. Unlabelled text and other speaker labels are checked as assistant lines. " +
+      `Only the last ${COMPOSE_LAST_MESSAGES_LIMIT} characters are used.`,
     required: true,
   },
   conversationId: {
     schema: z.string().optional(),
-    description: "Id of the chat the message is for. Only written to the log.",
+    description:
+      "Id of the chat the message is for. Used to check assistant lines in lastMessages " +
+      "against visible transcript text, and written to the log.",
     required: false,
   },
   json: CommonParameters.json,
@@ -275,6 +281,17 @@ export function registerPrincipalCommands(
     category: CommandCategory.PRINCIPAL,
     parameters: principalComposeParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
+      const readVisibleChat = ctx?.container
+        ? async (conversationId: string) => {
+            if (ctx.callSignal?.aborted) {
+              return { status: "unavailable" as const, reason: "cancelled" };
+            }
+            const db = await trySqlDatabase(ctx.container, "principal.compose");
+            if (!db) return { status: "unavailable" as const, reason: "no database" };
+            return createStoredVisibleChatReader(db)(conversationId);
+          }
+        : undefined;
+
       const result = await composeMessage(
         {
           sheet: sheetOf(params),
@@ -282,12 +299,23 @@ export function registerPrincipalCommands(
           ...(params.conversationId === undefined ? {} : { conversationId: params.conversationId }),
           ...(ctx?.callSignal ? { signal: ctx.callSignal } : {}),
         },
-        composeDeps
+        {
+          ...composeDeps,
+          ...(readVisibleChat ? { readVisibleChat } : {}),
+        }
       );
       const human = !params.json && ctx?.format !== "json";
 
       if (result.composed) {
-        if (human) log.cli(result.message);
+        if (human) {
+          const withheld = result.lastMessagesCheck?.withheldAssistantPositions ?? [];
+          if (withheld.length > 0) {
+            log.cli(
+              `Some assistant lines in lastMessages were withheld from the writer (positions ${withheld.join(", ")}); only verified visible chat text was used.`
+            );
+          }
+          log.cli(result.message);
+        }
         return {
           ...(human ? { printed: true } : {}),
           success: true,
@@ -297,6 +325,7 @@ export function registerPrincipalCommands(
           inputTokens: result.inputTokens,
           outputTokens: result.outputTokens,
           model: result.model,
+          ...(result.lastMessagesCheck ? { lastMessagesCheck: result.lastMessagesCheck } : {}),
         };
       }
 
@@ -314,6 +343,7 @@ export function registerPrincipalCommands(
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,
         model: result.model,
+        ...(result.lastMessagesCheck ? { lastMessagesCheck: result.lastMessagesCheck } : {}),
         error,
       };
     },

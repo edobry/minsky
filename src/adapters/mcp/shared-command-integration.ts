@@ -5,7 +5,7 @@
  * with the MCP command mapper, eliminating the need for manual command duplication.
  */
 
-import type { CommandMapper } from "../../mcp/command-mapper";
+import { argsForExecutionLog, type CommandMapper } from "../../mcp/command-mapper";
 import type { DiscoveryScope } from "../../mcp/discovery-catalog";
 import {
   isPublicReviewCommand,
@@ -670,7 +670,7 @@ export function registerSharedCommandsWithMcp(
               : undefined;
             executionLog.debug(
               `[MCP] Starting command execution: ${command.id}`,
-              review ? {} : { args: redact(args) }
+              review ? {} : { args: redact(argsForExecutionLog(command.id, args ?? {})) }
             );
             // Create execution context for shared command.
             // MCP is a structured-data interface — always use JSON format so
@@ -745,7 +745,7 @@ export function registerSharedCommandsWithMcp(
             }
             if (!review) {
               executionLog.debug(`[MCP] Processing args: ${command.id}`, {
-                filteredArgs: redact(filteredArgs),
+                filteredArgs: redact(argsForExecutionLog(command.id, filteredArgs)),
               });
             }
 
@@ -776,7 +776,7 @@ export function registerSharedCommandsWithMcp(
             }
             if (!review) {
               executionLog.debug(`[MCP] Converted parameters: ${command.id}`, {
-                parameters: redact(parameters),
+                parameters: redact(argsForExecutionLog(command.id, parameters)),
               });
             }
 
@@ -793,7 +793,11 @@ export function registerSharedCommandsWithMcp(
 
             // Execute the shared command (no timeout - debug actual hang)
             executionLog.debug(`[MCP] About to execute command: ${command.id}`);
-            if (!review) executionLog.debug(`[MCP] Parameters being passed:`, redact(parameters));
+            if (!review)
+              executionLog.debug(
+                `[MCP] Parameters being passed:`,
+                redact(argsForExecutionLog(command.id, parameters))
+              );
             // Re-use safeDebugContext (container already stripped, already
             // redacted) for the second log site.
             debugContextLog(`[MCP] Context being passed:`, { context: safeDebugContext });

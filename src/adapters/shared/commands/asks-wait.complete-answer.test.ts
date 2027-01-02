@@ -364,3 +364,28 @@ describe("keeping the decision and all the operator's words together", () => {
     expectNoAnswer(await ask.claim(), "unarmed");
   });
 });
+
+describe("question in the operator note after a successful claim (mt#7031)", () => {
+  test("a claimed answer whose note asks a question adds chat-first guidance", async () => {
+    const ask = await example();
+    await ask.answer({
+      responder: "operator",
+      payload: YES,
+      note: "Are there any downsides? That seems fine, right?",
+    });
+
+    const claimed = await ask.claim();
+    expect(claimed).toHaveProperty(
+      "questionInNote",
+      expect.stringMatching(/answer it in the chat before any other work/i)
+    );
+  });
+
+  test("a claimed answer whose note does not ask a question adds no extra line", async () => {
+    const ask = await example();
+    await ask.answer({ responder: "operator", payload: YES, note: "ok" });
+
+    const claimed = await ask.claim();
+    expect(claimed).not.toHaveProperty("questionInNote");
+  });
+});
