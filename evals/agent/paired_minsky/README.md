@@ -143,8 +143,58 @@ falsifying test output inside the Bun process. Keep the evidence private.
 It records changed paths and digests, not a recoverable source patch. Capture
 any needed submission before leaving the context.
 
-A completed assertion failure or TypeScript diagnostic is unsolved. Infrastructure
-errors, rejected paths, abnormal exits or incomplete test inventories are invalid.
-Treat exceptions during preparation, client teardown or cleanup as invalid too.
-Retry with a new private root after correcting the cause. Never fall back to
-running the grader outside the sandbox.
+## How the historical grader counts a submission
+
+Both conditions use the same grader. A TypeScript diagnostic or an assertion
+failure is a miss. The grader also keeps the miss when a submission throws,
+times out, prints a fake diagnostic or stops Bun early. An ambiguous attempt
+gets no partial credit. An ordinary assertion failure with a complete report
+keeps the count of passed tests.
+
+The grader checks the held files and test inventory against the frozen study.
+For the final command, a private Bun configuration prepends a passive loader
+observer. The grader checks its parsed contents against the original test
+configuration plus that observer. It preserves the order Bun uses for the
+configured preloads and the explicit DOM and setup flags. A final preload
+registers test callbacks after that setup. Both scripts and the configuration
+live under the protected `.git` directory of the disposable checkout.
+
+The grader runs the submission first. A working submission can repair a
+startup fault in the original project. Once setup finishes, only the submitted
+run supplies the test outcome. No additional control runs for such a result.
+
+A private observer records startup and detects when a preload reaches a
+changed module. If startup stops there or a deletion could have prevented
+resolution, the grader opens a separate authenticated copy of the unchanged
+project and a fresh home under the same sandbox. This diagnostic control
+runs the same setup with the same flags and test paths. It observes whether
+setup needs a module the submission deleted. A trusted final preload stops
+before any held tests run. The control has its own per-process limit.
+
+An incomplete startup counts as a miss only when the observer started,
+the independent control passed and one of these observations links the
+failure to the submitted changes. Otherwise it invalidates the run.
+After successful setup, the last preload marks readiness before loading
+the held tests. The same private pipe
+records test entry, exit and the last suite hook. The parent drains it alongside
+the console through the original deadline. Malformed console bytes after an
+attempt preserve the raw digest and get no credit. The parent reaps the leader
+and verifies that the process group disappeared within two seconds of sending
+the termination signal. Returning from the grader requires this check even
+when descendants closed the output descriptors.
+
+A solve requires every lifecycle event in order, normal process completion,
+the exact frozen names, file counts and assertion evidence, and a clean Bun
+report. Console text alone cannot provide the lifecycle events.
+
+Missing startup evidence, changed trusted inputs, a broken collector, excess
+output and teardown faults invalidate the run. A transcript without a trusted
+start record retains the strict standalone parser rules. Record the result,
+correct the cause and prepare a new private root before any authorized retry.
+Keep the sandbox on.
+
+The pipe separates console output from lifecycle evidence. Candidate code
+and the hooks still share the Bun process. The mechanism cannot authenticate
+events against a deliberate in-process forgery. The synthetic fixture checks
+the installed Bun. Verify the frozen binary and its suite-specific preloads
+separately before relying on that combination.

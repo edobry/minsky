@@ -53,7 +53,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -77,9 +77,14 @@ import {
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
-import { CODEX_HARNESS, ConversationHarnessConflict, isSidecarLineType } from "./transcript-source";
+import {
+  SUPPLIED_HARNESSES,
+  isSuppliedHarness,
+  ConversationHarnessConflict,
+  isSidecarLineType,
+} from "./transcript-source";
 import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder";
-import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
+import { classifyWriteOutcome, writeStoredTurnsForIngest, writeTailTurns } from "./turn-writer";
 import {
   appendAllWaitingLines,
   appendWaitingLines,
@@ -193,7 +198,7 @@ async function checkFileOwner(db: PostgresJsDatabase, id: ConversationId) {
     .from(agentTranscriptsTable)
     .where(eq(agentTranscriptsTable.agentSessionId, id))
     .limit(1);
-  if (owner?.harness === CODEX_HARNESS) throw new ConversationHarnessConflict();
+  if (isSuppliedHarness(owner?.harness)) throw new ConversationHarnessConflict();
 }
 
 /**
@@ -287,6 +292,20 @@ export interface SpawnsExtractor {
  */
 export interface ToolCallProjector {
   runForSession(agentSessionId: string, fromTurn?: number): Promise<ToolCallProjectionRunResult>;
+}
+
+/** Hold the same lock as a standalone rebuild from the first turn read
+ * through the last projection write. Use the transaction's connection so a
+ * single-connection pool can make progress. File ingestion has already
+ * committed its turns and can retry a failed projection independently. */
+function fileProjector(db: PostgresJsDatabase): ToolCallProjector {
+  return {
+    runForSession: (id, fromTurn) =>
+      db.transaction(async (tx) => {
+        await lockChat(tx, id);
+        return new ToolCallProjectionPipeline(tx, "file-ingest").runForSession(id, fromTurn);
+      }),
+  };
 }
 
 /**
@@ -406,7 +425,7 @@ export class AgentTranscriptIngestService {
      * `ToolCallProjectionPipeline` bound to `db`. Override only from tests —
      * mirrors `spawnsExtractor` immediately above.
      */
-    private readonly toolCallProjector: ToolCallProjector = new ToolCallProjectionPipeline(db),
+    private readonly toolCallProjector: ToolCallProjector = fileProjector(db),
     /**
      * Injectable warn sink (mt#3628), defaulting to the real shared logger's
      * `warn`. Exists so tests can observe an emission (the missing-genuine-model,
@@ -479,7 +498,7 @@ export class AgentTranscriptIngestService {
         .limit(1);
 
       hadOwner = rows.length > 0;
-      if (rows[0]?.harness === CODEX_HARNESS || harness === CODEX_HARNESS) {
+      if (isSuppliedHarness(rows[0]?.harness) || isSuppliedHarness(harness)) {
         return { ingested: 0, error: new ConversationHarnessConflict() };
       }
 
@@ -528,9 +547,8 @@ export class AgentTranscriptIngestService {
     }
 
     // ── 2. Stream new lines ──────────────────────────────────────────────────
-    // Source yields all retained types (user/assistant/attachment/system per
-    // `RETAINED_TYPES` in claude-code-transcript-source). The ingest routes
-    // them to two destinations:
+    // The source decides which lines to retain. Sidecars and queue operations
+    // can pass that filter without going to either of these destinations:
     //   - user/assistant turn content, and the messages the principal typed while the
     //     chat worked (mt#5947, `belongsInTranscript`) → `agent_transcripts.transcript` jsonb
     //     (backwards-compat for existing turn-extractor / FTS / summary etc.)
@@ -1002,7 +1020,7 @@ export class AgentTranscriptIngestService {
     let unfinished: Error | undefined;
     if (changedFromTurn === null) {
       try {
-        const stored = await writeStoredTurns(this.db, agentSessionId);
+        const stored = await writeStoredTurnsForIngest(this.db, agentSessionId);
         const writeResult = stored.result;
         persistedCwd = stored.cwd;
         // mt#3514: derive the degraded/ok verdict from classifyWriteOutcome
@@ -1125,9 +1143,8 @@ export class AgentTranscriptIngestService {
     // (never the idempotent-no-op early return at step 2), matching step 4d's
     // incremental-by-construction rationale. Idempotent (upserts on
     // (agent_session_id, turn_index, ordinal)) and already defensive
-    // internally — `runForSession` catches its own query/insert failures, logs,
-    // and returns a zeroed result rather than throwing — so this try/catch is a
-    // last-resort backstop only, matching the step 4d posture immediately above.
+    // internally. The default projector rejects its own transaction on failure.
+    // Keep either a thrown error or a reported failure for the next ingest.
     try {
       const projected = await this.toolCallProjector.runForSession(
         agentSessionId,
@@ -1383,7 +1400,7 @@ export class AgentTranscriptIngestService {
         .where(
           and(
             eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId),
-            ne(agentTranscriptsTable.harness, CODEX_HARNESS),
+            notInArray(agentTranscriptsTable.harness, [...SUPPLIED_HARNESSES]),
             // mt#3836: compare a canonical STRING, not the array itself.
             //
             // Interpolating a JS array into a `sql` template does NOT bind a
@@ -1504,7 +1521,7 @@ export class AgentTranscriptIngestService {
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
           // A competing writer's conversation cannot inherit this file's failure.
-          setWhere: ne(agentTranscriptsTable.harness, CODEX_HARNESS),
+          setWhere: notInArray(agentTranscriptsTable.harness, [...SUPPLIED_HARNESSES]),
           set: {
             ingestFailureCount: sql`${agentTranscriptsTable.ingestFailureCount} + 1`,
             ingestLastError: message,

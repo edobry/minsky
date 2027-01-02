@@ -9,10 +9,16 @@ import signal
 import stat
 import subprocess
 import time
+import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 from shlex import quote as shell_quote
 from tempfile import TemporaryDirectory
+
+if __package__:
+    from .paired_minsky_process import Observation, observe
+else:
+    from paired_minsky_process import Observation, observe
 
 # Trust anchor for the original frozen study, including the plans, Git tree
 # listings, archive bytes, control patches and the manifest with the cache hash.
@@ -20,6 +26,7 @@ INDEX = "70a5d397c57fea3906eda9812ebdf8cdebd63fa1929f5d74f7deaa297d2e4733"
 MODULES = "node_modules"
 NATIVE_TSGO = Path("@typescript/native-preview-darwin-arm64/lib/tsgo")
 TIMEOUT = 90  # Same per-process budget as the calibration.
+OUTPUT_LIMIT = 20_000_000
 WEB = "src/cockpit/web/tsconfig.json"
 DOM = ["--preload", "./tests/dom-setup.ts", "--preload", "./tests/setup.ts",
        "--path-ignore-patterns=services/**", "--path-ignore-patterns=src/cockpit/web/dist/**"]
@@ -245,7 +252,8 @@ def verdict(log, code, names, suites):
             != [(str(required), str(suites))]
             or re.findall(r"^ *(\d+) pass$", log, re.M) != [str(passed)]
             or re.findall(r"^ *(\d+) fail$", log, re.M) != [str(len(fails))]
-            or len(assertions) != 1 or int(assertions[0]) < required
+            # Bound the decimal field before parsing. Even an unsigned 64-bit count fits in 20 digits.
+            or len(assertions) != 1 or len(assertions[0]) > 20 or int(assertions[0]) < required
             or len(errors) != len(fails)
             or any(not e.startswith(("expect(received)", "Received value must be ")) for e in errors)
             or re.search(r"^(?:\w+Error:|Unhandled| *\d+ (?:errors?|skip|todo)\b)"
@@ -253,6 +261,48 @@ def verdict(log, code, names, suites):
         return invalid("abnormal Bun exit, diagnostics or incomplete test inventory", required, evidence)
     return dict(outcome="unsolved" if fails else "solved", passed=passed, required=required,
                 reason="assertion failures" if fails else "all checks passed", evidence=evidence)
+
+
+def attempted_verdict(run, names, suites, *, setup=None):
+    """Only the bounded launcher can supply the separate lifecycle observation."""
+    if not isinstance(run, Observation):
+        # A bare transcript from a legacy injected runner has no independent start evidence.
+        code, log = run
+        return verdict(log, code, names, suites)
+
+    marks = run.marks
+    required = len(names)
+    # P proves the observer loaded. C records a changed module reached by
+    # setup. On the clean tree we watch specifically for removed modules,
+    # which cannot emit C when Bun attempts to resolve them after deletion.
+    started = marks.removeprefix(b"P")
+    lifecycle = started.removeprefix(b"C")
+    early = (marks in (b"P", b"PC") and setup is not None
+             and (started == b"C" or setup.marks == b"PCS"))
+    check(early or lifecycle.startswith(b"S"), "Bun test environment did not attest start")
+    check(not lifecycle[1:].strip(b"BEA"), "invalid Bun lifecycle marker")
+    result = verdict(run.log, run.code, names, suites)
+    evidence = result["evidence"]
+    evidence.update(attempted=True, timed_out=run.timed_out, completed_tests=marks.count(b"E"),
+                    lifecycle_sha256=hashlib.sha256(marks).hexdigest())
+    evidence.update(log_decoded=run.undecodable_sha256 is None, setup_submission=started.startswith(b"C"))
+    if setup is not None:
+        evidence.update(setup_control=True, deleted_preload=setup.marks == b"PCS",
+                        setup_log_sha256=hashlib.sha256(setup.log.encode()).hexdigest())
+    if run.undecodable_sha256 is not None:
+        evidence["log_sha256"] = run.undecodable_sha256
+    if run.timed_out:
+        reason = "submission timeout"
+    elif run.undecodable_sha256 is not None:
+        reason = "undecodable submission output"
+    elif lifecycle != b"S" + b"BE" * required + b"A":
+        reason = "incomplete test execution after start"
+    elif result["outcome"] == "invalid":
+        reason = "submission failed to produce an exact Bun result"
+    else:
+        return result
+    # Partial or noisy rows cannot establish a passed count, even on exit zero.
+    return dict(outcome="unsolved", reason=reason, passed=0, required=required, evidence=evidence)
 
 
 def module_stamp(modules):
@@ -328,7 +378,75 @@ PROFILE = """
 """
 
 
-def run_checked(tree, cache, home, argv):
+# A protected preload can itself import a submitted application module.
+# Observe that boundary without replacing the module, resolver or loader.
+ENTRY = r"""import { writeSync } from "node:fs";
+writeSync(MARKER_FD, "P");
+const changed = new Set(CHANGED_FILES);
+let observing = true;
+Bun.plugin({
+  name: "historical-setup-observer",
+  setup(build) {
+    build.onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
+      if (observing && changed.has(path)) {
+        observing = false;
+        writeSync(MARKER_FD, "C");
+      }
+    });
+  },
+});
+export function ready() { observing = false; }
+"""
+
+# S begins test loading only after configured and explicit setup preloads.
+# B/E bracket each test, A is the final suite hook.
+LIFECYCLE = """import { ready } from "./grade-entry.js";
+import { beforeEach, afterEach, afterAll } from "bun:test";
+import { writeSync } from "node:fs";
+const mark = (event) => { writeSync(MARKER_FD, event); };
+beforeEach(() => mark("B"));
+afterEach(() => mark("E"));
+afterAll(() => mark("A"));
+ready();
+mark("S");
+"""
+
+
+# Only in the unchanged, independently extracted tree. Stop before any held
+# tests run. The candidate is never executed to diagnose its own failure.
+SETUP_ONLY = """import { ready } from "./grade-entry.js";
+import { writeSync } from "node:fs";
+ready();
+writeSync(MARKER_FD, "S");
+process.exit(0);
+"""
+
+
+def observed_config(tree):
+    """Prepend one passive observer in a private config, preserving Bun's configured preload order."""
+    config = tree / "bunfig.toml"
+    text = config.read_text(encoding="utf-8") if config.exists() else ""
+    expected = tomllib.loads(text)
+    test = expected.setdefault("test", {})
+    check(type(test) is dict, "invalid test configuration")
+    original = test.get("preload", [])
+    if type(original) is str:
+        original = [original]
+    check(type(original) is list and all(type(p) is str for p in original), "invalid suite preloads")
+    test["preload"] = ["./.git/grade-entry.js", *original]
+    line = "preload = " + json.dumps(test["preload"])
+    if "preload" in tomllib.loads(text).get("test", {}):
+        text, count = re.subn(r"(?m)^([ \t]*)preload\s*=[^\n]*$", lambda _: line, text)
+        check(count == 1, "ambiguous suite preloads")
+    elif re.search(r"(?m)^\s*\[test\]\s*(?:#.*)?$", text):
+        text = re.sub(r"(?m)^[ \t]*\[test\][^\n]*$", lambda m: m.group() + "\n" + line, text)
+    else:
+        text += "\n[test]\n" + line + "\n"
+    check(tomllib.loads(text) == expected, "test configuration drift")
+    return text
+
+
+def run_checked(tree, cache, home, argv, *, changes=(), setup_only=False):
     settings = dict(REPO=tree, CACHE=cache, HOME=home, FIXTURE=home / "minsky",
                     BUN=cache / "bin/bun",
                     TSGO=cache / MODULES / NATIVE_TSGO)
@@ -340,11 +458,27 @@ def run_checked(tree, cache, home, argv):
         args.extend(["-D", f"P{i}={path}"])
     parents = " ".join(f'(literal (param "P{i}"))' for i in range(len(ancestors)))
     profile = PROFILE + f"(allow file-read-metadata {parents})"
-    args.extend(["-p", profile, settings[argv[0]], *argv[1:]])
-    return bounded_run(args, tree, environment(home, cache))
+    args.extend(["-p", profile, settings[argv[0]]])
+    env = environment(home, cache)
+    if argv[:2] == ["BUN", "test"]:
+        def with_observer(fd):
+            changed = [str(tree / name) for name in changes]
+            entry = ENTRY.replace("MARKER_FD", str(fd)).replace("CHANGED_FILES", json.dumps(changed))
+            final = SETUP_ONLY if setup_only else LIFECYCLE
+            files = {"grade-entry.js": entry, "grade-lifecycle.js": final.replace("MARKER_FD", str(fd)),
+                     "grade.toml": observed_config(tree)}
+            for name, contents in files.items():
+                with (tree / ".git" / name).open("x", encoding="utf-8") as script:
+                    script.write(contents)
+            return [*args, "test", "--config=./.git/grade.toml", *argv[2:],
+                    "--preload", "./.git/grade-lifecycle.js"]
+
+        return observe(with_observer, tree, env, timeout=TIMEOUT, limit=OUTPUT_LIMIT,
+                       marker_limit=OUTPUT_LIMIT)
+    return bounded_run([*args, *argv[1:]], tree, env)
 
 
-def bounded_run(args, tree, env, *, limit=20_000_000):
+def bounded_run(args, tree, env, *, limit=OUTPUT_LIMIT):
     """Apply the calibration's maxBuffer while draining, even without newlines."""
     deadline = time.monotonic() + TIMEOUT
     output = bytearray()
@@ -385,12 +519,32 @@ def dependencies(tree, cache):
             (modules / path.name).symlink_to(path)
 
 
+def check_preloads(study, root, command, changes):
+    """Prove trusted setup works on the same base, flags and dependency cache."""
+    tree, home = root / "setup-base", root / "setup-home"
+    tree.mkdir()
+    home.mkdir()
+    study.extract(tree)
+    (tree / ".git").mkdir()
+    dependencies(tree, study.cache)
+    for name in study.tests:
+        path = tree / name
+        check(not path.exists(), "setup control test collision")
+        path.write_text('throw Error("past the setup boundary");', encoding="utf-8")
+    removed = [name for name, value in changes.items() if value is None]
+    control = run_checked(tree, study.cache, home, command, changes=removed, setup_only=True)
+    check(control.code == 0 and not control.timed_out and control.undecodable_sha256 is None
+          and control.marks in (b"PS", b"PCS"), "trusted preload startup failed")
+    return control
+
+
 class Case:
     dev = True
 
     def __init__(self, study, folder, *, runner=run_checked):
         self.run = runner
         self.study = study
+        self.held_inventory = (tuple(study.names), tuple(study.tests))
         self.folder = folder
         self.workspace = folder / "workspace"
         self.prompt = study.input("input/request.md").read_text().strip() + "\n" + INSTRUCTIONS
@@ -449,9 +603,11 @@ class Case:
     def grade(self):
         study = self.study
         evidence = dict(base=study.case["base"], pin=study.meta["pin"], types=[])
-        required = len(study.names)
+        required = len(self.held_inventory[0])
         stage = "dependencies"
         try:
+            check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
+                  "changed held test inventory")
             check(stat.S_ISDIR(self.workspace.lstat().st_mode), "workspace replaced")
             check(module_stamp(self.workspace / MODULES) == self.modules, "dependency edits")
             check(fingerprint(study.cache) == study.meta["deps"]["sha256"], "cache drift")
@@ -501,9 +657,19 @@ class Case:
                     shutil.copyfile(study.input("grade/" + name), path)
                 stage = "bun"
                 args = ["BUN", "test", "--timeout=15000", *study.flags]
-                code, log = self.run(tree, study.cache, home,
-                                        args + ["./" + name for name in study.tests])
-                result = verdict(log, code, study.names, len(study.tests))
+                command = args + ["./" + name for name in study.tests]
+                changes = evidence["changes"]
+                options = {"changes": changes} if self.run is run_checked else {}
+                run = self.run(tree, study.cache, home, command, **options)
+                setup = None
+                # A submission may repair the very module that kept the
+                # original suite from starting. Only diagnose a failed start.
+                if self.run is run_checked and (run.marks == b"PC" or
+                                                (run.marks == b"P" and None in changes.values())):
+                    setup = check_preloads(study, Path(temp), command, changes)
+                check((tuple(study.names), tuple(study.tests)) == self.held_inventory,
+                      "changed held test inventory")
+                result = attempted_verdict(run, study.names, len(study.tests), setup=setup)
                 result["evidence"].update(evidence)
                 return result
         except (ValueError, OSError, subprocess.SubprocessError, KeyError) as error:

@@ -54,6 +54,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { exec, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 import {
   detectIndexLock,
@@ -331,50 +332,64 @@ describe("lsof that succeeds and lists no holder", () => {
 });
 
 describe("repairIndexLock TOCTOU guard (PR #1986 R1)", () => {
+  function createLockRaceDeps(onInitialLiveness: () => Promise<void>) {
+    let interventionCount = 0;
+    const unexpectedErrors: unknown[] = [];
+
+    const deps = {
+      execAsync: async (command: string) => {
+        try {
+          if (command.startsWith("git -C ") && command.endsWith(" rev-parse --absolute-git-dir")) {
+            return await realExec(command);
+          }
+          if (command === `lsof -t -- ${safeShellQuote(lockPath)}`) {
+            // The initial holder check follows stat. Change the real file here so a
+            // failed host process lookup cannot skip the competing owner's action.
+            if (interventionCount === 0) {
+              interventionCount += 1;
+              await onInitialLiveness();
+            }
+            return { stdout: "", stderr: "" };
+          }
+          if (command.startsWith("ps -A")) {
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error("unexpected command during lock repair");
+        } catch (err) {
+          // The liveness check catches probe errors. Surface fixture failures in the test.
+          unexpectedErrors.push(err);
+          throw err;
+        }
+      },
+    };
+
+    return {
+      deps,
+      getInterventionCount: () => interventionCount,
+      unexpectedErrors,
+    };
+  }
+
   test("lock replaced between detection and removal is aborted, not removed", async () => {
     await writeFile(lockPath, "");
     const staleTime = new Date(Date.now() - (LOCK_STALE_THRESHOLD_MS + 60_000));
     await utimes(lockPath, staleTime, staleTime);
 
-    let swapped = false;
-    const deps = {
-      execAsync: async (command: string) => {
-        const result = await realExec(command);
-        // Trigger on the FIRST `ps` probe seen — NOT a hardcoded call-count
-        // (mt#2820 PR #1986 R2: a fixed count is an internal-implementation-
-        // detail assumption that isn't portable across environments/
-        // platforms where the exact lsof/ps call sequence can legitimately
-        // differ — e.g. lsof behaving differently, or an extra probe firing).
-        // `ps` always runs at least once inside the INITIAL detection (see
-        // checkLockLiveness), so the first sighting is guaranteed to land
-        // before repairIndexLock reaches its post-detection guard checks —
-        // exactly the "replaced mid-repair" window this test simulates.
-        if (!swapped && command.startsWith("ps -A")) {
-          swapped = true;
-          // Simulate a legitimate process replacing the lock in the window
-          // between our detection and our unlink: remove the diagnosed
-          // (stale) lock and create a NEW one at the same path — DIFFERENT
-          // content (non-empty, distinct size) and a FRESH (non-stale)
-          // mtime, so the replacement is unambiguously distinguishable on
-          // EVERY discriminator the guard checks (inode/device identity —
-          // primary; mtime and size — secondary), not solely on inode. This
-          // removes any dependency on a specific filesystem's inode-reuse
-          // timing (e.g. some tmpfs configurations reuse a just-freed inode
-          // number faster than others) — the guard must catch the swap via
-          // AT LEAST one signal on any POSIX filesystem.
-          await rm(lockPath, { force: true });
-          await writeFile(lockPath, "a fresh, legitimately-acquired lock\n");
-        }
-        return result;
-      },
-    };
+    const replacementContent = "a fresh, legitimately-acquired lock\n";
+    const { deps, getInterventionCount, unexpectedErrors } = createLockRaceDeps(async () => {
+      // A fresh mtime and a different size identify the replacement even on inode reuse.
+      await rm(lockPath);
+      await writeFile(lockPath, replacementContent);
+    });
 
     try {
       await expect(repairIndexLock({ repoPath, confirm: true }, deps)).rejects.toThrow(
         /replaced between detection and repair|modified between detection and repair/
       );
-      // The NEW ("legitimately re-acquired") lock must survive untouched.
+      expect(unexpectedErrors).toEqual([]);
+      expect(getInterventionCount()).toBe(1);
       expect(existsSync(lockPath)).toBe(true);
+      expect(await Bun.file(lockPath).text()).toBe(replacementContent);
     } finally {
       await rm(lockPath, { force: true });
     }
@@ -385,24 +400,18 @@ describe("repairIndexLock TOCTOU guard (PR #1986 R1)", () => {
     const staleTime = new Date(Date.now() - (LOCK_STALE_THRESHOLD_MS + 60_000));
     await utimes(lockPath, staleTime, staleTime);
 
-    // Trigger on the first `ps` probe seen (mt#2820 PR #1986 R2) — see the
-    // sibling test above for why a hardcoded call-count is not portable.
-    let removed = false;
-    const deps = {
-      execAsync: async (command: string) => {
-        const result = await realExec(command);
-        if (!removed && command.startsWith("ps -A")) {
-          removed = true;
-          await rm(lockPath, { force: true });
-        }
-        return result;
-      },
-    };
+    const { deps, getInterventionCount, unexpectedErrors } = createLockRaceDeps(async () => {
+      await rm(lockPath);
+    });
 
     try {
       const result = await repairIndexLock({ repoPath, confirm: true }, deps);
+      expect(unexpectedErrors).toEqual([]);
+      expect(getInterventionCount()).toBe(1);
+      expect(result.lockPath).toBe(lockPath);
       expect(result.removed).toBe(false);
       expect(result.reason).toBe("no-lock-present");
+      expect(existsSync(lockPath)).toBe(false);
     } finally {
       await rm(lockPath, { force: true });
     }

@@ -983,6 +983,8 @@ export interface RespondAndCloseAskParams {
   answeredVia: AnswerPath;
   /** For `answeredVia: "chat"`: the proof Minsky found, stored beside the payload. */
   inChat?: InChatAnswer;
+  /** Optional operator context, independent of the structured answer. */
+  note?: string;
   /**
    * Kind-specific response payload. Deliberately `unknown` — callers own
    * their own payload shape (a plain `{ message }` wrapper for the CLI/MCP
@@ -1050,20 +1052,15 @@ export async function respondAndCloseAsk(
 
   // Two-stage response payload, matching the Ask.response contract in
   // types.ts: `attentionCost` is filled on close only.
-  const inChat = params.inChat ? { inChat: params.inChat } : {};
+  const note = params.note?.trim();
   const respondPayload = {
     responder,
     answeredVia,
-    ...inChat,
+    ...(params.inChat ? { inChat: params.inChat } : {}),
+    ...(note ? { note } : {}),
     payload: params.payload,
   };
-  const closePayload = {
-    responder,
-    answeredVia,
-    ...inChat,
-    payload: params.payload,
-    attentionCost: params.attentionCost,
-  };
+  const closePayload = { ...respondPayload, attentionCost: params.attentionCost };
 
   // Atomic walk suspended -> closed via the repository's combined operation.
   // Catch ConcurrentTransitionError and re-throw with the same friendly

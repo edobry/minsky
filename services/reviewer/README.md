@@ -507,8 +507,12 @@ When the tray runs it, it is the cockpit tray app's **Reviewer daemon** entry. T
   to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
 - **Reviews asked for while it waits** are left to the next process, which starts them together.
-  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
-  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  After verifying the signature and admitting a webhook, the Reviewer checks for comments on
+  ordinary issues. If it recognizes one, it returns HTTP 200 and logs `webhook_skipped_issue_comment`
+  without storing a receipt. Other admitted deliveries, including PR comments, still go through
+  the usual receipt process when the database is configured.
+  When it saves a `/review` request on a PR or a call to `/retrigger` for the next process,
+  it logs `review_left_to_next_process`. The wait ends with the last running review, after 30
   minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
@@ -578,11 +582,11 @@ consume real GitHub quota and create real PRs; the unit suite does neither.
 
 ## Tier activation
 
-Reviewer runs on Tier 3 PRs (agent-authored) mandatory, Tier 2 (co-authored) opt-in via `MINSKY_REVIEWER_TIER2_ENABLED=true`, Tier 1 (human-authored) never.
+Tier 3 (agent-authored) requires review. Tier 2 (co-authored) runs only with `MINSKY_REVIEWER_TIER2_ENABLED=true`. Tier 1 (human-authored) skips review.
 
-**Sprint A tier source:** the PR body contains an HTML comment of the form `<!-- minsky:tier=N -->` where N is 1, 2, or 3. Implementer code (session_pr_create) should write this marker when provenance is known. If no marker is present, the reviewer defaults to Tier-2 behavior (skip unless tier-2 is explicitly enabled).
+When persistence is configured, the reviewer reads the tier directly from Minsky's provenance service. It uses the base repository and PR number, for example `github.com/org/project#42`. A historical row keyed only by `42` cannot identify the repository and does not match.
 
-**Sprint B/C:** switch to reading Minsky's provenance record directly via Minsky MCP — eliminates the marker-forgetting failure mode.
+If there is no usable stored tier, the reviewer looks for `<!-- minsky:tier=N -->` in the PR body, where N is 1, 2 or 3. Without a valid marker, a missing record, an unset tier or a lookup failure requires Tier 3 review when persistence is configured. Without persistence or a marker, Tier 2 behavior applies.
 
 ## Tool access
 
@@ -616,8 +620,8 @@ Both tools use the `contents: read` permission the App already holds.
 
 **Tool result envelope:** Every tool call returns a JSON envelope so the model can disambiguate success/failure and parse structured metadata:
 
-- `read_file` on a text file → `{"ok": true, "content": string, "truncated": boolean}`. `truncated: true` means GitHub's Contents API returned only a partial snippet (files above ~1MB); the prompt tells the model to mark any claim about the full contents as `NEEDS VERIFICATION`.
-- `read_file` on a binary file → `{"ok": true, "content": "[BINARY FILE: N bytes, not decoded]", "truncated": boolean, "binary": true, "size": N}`. Binary files are detected by a NUL byte in the first 8KB (the `file(1)` heuristic); they are not decoded as UTF-8 because doing so would burn context on gibberish. `size` is the authoritative repository-stored file size reported by the GitHub Contents API (not the bytes fetched). `truncated: true` indicates the binary exceeded the API's ~1MB threshold (rare in practice since we never decode the snippet anyway, but surfaced for completeness).
+- `read_file` on a text file → `{"ok": true, "content": string, "truncated": boolean}`. If GitHub's Contents API omits the bytes of a nonempty file, the Reviewer fetches the Git blob by SHA. If that lookup fails or returns incomplete bytes, the read fails. A missing blob does not mean the path was missing or the file was empty. A complete blob has `truncated: false`, even when the model sees only a window of the text. A partial snippet marked `truncated: true` requires `NEEDS VERIFICATION` for claims about the full file.
+- `read_file` on a binary file → `{"ok": true, "content": "[BINARY FILE: N bytes, not decoded]", "truncated": boolean, "binary": true, "size": N}`. A NUL byte in the first 8 KB identifies binary content. The Reviewer reports the stored file size without decoding the bytes as text. A complete blob has `truncated: false` regardless of size. A partial snippet retains GitHub's `truncated: true` flag.
 - `read_file` on a missing file → `{"ok": false, "error": "not_found"}`.
 - `list_directory` on a directory → `{"ok": true, "entries": [{"name", "type"}, …]}` where `type` is one of `file`, `dir`, `symlink`, or `submodule`. The four types are passed through so the model can see symlinked configs and submodule references accurately.
 - Unexpected errors on either tool → `{"ok": false, "error": "<message>"}`.
@@ -692,12 +696,22 @@ hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 
 ## Which commit a review counts for
 
-On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
-names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
-`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
-The approval check accepts an approval only for the commit its marker names. The sweeper, boot
-recovery and the summary of earlier reviews that goes into the next review take a review with a
-marker as a review of that commit only. A review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+For pull requests to `edobry/minsky` targeting `main`, the worker pins each substantive review to the
+commit it read. It sends that SHA as `commit_id` and puts it on the first line of the review
+(`<!-- minsky-reviewed-head:... -->`). If the SHA is missing or invalid (it must be 40 lowercase
+hexadecimal characters), the worker fails locally before sending the review to GitHub.
+
+A later push can leave the same diff on a different commit. The merge check requires both the
+approval's `commit_id` and its marker to match the current head. An older approval without a marker
+cannot authorize a merge.
+
+The sweeper, boot recovery and the summary of prior reviews use the marker to identify the reviewed
+commit. They fall back to `commit_id` for older reviews without a marker.
+
+The same pin applies to comments reporting empty output or a sanitizer error. If the commit
+cannot be identified, the worker reports the error without posting a comment. A notice counts
+for recovery on its original head only. Neither notice carries the substantive review heading,
+so neither enters the next review's findings history.
 
 ## PR status comment
 
@@ -712,6 +726,11 @@ The reviewer bot maintains a persistent status comment on each PR that updates t
 | **Completed**   | Review posted                          | Verdict, finding count, review link, model/token/duration metadata |
 | **Error**       | Review failed                          | Generic error message with `/review` retry hint                    |
 | **Skipped**     | Routing decided to skip                | Sanitized skip reason (e.g., tier routing)                         |
+| **Size limit**  | No reviewable diff for this commit     | Review skipped — split the PR or review it locally                 |
+
+The size notice has no `/review` retry hint. Reviewer checks the current commit before writing the
+comment. The `minsky-reviewer/findings` check still **fails** on the commit it examined. Approval still requires a
+completed review.
 
 ### Completed state format
 
@@ -753,6 +772,12 @@ process is up, and both start everything they find at once:
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
   webhook record names as well.
+
+When GitHub refuses a whole diff for size, Reviewer tries to rebuild it from the files' patches.
+If the file list exceeds the safety cap or contains no usable patch, the first confirmed refusal
+stops automatic retries for that repository, PR and commit. A new commit is eligible again.
+A failed file listing leaves the review retryable. If the database cannot save the refusal, a
+later sweep may try again.
 
 Right before a review starts, both check that the pull request is still open, still has that head
 and has no review of it. The in-flight marker keeps the two, and an old process that still runs, from
@@ -907,13 +932,14 @@ it would just make it fail. Treat the pinned SHAs as part of the fixture, not as
 
 ## Operator alerts
 
-There are **two independent alert paths**, and they cover different failures. Which one fires
-tells you where the review died.
+The alert path depends on whether Reviewer recorded a reason to stop retrying the commit.
 
-### Path A — submission failures (circuit breaker)
+### Path A — stopped retries
 
-When the submission-failure circuit breaker trips — a PR's review submission keeps failing with a
-non-retryable error and the sweeper has stopped retriggering it — the failure is surfaced two ways:
+The sweeper reports repeated posting failures and confirmed size refusals through two channels.
+For a size refusal, it sends the split or local review guidance once, even when an earlier posting
+failure on the same commit already raised an alert. If the Ask fails, the next sweep retries the
+notification without starting another review or posting a separate stop comment.
 
 1. **On-cockpit (Phase 1, always on):** an operator-routed `coordination.notify` Ask is created and rendered on the cockpit `AsksPage`.
 2. **Off-cockpit (Phase 2, opt-in):** an external alert sink pushes the same failure to a channel that reaches you when the cockpit isn't open (after-hours, weekend, mobile).
@@ -922,15 +948,15 @@ The external sink is **disabled by default**. It fails open — a sink error nev
 
 ### Path B — pre-submission failures
 
-Path A only ever sees a review that reached `submitReview`. A review that dies **earlier** — the
-model provider rejecting the prompt, credit exhaustion, a provider outage, the tool-loop timeout,
-a GitHub diff too large to fetch — is not a refused posting, so Path A does not report it. Path B
-covers those. When such failures make the sweeper give a commit up, that is reported once more, in
-the same two ways as Path A: see "A review that keeps failing".
+Path B covers failures such as a provider outage, exhausted credits or a tool timeout. If repeated
+failures cause the sweeper to give up on a commit, it also reports the stop through Path A.
 
-`failure-alert.ts` is the seam. Every `failed_at_reviewer` write (both `server.ts` and
-`boot-recovery.ts`, each on its resolve and its throw path) goes through `recordReviewFailure`,
-which creates an operator-routed `coordination.notify` Ask carrying the classified cause.
+The webhook and startup recovery record `failed_at_reviewer` through `recordReviewFailure` in
+`failure-alert.ts`. When a confirmed size refusal has no saved size circuit, these paths and the
+sweeper use the same fallback `coordination.notify` Ask. A sweep has no webhook delivery to update.
+The running sweeper remembers each successful fallback for the same repository, PR and commit for
+60 minutes. A failed Ask leaves the next sweep free to try again. Restarting Reviewer clears these
+in-memory receipts. Once the size circuit is saved, Path A owns its notification.
 
 **What you get, and how to read it:**
 
@@ -953,8 +979,7 @@ you the class is recurring, not that you must act now.
 **Dedup, so the inbox stays usable.** One Ask per `(owner, repo, PR, error_class)` per 60 minutes;
 and once a class is already systemic (≥3 distinct PRs in the window), later PRs hit by that same
 class are suppressed rather than each producing their own Ask — the failure that _tips_ it over
-alerts and says so. Replayed over the real 30-day corpus this turns 88 failures into 37 Asks. A
-submit-path failure already owned by Path A is skipped here, so nothing double-alerts.
+alerts and says so. Replayed over the real 30-day corpus this turns 88 failures into 37 Asks.
 
 This path is **on-cockpit only** — it does not push to the external sink. It is fail-open: an
 alerting failure never affects the review.
@@ -1123,6 +1148,13 @@ A change with more than 20 files, more than 2000 lines of diff, more than 300,00
 or one file with more than 150,000 of them, is split into parts of up to 20 files. Each part is one model call that sees only its own files.
 The results are combined into one review, in the order of the parts.
 
+If the final review exceeds GitHub’s limit of 65,536 characters, the reviewer posts a shorter
+version and says so. It keeps the verdict, reviewer and commit markers, blocking locations and
+summaries, and summaries of comments it could not attach to a line. It omits detailed explanations
+and may shorten the evidence in the review metadata. There is no guaranteed public copy of the
+full text. If the required findings and metadata still exceed the limit, the reviewer reports a
+submission error before posting so that no blocker silently disappears.
+
 - `REVIEWER_CHUNK_CONCURRENCY=3` — how many parts of one review run at the same time. A split review
   then takes about as long as its slowest part, as long as it has no more parts than this. `1` reviews
   the parts one after another. A value that is not a whole number above 0 is ignored: the default is
@@ -1138,10 +1170,10 @@ then fails with the first error, or goes on to the next provider. The log line
 
 ### A second review for changes that can delete or migrate
 
-**It ships switched off.** Nothing below happens until `REVIEWER_SECOND_REVIEW=true` is set: every
-change gets one review, as before. Switching it on is a decision about cost. Run over the pull
-requests merged on one day (2026-12-22), the rule below named 55 of 289, about one in five, and each
-named change costs one more full review when its review approves. That is one day's figure.
+**The Minikube chart enables the second review.** The service defaults to off. The chart sets
+`REVIEWER_SECOND_REVIEW` to `"true"` in `deploy/minikube/reviewer-settings.ts`. This takes effect
+when a compatible Reviewer starts with that setting. Each qualifying approval costs one more
+full review. On 2026-12-22, 55 of the 289 merged pull requests matched the rule below.
 
 When it is on, some changes are approved only after two reviews of the same commit. When a review is about to
 approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
@@ -1192,9 +1224,11 @@ nothing has been posted yet, so the review starts again from the beginning.
 out of time after the usual one retry, the model returns nothing usable, or any other error):
 
 - No review is posted, so the pull request is not approved.
-- The reviewer posts one comment, "Second review did not run", that says why in plain words and
-  that the commit is not approved. A later failure on the same pull request updates that comment. A
-  failed `minsky-reviewer/findings` check carries the same reason.
+- A failed `minsky-reviewer/findings` check explains why the second review could not run.
+  If the provider rejects an API key or the account has run out of credit, the reviewer skips
+  the comment when it recognizes that refusal before posting. Otherwise it posts one comment,
+  "Second review did not run", with the reason and the unapproved commit. Later failures that
+  call for a comment update the same one.
 - When a review of a change the rule names is posted after that, whatever its verdict, the comment
   is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
   an earlier commit stays as it is when the rule no longer names the change, and so does any such
@@ -1217,10 +1251,9 @@ request, so no comment and no failed check say otherwise. The error is logged on
 other review.
 
 **The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. `true`: on. `false`, unset or
-empty: off, and every change gets one review. Any other value leaves it off and logs
-`reviewer.second_review_setting_invalid`, so that a misspelt value cannot switch on something that
-costs a review per change unnoticed. In the Minikube install the row is in
-`deploy/minikube/reviewer-settings.ts`: set its value to `"true"` and install again.
+empty: off. Any other value leaves it off and logs `reviewer.second_review_setting_invalid`.
+To restore the service default in Minikube, set the value in
+`deploy/minikube/reviewer-settings.ts` to `"false"` and deploy the reviewed change.
 
 **Cost.** Each second review is one more full review of the whole diff, on top of the review that
 approved (the figures for one review are under "Network-call timeouts" below). Every one logs a
@@ -1238,10 +1271,11 @@ With a sweep every 10 minutes that is a little under an hour.
 usable, and a second review that could not run. Every start counts, whether a webhook, a `/review` or
 the sweeper made it. A review that moves to another provider and succeeds there is not a failure.
 
-**What does not:** a try that ends because the plan has no usage left or the provider refused the
-sign-in, a pull request whose diff GitHub refuses to serve because it is too large, any other GitHub
-read that fails, a review broken off by a shutdown, and a posting that fails for a passing reason,
-such as a 502. A posting that GitHub refuses for good has its own limit: two in a row (Path A under
+**What does not:** a try that ends because the plan has no usage left, the provider refused the
+sign-in, or the reviewer recognized a rejected API key or exhausted account credit. This applies
+to both the first and second reviews. A confirmed size refusal has its own one-attempt limit
+under Path A. Other GitHub read errors, shutdown interruptions and transient posting failures
+such as a 502 do not count. A posting that GitHub refuses for good has its own limit of two in a row (Path A under
 "Operator alerts"). With a failed review between them the two are not in a row, and then the limit of
 6 tries of any kind ends it.
 

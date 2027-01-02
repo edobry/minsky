@@ -169,22 +169,62 @@ when the transcript carries any of these for the target task id:
 | CLI read | `minsky tasks spec get <id>`           | the CLI spelling of the first row                      |
 | CLI read | `minsky tasks get <id> --include-spec` | the CLI spelling of the second, gated on the same flag |
 
-**Codex exec reads (`response_item` transcripts).** Codex records MCP and CLI calls as
-`exec` scripts, so two further forms are credited, via `codexSpecReads()`. Claude
-behavior (the MCP and CLI rows above) is unchanged.
+**Codex exec reads.** In Codex a model calls tools from JavaScript, in one `exec` call. The
+transcript then holds two records: the script with what it showed (`response_item`), and one entry
+for every call the script made (`event_msg`, `item_completed`). `codexSpecReads()` accepts either of
+two proofs. Ordinary Claude reads still count. A request for one page alone never counts as
+an ordinary MCP or CLI read.
 
-| Channel   | Accepted script (the ENTIRE `exec` input)                                          |
-| --------- | ---------------------------------------------------------------------------------- |
-| Codex MCP | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N"})).content[0].text)` |
-| Codex CLI | `text(await tools.exec_command({cmd:"minsky tasks spec get 'mt#N' --json"}))`      |
+**First proof: the entry of the call, and its text shown.** It holds for a script of any form: a
+helper, several calls at once, an answer handled before it is printed. Both halves are needed.
 
-Constraints: the script must be exactly that literal call — an optional terminal
+1. The entry is an `McpToolCall` on the `minsky` server with the status `completed`, of
+   `tasks_spec_get` without `section`, or of `tasks_get` with `includeSpec: true`. Its answer is one
+   JSON text with `success: true`, `taskId` and `task.id` equal to the id that was asked for, and a
+   spec that is not empty.
+2. The whole spec text stands in one text part of one of the next 20 `exec` outputs after the entry,
+   as it is or in a JSON string (up to three deep). Escape signs outside a JSON string are an edited
+   text. Another tool's output, and the status line that Codex puts first, are not what a script showed. The entry alone is no proof: a script can call the tool and
+   show nothing. A clipped display lacks a part of the text, so it does not count; for a long spec
+   that leaves the pages, below. An edited one does not count for the same reason.
+
+Pages may be read this way too, also all in one script. Each must be shown whole, and the rule for
+joining them is the one below. A page call that failed breaks the sequence: start again at page 1.
+A helper read that gave no credit leaves the task simply unread, so the agent may read it properly
+and go on. Codex's documentation calls the transcript format unstable. An
+entry that this code does not recognise gives no credit, so a change there leads to a refusal and
+never to a false pass.
+
+**Second proof: an exact script and its output.** It needs no entry, and it is what the refusal
+tells the agent to use.
+
+| Channel        | Accepted script (the ENTIRE `exec` input)                                                 |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| Codex MCP      | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N"})).content[0].text)`        |
+| Codex MCP page | `text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N",page:1})).content[0].text)` |
+| Codex CLI      | `text(await tools.exec_command({cmd:"minsky tasks spec get 'mt#N' --json"}))`             |
+
+For long specifications, use the page form. Replace `mt#N` with the task ID and
+start at page 1. Read each response in a separate exec call, increasing the
+literal page number through `page.total`. Omit any output-budget directive or
+section filter. Each part holds up to 4,096 bytes of JSON-escaped content. Only
+the first can include directions. A missing or changed page means starting
+again at 1. Keep the stored specification intact.
+
+The guard joins consecutive pages of the same task in the same transcript.
+It checks each page number, the total and the SHA-256 of the complete text.
+Until every page arrives and the joined text matches that digest, the guard
+gives no credit. A complete set qualifies for both advancement and workspace
+creation. A single page qualifies only when it is the complete set.
+
+For this second proof the script must be exactly that literal call. An optional terminal
 semicolon and whitespace are the only extras, the id's quotes must match, and any
 additional statement (before or after) disqualifies it, because the paired output
 only says which script produced the JSON, not which statement. The call must be a
 `completed` `exec` `custom_tool_call` in the SAME transcript as a
-`custom_tool_call_output` with the same `call_id`; the output must start with
-`Script completed`, and its body must parse as a complete result
+`custom_tool_call_output` with the same unique `call_id`. The output must have
+a `Script completed` header and exactly one body. A mixed result or a clipped
+ordinary read bearing a token omission marker cannot count. The body must parse as a complete result
 (`success: true`, `taskId` and `task.id` equal to the requested id, non-empty
 `content`; for the CLI form `exit_code: 0` with the same JSON in `output`). The
 validated body feeds BOTH ask advisories: the unread check credits it, and the
@@ -258,10 +298,27 @@ typically read in an earlier turn than the READY/`session_start` call, so the
 guard scans every line rather than a turn window. The scan is a single O(n) pass,
 well within the 10s PreToolUse budget.
 
-**On hit:** the hook denies with `permissionDecision: "deny"` and a checklist
-message: read the spec in full, verify its
-file:line references, sketch the approach, note scope/blockers — then call
-`tasks_spec_get` for the task and re-attempt.
+**On hit** the hook returns `permissionDecision: "deny"`. Only a missing
+recorded READY read in a readable transcript for an identified task carries
+`READY_SPEC_READ`. A bind, dispatch, missing transcript or permission denial
+cannot use this path. Failed sibling discovery, a malformed record or an
+unanswered read for that task cannot establish absence. A verified complete
+read still counts. The code grants nothing.
+
+Read the whole final spec as above. Verify each file and line reference, approach,
+owner, scope and blockers. A coherent set of pages can be stale. Immediately
+before READY, fetch page 1 again and compare its current full-spec `sha256` with
+the digest of the assembled read. Start at 1 on any gap or change. Reassess a
+changed plan separately.
+
+The code identifies the missing read. It grants no authority and is not required
+to retry a failed check. Verify the original action wrote nothing and had no other
+effect. Confirm the read is complete and current, the same caller still owns the
+action, the scope is unchanged and authority remains valid and unspent. Rerun
+every original check on fresh facts without asking again. For a refused bind,
+verify no workspace was created. Reconcile incomplete evidence, timeouts and
+possible dispatch effects before acting. Never replay a dispatch or bypass a
+permission denial. Stop and diagnose repeated failures.
 
 **Fail-open posture:** the entrypoint is wrapped in try/catch; any error — or a
 missing `transcript_path` — exits 0 = allow. A non-READY `tasks_status_set`, an
@@ -349,7 +406,7 @@ Summary/Success Criteria above as written."_). The filing conversation made many
 spec-surfacing reads across other task ids; the recommended task was not among them. It DID
 read the umbrella whose prose supplied the stale "never built" claim. No check caught it.
 
-**Override mechanism:** Set `MINSKY_SKIP_SPEC_READ_CHECK=1` (or `true` / `yes`)
+**Override mechanism:** Only with separate operator permission, set `MINSKY_SKIP_SPEC_READ_CHECK=1` (or `true` / `yes`)
 to allow advancing/binding a genuinely-unread task. The override emits an audit
 line to stdout (non-JSON, so Claude Code's hook-output parser ignores it —
 matching the sibling-hook audit convention) naming the env-var value, tool, session

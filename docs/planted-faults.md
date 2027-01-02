@@ -1,10 +1,11 @@
 # Planted faults: do the selected tests find them?
 
-Two checks run only the tests that they select for a change: the [quick check for a push](push-check.md)
-(`scripts/check-push.ts`) and the gate before a push (`scripts/run-tests-gated.ts`).
-`scripts/planted-faults.ts` measures both selections. It puts one fault at a time into a scratch copy
-of the repository, asks both checks which tests they would run, and runs each selection until a test
-catches the fault or the selection is exhausted.
+This offline experiment compares the [retired quick check](push-check.md) with the pre-push
+gate (`scripts/run-tests-gated.ts`). It uses the selection logic directly. It does not launch
+the old command or watcher.
+
+`scripts/planted-faults.ts` puts one fault at a time into a scratch copy of the repository
+and runs each selection until a test catches the fault or the selection is exhausted.
 
 ```bash
 # Test every fault. When either check misses one, run the suite on that fault alone.
@@ -107,7 +108,7 @@ known yet.
   that are no test files do not run here. "No test fails" does not speak for them. A changed column
   type, for example, can still be found by the CI job that compares a new database with the
   migrations.
-- Tests run in UTC only, and not in the second time zone of the quick check.
+- Tests run in UTC only. The retired quick check also ran some tests in a second time zone.
 - With `--full`, the runner tests one fault at a time. A failing test has to fail again alone
   and pass on unchanged code before it counts. The runner treats failures near the changed file
   that also occur on unchanged code as inconclusive when no test catches the fault.

@@ -91,6 +91,8 @@ export interface AuditReport {
   chats: ReadonlyArray<Pick<AuditChat, "id" | "title">>;
   /** Messages he typed. */
   his: number;
+  /** Inputs still to judge whose author cannot be established. */
+  unverified: number;
   /** Messages to him that he has not answered. */
   unanswered: number;
   /** Messages judged to hold no request. */
@@ -181,7 +183,8 @@ export function checkRequests(input: {
   const report: AuditReport = {
     chats,
     his: his.size,
-    unanswered: messages.length - his.size,
+    unverified: messages.filter((m) => m.from === "unverified").length,
+    unanswered: messages.filter((m) => m.from === "chat").length,
     none: 0,
     counts: { merged: 0, answered: 0, dropped: 0, open: 0, unconfirmed: 0, gap: 0 },
     open: [],

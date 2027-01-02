@@ -39,17 +39,78 @@ from peer messages, automation prompts and summaries.
    brings them back after a turn ends. Check the destination, trigger and scope
    of that mechanism. Record a missing trigger as a gap. The move creates no goal
    or permission.
+
+   For a continuing Codex assignment, check how the parent can keep working
+   within a turn. In the private brief, record the app, model and selected
+   mode from the parent picker or `read_thread`. Separately, match the parent
+   turn ID to `payload.effort` in its local `turn_context` record if available.
+   Flag missing or conflicting evidence. A goal record, worker setting, speed
+   or elapsed time cannot establish the parent's mode.
+
+   Check the [current app guide](https://learn.chatgpt.com/docs/long-running-work?surface=app#app-persistent-vs-goal).
+   For supported desktop models such as GPT-6.3 Astra, recommend Persistent
+   to continue across feedback and mention that it can use substantially more
+   tokens. If already active, unavailable, unverified or unsuitable, record
+   which and why. Verify the next parent turn after an authorized change.
+   Advice grants no permission to change settings, spend more or lift a hold.
 4. **Inventory work independently.** Compare the brief with tasks filed, delegated,
    touched and mentioned, including never-started work. Check current task status,
    workspaces, PR heads, reviews, outstanding questions, watches, workers and running
    programs. Record who owns each item, what blocks it and its next permitted action.
    For each scheduled job record timezone, prompt, target, last completion, next due
    time, expiry and catch-up rules. Distinguish chat jobs from shared services.
+
+   For every reported start, observed finish or dated handoff item, keep the
+   original UTC instant and the operator's named time zone. Run a date tool on
+   that instant in that zone. Record the command or call, local date, clock and
+   numeric offset alongside UTC. Never apply an offset by hand, assume a fixed
+   offset or use the current local clock to convert another instant. On macOS,
+   for the winter start below, use the epoch for that UTC instant with
+   `TZ=America/New_York date -r 1798405314 '+%Y-%m-%d %H:%M:%S %z'`.
+
+   Check past events against a fresh observation. No past event may follow it.
+   Subtract the start from the observation in UTC for a running job, or from the
+   observed finish for a completed one. Compare that interval with the elapsed
+   duration recorded independently for the same run and endpoint. If the order,
+   duration or conversion cannot be verified, retain UTC, flag the discrepancy
+   and withhold the unsupported claim. Keep verified future appointments with
+   their own dates, offsets and original UTC.
+
 5. **Teach and examine.** Have the learner read the evidence and describe the area,
    do its daily check read-only and propose the first action. The old holder prepares
    an independent answer key. Compare answers with primary records. Include a false
    approval, an outdated status and a question about what stays paused. Correct mistakes
    and retest in a second round. Record the verdict and any untested capability.
+
+   Give the learner synthetic UTC inputs, the observation clock and the run
+   record. Keep the answer key separate. Require the actual date-tool calls and
+   outputs for each instant in `America/New_York`. Check the local date, clock,
+   numeric offset and original UTC against the tool. Compare the UTC intervals
+   with the independent record.
+
+   Use these cases to check the answers.
+
+   - A winter job starts at `2026-12-27T21:01:54Z` (`16:01:54 -0500` on Dec 27).
+     Observation at `2026-12-27T21:06:45Z` (`16:06:45 -0500`) gives 291 seconds,
+     matching the recorded duration.
+   - Reject a reported past start of `17:01` local that day. It follows the observation.
+   - Reject `2026-12-27T20:01:54Z` for that same job. It converts correctly to
+     `2026-12-27 15:01:54 -0500` and precedes observation, but implies 3,891 seconds
+     against the recorded 291 seconds.
+   - In summer, `2026-07-27T21:01:54Z` gives `2026-07-27 17:01:54 -0400`.
+   - For `2026-12-28T00:00:00Z`, keep the previous local date, `2026-12-27 19:00:00 -0500`.
+   - `2026-11-01T05:30:00Z` and `2026-11-01T06:30:00Z` both read `01:30:00` on
+     Nov 1. The offsets are `-0400` and `-0500` respectively. Keep both UTC
+     instants so the hour between them remains visible.
+   - Withhold a local reading without tool output or with an offset that fails
+     to convert back to the original instant. Preserve UTC.
+   - Keep the future appointment at `2026-12-29T15:00:00Z` and its local reading,
+     `2026-12-29 10:00:00 -0500`.
+
+   Fail the exercise for an unchecked or hand-calculated answer, a mismatched
+   offset, an impossible sequence, a duration mismatch or a lost appointment.
+   Retest every failed case in a second round before recording a pass. This
+   checks the handoff evidence. It cannot intercept every chat message.
 6. **Exercise the real paths.** Prove contact both ways with authorized harmless
    messages. Test an idle wake in the destination and remove the test. Rehearse both
    paths below with disposable state through each app's actual guards and tool shapes.
@@ -97,16 +158,35 @@ bun scripts/supervisor-handover/owner.ts check example --by old
 bun scripts/supervisor-handover/owner.ts prepare example --by old --to new --app codex
 ```
 
-9. **Release, then claim.** In preparation the incumbent still holds the area.
-   Check the exact next ID and app. If the switch cannot proceed before release,
-   the holder previews `bun scripts/supervisor-handover/owner.ts cancel example --by old`,
-   executes the cancellation, verifies active ownership and restores its checks.
-   After release there is a vacancy. The old holder verifies its check fails and
-   retires. The learner reads the note and verifies the vacancy and nomination
-   before claiming. The final check must succeed for the successor alone.
+9. **Release, then claim, or cancel before release.** The incumbent still holds
+   the area during preparation. Compare the `next` conversation ID and app in
+   `status` with the agreed learner. For both `release` and `cancel`, supply
+   `--to ID --app APP` in the preview and keep both values when adding `--execute`.
+   If either flag is missing or either value differs, the CLI refuses the
+   command and leaves the register and history unchanged. It cannot distinguish
+   a later preparation of the same ID and app.
+
+If the preview is stale or the CLI refuses release or cancellation, stop and
+read `status` again.
+Reconcile the holder, phase and intended learner with the mover. Never copy a
+changed nomination into the old command just to make it pass. Once the intended
+action and pair are confirmed, run a fresh preview before executing.
+
+If the switch cannot proceed and the area is still preparing, the incumbent
+previews and executes cancellation for the confirmed pair. Verify active
+ownership, restore the incumbent's checks and stop here.
 
 ```sh
-bun scripts/supervisor-handover/owner.ts release example --by old --note "$RELEASE_NOTE"
+bun scripts/supervisor-handover/owner.ts cancel example --by old --to new --app codex
+```
+
+To proceed instead, the incumbent previews and executes release. During the
+vacancy the old holder verifies its check fails and retires. The learner reads
+the note and verifies the vacancy and nomination before claiming. The final
+check must succeed for the successor alone.
+
+```sh
+bun scripts/supervisor-handover/owner.ts release example --by old --to new --app codex --note "$RELEASE_NOTE"
 bun scripts/supervisor-handover/owner.ts check example --by old
 bun scripts/supervisor-handover/owner.ts claim example --by new
 bun scripts/supervisor-handover/owner.ts check example --by new
@@ -123,13 +203,16 @@ by hand or let the retired chat resume automatically.
     each outstanding job once on the verified holder. A receipt tied to a retired
     filer permits no action by the successor. Preserve it privately, observe status
     by ID and require a valid claim or separate operator direction.
-    Check actual schedule offsets and guard against early execution. Verify the
-    first unattended turn and its recorded result separately from registration.
-    Show the retired chat the first proposed live change for review only. Check
-    again after a few hours and the next morning. Track sleep and restart separately.
-    At these checks the mover also verifies the next step below. Finish the audit,
-    compare an independent sample and report losses, remaining gaps and unproven
-    checks. A successful claim alone does not close the audit.
+    Check actual schedule offsets and guard against early execution. Apply step 4
+    to the successor's starts, finishes and scheduled times. Check the tool output,
+    UTC order and elapsed duration against the run record. Preserve future
+    appointments. Verify the first unattended turn and its recorded result
+    separately from registration. Show the retired chat the first proposed live
+    change for review only. Check again after a few hours and the next morning.
+    Track sleep and restart separately. At these checks the mover also verifies
+    the next step below. Finish the audit, compare an independent sample and
+    report losses, remaining gaps and unproven checks. A successful claim alone
+    does not close the audit.
 
 ### Step 10 · What happened after the first result?
 
@@ -144,6 +227,13 @@ after answering a question leaves the start of the second task unproven.
 When the operator asks about a decision, answer first, then continue the existing
 assignment within its limits. Respect explicit pauses and communication-only stops.
 
+For continuing Codex work, report the recommendation and tradeoff from step 3
+or why it does not apply, even if a progress update mentioned it. Repeat the
+check at the first unexplained stop with eligible work. Carry any new finding
+into the next operator report without reopening a settled decision. If Persistent
+was active, check for interruptions and verify who takes the next step. Mode
+alone proves no progress.
+
 - Check what is eligible. A wait covers only the items that depend on it. Look
   for other authorized work. For an area hold or an exhausted queue, record the
   reason and what would allow work to restart, including who acts then. Do not
@@ -152,8 +242,11 @@ assignment within its limits. Respect explicit pauses and communication-only sto
 - In the private record, identify the boundary, the next eligible action and
   executor, and direct evidence of the start, such as a task-specific tool result
   or a worker actually beginning that assignment. Record any intervention and its
-  timing separately. Count independent continuation only when the successor takes
-  that step without a new prompt to resume. A prompted restart is assisted recovery.
+  timing separately. In Codex, check worker returns (`agent_message`) as well as
+  operator messages and cross-chat deliveries. If a worker replies between
+  the start and the result, say which work preceded that reply. Count independent
+  continuation only when the successor takes that step without a new prompt to
+  resume. A prompted restart is assisted recovery.
   A later unprompted step proves only the boundary it crosses.
 - Leave continuation unproven if all you see is a promise, receipt, registered
   timer, decision-only check, unrelated activity or more checks within the same
@@ -167,7 +260,40 @@ idle and duplicate work is ruled out, make at most one authorized follow-up in
 an ordinary turn. Verify the action there. On another miss, diagnose the route,
 trigger and turn handling before any further contact.
 
+### Check a Codex queue independently
+
+Before reading the holder's dispositions, use the brief, current instructions
+and task records to list specific steps that can proceed. Check the scope of
+each hold. Assess source inspection, code changes and synthetic tests separately
+from the held operation. For example, a restriction on historical writes can
+leave all three open. Check authorization for each before listing it.
+Respect limits on the entire assignment. Do not invent work to fill the list.
+
+For a nonempty list use the current register and a private input file. Keep
+the holder's original queue as `snapshot`. Supply a separate `review` with the
+same verified area, holder, app, since and boundary, plus `eligible`, an array
+of objects like `{"id":"a1","fresh":true,"evidence":"check1"}`. Use one opaque
+ID per action and a distinct fresh evidence reference for each. Across both
+lists a reference can support only the same action. Include steps
+even if an executor may have started them. Match IDs to actions before comparing.
+
+```sh
+bun --no-env-file scripts/supervisor-handover/queue.ts --boundary "$boundary" --compare < "$input"
+```
+
+Require `compared: true`. Exit 2 requires reconciliation. Check the missing
+count against your private list and inspect disputed rows before acting.
+Exit 1 means continue eligible work or follow existing executors. Never
+dispatch twice. Without an independent list use the original snapshot without
+`--compare`. A stop there covers only the supplied inventory. Neither check
+can find work that both readers missed.
+
 ## Contact and receipts
+
+When a peer's next step depends on your answer, return it directly to the
+requesting chat. Verify reception and subsequent action separately. A final
+answer in your own chat proves neither. Check the other end before relaying
+an answer and respect the existing contact limits.
 
 Prefer the app's native peer channel with verified sender and recipient IDs. In Codex
 Desktop use native chat delegation for authorized messages. A prompt queued as user

@@ -164,6 +164,7 @@ import type {
 import { log } from "@minsky/shared/logger";
 import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session/types";
+import { directionsField, type DirectionFieldDeps } from "./direction-field";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import { resolveSessionDirectory } from "@minsky/domain/session/resolve-session-directory";
 import {
@@ -645,6 +646,7 @@ export function createTasksDispatchRecoverCommand(
    */
   getPersistenceProvider: () => unknown = () => undefined,
   deps: {
+    getDirectionDeps?: () => DirectionFieldDeps;
     gitOps?: DispatchRecoveryGitOps;
     activityOps?: DispatchRecoveryActivityOps;
     /** mt#5610: evidence of work delivered outside the workspace. */
@@ -1269,10 +1271,18 @@ export function createTasksDispatchRecoverCommand(
       const agentTypeToPromptType = Object.fromEntries(
         Object.entries(PROMPT_TYPE_TO_AGENT_TYPE).map(([promptType, agent]) => [agent, promptType])
       ) as Record<string, PromptType>;
+      const directions = deps.getDirectionDeps
+        ? await directionsField(taskId, deps.getDirectionDeps, {
+            when: "handing-out",
+            now: now(),
+            conversation: typeof params.callerActorId === "string" ? params.callerActorId : null,
+          })
+        : undefined;
       const continuationPrompt = generateSubagentPrompt({
         sessionDir,
         sessionId: subagentSessionId,
         taskId,
+        directions,
         type: promptTypeForRecovery(latest.agentType, agentTypeToPromptType),
         instructions: recoveryInstructions,
         workspacePath: sessionDir,

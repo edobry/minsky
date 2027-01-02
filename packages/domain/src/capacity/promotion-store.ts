@@ -14,7 +14,9 @@
  */
 import type { Database } from "bun:sqlite";
 import { hasTable, privateSqliteFile } from "./private-sqlite-file";
+import { validatePromotionHistory } from "./promotion-projection";
 import {
+  checkPromotionBinding as checkBinding,
   promotionChangeSchema,
   type PromotionChange,
   type PromotionEvent,
@@ -25,18 +27,19 @@ export const PROMOTION_STORE_FILE_NAME = "promotions.sqlite";
 const EVENTS_TABLE = "promotion_events_v1";
 const MAX_EVENTS_PER_BINDING = 1_000;
 const MAX_MARKS_PER_CALL = 500;
-const BINDING_PATTERN = /^[0-9a-f]{16}$/;
 
 export type StoredMark = PromotionMark & { readonly binding: string };
+
+export interface PromotionHistory {
+  readonly events: ReadonlyMap<string, readonly PromotionEvent[]>;
+  readonly marks: readonly StoredMark[];
+}
 
 export interface PromotionStore {
   /** This account's history, oldest first. Empty when no store exists. */
   events(binding: string): Promise<readonly PromotionEvent[]>;
   /** Every account's history and marks, for local calibration only. */
-  everything(): Promise<{
-    readonly events: ReadonlyMap<string, readonly PromotionEvent[]>;
-    readonly marks: readonly StoredMark[];
-  }>;
+  everything(): Promise<PromotionHistory>;
   /**
    * Linearizable read-decide-append. `decide` is pure and synchronous and sees the history as
    * read inside the write lock; a null change appends nothing.
@@ -86,10 +89,6 @@ interface MarkRow {
   scope: string;
   duration_minutes: number;
   observed_at: number;
-}
-
-function checkBinding(binding: string): void {
-  if (!BINDING_PATTERN.test(binding)) throw new Error("invalid binding");
 }
 
 function toEvent(row: EventRow): PromotionEvent {
@@ -142,10 +141,56 @@ export async function readPromotionEvents(
   }
 }
 
+/** Collect the raw rows under one reader lock, then release it before parsing private changes. */
+function readHistory(db: Database): PromotionHistory {
+  let rows: EventRow[] = [];
+  let marks: MarkRow[] = [];
+  db.transaction(() => {
+    // A new file may hold only pace plans. Exactly one missing table is damage.
+    if (!hasTable(db, EVENTS_TABLE)) {
+      if (hasTable(db, "promotion_marks_v1")) throw new Error("incomplete promotion history");
+      return;
+    }
+    rows = db
+      .query<
+        EventRow,
+        []
+      >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 ORDER BY binding, seq")
+      .all();
+    marks = db
+      .query<MarkRow, []>(
+        `SELECT binding, record_id, provider, limit_id, scope, duration_minutes, observed_at
+           FROM promotion_marks_v1`
+      )
+      .all();
+  }).deferred();
+
+  const events = new Map<string, PromotionEvent[]>();
+  for (const row of rows) {
+    checkBinding(row.binding);
+    const group = events.get(row.binding) ?? [];
+    if (row.seq !== group.length + 1 || row.seq > MAX_EVENTS_PER_BINDING) {
+      throw new Error("invalid promotion sequence");
+    }
+    if (!Number.isSafeInteger(row.applied_at) || row.applied_at < 0) {
+      throw new Error("invalid promotion time");
+    }
+    group.push(toEvent(row));
+    events.set(row.binding, group);
+  }
+  const history = { events, marks: marks.map(toMark) };
+  validatePromotionHistory(history);
+  return history;
+}
+
 /** SQLite-backed store under an owner-only state directory. Throws when unusable. */
 export function createFilePromotionStore(stateDir: string): PromotionStore {
   // The file is shared with the pace plans (`pace-plan-store.ts`); each store owns its tables.
-  const { exists, prepare, open } = privateSqliteFile(stateDir, PROMOTION_STORE_FILE_NAME, SCHEMA);
+  const { exists, prepare, open, openReadOnly } = privateSqliteFile(
+    stateDir,
+    PROMOTION_STORE_FILE_NAME,
+    SCHEMA
+  );
 
   return {
     async events(binding) {
@@ -161,26 +206,9 @@ export function createFilePromotionStore(stateDir: string): PromotionStore {
 
     async everything() {
       if (!(await exists())) return { events: new Map(), marks: [] };
-      const db = open();
+      const db = openReadOnly();
       try {
-        const events = new Map<string, PromotionEvent[]>();
-        const rows = db
-          .query<
-            EventRow,
-            []
-          >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 ORDER BY binding, seq")
-          .all();
-        for (const row of rows) {
-          events.set(row.binding, [...(events.get(row.binding) ?? []), toEvent(row)]);
-        }
-        const marks = db
-          .query<
-            MarkRow,
-            []
-          >("SELECT binding, record_id, provider, limit_id, scope, duration_minutes, observed_at FROM promotion_marks_v1")
-          .all()
-          .map(toMark);
-        return { events, marks };
+        return readHistory(db);
       } finally {
         db.close(false);
       }

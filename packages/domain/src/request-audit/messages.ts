@@ -3,9 +3,9 @@
  * typed in a set of conversations, and what they said to him last that he has
  * not answered.
  *
- * Which text is his is decided by `user-line-origin.ts` and
- * `principal-authored-text.ts`. This module only knows WHERE a transcript keeps
- * his words, which is more places than the `user` lines the turn table is built
+ * `user-line-origin.ts` and `principal-authored-text.ts` identify candidate
+ * inputs. A Codex sender label can leave the author unresolved. A transcript
+ * keeps these inputs in more places than the `user` lines the turn table is built
  * from: a message typed while the agent was working, an answer on a question
  * card, and the words he types when he refuses a tool call.
  */
@@ -31,8 +31,8 @@ export interface AuditMessage {
   /** Id of the conversation it stands in. */
   chat: string;
   at: string;
-  /** `him`: he typed it. `chat`: the chat said it to him, and he has not written there since. */
-  from: "him" | "chat";
+  /** Unverified inputs need review but cannot supply his words for a decision. */
+  from: "him" | "chat" | "unverified";
   text: string;
   /** Only his words, when `text` also holds a question he answered or a passage he replied to. */
   own?: string;
@@ -179,34 +179,59 @@ export function sentText(raw: string): string {
   return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
 }
 
+/** Pasted text, and a dictation the app inserts as a paste. The closing tag repeats the id. */
+const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/gi;
+
+/** Match and remove the same card, without looking inside or across a pasted quotation. */
+function replyCard(raw: string, quotedSender: boolean) {
+  const pattern = new RegExp(tagBlockSource("send_user_message_question_reply", true), "i");
+  const inSpan = (start: number, end: number) => {
+    const match = pattern.exec(raw.slice(start, end));
+    if (!match?.[1]) return undefined;
+    const index = start + match.index;
+    const rest = (raw.slice(0, index) + raw.slice(index + match[0].length)).trim();
+    return { body: match[1], rest };
+  };
+  let start = 0;
+  if (quotedSender) {
+    for (const paste of raw.matchAll(PASTE)) {
+      const found = inSpan(start, paste.index);
+      if (found) return found;
+      start = paste.index + paste[0].length;
+    }
+  }
+  return inSpan(start, raw.length);
+}
+
 /** His answers to questions the agent sent him outside a card, as the app records them. */
-function sentAnswers(raw: string): HisWords | null {
-  const tag = "send_user_message_question_reply";
-  const body = bodyOf(tag, raw);
-  if (body === undefined) return null;
+function sentAnswers(raw: string, quotedSender: boolean): HisWords | null {
+  const card = replyCard(raw, quotedSender);
+  if (!card) return null;
   try {
-    const pairs: unknown = JSON.parse(body);
+    const pairs: unknown = JSON.parse(card.body);
     const answers = Array.isArray(pairs) ? answered(pairs) : null;
-    const rest = raw.replace(new RegExp(tagBlockSource(tag), "i"), "").trim();
+    const { rest } = card;
     if (!answers || !rest) return answers;
-    return { ...answers, text: `${answers.text}\n${rest}`, own: `${answers.own}\n${rest}` };
+    // Preserve the whole quotation in the audit, outside the words of his answer.
+    const prose = quotedSender ? rest.replace(PASTE, "").trim() : rest;
+    return {
+      ...answers,
+      text: `${answers.text}\n${rest}`,
+      own: prose ? `${answers.own}\n${prose}` : answers.own,
+    };
   } catch {
     return null; // intentional-swallow: an unknown form is listed as it stands
   }
 }
 
-/** Pasted text, and a dictation the app inserts as a paste. The closing tag repeats the id. */
-const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/gi;
-
 /** A passage he replied to or attached: the app's marker, then the quoted lines. */
 const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm;
 
 /** His own words in a prompt, or null when the app wrote all of it. */
-function hisWords(raw: string): HisWords | null {
-  const written = sentText(raw);
+function hisWords(raw: string, written: string, quotedSender: boolean): HisWords | null {
   if (TYPED_COMMAND.test(raw)) return { text: written };
   if (!written) return null;
-  const answers = sentAnswers(written);
+  const answers = sentAnswers(written, quotedSender);
   if (answers) return answers;
 
   const pasted = written.search(PASTE) >= 0;
@@ -221,6 +246,24 @@ function hisWords(raw: string): HisWords | null {
 
 /** Text for `/compact`, typed or pasted. An agent drafted it, so it is not his. */
 const COMPACT_COMMAND = /^\/compact(?=\s|$)/;
+
+// The legacy queue helper put this label into ordinary user text. Both a send
+// and an exact paste can have user provenance, even in a composer turn. A label
+// is a reason to review the input, never proof of who sent it.
+const CODEX_SENDER_LABEL = /^\[from [^\]\r\n]+\](?=\s|$)/;
+
+// Check the complete input before decoding answer cards or erasing paste boundaries.
+// Prose beside a paste is his, but a card in the quoted message is not his answer.
+function senderContext(raw: string, written: string): "disputed" | "quoted" | undefined {
+  if (CODEX_SENDER_LABEL.test(raw.trimStart())) return "disputed";
+  if (CODEX_SENDER_LABEL.test(written)) return "disputed";
+  for (const [, body] of written.matchAll(PASTE)) {
+    if (body && CODEX_SENDER_LABEL.test(body)) {
+      return written.replace(PASTE, "").trim() ? "quoted" : "disputed";
+    }
+  }
+  return undefined;
+}
 
 /**
  * Writers whose lines do not start a new turn: a hook's remark, a loaded skill
@@ -267,7 +310,9 @@ export function readChats(chats: Iterable<ChatLines>): {
     };
     /** False for a copy: a forked chat repeats the ids, an imported one the time and the text. */
     const add = (message: AuditMessage): boolean => {
-      const sameWords = `${message.at}\n${message.text}`;
+      // An unrelated send with the same body and time cannot resolve a disputed input.
+      const sameWords =
+        message.from === "unverified" ? message.id : `${message.at}\n${message.text}`;
       if (seen.has(message.id) || seen.has(sameWords)) return false;
       seen.add(message.id).add(sameWords);
       messages.push(message);
@@ -276,13 +321,27 @@ export function readChats(chats: Iterable<ChatLines>): {
 
     /** What his last turn left open: all of the chat's current turn, and older questions. */
     let unanswered: AuditMessage[] = [];
-    for (const line of isCodexRollout(lines[0]) ? codexRolloutLines(lines) : lines) {
+    const pendingCards = new Set<AuditMessage>();
+    const codex = isCodexRollout(lines[0]);
+    for (const line of codex ? codexRolloutLines(lines) : lines) {
       if (line === null) leaveOut("unreadable_line");
       const type = readField(line, "type");
       if (type === "custom-title") summary.title = asText(readField(line, "customTitle"));
       if (type === "assistant") {
         const text = saidToHim(line).trim();
-        if (text) unanswered.push(toMessage(line, "chat", { text }));
+        if (text) {
+          const message = toMessage(line, "chat", { text });
+          unanswered.push(message);
+          const blocks = readField(messageOf(line), "content");
+          if (
+            codex &&
+            Array.isArray(blocks) &&
+            blocks.some((block) => readField(block, "name") === QUESTION_TOOL)
+          ) {
+            // A structured question can use an imperative title with no question mark.
+            pendingCards.add(message);
+          }
+        }
         continue;
       }
 
@@ -291,19 +350,31 @@ export function readChats(chats: Iterable<ChatLines>): {
       const raw = card?.text ?? promptText(prompt);
       if (!raw.trim()) continue;
       const writer = classifyUserLineOrigin(prompt);
-      const words = writer === OPERATOR_ORIGIN ? (card ?? hisWords(raw)) : null;
+      const personal = writer === OPERATOR_ORIGIN;
+      const written = personal && !card ? sentText(raw) : "";
+      const sender = codex && personal ? senderContext(raw, written) : undefined;
+      let words: HisWords | null = null;
+      if (sender === "disputed") words = { text: raw };
+      else if (personal) words = card ?? hisWords(raw, written, sender === "quoted");
       const drafted = words !== null && COMPACT_COMMAND.test(words.text);
       if (!words?.text || drafted) {
-        const byApp = writer === OPERATOR_ORIGIN;
-        leaveOut(drafted ? "compact_command" : byApp ? "app_text" : writer);
-        if (!byApp && !WITHIN_A_TURN.includes(writer)) {
-          unanswered = unanswered.filter((said) => holdsQuestion(said.text));
+        leaveOut(drafted ? "compact_command" : personal ? "app_text" : writer);
+        if (!personal && !WITHIN_A_TURN.includes(writer)) {
+          unanswered = unanswered.filter(
+            (said) => pendingCards.has(said) || holdsQuestion(said.text)
+          );
         }
+        continue;
+      }
+      if (sender === "disputed" || (codex && CODEX_SENDER_LABEL.test(words.text))) {
+        if (!add(toMessage(line, "unverified", { text: raw }))) leaveOut("copy");
+        // Only a confirmed reply can clear a question the chat put to him.
         continue;
       }
       const message = toMessage(line, "him", words);
       if (unanswered.length > 0) message.replyTo = unanswered.map((m) => m.text).join("\n\n");
       unanswered = [];
+      pendingCards.clear();
       if (add(message)) summary.his += 1;
       else leaveOut("copy");
     }

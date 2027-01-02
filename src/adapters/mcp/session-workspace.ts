@@ -12,13 +12,13 @@ import {
   FileReadSchema,
   FileWriteSchema,
   DirectoryListSchema,
+  OptionalDirectoryPathSchema,
   FileExistsSchema,
   FileDeleteSchema,
   DirectoryCreateSchema,
   GrepSearchSchema,
   FileReadParameters,
   FileWriteParameters,
-  DirectoryListParameters,
   FileExistsParameters,
   FileDeleteParameters,
   DirectoryCreateParameters,
@@ -151,9 +151,16 @@ export function processFileContentWithLineRange(
 export function registerSessionWorkspaceTools(
   commandMapper: CommandMapper,
   container?: import("@minsky/domain/composition/types").AppContainerInterface,
-  scopedRules?: () => ScopedRuleDelivery
+  scopedRules?: () => ScopedRuleDelivery,
+  readDirectory?: (path: string) => Promise<readonly { name: string; isDirectory(): boolean }[]>
 ): void {
   const pathResolver = createPathResolver(container);
+  const listEntries =
+    readDirectory ??
+    (async (path: string) => {
+      await pathResolver.validatePathExists(path);
+      return readdir(path, { withFileTypes: true });
+    });
   // mt#6159: read, write and search answers carry the matching path-scoped rules.
   const mapper = scopedRuleMapper(
     commandMapper,
@@ -305,12 +312,13 @@ export function registerSessionWorkspaceTools(
     description: "List contents of a directory within a session workspace",
     parameters: DirectoryListSchema,
     handler: async (args): Promise<Record<string, unknown>> => {
-      const typedArgs = args as DirectoryListParameters;
+      const typedArgs = args as z.input<typeof DirectoryListSchema>;
+      let path = typedArgs.path;
       try {
-        const resolvedPath = await pathResolver.resolvePath(typedArgs.sessionId, typedArgs.path);
-        await pathResolver.validatePathExists(resolvedPath);
-
-        const entries = await readdir(resolvedPath, { withFileTypes: true });
+        // The command mapper passes raw arguments without applying schema defaults.
+        path = OptionalDirectoryPathSchema.parse(path);
+        const resolvedPath = await pathResolver.resolvePath(typedArgs.sessionId, path);
+        const entries = await listEntries(resolvedPath);
 
         const files: string[] = [];
         const directories: string[] = [];
@@ -335,14 +343,14 @@ export function registerSessionWorkspaceTools(
 
         log.debug("Session directory list successful", {
           session: typedArgs.sessionId,
-          path: typedArgs.path,
+          path,
           resolvedPath,
           fileCount: files.length,
           directoryCount: directories.length,
         });
 
         return createSuccessResponse({
-          path: typedArgs.path,
+          path,
           session: typedArgs.sessionId,
           resolvedPath: relativeResolvedPath,
           files: files.sort(),
@@ -353,12 +361,12 @@ export function registerSessionWorkspaceTools(
         const errorMessage = getErrorMessage(error);
         log.error("Session directory list failed", {
           session: typedArgs.sessionId,
-          path: typedArgs.path,
+          path,
           error: errorMessage,
         });
 
         return createErrorResponse(errorMessage, undefined, {
-          path: typedArgs.path,
+          path,
           session: typedArgs.sessionId,
         });
       }

@@ -2565,9 +2565,7 @@ async function buildRealTitleSweepDeps(): Promise<ConversationTitleSweepDeps | n
   // Capability + method, via the one guard (mt#4543); the cast goes with the narrowing.
   if (!isSqlCapable(provider)) return null;
 
-  const sqlProvider = provider;
-  const db = await sqlProvider.getDatabaseConnection();
-  if (!db) return null;
+  const db = await provider.getDatabaseConnection();
 
   return {
     runTitling: async () => {
@@ -2710,9 +2708,7 @@ async function buildRealSummarySweepDeps(): Promise<ConversationSummarySweepDeps
   // Capability + method, via the one guard (mt#4543); the cast goes with the narrowing.
   if (!isSqlCapable(provider)) return null;
 
-  const sqlProvider = provider;
-  const db = await sqlProvider.getDatabaseConnection();
-  if (!db) return null;
+  const db = await provider.getDatabaseConnection();
 
   return {
     runSummarizing: async () => {
@@ -2844,9 +2840,7 @@ async function buildRealGuardEventsSweepDeps(): Promise<GuardEventsSweepDeps | n
 
   // Capability + method, via the one guard (mt#4543); the cast goes with the narrowing.
   if (!isSqlCapable(provider)) return null;
-  const sqlProvider = provider;
-  const db = await sqlProvider.getDatabaseConnection();
-  if (!db) return null;
+  const db = await provider.getDatabaseConnection();
 
   const runSweep = async (): Promise<GuardEventsSweepResult> => {
     const { buildGuardEventsIngestDeps } = await import(

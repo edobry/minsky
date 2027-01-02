@@ -16,6 +16,8 @@
  *     asks a question and waits forever, and every symptom looks like a stall
  *     rather than a missing instruction.
  */
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import { generateSubagentPrompt } from "@minsky/domain/session/prompt-generation";
 import { describe, test, expect } from "bun:test";
 import {
   buildSupervisedChildInstructions,
@@ -97,11 +99,56 @@ describe("buildSupervisedChildInstructions", () => {
 });
 
 describe("supervisedChildPromptParams", () => {
-  test("names claude-code, so the prompt does not depend on the daemon's environment", () => {
+  const words = "keep the blue ledger inside the harbour office";
+  const spec = `## Direction (Eugene's words)\n\n2026-03-02, harbour chat: "${words}"`;
+  const graphFor = (parents: string[]) => ({
+    getAncestors: async () => parents,
+    listChildren: async () => [],
+  });
+  const input = { taskId: "mt#4554", umbrellaTaskId: "mt#4553", model: null };
+  const workspace = { sessionDir: "/sessions/abc", minskySessionId: "abc" };
+  const taskService = new FakeTaskService({
+    initialTasks: [
+      { id: input.taskId, title: "ledger", status: "TODO" },
+      { id: input.umbrellaTaskId, title: "office", status: "IN-PROGRESS", spec },
+    ],
+  });
+  async function brief(graph: ReturnType<typeof graphFor>) {
+    return generateSubagentPrompt(
+      await supervisedChildPromptParams(
+        input,
+        workspace,
+        { taskService, graph },
+        new Date("2026-03-10")
+      )
+    ).prompt;
+  }
+  test("includes the umbrella direction in the child brief", async () => {
+    const prompt = await brief(graphFor([input.umbrellaTaskId]));
+    expect(prompt).toContain("## Direction this serves");
+    expect(prompt).toContain(words);
+  });
+  test("keeps a child brief without a direction home byte identical", async () => {
+    const plain = generateSubagentPrompt(
+      await supervisedChildPromptParams(input, workspace)
+    ).prompt;
+    expect(await brief(graphFor([]))).toBe(plain);
+  });
+  test("still produces a brief when ancestry cannot be read", async () => {
+    const prompt = await brief({
+      ...graphFor([]),
+      getAncestors: async () => {
+        throw new Error("no graph");
+      },
+    });
+    expect(prompt).toContain("could not be read");
+  });
+
+  test("names claude-code, so the prompt does not depend on the daemon's environment", async () => {
     // The sweep always starts a `claude` child. Detecting the harness from the
     // cockpit daemon's environment can read `standalone`, which drops the
     // scoped-rules section and embeds every skill body inline (mt#5784).
-    const params = supervisedChildPromptParams(
+    const params = await supervisedChildPromptParams(
       { taskId: "mt#4554", umbrellaTaskId: "mt#4553", model: null },
       { sessionDir: "/sessions/abc", minskySessionId: "abc" }
     );

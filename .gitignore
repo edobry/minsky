@@ -168,15 +168,20 @@ supabase/
 # temporary PR-body drafts (passed inline to session_pr_create, not committed)
 /pr-body.md
 
-# third-party skill installer destination (`.agents/`) — defensive ignore.
-# The `postinstall: npx skills experimental_install -y` hook that auto-populated
-# this directory was retired in mt#1902 (2026-05-19) after audit found zero
-# consumers. The ignore is kept so any manual `npx skills` invocation or future
-# third-party tooling that targets `.agents/` does not pollute the working tree.
-# See docs/architecture/skills-surfaces.md for the `.agents/` vs `.minsky/skills/`
-# distinction.
+# Codex skill output and third-party installations. Commit the Minsky sources
+# in .minsky/skills/ instead. See docs/architecture/skills-surfaces.md.
 .agents/
 .claude/worktrees/
+
+# Compiled rules and Claude agent outputs generated from .minsky/ by `minsky compile`.
+# Commit canonical sources under .minsky/ instead. See docs/architecture/adr-050-generated-files-untracked.md.
+# Anchored leading slashes preserve nested hand-written CLAUDE.md files (src/cockpit/CLAUDE.md,
+# cockpit-tray/CLAUDE.md), and `.cursor/rules/*.mdc` preserves `.cursor/rules/README.md`.
+/CLAUDE.md
+/AGENTS.md
+/.claude/rules/
+/.claude/agents/
+/.cursor/rules/*.mdc
 
 # Per-session ephemeral artifacts (handoff notes, scratch files)
 .minsky/sessions/

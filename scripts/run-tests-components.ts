@@ -3,6 +3,7 @@
  * Runs the Cockpit component tests, those of `src/cockpit/web`, in several `bun test` processes
  * (`bun run test:components`). Usage and code: scripts/run-tests-hooks.ts.
  */
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { runFolderSuite, type FolderSuite } from "./run-tests-hooks";
 
 export const COMPONENTS_DIR = "src/cockpit/web";
@@ -19,4 +20,7 @@ export const COMPONENT_SUITE: FolderSuite = {
   runTogether: [],
 };
 
-if (import.meta.main) process.exit(await runFolderSuite(COMPONENT_SUITE, process.argv.slice(2)));
+if (import.meta.main) {
+  enableSynchronousStdout();
+  process.exit(await runFolderSuite(COMPONENT_SUITE, process.argv.slice(2)));
+}

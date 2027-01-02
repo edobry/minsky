@@ -16,6 +16,7 @@ export const COMPILE_CHECK_INPUTS = [
   ".claude/",
   ".cursor/",
   ".codex/",
+  ".agents/skills/",
   "CLAUDE.md",
   "AGENTS.md",
   "packages/",

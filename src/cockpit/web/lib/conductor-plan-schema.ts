@@ -20,6 +20,7 @@
  * other. The page's test readings carry all five (`conductor-plan-values.test.ts`).
  */
 import { z } from "zod";
+import type { FleetPace } from "./conductor-fleet";
 
 const ms = z.number();
 const percent = z.number();
@@ -92,6 +93,7 @@ const planBlock = z.union([
 ]);
 
 const planSummary = z.object({
+  priority: z.array(z.string()).optional(),
   name: z.string(),
   strategy: z.string(),
   setBy: z.string(),
@@ -116,6 +118,7 @@ const verdict = z.union([
     line: z.enum(["today-limit", "stop-line"]),
   }),
   z.object({ value: z.literal("paused-by-five-hour-window"), usedPercent: percent, until: ms }),
+  z.object({ value: z.literal("no-pace-target"), usedPercent: percent.min(0).max(100) }),
   z.object({ value: z.literal("no-plan"), planState: z.enum(["none", "ended"]) }),
   // `code` says why no verdict can be given; the page keys on `reading-old` and takes any other.
   z.object({ value: z.literal("unknown"), reason, code: z.string().optional() }),
@@ -280,6 +283,8 @@ export type PaceRead = Omit<Whole, "plan" | "needsPrincipal"> &
     kind: "pace";
     /** Not shown by the page; null when it did not come as a number. */
     assembledAt: number | null;
+    /** The combined work estimate is optional, including on older Cockpit servers. */
+    fleetPace?: FleetPace;
     plan: Whole["plan"] | Unread;
     needsPrincipal: Whole["needsPrincipal"] | Unread;
     /** The parts that did not check. Left out by a reading built in a test, where all did. */

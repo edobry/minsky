@@ -15,8 +15,8 @@ name: Cockpit Tray CI
 # Standard Tauri WebDriver e2e does not apply either: it is Windows/Linux-only
 # (no macOS WKWebView driver) and this app has no webview window to drive.
 #
-# Path-filtered to cockpit-tray/** so the (slower) macOS build only runs when
-# the app changes. Also triggers on the mt#2629 health-shape contract pin
+# Keep all tray paths except the root README. Nested Markdown can ship in
+# the bundle. Also triggers on the mt#2629 health-shape contract pin
 # (contract/** and src/cockpit/routes/health.ts) — the Rust supervisor's
 # `health_contract` cargo tests (in supervisor.rs) read both of those via
 # include_str!, so a health.ts-only PR that doesn't touch cockpit-tray/**
@@ -27,6 +27,7 @@ on:
     branches: [main]
     paths:
       - "cockpit-tray/**"
+      - "!cockpit-tray/README.md"
       - "contract/**"
       - "src/cockpit/routes/health.ts"
       - ".github/workflows/cockpit-tray-ci.yml"
@@ -34,6 +35,7 @@ on:
     branches: [main]
     paths:
       - "cockpit-tray/**"
+      - "!cockpit-tray/README.md"
       - "contract/**"
       - "src/cockpit/routes/health.ts"
       - ".github/workflows/cockpit-tray-ci.yml"

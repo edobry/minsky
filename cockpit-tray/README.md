@@ -203,15 +203,22 @@ keeps the daemon current:
   code — the tray restarts it before reporting ready. This catches a
   long-running daemon that missed merged feature PRs. A daemon
   the tray spawns fresh is trivially current, so no check is needed there.
-- **Runtime watcher.** While the daemon runs, a debounced (~2s — larger than the
-  web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on the
-  same source restarts the daemon on any relevant backend module change
-  (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
-  it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
-  backend edit restarts the daemon without a build. The debounce is per file, so one
-  merge can arrive as several groups. They make one restart: a group joins a restart
-  that is still waiting, and a group that did not change after the running daemon was
-  started is dropped.
+- **Runtime watcher.** The tray listens for changes to backend modules
+  (`.ts`/`.mts`/`.cts`/`.json`) and independently compares local Git revisions.
+  Both paths exclude `web/**`, tests and the directories listed above. The first
+  native batch for a new revision also checks the other files in that revision.
+  When notifications are missing, the comparison uses the first observation
+  of the revision as the change time. It cannot recover an uncommitted edit
+  that produced no notification. A source install without Git compares bounded
+  file metadata instead. Neither check pulls upstream changes.
+- **When to expect a restart.** A change joins a pending restart. The supervisor
+  drops a request if its managed child started after the change. An adopted
+  process has no precise spawn time. The tray logs comparison failures and
+  recovery to [the tray log](#tray-log) and retries from the last complete
+  baseline. Native notifications continue during comparison failures, but can
+  also be missed. A failed watcher startup leaves no runtime coverage.
+  See the [operator dev loop](../src/cockpit/CLAUDE.md#operator-dev-loop)
+  for timing, limits and how to verify the running code.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
   watcher therefore covers the whole `src/` tree and each package's
@@ -466,7 +473,8 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   deep link is delivered only after the window is on a live cockpit document;
   a live SPA is never gratuitously reloaded. The tray menu's Open Cockpit
   applies the same probe: reload for a live document (daemon-restart
-  refresh), recovery loop for a dead one. Verify with
+  refresh), recovery loop for a dead one, and a replaced page for a window that
+  [stopped drawing](#window-that-stops-drawing). Verify with
   `cockpit-tray/scripts/verify-deeplink-coldstart.sh`.
 - **macOS-only:** registration uses `CFBundleURLTypes` / Launch Services
   (auto-generated from `tauri.conf.json` → `plugins.deep-link.desktop.schemes`).
@@ -485,6 +493,39 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   # or run the automated hot-start check:
   cockpit-tray/scripts/verify-deeplink-hotstart.sh
   ```
+
+### Window that stops drawing
+
+WebKit paints the cockpit page in a separate graphics helper process. On a busy
+Mac it can lose that helper without starting a new one, and the window stays
+black. Reload does not repair this, because it keeps the page's process.
+
+The app therefore checks a visible window every 10 seconds
+(`src-tauri/src/draw_watch.rs`): the page must draw a new frame, and WebKit must
+report a graphics helper. After 6 failed checks in a row, about a minute, it
+ends the page's process, and the page loads again in a new one. Text that was
+typed and not sent is lost.
+
+- Nothing is counted while the window is hidden or covered, the display sleeps,
+  or the cockpit daemon does not accept connections.
+- At most 3 automatic replacements in an hour. After that one error goes to the
+  [tray log](#tray-log), and the window is left alone until the limit has room
+  again.
+- Reload (`Cmd+R`) and Open Cockpit replace the page's process right away when
+  the last check failed.
+- Each replacement is a `warn` line in the tray log that begins with
+  `replaced the page of the cockpit window`.
+
+Test it with a real window, apart from the installed app:
+
+```bash
+cd cockpit-tray/src-tauri && cargo run --example draw_watch_live
+```
+
+It freezes the graphics helper of its own small window and expects that window
+to draw again. With `-- --app-timing` it uses the app's own pauses. With
+`-- --reload` it asks for the replacement itself, as Reload does, and expects the
+new page to stay. Leave the window uncovered while it runs.
 
 ## Tray log
 
@@ -600,11 +641,14 @@ Three tiers; standard Tauri WebDriver e2e does **not** apply (it is Windows/Linu
    ```bash
    cd cockpit-tray/src-tauri && cargo test
    ```
-2. **CI build + unit-test smoke** — `.github/workflows/cockpit-tray-ci.yml` runs on
-   macOS for any `cockpit-tray/**` change: `cargo test` + `bun run tauri build` +
-   bundle-exists assertion. Catches the "compiles in dev but never built" / compile-error
-   class. A tray app cannot be boot-smoke-tested headlessly (no WindowServer on
-   hosted runners), so live boot/menu behavior is tier 3, not CI.
+2. **CI build + unit-test smoke** — `.github/workflows/cockpit-tray-ci.yml` runs
+   on macOS for pushes and pull requests targeting `main` that change any file
+   under `cockpit-tray/` except `cockpit-tray/README.md`. Changes to `contract/**`,
+   `src/cockpit/routes/health.ts` or the workflow itself also trigger the job.
+   Editing the README alongside any of these inputs still triggers the build.
+   You can also start it manually. CI runs `cargo test --release` and
+   `bun run tauri build`, then checks the bundle and executable. Hosted runners
+   lack a WindowServer session, so tier 3 covers live boot and menu behavior.
 3. **Local Accessibility status check** — `cockpit-tray/scripts/smoke-status.sh` reads the
    **dropdown status line** via the macOS Accessibility API and asserts it matches the live
    daemon state. This catches a status line that is frozen while

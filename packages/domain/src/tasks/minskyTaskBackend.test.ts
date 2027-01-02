@@ -12,6 +12,10 @@
 import { describe, test, expect } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { MinskyTaskBackend, computeNextTaskId } from "./minskyTaskBackend";
+import { TaskStatus } from "./taskConstants";
+import type { TaskStatusSnapshot } from "./types";
+import { SessionStatus } from "../session/types";
+import { PlanningWorkspaceCondition } from "../session/planning-workspace-condition";
 import {
   tasksTable,
   taskSpecsTable,
@@ -377,8 +381,46 @@ function makeListTasksRecordingDb(rows: unknown[] = []) {
   return { db, getCapturedWhere: () => capturedWhere };
 }
 
+test("reads several native parent specs with one query and omits absent IDs", async () => {
+  const ids = ["mt#11", "mt#12", "mt#13"];
+  const { db, getCapturedWhere } = makeListTasksRecordingDb([{ taskId: ids[0], content: "body" }]);
+  let reads = 0;
+  const counted = {
+    select() {
+      reads++;
+      return db.select();
+    },
+  };
+  const backend = new MinskyTaskBackend({ db: counted, workspacePath: "/tmp/ws" } as never);
+  expect(await backend.getTaskSpecTexts(ids)).toEqual({ "mt#11": "body" });
+  expect(reads).toBe(1);
+  expect(new PgDialect().sqlToQuery(getCapturedWhere() as never).params).toEqual(ids);
+});
+
 describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
   const dialect = new PgDialect();
+
+  test("bounds DONE parent reads while including unknown timestamps", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    const updatedSince = new Date(Date.UTC(2026, 11, 11));
+    await backend.listTasks({ status: "DONE", updatedSince });
+    const query = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(query.sql).toMatch(/"updated_at" >= \$\d+ or "tasks"\."updated_at" is null/i);
+    expect(query.params).toContain(updatedSince.toISOString());
+    expect(query.params).toContain("DONE");
+  });
+
+  test("selects only candidate titles ignoring case in one backend query", async () => {
+    const { db, getCapturedWhere } = makeListTasksRecordingDb();
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    await backend.listTasks({ exactTitles: ["One", "two_%"] });
+    const { sql, params } = dialect.sqlToQuery(getCapturedWhere() as never);
+    expect(sql).toContain('lower("tasks"."title") in (');
+    expect(params).toContain("one");
+    expect(params).toContain("two_%");
+    expect(await backend.listTasks({ exactTitles: [] })).toEqual([]);
+  });
 
   test("filters by kind when options.kind is set", async () => {
     const { db, getCapturedWhere } = makeListTasksRecordingDb();
@@ -448,6 +490,122 @@ function makeReplaceRecordingDb(rowsWritten: number) {
   };
   return { db, updates };
 }
+
+describe("MinskyTaskBackend.setTaskStatusIfUnchanged", () => {
+  const dialect = new PgDialect();
+  const id = "mt#7";
+  const next = TaskStatus.IN_PROGRESS;
+  const project = "8897dfcd-5bd8-480d-8a56-238c76641d3e";
+  const expected: TaskStatusSnapshot = {
+    status: TaskStatus.READY,
+    kind: "implementation",
+    projectId: null,
+  };
+  const predicate =
+    '"tasks"."id" = $1 and "tasks"."status" = $2 and "tasks"."kind" = $3 and "tasks"."project_id"';
+
+  function recordingBackend(rows: number) {
+    const { db, updates } = makeReplaceRecordingDb(rows);
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+    return { backend, updates };
+  }
+
+  test.each([project, null])("guards all fields for project %s", async (projectId) => {
+    const { backend, updates } = recordingBackend(1);
+    const snapshot = { ...expected, projectId };
+    const now = new Date("2026-12-25T12:00:00Z");
+
+    const result = await backend.setTaskStatusIfUnchanged(id, snapshot, next, now);
+
+    expect(result).toEqual({ recordsAffected: 1 });
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.table).toBe(tasksTable);
+    expect(updates[0]?.set).toEqual({ status: next, updatedAt: now });
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(`${predicate} ${projectId === null ? "is null" : "= $4"}`);
+    expect(params).toEqual([id, expected.status, expected.kind, ...(projectId ? [projectId] : [])]);
+  });
+
+  test.each([project, null])(
+    "guards the unique planning workspace in the status write (%s)",
+    async (projectId) => {
+      const { backend, updates } = recordingBackend(0);
+      const planningWorkspace = {
+        sessionId: "planning-workspace",
+        repoUrl: "https://github.com/example/planning.git",
+        createdAt: "2026-12-25T11:30:00.000Z",
+        lastActivityAt: "2026-12-25T11:45:00.000Z",
+        agentId: "planning-actor",
+        status: SessionStatus.CREATED,
+      };
+
+      const result = await backend.setTaskStatusIfUnchanged(
+        id,
+        {
+          ...expected,
+          projectId,
+          planningWorkspace: new PlanningWorkspaceCondition(planningWorkspace),
+        },
+        next
+      );
+
+      expect(result).toEqual({ recordsAffected: 0 });
+      expect(updates).toHaveLength(1);
+      const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+      const condition = sql.replace(/\s+/g, " ").toLowerCase();
+      expect(condition).toContain('exists (select 1 from "sessions"');
+      expect(condition).toContain('"sessions"."task_id" =');
+      expect(condition).toContain('"sessions"."session" =');
+      expect(condition).toContain('"sessions"."created_at" =');
+      expect(condition).toContain('"sessions"."repo_url" =');
+      expect(condition).toContain('"sessions"."status" =');
+      expect(condition).toContain('"sessions"."pr_branch" is null');
+      expect(condition).toContain('"sessions"."pr_approved" is null');
+      expect(condition).toContain('"sessions"."pull_request" is null');
+      expect(condition).toContain('"sessions"."pr_state" is not distinct from');
+      expect(condition).toContain('"sessions"."project_id" is not distinct from');
+      expect(condition).toContain("for update");
+      expect(condition).toContain('not exists (select 1 from "sessions"');
+      expect(condition).toContain('"sessions"."session" <>');
+      expect(params).toEqual(expect.arrayContaining(Object.values(planningWorkspace)));
+      expect(params.filter((value) => value === id)).toHaveLength(3);
+      expect(params.filter((value) => value === planningWorkspace.sessionId)).toHaveLength(2);
+    }
+  );
+
+  test("a stored NULL status matches only NULL and preserves the kind and project guards", async () => {
+    const { backend, updates } = recordingBackend(1);
+
+    await backend.setTaskStatusIfUnchanged(
+      id,
+      { ...expected, status: null, projectId: project },
+      next
+    );
+
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain(
+      '"tasks"."status" is null and "tasks"."kind" = $2 and "tasks"."project_id" = $3'
+    );
+    expect(params).toEqual([id, expected.kind, project]);
+  });
+
+  test.each([0, 2])("reports %i affected rows without a second write", async (rows) => {
+    const { backend, updates } = recordingBackend(rows);
+
+    const result = await backend.setTaskStatusIfUnchanged(id, expected, next);
+
+    expect(result).toEqual({ recordsAffected: rows });
+    expect(updates).toHaveLength(1);
+  });
+
+  test("the two-argument status setter remains unconditional", async () => {
+    const { backend, updates } = recordingBackend(1);
+    expect(await backend.setTaskStatus(id, TaskStatus.CLOSED)).toEqual({ recordsAffected: 1 });
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toBe('"tasks"."id" = $1');
+    expect(params).toEqual([id]);
+  });
+});
 
 describe("MinskyTaskBackend.replaceTaskSpec", () => {
   const dialect = new PgDialect();

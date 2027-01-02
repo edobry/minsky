@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "../../node_modules/.bin/tsgo --noEmit"
   },
   "dependencies": {
     "winston": "3.17.0"
@@ -40,14 +40,18 @@
     "./stdout-sync": "./src/stdout-sync.ts",
     "./fs": "./src/fs.ts",
     "./constants": "./src/constants.ts",
+    "./work-outlook": "./src/work-outlook.ts",
+    "./area-priorities": "./src/area-priorities.ts",
     "./array-safety": "./src/array-safety.ts",
     "./cold-start-profile": "./src/cold-start-profile.ts",
     "./ask-approval": "./src/ask-approval.ts",
     "./ask-downside": "./src/ask-downside.ts",
+    "./ask-home-resolution": "./src/ask-home-resolution.ts",
     "./reserved-subjects": "./src/reserved-subjects.ts",
     "./changeset-id": "./src/changeset-id.ts",
     "./ask-closure": "./src/ask-closure.ts",
     "./ask-option-label": "./src/ask-option-label.ts",
+    "./ask-operator-need": "./src/ask-operator-need.ts",
     "./resolve-proposal": "./src/resolve-proposal.ts",
     "./entity-thread-types": "./src/entity-thread-types.ts",
     "./tool-effect": "./src/tool-effect.ts",

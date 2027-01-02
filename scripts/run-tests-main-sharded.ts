@@ -124,13 +124,14 @@
  * Either one would replace the per-shard JUnit report this script judges each
  * shard by (bun honours only the last), so passing one is refused.
  */
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
-import ts from "typescript";
+import type TS from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { parseTestcases, type TestCase } from "./analyze-test-timing";
+import { getLoggableErrorSummary, parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
 import {
   bunReportArgs,
@@ -142,7 +143,6 @@ import {
 import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { finishLeftoverCheck, startLeftoverCheck } from "./lib/temp-leftovers";
 import {
   HOW_TO_READ_A_REPEAT,
@@ -291,6 +291,57 @@ export function binPackFiles(files: FileDuration[], shardCount: number): string[
 //    empty-command guard (hardening requirements #1 and #3).
 // ---------------------------------------------------------------------------
 
+interface WorkerUsage {
+  cpuTime?: { user?: unknown; system?: unknown };
+  maxRSS?: unknown;
+}
+
+function readOptional<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    // intentional-swallow: diagnostics cannot affect worker cleanup or the test verdict.
+    return undefined;
+  }
+}
+
+// Bun 1.5 declares numbers but also returns bigint on supported hosts. Never
+// coerce strings or objects, round large counters, or treat a missing value as zero.
+function counter(value: unknown): number | null {
+  const n = typeof value === "bigint" ? Number(value) : value;
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+/** Same monotonic clock for all workers in one run, from spawn to observed exit.
+ * Bun reports CPU in microseconds. Keep maxRSS raw across platforms. These
+ * are per-process observations, not a system CPU or simultaneous memory peak.
+ */
+export function shardResources(
+  start: number | undefined,
+  end: number | undefined,
+  read: () => WorkerUsage | undefined
+) {
+  const startUnixMs = counter(start);
+  const endMs = counter(end);
+  const usage = readOptional(read);
+  const cpu = readOptional(() => usage?.cpuTime);
+  return {
+    startUnixMs,
+    wallMs:
+      startUnixMs !== null && endMs !== null && endMs >= startUnixMs ? endMs - startUnixMs : null,
+    userUs: counter(readOptional(() => cpu?.user)),
+    systemUs: counter(readOptional(() => cpu?.system)),
+    maxRssRaw: counter(readOptional(() => usage?.maxRSS)),
+  };
+}
+
+type ShardResources = ReturnType<typeof shardResources>;
+
+interface ShardDiagnostics {
+  read?: (worker: Pick<Bun.Subprocess, "exitCode" | "resourceUsage">) => WorkerUsage | undefined;
+  report: (slot: number, sample: ShardResources) => void;
+}
+
 export interface ShardCommand {
   label: string;
   command: string[];
@@ -380,6 +431,16 @@ export function attachShardReport(
   };
 }
 
+export async function runShardsConcurrently(
+  shardCommands: ShardCommand[],
+  timeoutMs?: number,
+  env?: Record<string, string>,
+  diagnostics?: ShardDiagnostics
+): Promise<ShardOutcome[]> {
+  const { outcomes } = await runTimedShards(shardCommands, timeoutMs, env, diagnostics);
+  return outcomes;
+}
+
 /**
  * Fans out N shard commands as concurrent `Bun.spawn` child processes and
  * awaits all of them via `Promise.all` -- the plain runtime primitive already
@@ -393,11 +454,14 @@ export function attachShardReport(
  * shard is terminated by a signal, for whatever reason, its siblings are killed
  * the same way -- the overall run has already failed at that point.
  */
-export async function runShardsConcurrently(
+export async function runTimedShards(
   shardCommands: ShardCommand[],
   timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS,
-  env: Record<string, string> = {}
-): Promise<ShardOutcome[]> {
+  env: Record<string, string> = {},
+  diagnostics?: ShardDiagnostics,
+  clockMs: () => number = Date.now
+): Promise<{ outcomes: ShardOutcome[]; wallClockMs: number }> {
+  const startedAt = clockMs();
   const empty = shardCommands.filter((c) => c.command.length === 0);
   if (empty.length > 0) {
     throw new Error(
@@ -416,11 +480,17 @@ export async function runShardsConcurrently(
       killProcessTree(proc);
     }
   };
+  const samples: ShardResources[] = [];
+  // The main and hook suites can share a machine but have different process
+  // origins. Anchor the monotonic timeline to Unix time to compare their overlap.
+  const nowMs = () => Math.floor(performance.timeOrigin + performance.now());
+  let outcomes: ShardOutcome[];
   const timer = setTimeout(stopAll, timeoutMs);
 
   try {
-    return await Promise.all(
-      shardCommands.map(async ({ label, command }) => {
+    outcomes = await Promise.all(
+      shardCommands.map(async ({ label, command }, slot) => {
+        const start = diagnostics ? readOptional(nowMs) : undefined;
         const proc = Bun.spawn(command, {
           stdout: "pipe",
           stderr: "pipe",
@@ -433,7 +503,13 @@ export async function runShardsConcurrently(
         running.add(proc);
         const exited = proc.exited.then((exitCode) => {
           running.delete(proc);
+          const end = diagnostics ? readOptional(nowMs) : undefined;
           if (proc.signalCode !== null) stopAll();
+          if (diagnostics) {
+            samples[slot] = shardResources(start, end, () =>
+              diagnostics.read ? diagnostics.read(proc) : proc.resourceUsage()
+            );
+          }
           return exitCode;
         });
         const [stdout, stderr, exitCode] = await Promise.all([
@@ -453,6 +529,13 @@ export async function runShardsConcurrently(
   } finally {
     clearTimeout(timer);
   }
+  // The suite ends when the workers and pipes finish. Stop the clock before
+  // writing diagnostics so a slow or broken sink cannot pad the suite time.
+  const wallClockMs = clockMs() - startedAt;
+  if (diagnostics) {
+    samples.forEach((sample, slot) => readOptional(() => diagnostics.report(slot, sample)));
+  }
+  return { outcomes, wallClockMs };
 }
 
 // ---------------------------------------------------------------------------
@@ -810,22 +893,26 @@ export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
 }
 
 /** A name written as one string, or as strings joined with `+` to fit the line width. */
-function stringOf(node: ts.Expression): string | undefined {
+function stringOf(ts: typeof TS, node: TS.Expression): string | undefined {
   if (ts.isStringLiteralLike(node)) return node.text;
   if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) {
     return undefined;
   }
-  const left = stringOf(node.left);
-  const right = stringOf(node.right);
+  const left = stringOf(ts, node.left);
+  const right = stringOf(ts, node.right);
   return left === undefined || right === undefined ? undefined : left + right;
 }
 
 /** A number written out, as a sum or product, or named by one of `constants`. */
-function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): number | undefined {
+function numberOf(
+  ts: typeof TS,
+  node: TS.Expression,
+  constants: Map<string, TS.Expression>
+): number | undefined {
   if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
   if (ts.isBinaryExpression(node)) {
-    const left = numberOf(node.left, constants);
-    const right = numberOf(node.right, constants);
+    const left = numberOf(ts, node.left, constants);
+    const right = numberOf(ts, node.right, constants);
     if (left === undefined || right === undefined) return undefined;
     if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
     return node.operatorToken.kind === ts.SyntaxKind.PlusToken ? left + right : undefined;
@@ -834,7 +921,7 @@ function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): n
   const value = constants.get(node.text);
   if (!value) return undefined;
   constants.delete(node.text); // a constant defined by way of itself must not recurse forever
-  const result = numberOf(value, constants);
+  const result = numberOf(ts, value, constants);
   constants.set(node.text, value);
   return result;
 }
@@ -851,11 +938,14 @@ export function ownTimeoutsOf(
   source: string,
   path = "case.test.ts"
 ): (caseName: string) => number | null | undefined {
+  // Keep this lookup synchronous. Short runs without readable case sources should never
+  // pay for initializing the compiler. Bun caches the module for subsequent files.
+  const ts = require("typescript") as typeof TS;
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const bindings = new Map<string, number>();
-  const constants = new Map<string, ts.Expression>();
-  const declarations = new Map<string, ts.CallExpression[]>();
-  const visit = (node: ts.Node): void => {
+  const constants = new Map<string, TS.Expression>();
+  const declarations = new Map<string, TS.CallExpression[]>();
+  const visit = (node: TS.Node): void => {
     if (
       (ts.isVariableDeclaration(node) ||
         ts.isParameter(node) ||
@@ -876,7 +966,7 @@ export function ownTimeoutsOf(
     }
     if (ts.isCallExpression(node) && /^(?:test|it)\b/.test(node.expression.getText(file))) {
       const [title] = node.arguments;
-      const name = title && stringOf(title);
+      const name = title && stringOf(ts, title);
       if (name !== undefined) declarations.set(name, [...(declarations.get(name) ?? []), node]);
     }
     ts.forEachChild(node, visit);
@@ -885,15 +975,15 @@ export function ownTimeoutsOf(
   // Which binding a repeated name refers to depends on scope, which this does not work out.
   for (const [name, count] of bindings) if (count > 1) constants.delete(name);
 
-  const limitOf = (call: ts.CallExpression) => {
+  const limitOf = (call: TS.CallExpression) => {
     const option = call.arguments[2];
     if (!option) return null;
-    if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
+    if (!ts.isObjectLiteralExpression(option)) return numberOf(ts, option, constants);
     // A spread or shorthand may carry a timeout that cannot be read here.
     if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
     const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
     return timeout && ts.isPropertyAssignment(timeout)
-      ? numberOf(timeout.initializer, constants)
+      ? numberOf(ts, timeout.initializer, constants)
       : null;
   };
   return (caseName) => {
@@ -1150,9 +1240,18 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   console.log("");
 
   const leftovers = startLeftoverCheck();
-  const startedAt = Date.now();
-  const rawOutcomes = await runShardsConcurrently(shardCommands, shardTimeoutMs, leftovers.env);
-  const wallClockMs = Date.now() - startedAt;
+  const reportResources = (slot: number, sample: ShardResources) => {
+    // Use the original index even when --only-shard runs one worker in slot zero.
+    const shard = assigned[slot]?.index;
+    if (shard !== undefined)
+      console.log(`[shard-resources] ${JSON.stringify({ shard, ...sample })}`);
+  };
+  const { outcomes: rawOutcomes, wallClockMs } = await runTimedShards(
+    shardCommands,
+    shardTimeoutMs,
+    leftovers.env,
+    process.env.CI === "true" ? { report: reportResources } : undefined
+  );
 
   // Re-emit each shard's own output so a human/CI log still shows real
   // failures and their context, not just the synthesized aggregate below.
@@ -1227,6 +1326,7 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
 }
 
 if (import.meta.main) {
+  enableSynchronousStdout();
   const files = discoverTestFiles();
   const profile = planMainSuite(files, process.argv.slice(2));
   const exitCode = await runShardedSuite({

@@ -29,16 +29,20 @@ import { PROJECT_CHECKS, runProjectDoctorChecks } from "../doctor/project-checks
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const CONFIG = ".minsky/config.yaml";
 
-const NINE = [
+const REPO_TARGETS = [
   "claude-skills",
+  "codex-skills",
   "cursor-rules-ts",
   "claude.md",
   "agents.md",
   "claude-rules",
   "claude-agents",
   "claude-hooks",
+  "cursor-hooks",
   "codex-hooks",
   "codex-agents",
+  "antigravity-rules",
+  "antigravity-hooks",
 ];
 
 const rule = (name: string, frontmatter: string) =>
@@ -231,20 +235,95 @@ test("the configuration schema knows the key", () => {
   expect(configurationSchema.safeParse({ compile: { target: [] } }).success).toBe(false);
 });
 
+test("embedded Grok adapter text matches the runnable adapter source", () => {
+  const source = readFileSync(
+    join(REPO, "packages/domain/src/compile/grok-hook-adapter.ts"),
+    "utf8"
+  );
+  const embedded = readFileSync(
+    join(REPO, "packages/domain/src/compile/grok-hook-adapter.txt"),
+    "utf8"
+  );
+  // Updating expectation: the embeddable copy omits the shebang so the compile import walk can parse it.
+  expect(embedded).toBe(source.replace(/^#!\/usr\/bin\/env bun\n/, ""));
+});
+
 describe("this repository, with its generated outputs removed", () => {
-  const OUTPUT_ROOTS = ["CLAUDE.md", "AGENTS.md", ".claude", ".cursor", ".codex"];
-  /** Under an output root, and written by no compile. */
-  const NOT_COMPILED = [
-    ".claude/settings.json",
-    ".cursor/mcp.json",
-    ".cursor/rules/README.md",
-    ".claude/skills/analyze-adjacent-product/references/case-studies-2026-05.md",
-    ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
+  const CURSOR_HOOK_LIST = ".cursor/hooks.json";
+  const CURSOR_HOOK_DIR = ".cursor/hooks";
+  const CURSOR_HOOK_ADAPTER = ".cursor/hooks/grok-hook-adapter.ts";
+  const CURSOR_HOOK_WITHHELD = ".cursor/hooks.withheld.md";
+  const TRACKED_OUTPUT_ROOTS = [
+    ".claude/skills",
+    ".claude/hooks",
+    ".codex",
+    CURSOR_HOOK_LIST,
+    CURSOR_HOOK_DIR,
+    CURSOR_HOOK_WITHHELD,
   ];
+  const UNTRACKED_OUTPUT_ROOTS = [
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".claude/rules",
+    ".cursor/rules",
+    ".claude/agents",
+  ];
+  const OUTPUT_ROOTS = [...UNTRACKED_OUTPUT_ROOTS, ...TRACKED_OUTPUT_ROOTS];
+  /** Under an output root, and written by no compile. */
+  // Updating expectation per mt#4514: the two reference files under
+  // `.claude/skills/{analyze-adjacent-product,marketing-site-design}/references/`
+  // now compile from `.minsky/skills/` and are no longer excluded here.
+  const NOT_COMPILED = [".claude/settings.json", ".cursor/mcp.json", ".cursor/rules/README.md"];
+
+  const source = ".minsky/hooks/example.ts";
+  const claudeHook = ".claude/hooks/example.ts";
+  const codexHook = ".codex/hooks/example.ts";
+
+  test("accepts a complete new hook for comparison and ignores its test file", () => {
+    const files = new Set([source, claudeHook, codexHook, ".minsky/hooks/example.test.ts"]);
+    expect(unstagedHookOutputs(files)).toEqual([claudeHook, codexHook]);
+    expect(unstagedHookOutputs(new Set())).toEqual([]);
+  });
+
+  test.each(
+    [
+      [source],
+      [claudeHook],
+      [codexHook],
+      [source, claudeHook],
+      [source, codexHook],
+      [claudeHook, codexHook],
+    ].map((files) => ({ files }))
+  )("rejects a partially staged or missing hook set %j", ({ files }) => {
+    expect(() => unstagedHookOutputs(new Set(files))).toThrow("Incomplete hook set for example.ts");
+  });
+
+  // copySources sees new hooks too. Compare both generated copies before staging only
+  // when the source and both copies are untracked. Check all three directions because
+  // tracked() alone would accept staged outputs whose source had never been staged.
+  function unstagedHookOutputs(files: ReadonlySet<string>): string[] {
+    const names = new Set<string>();
+    for (const file of files) {
+      const name = /^\.(?:minsky|claude|codex)\/hooks\/([^/]+\.ts)$/.exec(file)?.[1];
+      if (name && !name.endsWith(".test.ts")) names.add(name);
+    }
+    const outputs: string[] = [];
+    for (const name of names) {
+      const copies = [`.claude/hooks/${name}`, `.codex/hooks/${name}`];
+      const missing = [`.minsky/hooks/${name}`, ...copies].filter((file) => !files.has(file));
+      if (missing.length) {
+        throw new Error(
+          `Incomplete hook set for ${name}. Missing or staged: ${missing.join(", ")}`
+        );
+      }
+      outputs.push(...copies);
+    }
+    return outputs;
+  }
 
   // copySources includes new skills before staging. Count a new output only while both
   // halves are untracked. Staging a source alone must still fail, as must stale content.
-  function unstagedSkillPairs(): string[] {
+  function unstagedOutputs(): string[] {
     const files = new Set(
       execFileSync(
         "git",
@@ -256,6 +335,12 @@ describe("this repository, with its generated outputs removed", () => {
           "--",
           ".minsky/skills",
           ".claude/skills",
+          ".minsky/hooks",
+          ".claude/hooks",
+          ".codex/hooks",
+          CURSOR_HOOK_LIST,
+          CURSOR_HOOK_DIR,
+          CURSOR_HOOK_WITHHELD,
         ],
         { cwd: REPO, encoding: "utf-8" }
       ).split("\0")
@@ -269,22 +354,23 @@ describe("this repository, with its generated outputs removed", () => {
       const output = `.claude/skills/${name}/SKILL.md`;
       if (files.has(output)) pairs.push(output);
     }
-    return pairs;
+    const cursorOutputs = [CURSOR_HOOK_LIST, CURSOR_HOOK_ADAPTER, CURSOR_HOOK_WITHHELD].filter(
+      (file) => files.has(file)
+    );
+    return [...pairs, ...unstagedHookOutputs(files), ...cursorOutputs];
   }
 
-  const tracked = () =>
-    execFileSync("git", ["ls-files", "-z", "--", ...OUTPUT_ROOTS], {
+  // Updating expectation per mt#4514: all 62 skills (including the 14 vendored
+  // skills) now have `.minsky/skills/<name>/` sources, so no `.claude/skills/`
+  // exemption filter is needed here.
+  const tracked = (roots = TRACKED_OUTPUT_ROOTS) =>
+    execFileSync("git", ["ls-files", "-z", "--", ...roots], {
       cwd: REPO,
       encoding: "utf-8",
     })
       .split("\0")
       .filter(Boolean)
       .filter((file) => !NOT_COMPILED.includes(file))
-      .filter((file) => {
-        // A vendored skill has no source under .minsky/skills.
-        const skill = /^\.claude\/skills\/([^/]+)\//.exec(file)?.[1];
-        return skill === undefined || existsSync(join(REPO, ".minsky", "skills", skill));
-      })
       .sort();
 
   /**
@@ -299,14 +385,17 @@ describe("this repository, with its generated outputs removed", () => {
       .filter((file) => existsSync(join(REPO, file)));
   }
 
-  const written = () =>
-    OUTPUT_ROOTS.flatMap((entry) => {
-      if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
-      if (!existsSync(join(root, entry))) return [];
-      return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
-        .filter((item) => item.isFile())
-        .map((item) => relative(root, join(item.parentPath, item.name)));
-    })
+  const written = (roots = OUTPUT_ROOTS) =>
+    roots
+      .flatMap((entry) => {
+        if (entry.endsWith(".md") || entry.endsWith(".json")) {
+          return existsSync(join(root, entry)) ? [entry] : [];
+        }
+        if (!existsSync(join(root, entry))) return [];
+        return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
+          .filter((item) => item.isFile())
+          .map((item) => relative(root, join(item.parentPath, item.name)));
+      })
       .filter((file) => !NOT_COMPILED.includes(file))
       .sort();
 
@@ -325,18 +414,59 @@ describe("this repository, with its generated outputs removed", () => {
 
     await runMinskyCompile({ workspacePath: root });
 
-    const expected = [
-      ...new Set([...tracked(), ...unstagedSkillPairs(), ...(await scopedOutputs())]),
-    ].sort();
-    expect(written()).toEqual(expected);
-    const different = expected.filter(
+    // Still-tracked output trees (.claude/skills, .claude/hooks, .codex) must match git index.
+    const expectedTracked = [...new Set([...tracked(), ...unstagedOutputs()])].sort();
+    expect(written(TRACKED_OUTPUT_ROOTS)).toEqual(expectedTracked);
+    const differentTracked = expectedTracked.filter(
       (file) => read(file) !== String(readFileSync(join(REPO, file)))
     );
-    expect(different).toEqual([]);
+    expect(differentTracked).toEqual([]);
+
+    // Rules and agent outputs are untracked/gitignored (mt#7032): verify none are git-tracked,
+    // verify the clean temp compile writes the expected trees and matches REPO disk outputs
+    // byte-for-byte, and verify `--check` passes cleanly on the fresh compile.
+    expect(tracked(UNTRACKED_OUTPUT_ROOTS)).toEqual([]);
+    const untrackedWritten = written(UNTRACKED_OUTPUT_ROOTS);
+    expect(untrackedWritten).toContain("CLAUDE.md");
+    expect(untrackedWritten).toContain("AGENTS.md");
+    for (const expectedScoped of await scopedOutputs()) {
+      expect(untrackedWritten).toContain(expectedScoped);
+    }
+    const differentUntracked = untrackedWritten.filter(
+      (file) =>
+        !existsSync(join(REPO, file)) || read(file) !== String(readFileSync(join(REPO, file)))
+    );
+    expect(differentUntracked).toEqual([]);
+    for (const target of [
+      "cursor-rules-ts",
+      "claude.md",
+      "agents.md",
+      "claude-rules",
+      "claude-agents",
+    ]) {
+      const targetCheck = await runMinskyCompile({ workspacePath: root, target, check: true });
+      expect({ target, stale: targetCheck.stale }).toEqual({ target, stale: false });
+    }
+
+    // Codex outputs are ignored. Compare the clean build with the verified Claude skills,
+    // including references, without depending on the developer's installed skills.
+    const claude = ".claude/skills/";
+    const codex = ".agents/skills/";
+    const skills = expectedTracked.filter((file) => file.startsWith(claude));
+    const codexPath = (file: string) => file.replace(claude, codex);
+    expect(skills.length).toBeGreaterThan(0);
+    expect(written([codex])).toEqual(skills.map(codexPath));
+    expect(skills.filter((file) => read(file) !== read(codexPath(file)))).toEqual([]);
+    const check = await runMinskyCompile({
+      workspacePath: root,
+      target: "codex-skills",
+      check: true,
+    });
+    expect(check.stale).toBe(false);
   }, 60_000);
 
-  test("declares the nine targets", async () => {
-    expect(await probeMinskyCompileTargets(REPO, fsDeps())).toEqual(NINE);
+  test("declares both skills targets alongside the other repository outputs", async () => {
+    expect(await probeMinskyCompileTargets(REPO, fsDeps())).toEqual(REPO_TARGETS);
   });
 
   test("without the key, the same copy selects what presence selects", async () => {
@@ -350,6 +480,7 @@ describe("this repository, with its generated outputs removed", () => {
       "claude-rules",
       "claude-agents",
       "claude-hooks",
+      "cursor-hooks",
     ]);
   });
 });

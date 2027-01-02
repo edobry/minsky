@@ -131,10 +131,15 @@ export const taskFilterParams = {
 /**
  * Task specification parameters
  */
+const SECTION_DESCRIPTION =
+  'First section whose heading starts with the given text, ignoring case. Use "Summary" or ' +
+  '"## Summary". Surrounding whitespace is ignored. If you copy extra spaces after ##, ' +
+  "matching tries that spacing first. For a ### subheading, request its parent.";
+
 export const taskSpecParams = {
   section: {
-    schema: z.string(),
-    description: "Specific section of the specification to retrieve",
+    schema: z.string().describe(SECTION_DESCRIPTION),
+    description: SECTION_DESCRIPTION,
     required: false,
   },
 };
@@ -377,12 +382,25 @@ const directionCallerParam = {
   },
 } satisfies CommandParameterMap;
 
+/** Keep the read and READY surfaces in sync with the literal transcript check. */
+export const CODEX_SPEC_READ_HELP =
+  "Codex: use a separate exec call per literal page 1 through page.total, same task and conversation. " +
+  'Replace mt#N in text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N",page:1})).content[0].text). ' +
+  "Omit section, output directives and other statements. Compare the assembled sha256 to the current spec " +
+  "before READY. Restart at 1 on a missing page or change.";
+
 /**
  * Parameters for tasks spec command
  */
 export const tasksSpecParams = {
   ...taskIdParam,
   ...taskSpecParams,
+  page: {
+    schema: z.number().int().positive(),
+    description: CODEX_SPEC_READ_HELP,
+    required: false,
+    cliHidden: true,
+  },
   ...taskContextParams,
   ...outputFormatParams,
   ...directionCallerParam,
@@ -402,6 +420,11 @@ export const tasksSpecFreshnessParams = {
  */
 export const tasksListParams = {
   ...taskFilterParams,
+  showSizing: {
+    schema: z.boolean().optional(),
+    description: "Include advisory pre-work scope and demand estimates, with uncertainty in JSON",
+    required: false,
+  },
   ...taskContextParams,
   ...outputFormatParams,
 } satisfies CommandParameterMap;
@@ -438,6 +461,14 @@ export const tasksCreateParams = {
   ...taskCreationParams,
   ...taskContextParams,
   ...outputFormatParams,
+  duplicateProbeSkip: {
+    schema: z.literal("skipped"),
+    description:
+      "Advisory from the MCP server after matching a skipped standalone duplicate check.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
   callerActorId: {
     schema: z.string(),
     description:

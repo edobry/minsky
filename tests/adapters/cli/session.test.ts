@@ -38,13 +38,7 @@ describe("Session CLI Commands", () => {
     const fakeGit = new FakeGitService();
     fakeGit.getSessionWorkdir = () =>
       join(testData.tempDir, "test-repo", "sessions", "test-session");
-    fakeGit.execInRepository = async (_workdir: string, command: string) => {
-      fakeGit.recordedCommands.push({ workdir: _workdir, command });
-      if (command.includes("git remote get-url origin")) {
-        return "https://github.com/test/repo.git";
-      }
-      return "";
-    };
+    // Use the shared fake's matching fetch and push endpoints for the update preflight.
     mockGitService = fakeGit;
 
     const fakeSessionProvider = new FakeSessionProvider();
@@ -59,6 +53,8 @@ describe("Session CLI Commands", () => {
         branch: "main",
         createdAt: new Date().toISOString(),
       });
+    fakeSessionProvider.getRepoPath = (record) =>
+      Promise.resolve(join(testData.tempDir, "sessions", String(record.sessionId)));
     fakeSessionProvider.getSessionWorkdir = (sessionId: string) =>
       Promise.resolve(join(testData.tempDir, "sessions", sessionId));
     fakeSessionProvider.listSessions = () =>
@@ -105,6 +101,7 @@ describe("Session CLI Commands", () => {
       mockFs.ensureDirectoryExists(sessionPath);
 
       const mockSessionProviderWithTask = new FakeSessionProvider({
+        repoPath: sessionPath,
         initialSessions: [
           {
             sessionId: "task-123",
@@ -138,6 +135,7 @@ describe("Session CLI Commands", () => {
       const _dirIsolation = withDirectoryIsolation();
 
       const mockSessionProviderCurrent = new FakeSessionProvider({
+        repoPath: sessionPath,
         initialSessions: [
           {
             sessionId: "current-session",

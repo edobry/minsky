@@ -276,6 +276,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "observability.smoke-test": "mutates", // sends a live event to Braintrust
   "persistence.migrate": "mutates",
   "persistence.check": "reads",
+  "persistence.preview-migrations": "reads",
 
   // --- pr watches / principal ----------------------------------------------
   "pr.watch.create": "mutates",
@@ -322,6 +323,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "session.migrate-backend": "mutates",
   "session.repair": "mutates",
   "session.start": "mutates",
+  "session.tailnet_key": "mutates", // creates a one-time Tailnet key
   "session.update": "mutates",
   "session.attached": "reads",
   "session.conflicts": "reads",

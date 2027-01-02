@@ -38,7 +38,7 @@ import {
   type ReadScopeSummary,
 } from "@minsky/domain/project/read-scope";
 import { isAllProjects } from "@minsky/domain/project/scope";
-import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
+import { emitSessionStartedEvent, workspaceActor } from "./workspace-events";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export function createSessionListCommand(
@@ -224,50 +224,6 @@ export function createSessionGetCommand(
   };
 }
 
-/**
- * Emit a `session.started` system event (best-effort, informational — mt#2487).
- *
- * Mirrors `emitTaskStatusChangedEvent` (mt#2340): resolves the DB from the
- * SQL-capable persistence provider and skips silently when none is available
- * (e.g., CLI without a DB) — never fabricating a provider (no DI fallback).
- * Never throws — event emission must not affect the session-start outcome.
- *
- * `actor` (mt#5086) is the creating process's resolved agentId, or null when no
- * source names one. The row used to carry no actor at all, so
- * `warn-peer-task-activity` could only say "a session you may not have caused"
- * — and on 2026-09-10 a conversation read that as its own subagent's doing when
- * a different, principal-launched conversation had started the session (the
- * mt#5055 retraction). A null is written as null, never as a fabricated id: the
- * advisory says when it could not compare, rather than guessing.
- */
-async function emitSessionStartedEvent(
-  provider: PersistenceProvider | undefined,
-  payload: { sessionId: string; taskId?: string },
-  actor: string | null
-): Promise<void> {
-  try {
-    const sqlProvider = provider as SqlCapablePersistenceProvider | undefined;
-    if (!sqlProvider?.getDatabaseConnection) return;
-    const db = await sqlProvider.getDatabaseConnection();
-    if (!db) return;
-    const { DrizzleEventEmitter } = await import("@minsky/domain/events/emitter");
-    await new DrizzleEventEmitter(db).emit({
-      eventType: "session.started",
-      payload,
-      relatedTaskId: payload.taskId,
-      relatedSessionId: payload.sessionId,
-      // Present only when resolved: a null is left OFF the row (the emitter then
-      // persists `actor: null`), never coerced into a placeholder string.
-      ...(actor !== null ? { actor } : {}),
-    });
-  } catch (err: unknown) {
-    log.warn("session.started: event emission failed (best-effort, swallowed)", {
-      sessionId: payload.sessionId,
-      error: getLoggableErrorSummary(err),
-    });
-  }
-}
-
 export function createSessionStartCommand(
   getDeps: LazySessionDeps,
   getPersistenceProvider?: () => PersistenceProvider | undefined,
@@ -277,14 +233,14 @@ export function createSessionStartCommand(
     startSession?: (
       deps: ConstructorParameters<typeof SessionService>[0],
       args: Parameters<SessionService["start"]>[0]
-    ) => Promise<{ sessionId: string; taskId?: string }>;
+    ) => Promise<{ sessionId: string; taskId?: string; reused?: boolean }>;
   } = {}
 ): CommandDefinition {
   return {
     id: "session.start",
     category: CommandCategory.SESSION,
     name: "start",
-    description: "Start a new session",
+    description: "Start a workspace or resume a READY task with its matching workspace UUID",
     parameters: sessionStartCommandParams,
     execute: withErrorLogging("session.start", async (params: Record<string, unknown>, context) => {
       if (!params.task && !params.description) {
@@ -320,7 +276,10 @@ export function createSessionStartCommand(
 
       const deps = resolvedDb ? { ...baseDeps, db: resolvedDb } : baseDeps;
 
+      // Reuse the server-provided activity signal for both checks and event attribution.
+      const actor = workspaceActor(params.callerActorId, context?.interface);
       const session = await startSession(deps, {
+        callerActorId: actor ?? undefined,
         sessionId: params.sessionId as string | undefined,
         task: params.task as string | undefined,
         description: params.description as string | undefined,
@@ -344,14 +303,16 @@ export function createSessionStartCommand(
       // The actor is the server-injected `callerActorId` over MCP (mt#5086 —
       // `CALLER_ACTOR_ID_TOOL_NAMES`), falling back to the harness env on the CLI
       // path; `resolveCallerActorId` returns null rather than inventing one.
-      await emitSessionStartedEvent(
-        getPersistenceProvider?.(),
-        {
-          sessionId: session.sessionId,
-          taskId: session.taskId,
-        },
-        resolveCallerActorId(params.callerActorId as string | undefined)
-      );
+      if (!session.reused) {
+        await emitSessionStartedEvent(
+          () => provider,
+          {
+            sessionId: session.sessionId,
+            taskId: session.taskId,
+          },
+          actor
+        );
+      }
 
       // mt#6168: a workspace bound to a task shows the lines of the direction that task serves.
       const directions = session.taskId
@@ -369,7 +330,7 @@ export function createSessionStartCommand(
       const peerActivity = session.taskId
         ? await peerActivityFor({
             taskId: session.taskId,
-            callerActorId: resolveCallerActorId(params.callerActorId as string | undefined),
+            callerActorId: actor,
             resolveSources: seams.peerSources ?? peerSourcesFrom(getPersistenceProvider),
             sessionRecords: (taskId) => deps.sessionProvider.listSessions({ taskId }),
             ownSessionId: session.sessionId,

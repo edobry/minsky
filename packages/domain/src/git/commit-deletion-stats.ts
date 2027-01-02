@@ -2,8 +2,9 @@
  * What a push of HEAD would delete: the count the mass-deletion sanity gate thresholds against
  * (mt#3021 SC3, mt#6371).
  *
- * The rule: a file counts when HEAD lacks it although the remote branch had it or main still has
- * it. It does not count when main itself no longer has it.
+ * A file counts when HEAD lacks it although the remote branch had it or main still has
+ * it. A workspace update exempts removals already made on the destination's own base.
+ * A forced local merge or a push to a different remote still checks all destination losses.
  *
  * Every commit the push would send is covered, not only the newest one: a commit the gate refused
  * stays in the branch, and the next commit's push would carry it along. The count is the NET
@@ -17,7 +18,8 @@
  *
  * HEAD is compared with up to two commits.
  *
- * The pushed base, first match wins (`findPushedBase`):
+ * A workspace update uses the exact destination commit it verified against the published
+ * branch. For other callers, the pushed base is the first match in `findPushedBase`:
  *   1. `origin/<branch>`, at its last commit in common with HEAD.
  *   2. A first push: the commit the branch was cut from, which is the newest first-parent ancestor
  *      that any branch of `origin` holds.
@@ -199,9 +201,9 @@ const PATH_NEW = "--no-renames --diff-filter=A";
 async function filesDeletedBesideMain(
   gitService: GitRunner,
   workdir: string,
-  commits: { base: string; since: string; main: string }
+  commits: { base: string; since: string; main: string; head: string }
 ): Promise<string[]> {
-  const { base, since, main } = commits;
+  const { base, since, main, head } = commits;
   const diff = (options: string, from: string, to: string) =>
     changedPaths(gitService, workdir, options, from, to);
 
@@ -219,7 +221,7 @@ async function filesDeletedBesideMain(
     "-C",
     "--diff-filter=DR",
     base,
-    HEAD
+    head
   );
   for (const line of lines(sinceBase)) {
     const [, path = "", movedTo] = line.split("\t");
@@ -227,7 +229,7 @@ async function filesDeletedBesideMain(
     const moved = movedTo !== undefined && !newOnMain.has(movedTo);
     if (!moved && !goneOnMain.has(path)) deleted.add(path);
   }
-  for (const path of await diff(DELETED, main, HEAD)) {
+  for (const path of await diff(DELETED, main, head)) {
     if (!deletedBefore.has(path)) deleted.add(path);
   }
   return [...deleted];
@@ -240,6 +242,7 @@ async function filesDeletedBesideMain(
 async function findDeletingCommits(
   gitService: GitRunner,
   workdir: string,
+  head: string,
   known: string[],
   deletedPaths: string[]
 ): Promise<DeletingCommit[]> {
@@ -257,7 +260,7 @@ async function findDeletingCommits(
     "--diff-filter=D",
     "--name-only",
     "--format=%x01%h%x01%s",
-    HEAD,
+    head,
     ...exclusions
   );
   const commits = new Map<string, DeletingCommit>();
@@ -276,27 +279,58 @@ async function findDeletingCommits(
     .sort((a, b) => b.deletionCount - a.deletionCount);
 }
 
+/** The exact three commits a workspace update checked before publishing. */
+export interface UpdatePublication {
+  /** Only a verified base fetched from this destination can justify its own removals. */
+  integratedFromDestination: boolean;
+  destinationTip: string;
+  integrationCommit: string;
+  outgoingCommit: string;
+}
+
 /** Compute what a push of HEAD would delete. See the module comment for what is compared. */
 export async function computePushDeletionStats(
   gitService: GitRunner,
-  workdir: string
+  workdir: string,
+  update?: UpdatePublication
 ): Promise<PushDeletionStats> {
-  const base = await findPushedBase(gitService, workdir);
-  if (!base) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
+  // Updates have verified an exact remote commit. Other callers may be making a first push.
+  const head = update?.outgoingCommit ?? HEAD;
+  const base = update?.destinationTip ?? (await findPushedBase(gitService, workdir));
+  if (base === null) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
 
-  const main = await findMainInHead(gitService, workdir);
+  const main = update?.integrationCommit ?? (await findMainInHead(gitService, workdir));
   const since = main && (await mergeBase(gitService, workdir, base, main));
-  const deletedPaths =
-    main && since && since !== main
-      ? await filesDeletedBesideMain(gitService, workdir, { base, since, main })
-      : await changedPaths(gitService, workdir, DELETED, base, HEAD);
+  const deleted = new Set<string>();
+  if (main && since && since !== main) {
+    const beside = await filesDeletedBesideMain(gitService, workdir, { base, since, main, head });
+    for (const path of beside) deleted.add(path);
+  } else if (update && !since) {
+    // An update may already contain two unrelated histories. Neither tree can
+    // explain removals in the other, so compare each one directly with the result.
+    const lost = await changedPaths(gitService, workdir, DELETED, update.integrationCommit, head);
+    for (const path of lost) deleted.add(path);
+  }
+  // A local base can contain unpublished removals. A mirror can retain files that
+  // origin removed. Count destination losses independently in both cases.
+  if (!main || !since || since === main || (update && !update.integratedFromDestination)) {
+    const net = await changedPaths(gitService, workdir, DELETED, base, head);
+    for (const path of net) deleted.add(path);
+  }
+  const deletedPaths = [...deleted];
 
   return {
     deletionCount: deletedPaths.length,
     sampleDeletedPaths: deletedPaths.slice(0, SAMPLE_PATH_LIMIT),
     deletingCommits:
       deletedPaths.length > 0
-        ? await findDeletingCommits(gitService, workdir, main ? [base, main] : [base], deletedPaths)
+        ? await findDeletingCommits(
+            gitService,
+            workdir,
+            head,
+            main ? [base, main] : [base],
+            deletedPaths
+          )
         : [],
   };
 }

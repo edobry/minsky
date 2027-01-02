@@ -69,6 +69,15 @@ def dev_success(request):
     return False
 
 
+def verify_start(hooks, *, claude):
+    starts = [h for h in hooks if h["event"] == "SessionStart"]
+    expected = {"session-start.ts"}
+    if claude:
+        expected.add("ensure-compiled.ts")
+    require(expected <= {h["name"] for h in starts} and all(h["rc"] == 0 for h in starts),
+            "missing or failed SessionStart")
+
+
 def verify_marker(output, sid, expected):
     start = output.find("{")
     require(start >= 0, "no model-visible MCP read")
@@ -89,6 +98,10 @@ def verify_dialogue(requests):
 def recording_server(base):
     """Capture model-visible requests and encode Codex custom patches on the wire."""
     class Server(base):
+        def __init__(self, script):
+            self.others = []  # paths of requests that asked for no reply from the model
+            super().__init__(script)
+
         def _handler(self):
             outer = self
 
@@ -96,9 +109,15 @@ def recording_server(base):
                 def do_POST(self):
                     data = self.rfile.read(int(self.headers["content-length"]))
                     request = json.loads(data)
+                    if "input" not in request and "messages" not in request:
+                        # The base server would answer it with the next scripted reply, and the client's
+                        # real request would then get the one after that.
+                        outer.others.append([self.path, sorted(request)])
+                        return self.send_error(404)
                     if "count_tokens" not in self.path and (
                             "input" in request or request.get("tools")):
-                        outer.script.observe(request)
+                        # The open connection names the process owner that sent this request.
+                        outer.script.observe(request, self.client_address[1])
                     reader, writer = self.rfile, self.wfile
                     self.rfile, self.wfile = io.BytesIO(data), io.BytesIO()
                     try:
@@ -142,7 +161,10 @@ def reset_typescript(original, read, write):
 
 
 class Probe(fake_models.Script):
-    def __init__(self, w, claude, sid, evidence, canary, dev=False):
+    def __init__(self, w, claude, sid, evidence, canary, dev=False, *, reads=None):
+        require(reads is None or sid, "memory requires a private workspace")
+        self.claude = claude
+        self.reads = reads
         super().__init__([])
         self.w, self.evidence = w, evidence
         self.sid = sid
@@ -184,6 +206,9 @@ class Probe(fake_models.Script):
         if sid:
             self.after_write = len(self.steps)
             self.steps.append(remote)
+            if reads is not None:
+                self.read_index = len(self.steps)
+                self.steps.extend(reads.steps(prefix))
         self.dev_index = None
         if dev:
             self.dev_index = len(self.steps)
@@ -203,7 +228,7 @@ class Probe(fake_models.Script):
     def next_call(self, *args):
         return next(self.sequence, None)
 
-    def observe(self, request):
+    def observe(self, request, port=None):
         self.requests.append(request)
         self.states.append(self.marker.read_text().strip())
         self.evidence.update(requests=len(self.requests), model=request.get("model"),
@@ -232,12 +257,14 @@ class Probe(fake_models.Script):
             verify_marker(self.outputs[self.before_write], self.sid, self.nonce)
             verify_marker(self.outputs[self.after_write], self.sid, "native-" + self.nonce)
             self.evidence["same_tree"] = True
+            if self.reads is not None:
+                self.reads.verify(self.outputs[self.read_index:self.read_index + 2])
+                self.evidence["memory_delivered"] = True
             require("blocked" in self.outputs[2].lower(), "denial not delivered")
             require("remote-" + self.nonce in self.states, "MCP edit not visible")
             require(any(h["name"] == "check-generated-file-edit.ts" and h["denied"]
                         for h in hooks), "no generated denial")
-            require(any(h["event"] == "SessionStart" and h["rc"] == 0 for h in hooks),
-                    "no SessionStart")
+            verify_start(hooks, claude=self.claude)
         else:
             require(not hooks and "mcp__minsky" not in json.dumps(self.requests),
                     "contaminated stock")

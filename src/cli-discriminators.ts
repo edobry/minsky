@@ -132,6 +132,22 @@ export function resolveMcpTransport(opts: {
 }
 
 /**
+ * Whether the raw command line starts a tool server that serves a client over stdio.
+ *
+ * For what cannot wait until the options are parsed: stdout is that server's wire from the first
+ * byte. It reads the flags `mcp start` declares and leaves the answer to {@link resolveMcpTransport}.
+ */
+export function commandLineServesStdio(argv: readonly string[]): boolean {
+  const args = argv.slice(2);
+  const [first, second] = args.filter((arg) => !arg.startsWith("-"));
+  if (first !== "mcp" || second !== "start") return false;
+  // Help is for a person, and with the inspector this process serves no client.
+  if (["--help", "-h", "--with-inspector"].some((flag) => args.includes(flag))) return false;
+  const opts = { http: args.includes("--http"), localDaemon: args.includes("--local-daemon") };
+  return resolveMcpTransport(opts).transport === "stdio";
+}
+
+/**
  * mt#4338: decide whether an `mcp start` invocation is the HOSTED server —
  * the remote, metadata-only deployment that ships no `git` binary and has no
  * local session workspace.
@@ -282,12 +298,37 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
   );
 }
 
+export const NON_INTERACTIVE_FLAG = "--non-interactive";
+
+/** Choose registrations without changing the arguments Commander will parse.
+ * Stop at any other option: its value could itself look like a command.
+ */
+export function registrationCommand(args: readonly string[]): string | undefined {
+  return args.find((argument) => argument !== NON_INTERACTIVE_FLAG);
+}
+
+/**
+ * Only the direct compile or prime handler is needed for an explicit top-level invocation. Keep
+ * the full registry when listing commands or when a leading option makes the command uncertain.
+ */
+export function needsSharedCommands(firstArgument: string | undefined): boolean {
+  return firstArgument !== "compile" && firstArgument !== "prime";
+}
+
 /**
  * `minsky compile` works on the workspace's files alone: `createCompileCommand` takes no
  * container, and the config it reads is loaded before any command runs (mt#5934).
  */
 export function isCompileInvocation(cmd: Command): boolean {
   return cmd.name() === "compile" && cmd.parent?.name() === "minsky";
+}
+
+/**
+ * `minsky prime` runs inside harness SessionStart / PreInvocation hooks and reads workspace
+ * files alone: it must skip container initialization and run offline without Postgres (mt#7171).
+ */
+export function isPrimeInvocation(cmd: Command): boolean {
+  return cmd.name() === "prime" && cmd.parent?.name() === "minsky";
 }
 
 /**

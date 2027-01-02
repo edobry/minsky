@@ -246,6 +246,41 @@ describe("a verdict that cannot be given carries a code", () => {
     });
   });
 
+  // mt#6500: an assignment can be complete without a scheduled Claude spending target.
+  const roster = { working: ["North"], resting: ["West"] };
+  const assigned = [plan(roster)];
+  test.each([roster, { resting: ["West"] }])(
+    "a roster alone reports measured usage without inventing a target: %j",
+    (terms) => {
+      const result = read({ plans: [plan(terms)] });
+      expect(result.verdict).toEqual({ value: "no-pace-target", usedPercent: SHARED_NOW });
+      expect(result.roster).toMatchObject({ resting: ["West"] });
+    }
+  );
+
+  test("assignments never mask missing data, an old reading, or a binding limit", () => {
+    expect(read({ plans: assigned, weekly: [] }).verdict).toMatchObject({ code: "no-reading" });
+    expect(read({ plans: assigned, weekly: oldWeekly }).verdict).toMatchObject({
+      code: "reading-old",
+    });
+    expect(read({ plans: assigned, recent: [windowNow(100)] }).verdict.value).toBe(
+      "paused-by-five-hour-window"
+    );
+    expect(read({ plans: [plan({ ...roster, stopLinePercent: SHARED_NOW })] }).verdict.value).toBe(
+      "stopped-for-today"
+    );
+  });
+
+  test("incomplete budgets and future plans are not target-free assignments", () => {
+    for (const extra of [{ dailySharePoints: 2 }, { startsAt: hours(1) }]) {
+      expect(read({ plans: [plan({ ...roster, ...extra })] }).verdict).toMatchObject({
+        value: "unknown",
+        code: "no-expected-level",
+      });
+    }
+    expect(read({ plans: [plan({ ...LINE, ...roster })] }).verdict.value).toBe("behind");
+  });
+
   test("a plan that states no course", () => {
     expect(read({ plans: [plan({})] }).verdict).toEqual({
       value: "unknown",

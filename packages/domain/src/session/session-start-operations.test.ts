@@ -1,7 +1,9 @@
-import { describe, it, expect, mock } from "bun:test";
+import { afterEach, beforeEach, describe, it, expect, mock, setSystemTime } from "bun:test";
+import { buildSessionStartParams } from "./session-service";
 const vi = { fn: mock };
 import { startSessionImpl, type StartSessionDependencies } from "./start-session-operations";
 import type { SessionStartParameters } from "../schemas";
+import { SessionStartParametersSchema } from "../schemas/session-schemas";
 import type { SessionRecord } from "../session";
 import { SessionStatus } from "./types";
 import { FakeSessionProvider } from "./fake-session-provider";
@@ -113,6 +115,544 @@ function buildExistingSession(overrides: Partial<SessionRecord> = {}): SessionRe
     ...overrides,
   };
 }
+
+// mt#5472: planning created the checkout without advancing the task. Reusing it
+// must change only the task status, even when the checkout contains local work.
+describe("reconcile the planning workspace", () => {
+  const task = "mt#5472";
+  const sessionId = "cc0649cf-086d-4c2d-8d39-dadbbaa873e4";
+  const repoUrl = "https://github.com/owner/repo.git";
+  const root = "/workspace/planning";
+  const branch = "task/mt-5472";
+  const now = "2026-12-19T21:00:00Z";
+  const head = "a".repeat(40);
+  const request = (over: Partial<Parameters<typeof buildSessionStartParams>[0]> = {}) =>
+    buildSessionStartParams({
+      task,
+      sessionId,
+      quiet: false,
+      noStatusUpdate: false,
+      skipInstall: false,
+      ...over,
+    });
+
+  beforeEach(() => setSystemTime(new Date(now)));
+  afterEach(() => setSystemTime());
+
+  function setup(
+    options: {
+      record?: Partial<SessionRecord>;
+      status?: string;
+      kind?: string;
+      taskProjectId?: string;
+      fresh?: boolean;
+    } = {}
+  ) {
+    const row = buildExistingSession({ taskId: task, sessionId, ...options.record });
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: options.fresh ? [] : [row],
+      repoPath: root,
+      sessionWorkdir: root,
+    });
+    const taskService = new FakeTaskService({
+      workspaceSnapshot: () => sessionDB.workspaceSnapshot(),
+      initialTasks: [
+        {
+          id: task,
+          title: "Plan",
+          status: options.status ?? "READY",
+          kind: options.kind,
+          projectId: options.taskProjectId,
+        },
+      ],
+    });
+    const gitService = new FakeGitService({ defaultBranch: branch });
+    const checkout = { root, branch, origin: repoUrl, head, exists: true };
+    const clone = mock(async () => ({ workdir: root, session: sessionId }));
+    const createBranch = mock(async () => ({ workdir: root, branch }));
+    const compile = mock(async () => ({ status: "compiled" as const, changedFiles: [] }));
+    const install = mock(async () => ({ success: true, output: "" }));
+    const remove = mock(async () => {});
+    gitService.clone = clone;
+    gitService.branchWithoutSession = createBranch;
+    gitService.getCurrentBranch = async () => checkout.branch;
+    gitService.execInRepository = async (dir, command) => {
+      if (command.includes("remote get-url")) return checkout.origin;
+      if (dir !== root) throw new Error("read outside the bound workspace");
+      if (command === "git rev-parse --show-toplevel HEAD") {
+        return `${checkout.root}\n${checkout.head}`;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    };
+    const deps: StartSessionDependencies = {
+      ...createDeps(repoUrl),
+      sessionDB,
+      gitService,
+      taskService,
+      isManaged: () => false,
+      fs: { exists: (path) => checkout.exists && path === `${root}/.git`, rm: remove },
+      installDependencies: install,
+      snapshotWorktree: async () => new Map(),
+      compileCheckout: compile,
+    };
+    return {
+      deps,
+      sessionDB,
+      taskService,
+      checkout,
+      clone,
+      createBranch,
+      compile,
+      install,
+      remove,
+    };
+  }
+
+  it("advances READY on the original checkout once, without creating or cleaning it again", async () => {
+    const f = setup({ fresh: true });
+    const firstStart = await startSessionImpl(
+      request({ sessionId: undefined, noStatusUpdate: true, skipInstall: true }),
+      f.deps
+    );
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    const before = await f.sessionDB.getSessionWorkdir(firstStart.sessionId);
+    const original = await f.sessionDB.getSession(firstStart.sessionId);
+    if (!original) throw new Error("The first start did not record its workspace");
+
+    const resume = request({ sessionId: firstStart.sessionId });
+    const resumed = await startSessionImpl(resume, f.deps);
+
+    expect(resumed).toMatchObject({
+      sessionId: firstStart.sessionId,
+      taskId: task,
+      reused: true,
+      dependencies: { status: "skipped", reason: "reused" },
+      compile: { status: "skipped", reason: "reused" },
+    });
+    expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+    expect(await f.sessionDB.getSessionWorkdir(resumed.sessionId)).toBe(before);
+    expect(await f.sessionDB.listSessions()).toEqual([original]);
+    expect(f.clone).toHaveBeenCalledTimes(1);
+    expect(f.createBranch).toHaveBeenCalledTimes(1);
+    expect(f.compile).toHaveBeenCalledTimes(1);
+    expect(f.install).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+    await expect(startSessionImpl(resume, f.deps)).rejects.toThrow(/READY/);
+  });
+
+  it("refuses a managed planning workspace before path resolution can mount it", async () => {
+    const f = setup({ record: { repoPath: root } });
+    const resolvePath = mock(async () => root);
+    f.sessionDB.getRepoPath = resolvePath;
+    f.deps.isManaged = (path, id) => path === root && id === sessionId;
+
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/managed workspace/);
+
+    expect(resolvePath).not.toHaveBeenCalled();
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("leaves the task READY if the workspace becomes managed between inspections", async () => {
+    const f = setup();
+    let reserved = false;
+    const resolvePath = mock(async () => {
+      reserved = true;
+      return root;
+    });
+    f.sessionDB.getRepoPath = resolvePath;
+    f.deps.isManaged = (_path, id) => id === sessionId && reserved;
+
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/managed workspace/);
+
+    expect(resolvePath).toHaveBeenCalledTimes(1);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  describe("after the planning checkpoint ages out", () => {
+    const caller = "workspace-reader";
+    const other = "another-reader";
+    const checkpoint = "2026-12-19T16:00:00Z";
+    const record = { createdAt: checkpoint, lastActivityAt: checkpoint, agentId: caller };
+    const recent = {
+      actorId: caller,
+      verdict: "live" as const,
+      lastRefreshedAt: now,
+      reason: "recent workspace activity",
+    };
+
+    it("advances the same checkout when a recent caller attachment confirms activity", async () => {
+      const f = setup({ record });
+      f.deps.resolveActor = async (id) => (id === sessionId ? recent : notLiveActor());
+
+      const result = await startSessionImpl(request({ callerActorId: caller }), f.deps);
+
+      expect(result).toMatchObject({ sessionId, reused: true });
+      expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+      expect(await f.sessionDB.getSessionWorkdir(sessionId)).toBe(root);
+      expect(f.clone).not.toHaveBeenCalled();
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { callerId: undefined, stored: caller, attached: caller },
+      { callerId: other, stored: caller, attached: caller },
+      { callerId: caller, stored: other, attached: caller },
+      { callerId: caller, stored: caller, attached: other },
+    ])("rejects missing and mismatched activity %p", async ({ callerId, stored, attached }) => {
+      const f = setup({ record: { ...record, agentId: stored } });
+      f.deps.resolveActor = async () => ({ ...recent, actorId: attached });
+
+      await expect(startSessionImpl(request({ callerActorId: callerId }), f.deps)).rejects.toThrow(
+        /workspace/i
+      );
+      expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+
+    it("records the planner at creation and reuses the same workspace after the checkpoint ages", async () => {
+      setSystemTime(new Date(checkpoint));
+      const f = setup({ fresh: true });
+      const first = await startSessionImpl(
+        request({
+          sessionId: undefined,
+          noStatusUpdate: true,
+          skipInstall: true,
+          callerActorId: caller,
+        }),
+        f.deps
+      );
+      setSystemTime(new Date(now));
+      f.deps.resolveActor = async (id) => (id === first.sessionId ? recent : notLiveActor());
+
+      const result = await startSessionImpl(
+        request({ sessionId: first.sessionId, callerActorId: caller }),
+        f.deps
+      );
+
+      expect((await f.sessionDB.getSession(first.sessionId))?.agentId).toBe(caller);
+      expect(result).toMatchObject({ sessionId: first.sessionId, reused: true });
+      expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+      expect(f.clone).toHaveBeenCalledTimes(1);
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { refresh: now, peerFirst: false },
+      { refresh: checkpoint, peerFirst: false },
+      { refresh: now, peerFirst: true },
+      { refresh: checkpoint, peerFirst: true },
+    ])("checks the caller's stored attachment %p", async ({ refresh, peerFirst }) => {
+      const f = setup({ record });
+      const attachment = {
+        actorId: caller,
+        subjectKind: "session",
+        subjectId: sessionId,
+        claimedAt: new Date(checkpoint),
+        lastRefreshedAt: new Date(refresh),
+      };
+      const peer = { ...attachment, actorId: other, lastRefreshedAt: new Date(now) };
+      // Exercise the service's database path with the real activity reader.
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({ orderBy: async () => (peerFirst ? [peer, attachment] : [attachment]) }),
+          }),
+        }),
+      };
+      const deps = { ...f.deps, resolveActor: undefined, db: db as unknown as ScopeResolverDb };
+      const resume = startSessionImpl(request({ callerActorId: caller }), deps);
+
+      if (refresh === now) {
+        expect(await resume).toMatchObject({ sessionId, reused: true });
+        expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+      } else {
+        await expect(resume).rejects.toThrow(/workspace/i);
+        expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+      }
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+
+    it("keeps READY when the second inspection can no longer confirm activity", async () => {
+      const f = setup({ record });
+      let seen = false;
+      f.deps.resolveActor = async () => {
+        if (seen) return { verdict: "inconclusive", reason: "store unavailable" };
+        seen = true;
+        return recent;
+      };
+
+      await expect(startSessionImpl(request({ callerActorId: caller }), f.deps)).rejects.toThrow(
+        /workspace/i
+      );
+      expect(seen).toBe(true);
+      expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+      expect(f.remove).not.toHaveBeenCalled();
+    });
+  });
+
+  it("accepts an idle active workspace on its ordinary branch without a stored branch", async () => {
+    const f = setup({
+      record: { status: SessionStatus.ACTIVE, lastActivityAt: "2026-12-19T20:00:00Z" },
+    });
+    expect(await startSessionImpl(request(), f.deps)).toMatchObject({ sessionId, reused: true });
+    expect(await f.taskService.getTaskStatus(task)).toBe("IN-PROGRESS");
+    expect(f.clone).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { recover: true },
+    { noStatusUpdate: true },
+    { skipInstall: true },
+    { packageManager: "bun" as const },
+    { branch },
+    { repo: repoUrl },
+    { description: "another task" },
+    { task: undefined },
+    { task: "5472" },
+    { task: "task#5472" },
+    { task: "md#5472" },
+  ])("refuses conflicting options or a different task %p", async (over) => {
+    const f = setup();
+    await expect(startSessionImpl(request(over), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: SessionStatus.MERGED },
+    { status: SessionStatus.CLOSED },
+    { status: SessionStatus.PR_OPEN },
+    { status: SessionStatus.PR_APPROVED },
+    { prState: { branchName: branch, lastChecked: now, mergedAt: now } },
+    { prState: { branchName: branch, lastChecked: now, exists: true } },
+    { prBranch: "pr/existing" },
+    { prApproved: true },
+    { lastActivityAt: "2026-12-19T17:00:00Z" },
+    { lastActivityAt: "invalid" },
+    { repoUrl: "https://github.com/other/repo.git" },
+    { taskId: "md#5472" },
+  ])("refuses an inactive or mismatched record %p", async (record) => {
+    const f = setup({ record });
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.clone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: "PLANNING" },
+    { status: "DONE" },
+    { status: "BLOCKED" },
+    { kind: "state-ops" },
+    { kind: "work-package" },
+    { kind: "umbrella" },
+  ])("requires a READY implementation task %p", async (options) => {
+    const f = setup(options);
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/READY/);
+    const expected = options.status ?? "READY";
+    expect(await f.taskService.getTaskStatus(task)).toBe(expected);
+  });
+
+  it.each([
+    { exists: false },
+    { root: "/other" },
+    { branch: "main" },
+    { origin: "https://github.com/other/repo.git" },
+  ])("refuses a missing or changed checkout %p", async (change) => {
+    const f = setup();
+    Object.assign(f.checkout, change);
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("advances a project-scoped task when the workspace belongs to the same project", async () => {
+    const projectId = "05ce6303-d16b-4340-8f88-b6d39cf63e7c";
+    const f = setup({ record: { projectId }, taskProjectId: projectId });
+
+    expect(await startSessionImpl(request(), f.deps)).toMatchObject({ sessionId, reused: true });
+    expect(await f.taskService.getTask(task)).toMatchObject({ projectId, status: "IN-PROGRESS" });
+  });
+
+  it("refuses a workspace from another project even when the repository URL matches", async () => {
+    const f = setup({ record: { projectId: "a8b0833d-c1e1-4cef-aa93-e3620ec01448" } });
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("refuses a duplicate binding even when the first row matches", async () => {
+    const f = setup();
+    await f.sessionDB.addSession(buildExistingSession({ taskId: task }));
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.sessionDB.listSessions()).toHaveLength(2);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+  });
+
+  it("rejects short and prefix lookups even when the provider resolves them", async () => {
+    const f = setup();
+    const row = await f.sessionDB.getSession(sessionId);
+    f.sessionDB.getSession = async () => row;
+    for (const alias of ["ws#1", sessionId.slice(0, 8)]) {
+      await expect(startSessionImpl(request({ sessionId: alias }), f.deps)).rejects.toThrow(
+        /workspace/i
+      );
+    }
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+  });
+
+  it("notices a checkout handover between validation and the status write", async () => {
+    const f = setup();
+    let reads = 0;
+    f.deps.gitService.execInRepository = async (_path, command) => {
+      if (command.includes("remote get-url")) return repoUrl;
+      return `${root}\n${++reads === 1 ? head : "b".repeat(40)}`;
+    };
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+  });
+
+  it("refuses a branch switch even when both checkouts point to the same commit", async () => {
+    const f = setup({ record: { branch } });
+    const read = f.taskService.getTask.bind(f.taskService);
+    f.taskService.getTask = async (id) => {
+      f.checkout.branch = "other";
+      await f.sessionDB.updateSession(sessionId, { branch: f.checkout.branch });
+      return read(id);
+    };
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/workspace/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+  });
+
+  it.each(["delete", "close", "reassign", "duplicate", "replace", "open PR", "actor drift"])(
+    "keeps READY when the final workspace binding changes (%s)",
+    async (change) => {
+      const f = setup();
+      const read = f.taskService.getTaskStatus.bind(f.taskService);
+      f.taskService.getTaskStatus = async (id) => {
+        const observed = await read(id);
+        if (observed !== "READY") return observed;
+        switch (change) {
+          case "delete":
+            await f.sessionDB.deleteSession(sessionId);
+            break;
+          case "close":
+            await f.sessionDB.updateSession(sessionId, { status: SessionStatus.CLOSED });
+            break;
+          case "reassign":
+            await f.sessionDB.updateSession(sessionId, { taskId: "mt#7000" });
+            break;
+          case "duplicate":
+            await f.sessionDB.addSession(buildExistingSession({ taskId: task }));
+            break;
+          case "replace":
+            await f.sessionDB.updateSession(sessionId, { createdAt: "2026-12-19T20:59:59Z" });
+            break;
+          case "actor drift": {
+            // A provider can reuse a record. Keep the actor seen by the last inspection.
+            const row = await f.sessionDB.getSession(sessionId);
+            if (!row) throw new Error("Missing planning workspace");
+            row.agentId = "new-owner";
+            break;
+          }
+          case "open PR":
+            await f.sessionDB.updateSession(sessionId, { prBranch: branch });
+            break;
+        }
+        return observed;
+      };
+
+      const result = startSessionImpl(request(), f.deps);
+
+      await expect(result).rejects.toThrow(/IN-PROGRESS/);
+      expect(await read(task)).toBe("READY");
+      expect(f.remove).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps a competing close that lands immediately after the last READY read", async () => {
+    const f = setup();
+    const read = f.taskService.getTaskStatus.bind(f.taskService);
+    f.taskService.getTaskStatus = async (id) => {
+      const observed = await read(id);
+      if (observed === "READY") await f.taskService.setTaskStatus(id, "CLOSED");
+      return observed;
+    };
+
+    const result = startSessionImpl(request(), f.deps);
+
+    await expect(result).rejects.toThrow(/IN-PROGRESS/);
+    expect(await read(task)).toBe("CLOSED");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("allows only one resume when both callers have read READY", async () => {
+    const f = setup();
+    const read = f.taskService.getTaskStatus.bind(f.taskService);
+    const bothReady = Promise.withResolvers<void>();
+    let readyReads = 0;
+    f.taskService.getTaskStatus = async (id) => {
+      const observed = await read(id);
+      if (observed === "READY") {
+        if (++readyReads === 2) bothReady.resolve();
+        await bothReady.promise;
+      }
+      return observed;
+    };
+
+    const results = await Promise.allSettled([
+      startSessionImpl(request(), f.deps),
+      startSessionImpl(request(), f.deps),
+    ]);
+
+    expect(readyReads).toBe(2);
+    expect(results.filter((r) => r.status === "fulfilled")).toMatchObject([
+      { value: { sessionId, reused: true } },
+    ]);
+    expect(results.filter((r) => r.status === "rejected")).toMatchObject([
+      { reason: expect.objectContaining({ message: expect.stringContaining("IN-PROGRESS") }) },
+    ]);
+    expect(await read(task)).toBe("IN-PROGRESS");
+    expect(f.clone).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("refuses reuse without a conditional writer and leaves the task READY", async () => {
+    const f = setup();
+    Object.assign(f.taskService, { setTaskStatusIfUnchanged: undefined });
+
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/conditional/i);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it("refuses a task that ceased to be READY at the final read", async () => {
+    const f = setup();
+    f.taskService.getTaskStatus = async () => "BLOCKED";
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/READY/);
+    expect((await f.taskService.getTask(task))?.status).toBe("READY");
+    expect(f.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1, 2])("rejects an unconfirmed transition (%i records)", async (recordsAffected) => {
+    const f = setup();
+    f.taskService.setTaskStatusIfUnchanged = async () => ({ recordsAffected });
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/IN-PROGRESS/);
+    expect(await f.taskService.getTaskStatus(task)).toBe("READY");
+  });
+
+  it("surfaces a failed status write and leaves the workspace intact", async () => {
+    const f = setup();
+    f.taskService.setTaskStatusIfUnchanged = async () => {
+      throw new Error("store unavailable");
+    };
+    await expect(startSessionImpl(request(), f.deps)).rejects.toThrow(/store unavailable/);
+    expect(f.remove).not.toHaveBeenCalled();
+    expect(await f.sessionDB.getSession(sessionId)).toMatchObject({ sessionId, taskId: task });
+  });
+});
 
 describe("startSessionImpl - actively-in-use check (mt#2697)", () => {
   it("blocks starting a new session when an unstamped (project_id undefined) CREATED session already exists for the task", async () => {
@@ -446,6 +986,51 @@ describe("startSessionImpl - --recover honors or refuses on every path (mt#3166)
 // guard by routing through deleteSessionImpl instead of the raw
 // sessionDB.deleteSession. deriveSessionLiveness (which classified the record
 // stale) is a pre-filter only, never the authorizer.
+describe("managed workspace startup exclusion", () => {
+  const params = SessionStartParametersSchema.parse({ task: "md#999" });
+  const repository = "https://github.com/owner/repo.git";
+
+  it.each([true, false])("protects a reserved start path with exists=%s", async (present) => {
+    const deps = createDeps(repository);
+    const rm = mock(async () => {});
+    deps.fs = { exists: () => present, rm };
+    deps.isManaged = () => true;
+
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("managed");
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses stale recovery before removing the previous owner or cloning", async () => {
+    const deps = createDepsWithRemote({ branchOnRemote: true });
+    const previous = buildAbandonedCreatedSession();
+    deps.sessionDB = new FakeSessionProvider({ initialSessions: [previous] });
+    deps.isManaged = (_path, id) => id === previous.sessionId;
+
+    await expect(startSessionImpl({ ...params, recover: true }, deps)).rejects.toThrow("managed");
+
+    expect(await deps.sessionDB.getSession(previous.sessionId)).toEqual(previous);
+    expect(deps.gitService.clone).not.toHaveBeenCalled();
+  });
+
+  it("retains a managed path discovered during clone rollback", async () => {
+    const deps = createDeps(repository);
+    const rm = mock(async () => {});
+    let claimed = false;
+    deps.fs = { exists: () => claimed, rm };
+    deps.isManaged = () => claimed;
+    deps.gitService.clone = async () => {
+      claimed = true;
+      throw new Error("clone failed");
+    };
+
+    await expect(startSessionImpl(params, deps)).rejects.toThrow("managed");
+    expect(rm).not.toHaveBeenCalled();
+    expect(deps.addSessionSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe("startSessionImpl - --recover routes through the guarded delete (mt#3106)", () => {
   const liveActor = async () => ({
     verdict: "live" as const,

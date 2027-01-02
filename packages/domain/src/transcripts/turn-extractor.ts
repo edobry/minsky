@@ -19,7 +19,7 @@
 
 import { principalAuthoredText } from "./principal-authored-text";
 import { queuedPrincipalText } from "./queued-message";
-import { CODEX_HARNESS, type RawTurnLine } from "./transcript-source";
+import { isSuppliedHarness, type RawTurnLine } from "./transcript-source";
 import {
   DISPATCH_BRIEF_ORIGIN,
   OPERATOR_ORIGIN,
@@ -125,9 +125,7 @@ function extractUserText(blocks: ContentBlock[]): string | null {
  * Mirrors `.minsky/hooks/transcript.ts`'s `SYNTHETIC_INTERRUPT_MARKERS`
  * (mt#2824, a harness-hook-side discovery of the same two literal variants) —
  * duplicated rather than imported because that file lives outside
- * `packages/domain` in a separate hook-script bundling context, matching the
- * existing precedent of `RETAINED_TYPES` being deliberately non-shared
- * (see `single-file-transcript-source.ts`).
+ * `packages/domain` in a separate hook-script bundling context.
  */
 const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
   "[Request interrupted by user for tool use]",
@@ -383,13 +381,16 @@ const NOTHING_CARRIED: QueuedCarry = { awaited: null, held: null };
  *
  * @param transcript - Array of raw turn lines from agent_transcripts.transcript.
  * @param before - What the lines before `transcript` leave behind; nothing for a whole chat.
+ * @param observeLine Optional source mapping for offline comparisons. A line
+ * belongs to the slot it opened or joined, even if later text supersedes it.
  * @returns Ordered array of ExtractedTurn rows.
  */
 export function extractTurns(
   transcript: RawTurnLine[],
-  before: QueuedCarry = NOTHING_CARRIED
+  before: QueuedCarry = NOTHING_CARRIED,
+  observeLine?: (line: RawTurnLine, turnIndex: number) => void
 ): ExtractedTurn[] {
-  const { turns, carry } = walkTurns(transcript, before);
+  const { turns, carry } = walkTurns(transcript, before, observeLine);
   if (carry.held === null) return turns;
   return [
     ...turns,
@@ -417,7 +418,8 @@ export function queuedCarryAfter(
 /** The turns that are closed or open at the end of `transcript`, and what waits beyond them. */
 function walkTurns(
   transcript: RawTurnLine[],
-  before: QueuedCarry
+  before: QueuedCarry,
+  observeLine?: (line: RawTurnLine, turnIndex: number) => void
 ): { turns: ExtractedTurn[]; carry: QueuedCarry } {
   const turns: ExtractedTurn[] = [];
   let turnIndex = 0;
@@ -509,6 +511,7 @@ function walkTurns(
       const text = queuedPrincipalText(line);
       if (text === null) continue;
       const sentAt = parseTimestamp(line.timestamp);
+      observeLine?.(line, hasPendingAssistant ? turnIndex + 1 : turnIndex);
       if (hasPendingAssistant) {
         const waiting: HeldMessage | null = held;
         held = { text: joined(waiting?.text ?? null, text), sentAt: waiting?.sentAt ?? sentAt };
@@ -536,12 +539,22 @@ function walkTurns(
       // flush, don't overwrite pending state, don't count it). Left
       // unexcluded, it can pair with a following assistant line and inflate
       // turnCount with a synthetic non-turn.
-      const codex = line["harness"] === CODEX_HARNESS;
-      if (!codex && isSyntheticInterruptLine(blocks)) continue;
+      const supplied = isSuppliedHarness(line["harness"]);
+      if (!supplied && isSyntheticInterruptLine(blocks)) continue;
 
-      // Each projected Codex prompt is a separate message, including adjacent
+      // Each supplied prompt is a separate message, including adjacent
       // sends from different authors. Keep that boundary on later rebuilds.
-      if (codex && hasPendingUser) flushTurn();
+      // Stored outputs of Codex and Antigravity use user envelopes for compatibility. They
+      // belong to the ongoing exchange and never open a prompt of their own.
+      if (
+        supplied &&
+        blocks.length &&
+        blocks.every((block) => block.type === "tool_result" || block.type === "codex_tool_output")
+      ) {
+        if (hasPendingUser || hasPendingAssistant) observeLine?.(line, turnIndex);
+        continue;
+      }
+      if (supplied && hasPendingUser) flushTurn();
       if (hasPendingAssistant) {
         // A pending turn ends here — either a complete (user, assistant) pair, or
         // an assistant-only run that mt#3883 stopped flushing eagerly. Both close
@@ -554,6 +567,7 @@ function walkTurns(
 
       // His words that came after the output of the turn before go into this one's slot.
       openWithHeld(parseTimestamp(line.timestamp));
+      observeLine?.(line, turnIndex);
 
       const text = extractUserText(blocks);
       const origin = text === null ? null : classifyUserLineOrigin(line);
@@ -599,6 +613,7 @@ function walkTurns(
       // A new answer opens a turn as a `user` line does.
       if (!hasPendingAssistant) openWithHeld(parseTimestamp(line.timestamp));
 
+      observeLine?.(line, turnIndex);
       pendingAssistantBlocks.push(...blocks);
       // Keep the FIRST id seen for this turn: a continuation line that omits its
       // id must not erase the id the boundary check above reads.

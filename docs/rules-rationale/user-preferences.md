@@ -253,7 +253,13 @@ to start.
 
 **What actually resolved it was one call that is not in the sequence:**
 `events_list --relatedTaskId mt#NNNN` returns the status transitions and the `session.started`
-row naming the peer's session. No inference, no actor-identity question.
+row naming the peer's workspace.
+
+Direct start, dispatch, handoff preparation and a task-bound Cockpit launch each try to write
+`session.started` when they create a workspace. Look up the task by its canonical id. The row
+can survive a later failure to prepare a prompt or launch a worker. Reusing a workspace,
+including resuming a stranded dispatch, leaves no new row. A Cockpit start may have no writer,
+so check the workspace id against your own before attributing it to a peer.
 
 **Why that axis is clean.** Every probe in the original sequence reads an ACTOR-side artifact — a
 claim's id, a conversation's transcript mtime, a session list — and therefore inherits the

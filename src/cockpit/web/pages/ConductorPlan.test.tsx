@@ -29,7 +29,7 @@ function row(plan: HTMLElement, label: string): HTMLElement {
   if (!(definition instanceof HTMLElement)) throw new Error(`no ${label} row`);
   return definition;
 }
-const verdict = () => screen.getByRole("heading", { level: 1 }).textContent;
+const verdict = () => screen.getAllByRole("heading", { level: 2 })[0]!.textContent;
 
 describe("the plan view, one reading per state", () => {
   test("on plan with a planned run-out tonight", () => {
@@ -84,7 +84,7 @@ describe("the plan view, one reading per state", () => {
   test("behind plan", () => {
     const plan = show("behind");
     expect(verdict()).toBe(
-      "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%."
+      "Behind plan. Claude’s projected weekly use is 60–72% against a budget of 85%."
     );
     // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(row(plan, "Pace").textContent).toContain(
@@ -119,8 +119,8 @@ describe("the plan view, one reading per state", () => {
     expect(verdict()).toBe("No plan set.");
     const you = row(plan, "You");
     // Even without a named question, the row routes the reader to Open questions.
-    expect(you.textContent).toContain("Choose a plan: tell Conductor what you want this week.");
-    expect(within(you).getByText("It is not named in the plan.")).toBeDefined();
+    expect(you.textContent).toContain("Choose a weekly budget for Claude.");
+    expect(within(you).getByText("No direct link to this question was provided.")).toBeDefined();
     expect(within(you).getByRole("link", { name: "Open questions" }).getAttribute("href")).toBe(
       "/asks"
     );
@@ -131,18 +131,18 @@ describe("the plan view, one reading per state", () => {
 
 describe("the plan view in every state", () => {
   test.each(NAMES)(
-    "%s: the You line comes directly under the verdict, then the four rows",
+    "%s: an action appears before the assumptions and routine advice stays inside them",
     (name) => {
       const plan = show(name);
       const terms = within(plan)
         .getAllByRole("term")
         .map((item) => item.textContent);
       expect(terms).toEqual(["You", "Plan", "Pace", "Reset", "Working"]);
-      const heading = screen.getByRole("heading", { level: 1 });
-      const first = within(plan).getAllByRole("term")[0];
-      expect(
-        first && heading.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      const action = row(plan, "You");
+      const details = screen.getByText("Forecast assumptions and history").closest("details");
+      expect(details?.open).toBe(false);
+      expect(details?.contains(action)).toBe(action.dataset.need !== "true");
+      expect(details?.contains(row(plan, "Pace"))).toBe(true);
     }
   );
 
@@ -206,13 +206,16 @@ describe("unknown is shown as unknown", () => {
       expect(row(plan, label).textContent).toBe("Unknown: the plan can't be read.");
     }
     expect(within(plan).queryByRole("img")).toBeNull();
-    expect(within(plan).getByText("No picture: the plan can't be read.")).toBeDefined();
+    // Name the missing chart and retain the exact cause for unavailable plan data.
+    expect(
+      within(plan).getByText("Chart unavailable because the plan can't be read.")
+    ).toBeDefined();
     expect(plan.textContent).not.toMatch(/\b0%/);
   });
 
   test("while the first reading is on its way, the view says so", () => {
     render(<ConductorPlan reading={null} loading nowMs={0} timeZone="UTC" />);
     expect(screen.getByText("Reading the plan…")).toBeDefined();
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 2, name: /.+/ })).toBeNull();
   });
 });

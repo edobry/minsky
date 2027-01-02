@@ -2,6 +2,8 @@ import { describe, test, expect } from "bun:test";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { createIsolatedServices } from "../../src/utils/test-utils/isolated-services";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import type { FsLike } from "../../scripts/find-related-tests";
 import {
   evaluateReportedRun,
   runWithBunReport,
@@ -10,12 +12,20 @@ import {
   resolveChangedBase,
   changedFilesSince,
   folderTestsFor,
+  selectGateTests,
   planRun,
   runGate,
+  startGateBudget,
+  gateChildEnv,
   type RunPlan,
   selectedNothing,
   type StepRun,
 } from "../../scripts/run-tests-gated";
+import {
+  mergeChildEnv,
+  resolveWatchdogBudgetMs,
+  WATCHDOG_BUDGETS_MS,
+} from "../../scripts/spawn-with-watchdog";
 import { discoverTestFiles } from "../../scripts/run-tests-main";
 
 // Shared fail-closed reason substring, reused across the "no summary at all"
@@ -121,6 +131,226 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   });
 });
 
+describe("additional tests across workspace imports", () => {
+  const root = "/repo";
+  const changed = "packages/domain/src/value.ts";
+  const manifest = "packages/domain/package.json";
+  const direct = "src/direct.test.ts";
+  const indirect = "src/indirect.test.ts";
+  const other = "src/other.test.ts";
+  const sources: Record<string, string> = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    [manifest]: '{"name":"@minsky/domain","exports":{"./*":"./src/*.ts"}}',
+    [changed]: "export const value = 1;",
+    "packages/domain/src/facade.ts": 'export { value } from "./value";',
+    "src/reader.ts":
+      'import { value } from "@minsky/domain/facade"; export const read = () => value;',
+    [direct]: 'import { value } from "@minsky/domain/value"; value;',
+    [indirect]: 'import { read } from "./reader"; read();',
+    [other]: "export const unaffected = true;",
+  };
+  function filesystem(inputs = sources, deleted?: string) {
+    const files = Object.entries(inputs).filter(([name]) => name !== deleted);
+    return createMockFilesystem(
+      Object.fromEntries(files.map(([name, text]) => [join(root, name), text]))
+    ) as unknown as FsLike;
+  }
+  function select(path: string, removed = false) {
+    const fs = filesystem(sources, removed ? path : undefined);
+    return folderTestsFor([path], [direct, indirect, other], (file) => sources[file] ?? "", {
+      root,
+      fs,
+    });
+  }
+
+  test.each(["js", "mjs"])("follows a .%s package facade to TypeScript", (extension) => {
+    const fs = filesystem(
+      {
+        ...sources,
+        [manifest]: JSON.stringify({
+          name: "@minsky/domain",
+          exports: { "./facade": `./src/facade.${extension}` },
+        }),
+        [`packages/domain/src/facade.${extension}`]: 'export { value } from "./value.ts";',
+      },
+      "packages/domain/src/facade.ts"
+    );
+    expect(
+      folderTestsFor([changed], [indirect], () => sources[indirect] ?? "", { root, fs })
+    ).toEqual([indirect]);
+  });
+
+  test.each(["/reader.ts", "/other.test.ts", "/domain/package.json", "/repo/package.json"])(
+    "runs the full main list if the graph cannot read %s",
+    (missing) => {
+      const memory = filesystem();
+      const broken: FsLike = {
+        ...memory,
+        readFileSync(path) {
+          if (path.endsWith(missing)) throw new Error("source disappeared");
+          return memory.readFileSync(path);
+        },
+      };
+      const result = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs: broken }
+      );
+      expect(result.plan.base).toBeNull();
+      expect(result.folderTests).toEqual([]);
+    }
+  );
+
+  const scoped: RunPlan = { base: "HEAD", reason: "scoped" };
+  const mentionsValue = 'readFileSync("value.ts");';
+
+  // mt#6708: the caller can supply different text for path checks than the checkout imports.
+  test("keeps workspace imports alongside matches seen only by the path reader", () => {
+    const paths = (file: string) => (file === other ? mentionsValue : "");
+    const tests = [indirect, other, direct];
+
+    const selected = folderTestsFor([changed], tests, paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([indirect, other, direct]);
+  });
+
+  test("ignores imports found only by the path reader", () => {
+    const paths = () => sources[direct] ?? "";
+
+    const selected = folderTestsFor([changed], [other], paths, { root, fs: filesystem() });
+
+    expect(selected).toEqual([]);
+  });
+
+  test("uses one read per test for import, path and directory checks in one plan", () => {
+    const named = "src/mentions.test.ts";
+    const scan = "src/scan.test.ts";
+    const memory = filesystem({
+      ...sources,
+      [named]: mentionsValue,
+      [scan]: "readdirSync(import.meta.dir);",
+    });
+    const tests = [direct, named, scan, other];
+    const reads = new Map<string, number>();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads.set(path, (reads.get(path) ?? 0) + 1);
+        return memory.readFileSync(path);
+      },
+    };
+
+    const selection = selectGateTests(scoped, [changed], tests, { root, fs });
+
+    expect(selection).toEqual({ plan: scoped, folderTests: [direct, named, scan] });
+    expect(tests.map((file) => reads.get(join(root, file)))).toEqual([1, 1, 1, 1]);
+  });
+
+  test("sees a new reference on a later validation of the same workspace", () => {
+    const memory = filesystem();
+    let text = sources[other];
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        if (path === join(root, other) && text !== undefined) return text;
+        return memory.readFileSync(path);
+      },
+    };
+    const selectAgain = () => selectGateTests(scoped, [changed], [other], { root, fs });
+
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [] });
+    text = mentionsValue;
+    expect(selectAgain()).toEqual({ plan: scoped, folderTests: [other] });
+  });
+
+  test("checks names in a supplied test outside the dependency graph", () => {
+    const outside = "extra/consumer.test.ts";
+    const fs = filesystem({ ...sources, [outside]: mentionsValue });
+
+    const result = selectGateTests(scoped, [changed], [outside, indirect], { root, fs });
+
+    expect(result).toEqual({ plan: scoped, folderTests: [outside, indirect] });
+  });
+
+  test("empty and full plans do not read test sources", () => {
+    let reads = 0;
+    const memory = filesystem();
+    const fs: FsLike = {
+      ...memory,
+      readFileSync(path) {
+        reads += 1;
+        return memory.readFileSync(path);
+      },
+    };
+    const full: RunPlan = { base: null, reason: "forced" };
+
+    const empty = selectGateTests(scoped, [], [direct], { root, fs });
+    const forced = selectGateTests(full, [changed], [direct], { root, fs });
+
+    expect(empty).toEqual({ plan: scoped, folderTests: [] });
+    expect(forced).toEqual({ plan: full, folderTests: [] });
+    expect(reads).toBe(0);
+  });
+
+  test("includes direct and transitive consumers and leaves unrelated tests out", () => {
+    expect(select(changed)).toEqual([direct, indirect]);
+  });
+
+  test("a missing package manifest forces the full suite even if the existence probe is false", () => {
+    const fs = filesystem(sources, manifest);
+    const { plan } = selectGateTests(
+      { base: "HEAD", reason: "scoped" },
+      [changed],
+      [direct, indirect, other],
+      { root, fs }
+    );
+    expect(plan.base).toBeNull();
+  });
+
+  test.each(["services/minsky-ops", "services/minsky-mcp"])(
+    "local files in %s do not force a full run",
+    (dir) => {
+      const fs = filesystem({
+        ...sources,
+        "package.json": '{"workspaces":["packages/*","services/*"]}',
+        [`${dir}/deploy.config.ts`]: "export default {};",
+        [`${dir}/.DS_Store`]: "",
+      });
+      const { plan, folderTests } = selectGateTests(
+        { base: "HEAD", reason: "scoped" },
+        [changed],
+        [direct, indirect, other],
+        { root, fs }
+      );
+      expect(plan.base).toBe("HEAD");
+      expect(folderTests).toEqual([direct, indirect]);
+    }
+  );
+
+  test("a real manifest in a deployment directory must still be readable", () => {
+    const fs = filesystem({
+      ...sources,
+      "package.json": '{"workspaces":["packages/*","services/*"]}',
+      "services/minsky-ops/deploy.config.ts": "export default {};",
+      "services/minsky-ops/package.json": "{",
+    });
+    const { plan } = selectGateTests({ base: "HEAD", reason: "scoped" }, [changed], [direct], {
+      root,
+      fs,
+    });
+    expect(plan.base).toBeNull();
+  });
+
+  test("retains consumers of a removed source behind a relative re-export", () => {
+    expect(select(changed, true)).toEqual([direct, indirect]);
+  });
+
+  test("does not add consumers for a different workspace source", () => {
+    expect(select("packages/domain/src/elsewhere.ts")).toEqual([]);
+  });
+});
+
 describe("folderTestsFor (mt#6345)", () => {
   const LISTS = "tests/unit/names.test.ts";
   const NAMES_ONE_FILE = "tests/unit/one.test.ts";
@@ -211,6 +441,132 @@ describe("runGate (mt#6345)", () => {
     exitCode: 0,
     report: undefined,
   };
+
+  const normal = { plan: SCOPED, allTests: [A, FOLDER], folderTests: [FOLDER], say: () => {} };
+  const totalMs = 875_000;
+
+  test("selection and a long main run share the push budget even with a raised override", async () => {
+    let now = 0;
+    const budget = startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "1800000" }, () => now);
+    now += 1500;
+    const budgets: (number | undefined)[] = [];
+    const failure = await runGate({
+      ...normal,
+      budget,
+      runMain: async (limit, inner) => {
+        budgets.push(limit, inner);
+        now += 800_000;
+        return ran([A]);
+      },
+      runFiles: async (files, limit) => {
+        budgets.push(limit);
+        return ran(files);
+      },
+    });
+    expect(failure).toBeUndefined();
+    expect(budgets).toEqual([873_500, 863_500, 73_500]);
+  });
+
+  test("an exhausted selection budget blocks main even on fallback to full", async () => {
+    let now = 0;
+    const budget = startGateBudget({}, () => now);
+    now = totalMs - 0.1;
+    const failure = await runGate({
+      ...normal,
+      plan: FULL,
+      budget,
+      runMain: async () => {
+        throw new Error("main started");
+      },
+      runFiles: async () => {
+        throw new Error("unexpected second run");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late main result cannot grant another step a fresh budget", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => {
+        now = totalMs;
+        return ran([A]);
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a late final success still fails closed and names the additional tests", async () => {
+    let now = 0;
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({}, () => now),
+      runMain: async () => ran([A]),
+      runFiles: async (files) => {
+        now = totalMs + 1;
+        return ran(files);
+      },
+    });
+    expect(failure).toContain("additional tests");
+    expect(failure).toContain("budget");
+  });
+
+  test("a lower watchdog stays binding with a fixed clock", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "50000" }, () => 0),
+      runMain: async (limit) => {
+        expect(limit).toBe(50_000);
+        return { ...ran([A]), timedOut: true };
+      },
+      runFiles: async () => {
+        throw new Error("second run started");
+      },
+    });
+    expect(failure).toContain("main suite");
+    expect(failure).toContain("budget");
+  });
+
+  test("the main cap cannot change unrelated test budgets in child processes", () => {
+    const caller = { MINSKY_TEST_WATCHDOG_MS: "1800000", DEBUG_TESTS: "1" };
+    const main = mergeChildEnv(caller, gateChildEnv({}, 863_500));
+    const additional = mergeChildEnv(caller, gateChildEnv({}));
+    expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.MAIN, main)).toBe(863_500);
+    for (const env of [main, additional]) {
+      expect(resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION, env)).toBe(
+        60_000
+      );
+      expect(env.DEBUG_TESTS).toBe("1");
+    }
+  });
+
+  test("a small override never turns the nested watchdog off", async () => {
+    const failure = await runGate({
+      ...normal,
+      budget: startGateBudget({ MINSKY_TEST_WATCHDOG_MS: "5000" }, () => 0),
+      runMain: async (limit, inner) => {
+        expect(limit).toBe(5000);
+        expect(inner).toBe(5000);
+        return ran([A, FOLDER]);
+      },
+      runFiles: async () => {
+        throw new Error("already ran");
+      },
+    });
+    expect(failure).toBeUndefined();
+  });
+
+  test("CI and explicitly full runs keep standalone watchdogs", () => {
+    expect(startGateBudget({ CI: "true" })).toBeUndefined();
+    expect(startGateBudget({ MINSKY_PREPUSH_FULL_SUITE: "1" })).toBeUndefined();
+  });
 
   /** Runs the gate over canned results and says which files the second step was given. */
   async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {

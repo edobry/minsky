@@ -15,7 +15,7 @@ import {
 import type { PersistenceProvider } from "../../persistence/types";
 import { UnconfiguredPersistenceProvider } from "../../persistence/unconfigured-provider";
 import { MergeRefusedError } from "./patience";
-import type { MergeTurnRecord } from "./record";
+import type { MergeTurnRecord, MergePhaseRecord } from "./record";
 import { FakeLockServer, ManualClock, settle } from "./test-support";
 
 const MINUTE = 60_000;
@@ -40,6 +40,8 @@ const FAILED: Verdict = {
 let clock: ManualClock;
 let server: FakeLockServer;
 let records: MergeTurnRecord[];
+let phases: MergePhaseRecord[];
+let sequence: number;
 /** What happened, in order. */
 let events: string[];
 /** The newest commit of the base branch. */
@@ -54,6 +56,8 @@ beforeEach(() => {
   clock = new ManualClock();
   server = new FakeLockServer(clock);
   records = [];
+  phases = [];
+  sequence = 0;
   events = [];
   main = "main-0";
   checks = [];
@@ -65,7 +69,10 @@ beforeEach(() => {
 afterEach(() => expect(server.crashes).toBe(0));
 
 /** A process of its own: an MCP server, or the command line. */
-function startProcess(database: FakeLockServer | "none" = server): MergeTurn {
+function startProcess(
+  database: FakeLockServer | "none" = server,
+  writePhase: (row: MergePhaseRecord) => void = (row) => phases.push(row)
+): MergeTurn {
   return new MergeTurn({
     clock,
     queue: new LocalQueue(clock),
@@ -75,6 +82,7 @@ function startProcess(database: FakeLockServer | "none" = server): MergeTurn {
       return check(request);
     },
     write: (record) => records.push(record),
+    evidence: { nextId: () => `attempt-${++sequence}`, write: writePhase },
     restartIsDue: () => restartIsDue,
     now: () => new Date(0),
   });
@@ -122,6 +130,176 @@ async function refusalOf(merge: Promise<unknown>): Promise<MergeRefusedError> {
   if (error instanceof MergeRefusedError) return error;
   throw new Error(`not refused, but: ${error}`);
 }
+
+describe("a merge whose caller stops waiting", () => {
+  test("the check passed but the turn was cancelled before any write", async () => {
+    const process = startProcess("none");
+    const caller = new AbortController();
+    const first = process.run(
+      pullRequest(1, {
+        merge: () => new Promise<string>((resolve) => clock.after(166669, () => resolve("first"))),
+      })
+    );
+    await settle();
+    check = () => new Promise((resolve) => clock.after(130121, () => resolve(PASSED)));
+    const second = refusalOf(
+      process.run(
+        pullRequest(4755, {
+          signal: caller.signal,
+          beforeFinalChecks: () =>
+            new Promise<void>((resolve) =>
+              clock.after(1238, () => {
+                caller.abort();
+                resolve();
+              })
+            ),
+        })
+      )
+    );
+    await clock.advance(166669 + 131359);
+    await first;
+    expect((await second).kind).toBe("waited");
+    expect(records.at(-1)).toMatchObject({
+      waitedMs: 166669,
+      heldMs: 131359,
+      check: { durationMs: 130121, outcome: "passed" },
+    });
+    expect(events).toEqual([]);
+    const attempt = phases.filter((row) => row.pullRequest === 4755);
+    expect(attempt.map((row) => row.phase)).toEqual([
+      "queued",
+      "checking",
+      "cancelled-before-merge",
+    ]);
+    expect(attempt.at(-1)).toMatchObject({
+      attemptId: "attempt-2",
+      repository: "edobry/minsky",
+      headSha: "head-4755",
+      base: "main",
+      baseSha: "main-0",
+    });
+  });
+
+  test("cancellation after the callback starts leaves one write and a later confirmation", async () => {
+    const caller = new AbortController();
+    const run = startProcess().run(
+      pullRequest(4, {
+        signal: caller.signal,
+        merge: async () => {
+          events.push("sent");
+          caller.abort();
+          await new Promise<void>((resolve) => clock.after(100, resolve));
+          return "landed";
+        },
+      })
+    );
+    await settle();
+    expect(phases.at(-1)?.phase).toBe("merge-started");
+    await clock.advance(100);
+    expect((await run).result).toBe("landed");
+    expect(events).toEqual(["sent"]);
+    expect(phases.at(-1)?.phase).toBe("merged");
+  });
+
+  test("a lost callback reply stays unknown even if the caller also cancelled", async () => {
+    const diagnostic = "private diagnostic";
+    const caller = new AbortController();
+    const run = startProcess().run(
+      pullRequest(4, {
+        signal: caller.signal,
+        merge: async () => {
+          caller.abort();
+          throw new Error(diagnostic);
+        },
+      })
+    );
+    await expect(run).rejects.toThrow(diagnostic);
+    expect(phases.at(-1)?.phase).toBe("unknown");
+    expect(JSON.stringify(phases)).not.toContain(diagnostic);
+  });
+
+  test("a changed head is refused on a distinct attempt for the same PR", async () => {
+    const process = startProcess();
+    await process.run(pullRequest(4));
+    pushed.set(4, "different");
+    await refusalOf(process.run(pullRequest(4)));
+    expect(phases.filter((row) => row.phase === "queued").map((row) => row.attemptId)).toEqual([
+      "attempt-1",
+      "attempt-2",
+    ]);
+    expect(phases.at(-1)).toMatchObject({
+      phase: "refused",
+      headSha: "head-4",
+      attemptId: "attempt-2",
+    });
+    expect(events).toHaveLength(1);
+  });
+
+  test("a failed observer cannot interrupt the merge or change its outcome", async () => {
+    let attempts = 0;
+    const merge = startProcess("none", () => {
+      attempts++;
+      throw new Error("storage unavailable");
+    });
+    const result = await merge.run(pullRequest(6));
+    expect(result.result).toBe("main-with-6");
+    expect(attempts).toBe(4);
+    expect(records.map((row) => row.outcome)).toEqual(["merged"]);
+    expect(events).toHaveLength(1);
+  });
+
+  test("a concurrent waiter on the same head can cancel without obscuring the holder", async () => {
+    const merge = startProcess("none");
+    const controller = new AbortController();
+    check = slowCheck();
+    const holder = merge.run(pullRequest(3));
+    await settle();
+    const waiter = refusalOf(merge.run(pullRequest(3, { signal: controller.signal })));
+    await settle();
+    controller.abort();
+    await clock.advance(3 * MINUTE);
+    await holder;
+    expect((await waiter).kind).toBe("waited");
+    expect(phases.filter((row) => row.attemptId === "attempt-2").map((row) => row.phase)).toEqual([
+      "queued",
+      "cancelled-before-merge",
+    ]);
+    expect(phases.at(-1)).toMatchObject({ attemptId: "attempt-1", phase: "merged" });
+  });
+
+  test("a missing configured owner uses the actual GitHub repository from the clone", async () => {
+    await startProcess().run(
+      pullRequest(7, {
+        repository: "undefined/undefined",
+        source: { url: "https://github.com/Mixed/Case.git" },
+      })
+    );
+    expect(phases.map((row) => row.repository)).toEqual([
+      "mixed/case",
+      "mixed/case",
+      "mixed/case",
+      "mixed/case",
+    ]);
+  });
+
+  test("an unresolved owner cannot create a fictitious phase history", async () => {
+    await startProcess().run(pullRequest(7, { repository: "undefined/repo" }));
+    expect(phases).toEqual([]);
+  });
+
+  test("a repository URL stays out of evidence even with a target", async () => {
+    await startProcess().run(pullRequest(5, { repository: "https://example.org/raw" }));
+    expect(phases).toEqual([]);
+  });
+
+  test("a backend URL without a gated identity cannot enter the phase log", async () => {
+    await startProcess().run(
+      pullRequest(5, { repository: "https://example.org/raw", target: undefined })
+    );
+    expect(phases).toEqual([]);
+    expect(records[0]?.outcome).toBe("merged");
+  });
+});
 
 describe("two merges at once", () => {
   const inOrder = [

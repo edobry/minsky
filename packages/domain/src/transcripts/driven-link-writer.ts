@@ -37,9 +37,9 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
 import type { ConversationId } from "../ids";
-import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
 import { getLoggableErrorSummary } from "../errors/index";
+import { CLAUDE_CODE_HARNESS, upsertAgentTranscriptLinkStub } from "./agent-transcript-link-stub";
 
 /** Link-type value written by this module (mt#2752's `driven_spawn` class). */
 export const DRIVEN_SPAWN_LINK_TYPE = "driven_spawn";
@@ -51,10 +51,8 @@ export const DRIVEN_SPAWN_LINK_TYPE = "driven_spawn";
  */
 export const DRIVEN_SPAWN_CONFIDENCE = 1.0;
 
-/** Harness discriminator for the stub transcript row — the driven-session
- * host spawns the genuine Claude Code binary, so the eventual full ingest
- * (which keys adapters off this column) sees the value it expects. */
-export const DRIVEN_STUB_HARNESS = "claude_code";
+/** Default harness for Claude Code driven sessions (legacy export name). */
+export const DRIVEN_STUB_HARNESS = CLAUDE_CODE_HARNESS;
 
 export interface DrivenSpawnLinkInput {
   /** The harness session id from the child's `system/init` event. */
@@ -65,6 +63,8 @@ export interface DrivenSpawnLinkInput {
   cwd: string;
   /** Spawn time (ISO-8601) — becomes the stub row's `started_at`. */
   startedAt: string;
+  /** Source harness for the stub row (Codex supervisor vs Claude Code). */
+  harness?: string;
 }
 
 export type WriteDrivenSpawnLinkOutcome = "written" | "error";
@@ -84,15 +84,12 @@ export async function writeDrivenSpawnLink(
   input: DrivenSpawnLinkInput
 ): Promise<WriteDrivenSpawnLinkOutcome> {
   try {
-    await db
-      .insert(agentTranscriptsTable)
-      .values({
-        agentSessionId: input.agentSessionId as ConversationId,
-        harness: DRIVEN_STUB_HARNESS,
-        cwd: input.cwd,
-        startedAt: new Date(input.startedAt),
-      })
-      .onConflictDoNothing();
+    await upsertAgentTranscriptLinkStub(db, {
+      agentSessionId: input.agentSessionId as ConversationId,
+      harness: input.harness ?? DRIVEN_STUB_HARNESS,
+      cwd: input.cwd,
+      startedAt: new Date(input.startedAt),
+    });
 
     await db
       .insert(minskySessionLinksTable)

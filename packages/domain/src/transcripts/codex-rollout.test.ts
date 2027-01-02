@@ -113,6 +113,190 @@ const typed = (text: string, id?: string) => {
 };
 const part = (...records: unknown[]) => ({ records: [start(), ...records] });
 
+describe("supplied Codex calls and results", () => {
+  const FUNCTION_CALL = "function_call";
+  const CUSTOM_CALL = "custom_tool_call";
+  const CUSTOM_OUTPUT = "custom_tool_call_output";
+  const firstId = "call-one";
+  const secondId = "call-two";
+  const name = "sample_read";
+  const patch = "sample_patch";
+  const input = { path: "sample.ts" };
+  const call = (fields = {}) =>
+    item({
+      type: FUNCTION_CALL,
+      name,
+      arguments: JSON.stringify(input),
+      id: "source-call",
+      call_id: firstId,
+      ...fields,
+    });
+  const output = (fields = {}) =>
+    item({
+      type: TOOL_OUTPUT,
+      output: "matches",
+      id: "source-output",
+      call_id: firstId,
+      ...fields,
+    });
+  const block = (line: unknown) => readField(readField(readField(line, "message"), "content"), "0");
+  const blocks = (...records: unknown[]) =>
+    readCodexConversation([part(...records)]).lines.map(block);
+
+  test("matches interleaved supplied calls by original ID across parts without changing the audit", () => {
+    const custom = call({
+      type: CUSTOM_CALL,
+      name: patch,
+      id: "source-patch",
+      call_id: secondId,
+      input: "  change\n",
+    });
+    const first = part(typed(PAINT), call(), custom);
+    const later = part(
+      output({
+        type: CUSTOM_OUTPUT,
+        id: "custom-return",
+        call_id: secondId,
+        output: "applied",
+        success: true,
+      }),
+      output({ is_error: true })
+    );
+    const before = readCodexConversation([first]);
+    const all = readCodexConversation([first, later]);
+    expect(all.lines.slice(0, 3)).toEqual(before.lines);
+    expect(readCodexConversation([first, later])).toEqual(all);
+    expect(all.lines.slice(1).map(block)).toMatchObject([
+      { type: "tool_use", id: firstId, name, input, codex_item_id: "source-call" },
+      { type: "tool_use", id: secondId, name: patch, input: "  change\n" },
+      {
+        type: "tool_result",
+        tool_use_id: secondId,
+        content: "applied",
+        is_error: false,
+        outcome: "success",
+        evidence: { success: true },
+      },
+      {
+        type: "tool_result",
+        tool_use_id: firstId,
+        content: "matches",
+        is_error: true,
+        outcome: "error",
+        codex_item_id: "source-output",
+      },
+    ]);
+    expect(all.lines.slice(3).map(classifyUserLineOrigin)).toEqual(["tool_result", "tool_result"]);
+    expect([...codexRolloutLines([session(), call(), custom, ...later.records])]).toEqual([]);
+  });
+
+  test.each([
+    { output: "success" },
+    { output: '{"success":true}' },
+    { status: "completed" },
+    { is_error: "false" },
+    { is_error: true, success: true },
+    { status: "failed", is_error: false },
+  ])("does not report success or an error from ambiguous evidence %#", (fields) => {
+    const [, result] = blocks(call(), output(fields));
+    expect(result).toMatchObject({ call_id: firstId, outcome: "unknown" });
+    expect(result).not.toHaveProperty("is_error");
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test.each([
+    [output({ success: true })],
+    [output({ success: true }), call()],
+    [call(), call(), output({ success: true })],
+    [call(), call({ name: patch }), output({ success: true })],
+    [call(), output({ success: true }), output({ success: false })],
+    [call(), output({ success: true, name: patch })],
+    [call(), output({ success: true, type: CUSTOM_OUTPUT })],
+    [call({ arguments: "broken" }), output({ success: true })],
+    [call({ call_id: undefined }), output({ success: true })],
+  ])("does not invent a join for missing, repeated or conflicting calls %#", (...records) => {
+    const results = blocks(...records).filter(
+      (entry) =>
+        readField(entry, "call_id") === firstId && readField(entry, "content") === "matches"
+    );
+    expect(results.length).toBeGreaterThan(0);
+    for (const result of results) expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test.each([null, undefined])("retains explicit failure without an output body %#", (body) => {
+    const result = blocks(call(), output({ output: body, is_error: true }))[1];
+    expect(result).toMatchObject({
+      tool_use_id: firstId,
+      is_error: true,
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("content");
+  });
+
+  test("retains an error without pairing a malformed name", () => {
+    const result = blocks(call(), output({ name: " ", is_error: true }))[1];
+    expect(result).toMatchObject({
+      content: "matches",
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test("masks nested and broken password JSON before storage", () => {
+    const secret = "synthetic-unsafe";
+    const body = JSON.stringify({ password: secret });
+    const damaged = body.replace(/}$/, "");
+    const projected = blocks(
+      call({ arguments: JSON.stringify({ body }) }),
+      output({ output: [{ text: body }, { text: damaged }] })
+    );
+    expect(JSON.stringify(projected)).not.toContain(secret);
+    expect(projected).toMatchObject([
+      { input: { body: JSON.stringify({ password: "[REDACTED]" }) } },
+      { content: [{ text: expect.any(String) }, { text: "[REDACTED]" }] },
+    ]);
+  });
+
+  test("a shared peer delivery ID cannot pair an ordinary result", () => {
+    const result = blocks(
+      call(),
+      output({ name: SEND_TO_THREAD, output: "Peer text" }),
+      output({ success: true })
+    ).at(-1);
+    expect(result).toMatchObject({ call_id: firstId, content: "matches" });
+    expect(result).not.toHaveProperty("tool_use_id");
+  });
+
+  test("a copied boundary call still pairs exactly once", () => {
+    const { lines } = readCodexConversation([part(call()), part(call(), output({ exit_code: 0 }))]);
+    expect(lines.map(block)).toMatchObject([
+      { id: firstId },
+      { tool_use_id: firstId, is_error: false },
+    ]);
+  });
+
+  test("keeps an unanswered call and never substitutes item IDs for missing call IDs", () => {
+    const missing = output({ call_id: undefined, id: firstId, is_error: false });
+    expect(blocks(call(), missing)).toMatchObject([{ type: "tool_use", id: firstId, name, input }]);
+  });
+
+  test("keeps peer delivery apart from a tool result and retains subagent attribution", () => {
+    const records = [
+      start(CHAT, { subagent: {} }),
+      typed(PAINT),
+      call(),
+      output({ name: SEND_TO_THREAD, output: "A separate chat" }),
+    ];
+    const { lines } = readCodexConversation([{ records }]);
+    expect(lines).toHaveLength(3);
+    expect(classifyUserLineOrigin(lines[0])).toBe("subagent");
+    expect(classifyUserLineOrigin(lines[2])).toBe("peer");
+    expect(lines[2]?.message).toEqual({ content: "A separate chat" });
+  });
+});
+
 describe("readCodexConversation", () => {
   test("keeps adjacent visible groups in order with separate provenance and stable replay", () => {
     const mixed = item({
@@ -189,6 +373,116 @@ describe("readCodexConversation", () => {
       { records: [{ type: "session_meta", payload: { id: CHAT } }, typed("Second")] },
     ]);
     expect(lines.map(classifyUserLineOrigin)).toEqual(["subagent", "subagent"]);
+  });
+
+  describe("routed peer messages", () => {
+    const route = "01912345-abcd-7890-8123-456789abcdef";
+    const source = `<source_thread_id>${route}</source_thread_id>`;
+    const visible = "  First line.\r\n\t<colour>blue</colour> &amp; café\n  ";
+    const input = `<input>${visible}</input>`;
+    const wrap = (body: string) => `<codex_delegation>\n  ${body}\n</codex_delegation>`;
+    const routed = wrap(`${source}\n  ${input}`);
+    const peer = (output: string, name = SEND_TO_THREAD) =>
+      item({ type: TOOL_OUTPUT, name, id: "peer-record", output });
+
+    test("projects only the original input with its exact time and peer provenance", () => {
+      const record = peer(routed);
+      const { lines } = readCodexConversation([part(record)]);
+      expect(lines).toEqual([
+        {
+          uuid: `codex:${CHAT}:0`,
+          timestamp: record.timestamp,
+          type: "user",
+          origin: { kind: "peer" },
+          message: { content: visible },
+        },
+      ]);
+      expect(lines.map(classifyUserLineOrigin)).toEqual(["peer"]);
+      expect(JSON.stringify(lines)).not.toContain(route);
+    });
+
+    test("keeps replay and append identities across a copied peer boundary", () => {
+      const first = part(typed(PAINT, "earlier"), peer(routed));
+      const before = readCodexConversation([first]);
+      expect(before.lines.map((line) => line.uuid)).toEqual([`codex:${CHAT}:0`, `codex:${CHAT}:1`]);
+      expect(readCodexConversation([first])).toEqual(before);
+      const after = readCodexConversation([first, part(peer(routed), typed("Next", "later"))]);
+      expect(after.lines.slice(0, 2)).toEqual(before.lines);
+      expect(after.lines.map(classifyUserLineOrigin)).toEqual([
+        OPERATOR_ORIGIN,
+        "peer",
+        OPERATOR_ORIGIN,
+      ]);
+      expect(after.lines[2]?.uuid).toBe(`codex:${CHAT}:2`);
+    });
+
+    test("does not discard plain prose naming the envelope fields", () => {
+      const content = "Explain <codex_delegation> and <source_thread_id>.";
+      const { lines } = readCodexConversation([part(peer(content))]);
+      expect(lines.map((line) => line.message)).toEqual([{ content }]);
+    });
+
+    test.each([
+      "Explain <codex_delegation> and </codex_delegation>.",
+      "Compare <source_thread_id> and </source_thread_id>.",
+      "What does </codex_delegation> mean?",
+    ])("preserves plain prose mentioning closing tags %#", (content) => {
+      const { lines } = readCodexConversation([part(peer(content))]);
+      expect(lines.map((line) => line.message)).toEqual([{ content }]);
+    });
+
+    test.each([
+      `extra<codex_delegation>${input}`,
+      `extra<codex_delegation>\n  <source_thread_id>${route}`,
+      `prefix <source_thread_id>${route}`,
+      `prefix <source_thread_id>  ${route}`,
+    ])("excludes prefixed truncated envelopes %#", (output) => {
+      expect(readCodexConversation([part(peer(output))]).lines).toEqual([]);
+    });
+
+    test("leaves audit content untouched and excludes unrelated tools from storage", () => {
+      const record = peer(routed);
+      const [audit] = codexRolloutLines([start(), record]);
+      expect(readField(audit, "message")).toEqual({ content: routed });
+      expect(classifyUserLineOrigin(audit)).toBe("peer");
+      expect(readCodexConversation([part(peer(routed, "unrelated"))]).lines).toEqual([]);
+    });
+
+    test("preserves plain, bare and routed input on the existing peer tools", () => {
+      const { lines } = readCodexConversation([
+        part(peer(visible), peer(wrap(input)), peer(routed, "create_thread")),
+      ]);
+      expect(lines.map((line) => line.message)).toEqual(Array(3).fill({ content: visible }));
+      expect(lines.map(classifyUserLineOrigin)).toEqual(["peer", "peer", "peer"]);
+    });
+
+    const control = JSON.stringify({ control: "omit" });
+    test.each([
+      `${source}${input}`,
+      `extra${routed}`,
+      routed.replace("<codex_delegation>", "<CODEX_DELEGATION>"),
+      routed.replace(route, "not-a-uuid"),
+      routed.replace(route, route.replaceAll("-", "")),
+      routed.replace(route, ` ${route} `),
+      wrap(source),
+      wrap(`${source}${source}${input}`),
+      wrap(`${input}${source}`),
+      wrap(`${source}${input}${input}`),
+      wrap(`${input}${input}`),
+      wrap(`${source}<input>${source}</input>`),
+      wrap(`${source}<input>${input}</input>`),
+      wrap(`${source}<input>${routed}</input>`),
+      wrap(`${source}<unknown/>${input}`),
+      wrap(`${source}<input>${control}</input>`),
+      wrap(`<input>${control}</input>`),
+      wrap(`${source}<input><control>omit</control></input>`),
+      wrap(`${source}<input>\n </input>`),
+      routed.replace("</input>", ""),
+      `${routed}extra`,
+      `${routed}${routed}`,
+    ])("rejects malformed, repeated or control content %#", (output) => {
+      expect(readCodexConversation([part(peer(output))]).lines).toEqual([]);
+    });
   });
 
   test("drops peer routing data and image metadata while retaining visible input", () => {

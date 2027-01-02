@@ -23,7 +23,12 @@ const originSchema = z.union([
 type Chat = Pick<AuditChat, "id" | "title" | "forkedFrom">;
 
 /** One refusal per chat whose origin is not stated, or whose earlier chat was not read. */
-export function checkChain(chats: readonly Chat[], stated: unknown): AuditRow[] {
+export function checkChain(
+  chats: readonly Chat[],
+  stated: unknown,
+  // Keep the historical lost-chat exception only when the source cannot be found.
+  stillPresent?: (id: string) => boolean
+): AuditRow[] {
   const origins = new Map(
     stated !== null && typeof stated === "object" ? Object.entries(stated) : []
   );
@@ -43,9 +48,10 @@ export function checkChain(chats: readonly Chat[], stated: unknown): AuditRow[] 
     }
     const earlier = [...forkedFrom, ...("after" in origin ? origin.after : [])];
     const unread = [...new Set(earlier)].filter((chat) => !read.has(chat));
-    if (unread.length > 0 && !origin.lost) {
+    const required = origin.lost ? unread.filter((chat) => stillPresent?.(chat)) : unread;
+    if (required.length > 0) {
       rows.push({
-        why: `${name} took over from ${unread.join(", ")}, which was not read: run extract again with it, or say under "lost" why it cannot be read`,
+        why: `${name} took over from ${required.join(", ")}, which was not read: run extract again with it. Use "lost" only for a chat that no longer exists`,
       });
     }
   }

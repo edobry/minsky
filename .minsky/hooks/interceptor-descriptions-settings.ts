@@ -191,6 +191,26 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "duplicate-check-result",
+    {
+      description:
+        "Adds a warning to the successful task result when the standalone duplicate check was skipped on that call.",
+      failureClasses: ["duplicate-work"],
+      provenance: [hook("duplicate-check-result"), hook("parallel-work-guard-standalone")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "standing-goal",
+    {
+      description:
+        "Checks delivery of a main goal notice. Pauses the first unrelated start after receipt until the chat sees how to record its answer. A repeat start goes through.",
+      failureClasses: ["lost-signal", "stale-context"],
+      provenance: [hook("standing-goal"), HOOK_FILES_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "parallel-work-guard",
     {
       description:
@@ -289,6 +309,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
         "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-launch")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "cloud-key-tool",
+    {
+      description:
+        "Refuses `session_tailnet_key` outside a Claude cloud session or on a connected machine, else allows it for a connector's server. After the call it joins the machine with the key in the answer and replaces the answer, so that the model never gets the key.",
+      failureClasses: ["secret-exposure"],
+      provenance: [hook("cloud-key-tool")],
       stratum: "standalone",
     },
   ],

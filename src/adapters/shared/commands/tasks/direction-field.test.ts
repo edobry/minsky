@@ -36,6 +36,7 @@ const child: Task = {
 };
 const loner: Task = { id: "mt#200", title: "Order a ledger", status: "TODO", spec: "## Summary\n" };
 
+const SERVES_D1 = "serves:mt#100#D1";
 const D1 = 'D1 [decided] "paint every boat before it goes into the water" — Mar 2';
 const D2 = 'D2 [leaning] "keep a single ledger for the moorings" — Mar 4 · nobody carries it';
 
@@ -128,7 +129,7 @@ describe("directionsField", () => {
       await directionsField("mt#200", before.deps, { ...opts, shown: before.shown })
     ).toBeUndefined();
 
-    const tagged = harbour([umbrella, { ...loner, tags: ["serves:mt#100#D1"] }]);
+    const tagged = harbour([umbrella, { ...loner, tags: [SERVES_D1] }]);
     const shown = before.shown;
     // Another conversation sees the tagged task's lines at once.
     expect(
@@ -169,7 +170,7 @@ describe("directionsField", () => {
     const opts = { conversation: "chat-a", now: AT, shown: before.shown } as const;
     expect(await directionsField("mt#200", before.deps, { ...opts, when: "once" })).toBeUndefined();
 
-    const tagged = harbour([umbrella, { ...loner, tags: ["serves:mt#100#D1"] }]);
+    const tagged = harbour([umbrella, { ...loner, tags: [SERVES_D1] }]);
     const started = await directionsField("mt#200", tagged.deps, { ...opts, when: "always" });
     expect(started?.lines).toEqual([D1, D2]);
   });
@@ -238,6 +239,27 @@ describe("directionsField", () => {
       couldNotLook: "TaskGraphService not available",
     });
     expect(await directionsField("mt#101", broken, opts)).toBeDefined();
+  });
+
+  test("retries a tagged list on the next opening after a failed home read", async () => {
+    const { deps, shown } = harbour([umbrella, { ...loner, tags: [SERVES_D1] }]);
+    const options = { when: "once", conversation: "chat-a", now: AT, shown } as const;
+    const { taskService, graph } = deps();
+    const failing = () => ({
+      graph,
+      taskService: {
+        getTask: taskService.getTask.bind(taskService),
+        getTasks: taskService.getTasks.bind(taskService),
+        getTaskSpecContent: taskService.getTaskSpecContent.bind(taskService),
+        async getTaskSpecTexts(ids: string[]) {
+          if (ids.includes(umbrella.id)) throw new Error("connection lost");
+          return { [loner.id]: loner.spec ?? "" };
+        },
+      },
+    });
+    const first = await directionsField(loner.id, failing, options);
+    expect(first?.couldNotLook).toContain("connection lost");
+    expect((await directionsField(loner.id, deps, options))?.lines).toContain(D1);
   });
 
   test("a failing read inside the lookup never throws", async () => {

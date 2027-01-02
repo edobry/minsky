@@ -25,8 +25,11 @@
  * waits for capacity (`capacity-wait.ts`); it creates and writes nothing.
  */
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { currentResetDayEntry, resetDayOutbox } from "./reset-day-delivery";
 import { join } from "node:path";
+import { z } from "zod";
+import { codexProgress, type CodexNoticeProgress } from "./codex-notice-progress";
 import { ensurePrivateDir, ensurePrivateFile } from "./live";
 import type { NoticeDecision, NoticeKind } from "./plan-notices";
 import type { WeekLevels } from "./reset-use";
@@ -46,20 +49,29 @@ const NEVER_HELD_BACK: NoticeKind = "capacity-back";
 const DAY_MS = 86_400_000;
 const BUSY_TIMEOUT_MS = 2_000;
 
-export type NoticeOutcome =
-  | "baseline"
-  | "sending"
-  | "sent"
-  /** Handed over, but whether it arrived is unknown. Never sent again. */
-  | "unconfirmed"
-  /** Another message already said it. */
-  | "covered"
-  | "too-old"
-  | "over-cap";
+const outcome = z.enum([
+  "baseline",
+  "sending",
+  "sent",
+  // Handed over, but whether it arrived is unknown. Never sent again.
+  "unconfirmed",
+  // Another message already said it.
+  "covered",
+  "too-old",
+  "over-cap",
+]);
+export type NoticeOutcome = z.infer<typeof outcome>;
+const storedOutcome = outcome.nullable();
+
+function readOutcome(raw: unknown) {
+  const result = storedOutcome.safeParse(raw);
+  if (!result.success) throw new Error("Unreadable notice outcome");
+  return result.data;
+}
 
 export interface StoredNotice {
   readonly key: string;
-  readonly kind: NoticeKind;
+  readonly kind: NoticeKind | "codex-change";
   readonly text: string;
   readonly ring: boolean;
   /** When the reading or tick that made it true was taken. */
@@ -71,6 +83,8 @@ export interface StoredNotice {
 }
 
 export interface NoticeOutbox {
+  readonly codex: CodexNoticeProgress;
+  readonly resetDays: ReturnType<typeof resetDayOutbox>;
   /** Files one check. Repeating it changes nothing. */
   record(decision: NoticeDecision, now: number): void;
   /** Takes the next message to send, or null when none may be sent now. */
@@ -134,13 +148,13 @@ function levelsFrom(raw: string | undefined): WeekLevels | null {
 
 interface Row {
   key: string;
-  kind: NoticeKind;
+  kind: StoredNotice["kind"];
   text: string;
   ring: number;
   triggered_at: number;
   decided_at: number;
   sent_at: number | null;
-  outcome: NoticeOutcome | null;
+  outcome: unknown;
 }
 const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
 
@@ -152,13 +166,14 @@ const toNotice = (row: Row): StoredNotice => ({
   triggeredAt: row.triggered_at,
   decidedAt: row.decided_at,
   sentAt: row.sent_at,
-  outcome: row.outcome,
+  outcome: readOutcome(row.outcome),
 });
 
 /** The outbox over an open database. Every write is one immediate (write-locked) transaction. */
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
+  const { current, ...codex } = codexProgress(db, readOutcome);
 
   const keep = (name: string, value: string) => {
     db.query(
@@ -168,6 +183,8 @@ export function noticeOutbox(db: Database): NoticeOutbox {
   };
 
   return {
+    codex,
+    resetDays: resetDayOutbox(db),
     record({ notices, judged }, now) {
       db.transaction(() => {
         const known = new Set(
@@ -220,12 +237,16 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         // Left behind by a process that ended while sending.
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
         db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
-        db.run("UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?", [
-          dayAgo,
-        ]);
+        // Only a sender with current evidence may settle a Codex notice, even by suppression.
+        const eligible = Number(current(now));
+        db.run(
+          `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?
+           AND (kind <> 'codex-change' OR ?)`,
+          [dayAgo, eligible]
+        );
         const delivered = db
           .query<
-            { kind: NoticeKind },
+            { kind: StoredNotice["kind"] },
             [number, string]
           >("SELECT kind FROM notice WHERE sent_at > ? AND kind <> ?")
           .all(dayAgo, NEVER_HELD_BACK);
@@ -233,15 +254,16 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         const saidStopped = delivered.some((d) => d.kind === "stopped");
         db.run(
           `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))`,
-          [Number(full), Number(saidStopped), NEVER_HELD_BACK]
+           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))
+             AND (kind <> 'codex-change' OR ?4)`,
+          [Number(full), Number(saidStopped), NEVER_HELD_BACK, eligible]
         );
         const next = db
-          .query<
-            Row,
-            []
-          >(`SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL ORDER BY ring DESC, decided_at, rowid LIMIT 1`)
-          .get();
+          .query<Row, [number]>(
+            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND (kind <> 'codex-change' OR ?)
+             ORDER BY ring DESC, decided_at, rowid LIMIT 1`
+          )
+          .get(eligible);
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
@@ -342,5 +364,25 @@ export async function openNoticeOutbox(stateDir: string): Promise<NoticeOutbox> 
   } catch (error) {
     db.close(false);
     throw error;
+  }
+}
+
+/** Passive advisor read. In contrast to opening the writer, never create or repair a file. */
+export function readResetDayReference(dir: string, eventId: string) {
+  const owner = process.getuid?.();
+  const home = lstatSync(dir, { throwIfNoEntry: false });
+  if (!home) return null;
+  if (owner === undefined || !home.isDirectory() || home.uid !== owner || home.mode & 0o077)
+    throw new Error("Unsafe notice directory");
+  const path = join(dir, NOTICE_OUTBOX_FILE_NAME);
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file) return null;
+  if (!file.isFile() || file.nlink !== 1 || file.uid !== owner || file.mode & 0o077)
+    throw new Error("Unsafe notice outbox");
+  const db = new Database(path, { readonly: true });
+  try {
+    return currentResetDayEntry(db, eventId);
+  } finally {
+    db.close(false);
   }
 }

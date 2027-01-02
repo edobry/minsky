@@ -50,15 +50,23 @@ function baseRecord(overrides: Partial<MemoryRecord> = {}): MemoryRecord {
   };
 }
 
-async function renderAndSearch(records: MemoryRecord[]) {
+async function renderAndSearch(
+  records: MemoryRecord[],
+  issue?: "embedding-unavailable" | "index-gap" | "service-unavailable"
+) {
+  const unavailable = issue === "embedding-unavailable";
   global.fetch = mock(async (url: string) => {
     if (url.startsWith("/api/widget/memories-search/data")) {
+      if (issue === "service-unavailable") {
+        return jsonResponse({ state: "degraded", reason: "private driver detail" });
+      }
       return jsonResponse({
         state: "ok",
         payload: {
           results: records.map((record) => ({ record, score: 0.9 })),
-          backend: "lexical",
-          degraded: false,
+          backend: unavailable ? "none" : issue ? "embeddings" : "lexical",
+          degraded: unavailable,
+          issue,
           query: "x",
         },
       });
@@ -82,10 +90,39 @@ async function renderAndSearch(records: MemoryRecord[]) {
   );
   const input = result.container.querySelector('input[type="search"]') as HTMLInputElement;
   fireEvent.change(input, { target: { value: "x" } });
-  // Debounce is 300ms — advance past it.
-  await new Promise((r) => setTimeout(r, 350));
   return result;
 }
+
+test("an unavailable provider is distinct from an empty or lexical result", async () => {
+  const { container } = await renderAndSearch([], "embedding-unavailable");
+
+  await waitFor(() => expect(container.textContent).toContain("embedding service is unavailable"));
+  expect(container.textContent).not.toContain("No memories match");
+  expect(container.textContent).not.toContain("lexical fallback");
+});
+
+test("a missing service explains the empty panel without exposing driver details", async () => {
+  const { container } = await renderAndSearch([], "service-unavailable");
+
+  await waitFor(() => expect(container.textContent).toContain("Memory search is unavailable"));
+  expect(container.textContent).not.toContain("No memories match");
+  expect(container.textContent).not.toContain("private driver detail");
+});
+
+test("an incomplete index keeps the available hits and explains the gap", async () => {
+  const { container } = await renderAndSearch([baseRecord()], "index-gap");
+
+  await waitFor(() => expect(container.textContent).toContain("results may be incomplete"));
+  expect(container.textContent).toContain("A memory");
+  expect(container.textContent).not.toContain("lexical fallback");
+});
+
+test("a completed search with zero hits still reports no matches", async () => {
+  const { container } = await renderAndSearch([]);
+
+  await waitFor(() => expect(container.textContent).toContain("No memories match"));
+  expect(container.textContent).toContain("lexical search results");
+});
 
 describe("MemorySearch — Shape 2: record.description snippet (mt#3175)", () => {
   test("an entity ref in the snippet linkifies without breaking the truncated single-line layout", async () => {

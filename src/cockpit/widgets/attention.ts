@@ -23,11 +23,8 @@ import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
 import type { ProjectScope } from "@minsky/domain/project/scope";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
-import {
-  pendingAsksForWindow,
-  compareAskPriority,
-} from "@minsky/domain/ask/pending-asks-for-window";
-import { isTerminal } from "@minsky/domain/ask/state-machine";
+import { isEligibleForWindow } from "@minsky/domain/ask/pending-asks-for-window";
+import { pendingOperatorAsks } from "@minsky/domain/ask/operator-inbox";
 import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
 import { describeWidgetDegradedReason } from "../db-providers";
@@ -110,65 +107,29 @@ function toAttentionAsk(ask: Ask): AttentionAsk {
   };
 }
 
-/**
- * Fetch the pending operator-routed asks.
- *
- * Priority:
- *   1. If a windowKey is provided (active window), load cohort via
- *      `pendingAsksForWindow` — same query as the CLI sibling (mt#1491).
- *   2. Otherwise fall back to all `suspended` asks routed to "operator",
- *      sorted by priority.
- *
- * @param projectScope  Project scope for filtering (mt#4727). Defaults to
- *   ALL_PROJECTS when omitted, matching `AskRepository.listByState`'s own
- *   default.
- */
+/** Select the current window and its all-window count from one read. */
+async function readAttention(
+  repo: AskRepository,
+  windowKey: string | null,
+  projectScope?: ProjectScope,
+  nowMs = Date.now()
+) {
+  const pending = await pendingOperatorAsks(repo, projectScope);
+  const cohort = windowKey
+    ? pending.filter((ask) => isEligibleForWindow(ask, windowKey, nowMs))
+    : pending;
+  return { cohort, totalPending: pending.length };
+}
+
 export async function loadCohort(
   repo: AskRepository,
   windowKey: string | null,
   projectScope?: ProjectScope
 ): Promise<Ask[]> {
-  const nowMs = Date.now();
-
-  if (windowKey) {
-    return pendingAsksForWindow(repo, windowKey, nowMs, projectScope);
-  }
-
-  // Fallback: pending operator asks (no active window).
-  //
-  // Covers `routed` as well as `suspended` (mt#4313). `pendingAsksForWindow`
-  // above already spans both states, and once the reaper actually runs, a woken
-  // ask sits in `routed` from the moment its window opens until it is answered.
-  // Reading only `suspended` here would drop exactly those asks the moment the
-  // window closed — windows are open 30-60 minutes a day, so this branch is the
-  // widget's normal state and the ask would be invisible until the next one.
-  const operatorAsks = await pendingOperatorAsks(repo, projectScope);
-  operatorAsks.sort(compareAskPriority);
-  return operatorAsks;
+  return (await readAttention(repo, windowKey, projectScope)).cohort;
 }
 
-/**
- * Every operator-routed ask still awaiting an answer, ignoring windows.
- *
- * Extracted (mt#4775) so the header COUNT and the cohort LIST cannot drift
- * apart. The header used to run its own `listByState("suspended")`, so it
- * undercounted the very list it heads by exactly the asks sitting in `routed` —
- * invisible whenever nothing was woken, which is why it surfaced as an
- * intermittent off-by-N (home 40 vs /asks 41) rather than a constant one. One
- * predicate, two callers.
- */
-export async function pendingOperatorAsks(
-  repo: AskRepository,
-  projectScope?: ProjectScope
-): Promise<Ask[]> {
-  const [routed, suspended] = await Promise.all([
-    repo.listByState("routed", projectScope),
-    repo.listByState("suspended", projectScope),
-  ]);
-  return [...routed, ...suspended].filter(
-    (a) => a.routingTarget === "operator" && !isTerminal(a.state)
-  );
-}
+export { pendingOperatorAsks };
 
 // ---------------------------------------------------------------------------
 // Deps interface — injectable for tests
@@ -217,19 +178,7 @@ export function createAttentionWidget(getDeps: () => Promise<AttentionDeps>): Wi
         const { resolveCockpitProjectScope } = await import("../project-scope");
         const projectScope = await resolveCockpitProjectScope(ctx.query?.project, { getDb });
 
-        // Load cohort for the active window (or fallback all-operator asks)
-        const cohort = await loadCohort(repo, activeWindowKey, projectScope);
-
-        // Total pending: the SAME predicate `loadCohort` uses, deliberately
-        // (mt#4775). This read `suspended` only while the no-window branch of
-        // `loadCohort` above reads `routed` + `suspended`, so the header
-        // undercounted the very list it heads by exactly the operator asks
-        // sitting in `routed` — which is where a woken ask lives from the moment
-        // its window opens until it is answered. The two agreed whenever nothing
-        // was `routed`, which is why this surfaced as an intermittent off-by-N
-        // (home 40 vs /asks 41) rather than a constant one, and why a test built
-        // on a homogeneous fixture would pass against the unfixed code.
-        const totalPending = (await pendingOperatorAsks(repo, projectScope)).length;
+        const { cohort, totalPending } = await readAttention(repo, activeWindowKey, projectScope);
 
         const activeWindow: ActiveWindowInfo | null = activeWindowKey
           ? { windowKey: activeWindowKey }
@@ -291,15 +240,7 @@ const getCachedAskRepo = createEpochKeyedCache(async (): Promise<AskRepository> 
       throw new Error(`AskRepository unavailable — ${describePersistenceUnavailability(provider)}`);
     }
 
-    // No cast — `isSqlCapable` narrowed (PR #3324 R1).
     const db = await provider.getDatabaseConnection();
-    if (!db) {
-      // Same class as the capability check above, and just as cause-free before
-      // mt#3661 — a null connection from a provider that CLAIMED SQL capability.
-      throw new Error(
-        `AskRepository unavailable — getDatabaseConnection returned null. ${describePersistenceUnavailability(provider)}`
-      );
-    }
     return new DrizzleAskRepository(db);
   }
 });

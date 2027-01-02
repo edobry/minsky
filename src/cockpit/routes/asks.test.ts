@@ -25,10 +25,18 @@ import {
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask, AskState } from "@minsky/domain/ask/types";
 
+import { blockingWaitDigest, waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import type { WakeSignalPayload } from "@minsky/domain/ask/wake-on-respond";
+import type { SystemEventInput } from "@minsky/domain/events/emitter";
+import type { AnsweredAskSinks } from "../../adapters/shared/commands/asks-answered-wake";
+import { createCockpitServer } from "../server";
+import { createAttentionWidget, type AttentionPayload } from "../widgets/attention";
+
 const servers: Server[] = [];
 
 const ASK_TITLE = "Rename decision: commit to a public brand name";
 const DECIDE_KIND = "direction.decide";
+const NOTIFY_KIND = "coordination.notify";
 const REREAD_FAILED = "fixture re-read failed";
 
 /** Seed one operator-routed Ask already sitting in the inbox (`suspended`). */
@@ -59,6 +67,10 @@ async function makeHarness(repo: FakeAskRepository): Promise<{ url: string }> {
   const app = express();
   app.use(express.json());
   mountAskRoutes(app, { askRepoOverride: repo, answeredVia: () => "cockpit-local" });
+  return listen(app);
+}
+
+async function listen(app: express.Express): Promise<{ url: string }> {
   const server = app.listen(0, "127.0.0.1");
   servers.push(server);
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -66,6 +78,251 @@ async function makeHarness(repo: FakeAskRepository): Promise<{ url: string }> {
   if (address === null || typeof address === "string") throw new Error("no ephemeral port");
   return { url: `http://127.0.0.1:${address.port}` };
 }
+
+describe("saved answer notifications", () => {
+  const token = "test-ask-answer";
+  const headers = { "Content-Type": "application/json" };
+  const owner = "com.openai.codex:conv:a9904989-acfb-48b8-a9b2-cc2b30568381";
+  const receipt = "5c23d1c3-c9b5-42d8-807d-91f43627ab25";
+  const payload = { chosen: "later" };
+  const body = JSON.stringify({
+    payload,
+    responder: "spoofed",
+    answeredVia: "chat",
+    filedByAgentId: "redirect",
+    claim: true,
+  });
+
+  async function fixture(remote = false, routingTarget = "operator") {
+    const repo = new FakeAskRepository();
+    const question = {
+      kind: DECIDE_KIND,
+      title: "Which change first?",
+      question: "Which change should come first?",
+    } as const;
+    const ask = await repo.create({
+      ...question,
+      classifierVersion: "v1",
+      requestor: "minsky.native-subagent:task:mt#1",
+      routingTarget,
+      filedByAgentId: owner,
+      blockingWaitDigest: blockingWaitDigest(receipt, question),
+    });
+    repo.seed({ ...ask, state: "suspended" });
+    const events: SystemEventInput[] = [];
+    const wakes: WakeSignalPayload[] = [];
+    const sinks: AnsweredAskSinks = {
+      emitEvent: async (event) => {
+        events.push(event);
+      },
+      buildWakeSink: async () => ({
+        emit(signal) {
+          wakes.push(signal);
+        },
+      }),
+    };
+    const { url } = await listen(
+      createCockpitServer({
+        overrideToken: token,
+        overrideRegistry: {},
+        overrideAskRepository: repo,
+        overrideAskAnswerSinks: sinks,
+        isPublicDeployment: remote,
+        passkeyStore: {
+          listPasskeys: async () => [{ id: "p1", credentialId: "c1", publicKey: "", counter: 0 }],
+          findPasskeyByCredentialId: async () => null,
+          insertPasskey: async () => "p1",
+          updatePasskeyCounter: async () => {},
+          createSession: async () => {},
+          findValidSession: async () => ({ id: "s1" }),
+          deleteSession: async () => {},
+        },
+      })
+    );
+    const post = (id = ask.id, data = body, authorized = true) =>
+      fetch(`${url}/api/asks/${encodeURIComponent(id)}/resolve`, {
+        method: "POST",
+        headers: !authorized
+          ? headers
+          : remote
+            ? { ...headers, Cookie: "minsky_cockpit_session=test" }
+            : { ...headers, Authorization: `Bearer ${token}` },
+        body: data,
+      });
+    return { ask, repo, events, wakes, sinks, post };
+  }
+
+  for (const channel of ["cockpit-local", "cockpit-remote"] as const) {
+    test(`${channel} publishes a short-ID answer without claiming it`, async () => {
+      const { ask, repo, events, wakes, post } = await fixture(channel === "cockpit-remote");
+      if (!ask.shortId) throw new Error("missing fixture short ID");
+      const response = await post(ask.shortId);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, id: ask.id, state: "closed" });
+      const source = { responder: "operator", answeredVia: channel };
+      expect(events).toEqual([
+        { eventType: "ask.answered", payload: { askId: ask.id, ...source } },
+      ]);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toMatchObject({
+        kind: "ask.answered",
+        askId: ask.id,
+        agentId: owner,
+        reviewAuthor: source.responder,
+        reviewBody: JSON.stringify(payload),
+      });
+      const waiter = { repo, callerActorId: owner };
+      expect(await waitForBlockingAsk(ask.id, receipt, waiter)).toMatchObject({
+        status: "ready",
+        approved: false,
+      });
+      const claim = () => waitForBlockingAsk(ask.id, receipt, { ...waiter, claim: true });
+      expect(await claim()).toMatchObject({
+        status: "answered",
+        response: { ...source, payload },
+      });
+      expect((await claim()).status).toBe("unarmed");
+    });
+  }
+
+  test("context reaches the saved answer, the requester and the one claimed response", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    const note = "After the demo.\nKeep the old link.";
+    const response = await post(
+      ask.id,
+      JSON.stringify({ payload, note: `  ${note}  `, responder: "fake" })
+    );
+    expect(response.status).toBe(200);
+
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).toEqual({
+      payload,
+      note,
+      responder: "operator",
+      answeredVia: "cockpit-local",
+      attentionCost: { transport: "inbox", resolvedIn: "inbox" },
+    });
+    expect(wakes.map((wake) => wake.reviewBody)).toEqual([JSON.stringify({ payload, note })]);
+    expect(JSON.stringify(events)).not.toContain("After the demo");
+    expect(
+      await waitForBlockingAsk(ask.id, receipt, { repo, callerActorId: owner, claim: true })
+    ).toMatchObject({ status: "answered", response: { payload, note }, approved: false });
+  });
+
+  test("a note is optional context and can never stand in for an answer", async () => {
+    const { repo, ask, post, wakes, events } = await fixture();
+    for (const invalid of [
+      { note: "Approve" },
+      { payload: {}, note: "Approve" },
+      { payload: { message: "  " }, note: "Approve" },
+      { payload, note: { approved: true } },
+      { payload, note: ["not a string"] },
+    ]) {
+      const rejected = await post(ask.id, JSON.stringify(invalid));
+      expect(rejected.status).toBe(400);
+    }
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
+    expect(wakes).toHaveLength(0);
+    expect(events).toHaveLength(0);
+
+    const declined = { approved: false };
+    expect((await post(ask.id, JSON.stringify({ payload: declined, note: "  \n " }))).status).toBe(
+      200
+    );
+    const saved = await repo.getById(ask.id);
+    expect(saved?.response).not.toHaveProperty("note");
+    expect(saved?.response?.payload).toEqual(declined);
+    expect(wakes[0]?.reviewBody).toBe(JSON.stringify(declined));
+  });
+
+  describe("when both notifications stall", () => {
+    let release: () => void;
+
+    afterEach(() => release?.());
+
+    test("acknowledges the saved answer before either sink finishes and reports late failures", async () => {
+      const { ask, repo, sinks, post } = await fixture();
+      const pending = Promise.withResolvers<void>();
+      release = pending.resolve;
+      const started = Promise.withResolvers<void>();
+      const reported = Promise.withResolvers<void>();
+      const failures: string[] = [];
+      const destinations: string[] = [];
+      const stall = async (destination: string) => {
+        destinations.push(destination);
+        if (destinations.length === 2) started.resolve();
+        await pending.promise;
+        throw new Error("delivery failed");
+      };
+      sinks.emitEvent = () => stall("activity");
+      sinks.buildWakeSink = async () => ({ emit: () => stall("requester") });
+      sinks.warn = ({ destination }) => {
+        failures.push(destination);
+        if (failures.length === 2) reported.resolve();
+      };
+
+      const answer = post();
+      await started.promise;
+      const response = await answer;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true, id: ask.id, state: "closed" });
+      expect((await repo.getById(ask.id))?.response?.payload).toEqual(payload);
+      expect(failures).toEqual([]);
+
+      release();
+      await reported.promise;
+      expect(failures.sort()).toEqual(["activity", "requester"]);
+      expect(destinations.sort()).toEqual(["activity", "requester"]);
+    });
+  });
+
+  test("only the winning response publishes activity and wakes the requester", async () => {
+    const { events, wakes, post } = await fixture();
+    const responses = await Promise.all([post(), post()]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(events).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+  });
+
+  test("malformed, unauthenticated and forbidden requests never notify", async () => {
+    const { ask, repo, events, wakes, post } = await fixture();
+    expect((await post(ask.id, "{")).status).toBe(400);
+    expect((await post(ask.id, body, false)).status).toBe(401);
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
+    expect(events).toEqual([]);
+    expect(wakes).toEqual([]);
+    const refused = await fixture(false, "policy");
+    expect((await refused.post()).status).toBe(403);
+    expect(refused.events).toEqual([]);
+    expect(refused.wakes).toEqual([]);
+  });
+
+  test("a failed wake leaves the saved response and activity intact", async () => {
+    const { ask, repo, events, sinks, post } = await fixture();
+    const failures: unknown[] = [];
+    sinks.warn = (failure) => failures.push(failure);
+    sinks.buildWakeSink = async () => {
+      throw new Error("cannot build wake sink");
+    };
+    expect((await post()).status).toBe(200);
+    expect((await repo.getById(ask.id))?.response?.payload).toEqual(payload);
+    expect(events).toHaveLength(1);
+    expect(failures).toEqual([{ askId: ask.id, destination: "requester" }]);
+  });
+
+  test("a failed activity write still wakes the requester once", async () => {
+    const { ask, repo, events, wakes, sinks, post } = await fixture();
+    sinks.emitEvent = async (event) => {
+      events.push(event);
+      throw new Error("activity unavailable");
+    };
+    expect((await post()).status).toBe(200);
+    expect((await repo.getById(ask.id))?.response?.payload).toEqual(payload);
+    expect((await post()).status).toBe(409);
+    expect(events).toHaveLength(1);
+    expect(wakes).toHaveLength(1);
+  });
+});
 
 afterEach(async () => {
   await Promise.all(
@@ -218,6 +475,57 @@ async function seedRoutedOperatorAsk(repo: FakeAskRepository, title: string): Pr
 }
 
 describe("GET /api/asks pending queue spans routed (mt#4313)", () => {
+  test("the sidebar count and default inbox both keep older decisions that lack filing reasons", async () => {
+    const repo = new FakeAskRepository();
+    const choice = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...choice, createdAt: "2025-01-01T00:00:00.000Z", metadata: {} });
+    const noise = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...noise, kind: NOTIFY_KIND });
+    const machine = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...machine, kind: "quality.review", routingTarget: "reviewer" });
+    const permission = await seedRoutedOperatorAsk(repo, "Authorize deployment?");
+    repo._seedAtState({ ...permission, kind: "authorization.approve" });
+    const attention = createAttentionWidget(async () => ({
+      repo,
+      activeWindowKey: null,
+      getDb: async () => null,
+    }));
+    const { url } = await listen(
+      createCockpitServer({
+        overrideToken: crypto.randomUUID(),
+        overrideRegistry: { attention },
+        overrideAskRepository: repo,
+      })
+    );
+    const inbox = await getAsks(url);
+    const res = await fetch(`${url}/api/widget/attention/data`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(res.status).toBe(200);
+    const { payload } = (await res.json()) as { payload: AttentionPayload };
+    const ids = inbox.asks.map(({ id }) => id).sort();
+    expect(ids).toEqual([choice.id, permission.id].sort());
+    expect(payload.totalPending).toBe(inbox.total);
+    expect(payload.cohort.map(({ id }) => id).sort()).toEqual(ids);
+  });
+
+  test("the inbox omits routine notices while explicit state lookup keeps the records", async () => {
+    const repo = new FakeAskRepository();
+    const notice = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...notice, kind: NOTIFY_KIND, forceImmediate: true });
+    const incident = await seedSuspendedOperatorAsk(repo);
+    repo._seedAtState({ ...incident, kind: NOTIFY_KIND, severity: "incident" });
+    const choice = await seedRoutedOperatorAsk(repo, "Choose a name");
+    const { url } = await makeHarness(repo);
+
+    const inbox = await getAsks(url);
+    expect(inbox.total).toBe(2);
+    expect(new Set(inbox.asks.map(({ id }) => id))).toEqual(new Set([incident.id, choice.id]));
+    const history = await getAsks(url, "?state=suspended");
+    expect(history.asks.map(({ id }) => id)).toContain(notice.id);
+    expect((await repo.getById(notice.id))?.state).toBe("suspended");
+  });
+
   test("an ask the reaper woke at window-open stays in the unfiltered queue", async () => {
     const repo = new FakeAskRepository();
     const waiting = await seedSuspendedOperatorAsk(repo);

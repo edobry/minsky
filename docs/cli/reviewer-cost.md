@@ -1,77 +1,130 @@
 # `observability reviewer-cost`
 
-Reports the reviewer bot's LLM spend from the `review_timing` table.
+Reports reviewer attempts, token coverage and recorded dollar estimates from `review_timing`.
+The command uses the daemon's existing database connection. You do not need a database URL.
+It does not look up bills, read subscription meters or reprice past work.
 
 ```bash
 minsky observability reviewer-cost [--since <iso>] [--until <iso>] [--json]
 ```
 
-## Why it exists
-
-`review_timing` is the only place spend is attributable to a **PR**, a **round**, or a **scope
-class**. OpenAI's usage dashboard reports by model and project and structurally cannot answer those
-questions.
-
-Before this command, every reader of that table resolved its handle from
-`MINSKY_PERSISTENCE_POSTGRES_URL` in `process.env` — so measuring reviewer spend meant whoever asked
-had to hold a Postgres URL in their shell. This command resolves the persistence provider from the DI
-container instead. **No credential is passed by the caller and none appears in any output, including
-error paths**: a connection failure reports that it failed, never what it tried to connect to.
-
 ## Flags
 
-| Flag            | Meaning                                                                  |
-| --------------- | ------------------------------------------------------------------------ |
-| `--since <iso>` | Only calls created on/after this timestamp. Omit for no lower bound.     |
-| `--until <iso>` | Only calls created before this timestamp. Omit for no upper bound.       |
-| `--json`        | Return the full structured report instead of the human-readable summary. |
+| Flag            | Meaning                                                        |
+| --------------- | -------------------------------------------------------------- |
+| `--since <iso>` | Include rows created at or after this timestamp.               |
+| `--until <iso>` | Include rows created before this timestamp.                    |
+| `--json`        | Return the structured report, including counts for each group. |
 
-The structured shape is a **superset** of the text — nothing rendered is absent from it.
+Omit either bound to leave that end of the window open. For a repeatable comparison, use fixed
+bounds on a period that has finished recording. The command reads several aggregates. A review
+can arrive between reads in a live window. Each token subtotal and its count come from the
+same query, but the report as a whole can span distinct database snapshots.
 
-## Reading the output
+## Which rows count
 
-Most of it is self-describing. Three things are not:
+Start with `tokenCoverage.attempts`. Each row with `iteration_index >= 1` counts once, even when
+a later attempt succeeds on the same PR. `completeAttempts` counts rows with both `input_tokens`
+and `output_tokens`. `incompleteAttempts` counts rows missing either or both. A recorded zero
+counts as present.
 
-**The `Excluded / flagged rows` block is the part that decides whether your number means anything.**
+The cost report uses a different denominator. `totals.calls` counts attempts with recorded input,
+including those with missing output. This population also determines the distinct PRs, active
+days, round split and cap statistics.
 
-- `iteration_index = 0` — pre-model skip paths (routing-skip, concurrent-inflight). They carry no
-  token data and including them skews every split. Excluded from every statistic, counted
-  here so the exclusion is visible rather than silent.
-- `null input_tokens` — a review that started and recorded no token data. Excluded. **See the
-  diagnostic below; a non-zero count here is often the most interesting number on the screen.**
-- `null cached_tokens` — a real defect: chunked reviews once recorded no cached count, and
-  `computeCostUsd` priced a null as 0% cached, inflating those rows ~4x. Historical rows with a null
-  remain. These are **included** in totals and flagged, because a window spanning the fix is not
-  comparable to one that does not. A non-zero count means: do not quote a delta from this window.
+- `excluded.indexZeroRows` counts skips before the model call. These rows contribute to neither
+  attempts nor calls.
+- `excluded.nullTokenRows` counts attempts missing input. These attempts contribute to
+  `incompleteAttempts` but fall outside `calls`.
+- `excluded.nullCachedRows` counts calls missing the cached token count. These calls stay in the
+  call and cost populations. Their cache usage remains unknown. Historical omissions can also
+  affect stored estimates. Check coverage when comparing two windows.
 
-**The at-cap bucket uses `>= 10` rounds, not `= 10`.** It answers "spent every round available to
-it." A query that buckets by _exact_ round count (`= 10`) will not reproduce it: rows exist with 11–36 rounds (chunked
-reviews append across calls), so **this command's at-cap share will not match an exact-`= 10` figure**
-and is not supposed to. Example, over one week of production rows: this command reports 39.6% of calls /
-58.5% of spend at cap, against 35.1% / 47.0% for an exact-`= 10` query on the same rows.
+## Reading the token totals
 
-**`Per active day` divides by days with at least one call**, not by calendar days in the window. A
-window spanning a quiet weekend does not dilute the rate.
+`usage.inputTokens` and `usage.outputTokens` sum the available readings separately. Check
+`inputAttempts` and `outputAttempts` against `tokenCoverage.attempts`. Output can be present
+even when input is missing. Each sum is null when its count is zero. A recorded zero counts.
+Output already includes any reasoning tokens reported in that count.
 
-## Diagnostic: telling "the reviewer is idle" from "the reviewer is broken"
+A valid pair has recorded input and a cache read count between zero and the input count,
+inclusive. `cacheCoverage.validPairs`, `missingPairs` and `invalidPairs` add up to
+`totals.calls`. A missing reading has no cache count. A negative count or a count above
+the input is invalid.
 
-This is the reason the `null input_tokens` counter is surfaced.
+- `cacheHitRatio` averages each valid call's cache reads divided by its input. Each call
+  carries equal weight. Only positive inputs have a fraction. `cacheCoverage.ratioCalls`
+  gives the denominator. With 15 of 20 tokens cached, one unknown reading and 30 of 40
+  cached, the average is 75% across two calls. The median input left after cache reads is 7.5.
+- `usage.cacheReadTokens` and `usage.otherInputTokens` use all valid pairs, including a
+  recorded zero input with zero cache reads. These subtotals cover only the paired inputs.
+  Their sum can be smaller than `usage.inputTokens`.
+- `rounds.r1.cachePairs` and `rounds.rGe2.cachePairs` give the counts behind
+  `medianUncachedInputTokens`, the median of input minus cache reads. A median or ratio
+  with no eligible records is null.
+- Other input can include cache writes. The Claude adapter folds cache creation into the
+  input count. The timing table has no separate write count, so `usage.cacheWriteTokens`
+  stays null.
 
-When reviews stop appearing, health checks are not enough — the service can be up, `inflightCount: 0`,
-retriggers accepted, CI green, and still produce nothing. Run this command over the silent window:
+## Reading the estimates
 
-- **0 priced calls and 0 null-token rows** → the reviewer genuinely had nothing to do. Idle.
-- **0 priced calls but a non-zero null-token count** → reviews are being _attempted_ and consuming
-  _no tokens_. That is the fingerprint of the model call failing, and it is visible from the table
-  without reading a single log line.
+Check `callsWithCost` and `callsWithoutCost` alongside `calls` in `totals`, `rounds.r1`,
+`rounds.rGe2`, `atRoundCap` and each `perDay` row. The two counts add up to `calls` in that group.
+A recorded cost of zero counts toward `callsWithCost`. A null cost counts toward `callsWithoutCost`.
 
-A window reading `0 priced calls` with a non-zero null-token count (for example `0 priced calls / 27 null-token rows`)
-warrants checking the reviewer's deploy logs for `429 You have no credits remaining`
-(`credit_balance_exhausted`); the fingerprint alone does not establish that cause. Not
-handled yet: no alert pages on a depleted balance, so it is noticed only when someone runs this
-command or the pipeline has already stopped.
+| `costCoverage` | What the amount means                                                         |
+| -------------- | ----------------------------------------------------------------------------- |
+| `no-calls`     | No attempt in this group has a recorded input count.                          |
+| `none`         | The group has calls, but none has a recorded estimate.                        |
+| `partial`      | The amount is the subtotal of recorded estimates. Other costs remain unknown. |
+| `complete`     | Every call in the group has a recorded estimate.                              |
 
-## See also
+For example, if three calls have estimates of $1.25, $0 and unknown, the recorded subtotal is
+$1.25 across two of three calls. The round means and medians also use only recorded estimates.
+Use `recordedEstimateUsd` in each group. It is null without estimates, zero for a measured
+zero, and otherwise the sum of the recorded amounts.
 
-- This command measures the reviewer's round-cap behavior, and a production watch consumes the same numbers.
-- Reusable query shapes and the `iteration_index = 0` warning are stored in a memory; search memories for "review_timing" to find them.
+### Where the dollar values come from
+
+When the Reviewer can calculate an estimate, it stores the amount in `review_timing.cost_usd`
+using the model rates and token counts available when it writes the timing row. The field can
+be null for subscription runs or when a rate or required token count is missing. A null value
+alone cannot tell you how the run was funded.
+
+This CLI sums only stored estimates. Cockpit’s Reviewer history can also estimate a missing
+amount from saved token counts and API list prices. That can give Cockpit a higher total for
+the same reviews. Neither total establishes what you paid.
+
+The date and model alone cannot identify the exact rate table used at review time.
+The CLI shows up to six decimal places and labels positive averages below one millionth of a
+dollar as `<$0.000001`.
+
+`estimateEvidence.source` names the stored field. `byDayProviderModel` lists each day, provider
+and model with a recorded estimate, including recorded zeros. Each entry counts both covered
+and uncovered calls within that group. Unknown providers and models remain null. Groups
+without any estimates still count in `perDay` and in the active-day denominator.
+
+`estimateEvidence.rateTableVersion`, `funding`, `subscriptionUsage` and `actualSpendUsd` remain
+null. Establishing those values requires separate evidence such as a versioned rate table,
+an attested funding source, a matching plan meter or reconciled billing records.
+
+### Compatibility
+
+For compatibility, `totalCostUsd` and `perDay[].costUsd` stay numeric and return zero when the
+group has no estimates. In that case the text shows an unavailable amount. Check coverage before
+interpreting a numeric zero, a daily rate or a cost share.
+
+- `totals.costPerActiveDay` divides the recorded amount by days with at least one input count,
+  including days with no estimates. It is null when there are no active days.
+- `rounds.r1` covers first reviews and `rounds.rGe2` covers re-reviews. The separate
+  `atRoundCap` group counts calls whose latency array has **at least** `capValue` rounds
+  (currently 10). A chunked review can record more than 10 rounds.
+- `atRoundCap.shareOfCalls` uses all calls as its denominator. `shareOfCost` divides the recorded
+  cap amount by the window's recorded amount when the latter is positive. With no estimates at
+  the cap, that share can be zero in JSON even though the cost is unknown.
+
+## When a review is missing
+
+Zero attempts means the window contains no matching attempt records. Check the skip count, then
+compare reviewer events and logs for the same interval. Missing token counts leave usage unknown.
+Neither missing counts nor an empty report identifies a failure or proves the reviewer was idle.

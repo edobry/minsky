@@ -5,17 +5,27 @@
  * Skips without a database:
  *
  *   RUN_INTEGRATION_TESTS=1
- *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
+ *   INTEGRATION_POSTGRES_URL=<connection string on a minsky-throwaway Postgres server>
+ *
+ * The test role must be able to create a database, install the extensions
+ * and run CHECKPOINT. Each run migrates and removes its own database.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- one test writes real files in pieces, which is what it is about */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
+import { bootstrapFreshPostgres } from "@minsky/domain/persistence/postgres-bootstrap";
+import { applyMigrationsGuarded } from "@minsky/domain/persistence/guarded-migrate";
+import { MINSKY_MIGRATIONS } from "@minsky/domain/persistence/unmerged-migration-guard";
+import {
+  resolvePgMigrationsFolder,
+  type Journal,
+} from "@minsky/domain/persistence/postgres-migration-operations";
 import type { ConversationId } from "@minsky/domain/ids";
 import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
 import { agentSpawnsTable } from "@minsky/domain/storage/schemas/agent-spawns-schema";
@@ -38,6 +48,7 @@ import { detectToolCallProjectionDrift } from "@minsky/domain/transcripts/tool-c
 import { computeArgFingerprint } from "@minsky/domain/transcripts/tool-call-projection-fields";
 import {
   DEFAULT_PROJECT_ALL_BATCH_SIZE,
+  PROJECTION_INSERT_CHUNK_SIZE,
   ToolCallProjectionPipeline,
 } from "@minsky/domain/transcripts/tool-call-projection-pipeline";
 import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
@@ -47,6 +58,7 @@ import {
   extractTurnsForAllTranscripts,
   fetchTranscriptPage,
   writeStoredTurns,
+  writeTurnsForTranscript,
 } from "@minsky/domain/transcripts/turn-writer";
 import { getSessionsDir } from "@minsky/shared/paths";
 
@@ -181,11 +193,18 @@ function randomChat(length: number, random: () => number): RawTurnLine[] {
 }
 
 if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
-  const traffic = { statements: 0, received: 0 };
+  const admin = postgres(DATABASE_URL, { max: 1, onnotice: () => {} });
+  const database = `tail_${crypto.randomUUID().replaceAll("-", "")}`;
+  let created = false;
+  const traffic = { statements: 0, received: 0, projectionReads: 0 };
   const client = postgres(DATABASE_URL, {
+    database,
     max: 6,
     onnotice: () => {},
-    debug: () => void traffic.statements++,
+    debug: (_connection, query) => {
+      traffic.statements++;
+      if (/^select .* from "agent_tool_call_projection"/i.test(query)) traffic.projectionReads++;
+    },
     transform: {
       value: {
         from: (value: unknown) => {
@@ -300,19 +319,46 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     return storedOf(id);
   }
 
-  // Some of the tests write to every chat of the database.
+  // Full sweeps, failure triggers and WAL measurements need the entire database
+  // to themselves. Give every connection in the pool the same private database.
   beforeAll(async () => {
-    const [row] = await client`SELECT current_setting('cluster_name') AS name`;
-    if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+    const marker = "minsky-throwaway";
+    const [row] = await admin`SELECT current_setting('cluster_name') AS name`;
+    if (row?.["name"] !== marker) throw new Error("not a throwaway database");
+    await admin`CREATE DATABASE ${admin(database)}`;
+    created = true;
+    const [target] =
+      await client`SELECT current_database() AS db, current_setting('cluster_name') AS name`;
+    if (target?.db !== database || target.name !== marker)
+      throw new Error("unexpected fixture database");
+
+    const migrationsFolder = resolvePgMigrationsFolder();
+    const journal: Journal = await Bun.file(join(migrationsFolder, "meta", "_journal.json")).json();
+    const snapshot = await bootstrapFreshPostgres(client, migrationsFolder, journal);
+    if (!snapshot) throw new Error("missing Postgres bootstrap snapshot");
+    await applyMigrationsGuarded(client, {
+      migrationsFolder,
+      tree: MINSKY_MIGRATIONS,
+      target: database,
+      freshAtStart: true,
+      say: () => {},
+    });
+    // The real sweeps below must start without chats belonging to any other run.
+    expect(await client`SELECT 1 FROM agent_transcripts LIMIT 1`).toHaveLength(0);
   });
 
   /** Runs `work` while the database refuses one kind of write to one table. */
-  async function whileRefusing(write: string, table: string, work: () => Promise<void>) {
+  async function whileRefusing(
+    write: string,
+    table: string,
+    work: () => Promise<void>,
+    condition = ""
+  ) {
     await client.unsafe(`
       CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
       CREATE TRIGGER refuse BEFORE ${write} ON ${table}
-        FOR EACH ROW EXECUTE FUNCTION refuse();`);
+        FOR EACH ROW ${condition} EXECUTE FUNCTION refuse();`);
     try {
       await work();
     } finally {
@@ -321,7 +367,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
   }
 
   afterAll(async () => {
-    await client.end({ timeout: 5 });
+    try {
+      await client.end({ timeout: 5 });
+      if (created) await admin`DROP DATABASE ${admin(database)}`;
+    } finally {
+      await admin.end({ timeout: 5 });
+    }
   });
 
   describe("tool call projection drift", () => {
@@ -348,13 +399,22 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await detectToolCallProjectionDrift(db, [])).toEqual([]);
       expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
 
-      // A turn-only reparse picks up an earlier exchange. Both old target turns
-      // still exist, with exactly the old total number of calls across the chat.
+      // Rebuild with an earlier exchange, then deliberately restore the stale
+      // projection. A normal rebuild now keeps the two in sync.
+      const previous = await db
+        .select()
+        .from(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
       await db
         .update(agentTranscriptsTable)
         .set({ transcript: [user("early", 0), answer("early reply", 1), ...original] })
         .where(eq(agentTranscriptsTable.agentSessionId, id));
       await writeStoredTurns(db, id);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      await db.insert(agentToolCallProjectionTable).values(previous);
       const before = (await storedOf(id)).calls;
       const reports = await detectToolCallProjectionDrift(db, [other, id, other]);
       expect(reports).toEqual([
@@ -428,26 +488,52 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       ]);
     });
 
-    test("recognizes a public question from supplied Codex parts when its projection is missing", async () => {
-      const id = newChat();
-      await ingestCodexConversation(db, [
-        {
-          records: [
-            { type: "session_meta", payload: { id, source: "vscode" } },
-            {
-              type: "response_item",
-              timestamp: at(1),
-              payload: {
-                type: "function_call",
-                name: "request_user_input_async",
-                arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
-              },
+    const question = (id: ConversationId) => [
+      {
+        records: [
+          { type: "session_meta", payload: { id, source: "vscode" } },
+          {
+            type: "response_item",
+            timestamp: at(1),
+            payload: {
+              type: "function_call",
+              name: "request_user_input_async",
+              arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
             },
-          ],
-        },
-      ]);
-      // Model missing projection independently of whether this writer later
-      // refreshes its own calls. Only the synthetic fixture is affected.
+          },
+        ],
+      },
+    ];
+    const projectionTable = "agent_tool_call_projection";
+    const sweep = (id: ConversationId) =>
+      extractTurnsForAllTranscripts(db, {
+        fetchPage: async (_db, cursor) => (cursor === null ? [{ agentSessionId: id }] : []),
+      });
+    test("projects a Codex question on save, replay and append and still detects a missing row", async () => {
+      const id = newChat();
+      const parts = question(id);
+      await ingestCodexConversation(db, parts);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      expect((await storedOf(id)).calls).toHaveLength(1);
+      await whileRefusing("INSERT OR UPDATE", projectionTable, async () => {
+        await ingestCodexConversation(db, parts);
+        expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+        await ingestCodexConversation(db, [
+          ...parts,
+          {
+            records: [
+              { type: "session_meta", payload: { id } },
+              {
+                type: "response_item",
+                timestamp: at(2),
+                payload: { type: "message", role: "user", content: "blue" },
+              },
+            ],
+          },
+        ]);
+        expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+      });
+      // Keep the detector's negative control by removing only the fixture row.
       await db
         .delete(agentToolCallProjectionTable)
         .where(eq(agentToolCallProjectionTable.agentSessionId, id));
@@ -465,6 +551,123 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
           ],
         },
       ]);
+    });
+
+    test("a refused question projection rolls back the entire nested Codex save", async () => {
+      const id = newChat();
+      await whileRefusing("INSERT", projectionTable, async () => {
+        await expect(ingestCodexConversation(db, question(id))).rejects.toThrow("projection");
+      });
+      expect(await storedOf(id)).toMatchObject({ lines: [], calls: [], turns: [], transcript: [] });
+      expect(
+        await db
+          .select()
+          .from(agentTranscriptsTable)
+          .where(eq(agentTranscriptsTable.agentSessionId, id))
+      ).toHaveLength(0);
+    });
+
+    test("paged rebuild shifts calls, removes obsolete slots and repairs drift even with unchanged turns", async () => {
+      const id = newChat();
+      const original = [user("one", 2), answer("work", 3, call(send, one), call(read, two))];
+      await ingest(id, original);
+      const change = async (transcript: RawTurnLine[]) =>
+        db
+          .update(agentTranscriptsTable)
+          .set({ transcript })
+          .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await change([user("early", 0), answer("start", 1), ...original]);
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      const calls = async () => (await storedOf(id)).calls.map((row) => row.slice(0, 4));
+      const shifted = [
+        [1, 0, send, computeArgFingerprint(one)],
+        [1, 1, read, computeArgFingerprint(two)],
+      ];
+      expect(await calls()).toEqual(shifted);
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      expect(await calls()).toEqual(shifted);
+      await change([user("end", 4)]);
+      await whileRefusing("DELETE", projectionTable, async () => {
+        expect((await sweep(id)).transcriptsErrored).toBe(1);
+      });
+      expect(await turnsOf(id)).toHaveLength(2);
+      expect(await calls()).toEqual(shifted);
+      expect((await sweep(id)).transcriptsErrored).toBe(0);
+      expect(await calls()).toEqual([]);
+    });
+
+    test("an in-flight ingest cannot restore an old argument after a rebuild", async () => {
+      const id = newChat();
+      files.lines.set(id, [user("one", 0), answer("work", 1, call(read, one))]);
+      const insert = Promise.withResolvers<void>();
+      const observed = drizzle(client, {
+        logger: {
+          logQuery(query) {
+            if (/^insert into "agent_tool_call_projection"/i.test(query)) insert.resolve();
+          },
+        },
+      });
+      const writer = new AgentTranscriptIngestService(observed, files);
+      let ingesting: Promise<unknown> | undefined;
+      let rebuilding: Promise<unknown> | undefined;
+      const held = await db.transaction(async (blocker) => {
+        // Allow reads but pause the actual projection INSERT after derivation.
+        await blocker.execute(sql`LOCK TABLE agent_tool_call_projection IN SHARE MODE`);
+        ingesting = writer.ingestSession(files.discovered(id)).then(({ error }) => {
+          if (error) throw error;
+        });
+        await Promise.race([insert.promise, ingesting]);
+        const [lock] = await blocker.execute(sql`SELECT EXISTS (
+          SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objid=hashtext(${id})::oid
+        ) AS held`);
+        await db
+          .update(agentTranscriptsTable)
+          .set({ transcript: [user("one", 0), answer("work", 1, call(read, two))] })
+          .where(eq(agentTranscriptsTable.agentSessionId, id));
+        rebuilding = writeStoredTurns(db, id);
+        return lock?.["held"];
+      });
+      await Promise.all([ingesting, rebuilding]);
+      expect(held).toBe(true);
+      expect((await storedOf(id)).calls[0]?.[3]).toBe(computeArgFingerprint(two));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+    });
+
+    test("file ingest keeps the projection chunks around a refused chunk and retries", async () => {
+      const id = newChat();
+      const chunk = PROJECTION_INSERT_CHUNK_SIZE;
+      const calls = Array.from({ length: 2 * chunk + 1 }, () => call(read));
+      files.lines.set(id, [user("many", 0), answer("work", 1, ...calls)]);
+      await whileRefusing(
+        "INSERT",
+        projectionTable,
+        async () => {
+          const { error } = await serviceWith().ingestSession(files.discovered(id));
+          expect(error?.message).toContain("could not be stored");
+        },
+        `WHEN (NEW.ordinal = ${chunk})`
+      );
+      const kept = (await storedOf(id)).calls;
+      expect(kept).toHaveLength(chunk + 1);
+      expect(kept[0]?.[1]).toBe(0);
+      expect(kept.at(-1)?.[1]).toBe(2 * chunk);
+      await ingestFile(id);
+      expect((await storedOf(id)).calls).toHaveLength(calls.length);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+    });
+
+    test("ordinary whole and tail ingestion each read the stored projection once", async () => {
+      const id = newChat();
+      const tails = new ChatTails();
+      traffic.projectionReads = 0;
+      await ingest(id, talk(3), tails);
+      expect(traffic.projectionReads).toBe(1);
+      await ingest(id, [user("extra", 10), answer("reply", 11, call(read))], tails);
+      expect(traffic.projectionReads).toBe(2);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });
 
     test("separates missing turns and respects the writer's zero-turn safeguard", async () => {
@@ -494,7 +697,8 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         .update(agentTranscriptsTable)
         .set({ transcript: [user("no calls", 0)] })
         .where(eq(agentTranscriptsTable.agentSessionId, id));
-      await writeStoredTurns(db, id);
+      // The low-level turn fixture leaves deletion to the projector under test.
+      await writeTurnsForTranscript(db, id, await transcriptOf(id));
       expect((await pipeline.runForSession(id)).orphansDeleted).toBe(1);
       expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
     });

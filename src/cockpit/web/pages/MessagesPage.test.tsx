@@ -15,8 +15,10 @@
  *
  * Run via: bun run test:components
  */
-import { describe, test, expect, afterEach } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import userEvent from "@testing-library/user-event";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { MessagesPage } from "./MessagesPage";
@@ -25,8 +27,12 @@ import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-messa
 
 const originalFetch = global.fetch;
 
+// Keep the map's layout frame and query timers local to each render.
+beforeEach(startFakeClock);
+
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -43,10 +49,12 @@ function mockWidgetData(
   }) as unknown as typeof fetch;
 }
 
-function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(entry = "/messages") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={client}>
         <MessagesPage />
       </QueryClientProvider>
@@ -58,6 +66,9 @@ const COVERAGE = {
   peerTurns: 0,
   envelopesRead: 0,
   envelopesMissing: 0,
+  queuedRecords: 0,
+  queuedMissing: 0,
+  duplicateReceipts: 0,
   sendsRead: 0,
   senderTurnsNamed: 0,
   senderTurnsWithoutSend: 0,
@@ -168,6 +179,39 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-direction-sent")).toBeDefined();
     expect(screen.getByTestId("messages-direction-received")).toBeDefined();
     expect(screen.getAllByTestId("messages-correlation-paired")).toHaveLength(2);
+    // The feed has two sides. Its summary counts the matching receipt only once.
+    const summary = screen.getByTestId("messages-counts").textContent;
+    expect(summary).toContain("1 matched receipt");
+    expect(summary).not.toContain("2 correlated");
+    expect(summary).not.toContain("0 sends with no delivery record");
+  });
+
+  test("long feeds keep totals and make every older row accessible on demand", async () => {
+    const entries = Array.from({ length: 103 }, (_, i) =>
+      receivedEntry({
+        key: "received:demo:" + i,
+        body: "Receipt " + i,
+        counterpartSessionId: null,
+        correlation: { state: "unmatched" },
+      })
+    );
+    mockWidgetData({ state: "ok", payload: okPayload(entries) });
+    renderPage();
+    const feed = await screen.findByTestId("messages-feed");
+    expect(feed.children).toHaveLength(50);
+    expect(screen.getByTestId("messages-counts").textContent).toContain("103 delivered");
+    expect(screen.getByText("Receipt 0")).toBeDefined();
+    expect(screen.queryByText("Receipt 50")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 50 older rows" }));
+    expect(feed.children).toHaveLength(100);
+    expect(screen.getByText("Receipt 99")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Show 3 older rows" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(feed.children).toHaveLength(103);
+    expect(screen.getByText("Receipt 102")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show latest 50" }));
+    expect(feed.children).toHaveLength(50);
+    expect(screen.getByText("Receipt 0")).toBeDefined();
   });
 
   test("a paired row links BOTH conversations, not just its own (SC7)", async () => {
@@ -237,6 +281,73 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-peer-kind-agent")).toBeDefined();
   });
 
+  test("a Desktop address and an old socket are both reported chat peers, without a verification claim", async () => {
+    const desktop = receivedEntry();
+    if (!desktop.origin) throw new Error("expected origin");
+    desktop.origin = {
+      ...desktop.origin,
+      from: "local_41ea7118-90fa-48f1-9ae1-e4226ca36208",
+      peerPid: null,
+    };
+    const socket = receivedEntry({ key: "received:receiver:15" });
+    const unknown = receivedEntry({
+      key: "received:receiver:16",
+      fromKind: "unknown",
+      origin: { ...desktop.origin, fromKind: "unknown", from: "other:address", name: "Worker" },
+    });
+    mockWidgetData({ state: "ok", payload: okPayload([desktop, socket, unknown]) });
+    renderPage();
+    await screen.findByTestId("messages-feed");
+    expect(screen.getAllByText("Chat peer")).toHaveLength(2);
+    expect(screen.getByText("Sender type unknown")).toBeDefined();
+    expect(screen.getByTestId("messages-coverage").textContent).toContain(
+      "Sender labels are unverified"
+    );
+    expect(screen.queryByTestId("messages-peer-kind-agent")).toBeNull();
+  });
+
+  test("an older widget response cannot report healthy queue coverage", async () => {
+    const { queuedRecords, queuedMissing, duplicateReceipts, ...older } = COVERAGE;
+    mockWidgetData({ state: "ok", payload: { status: "no-data", coverage: older } });
+    renderPage();
+    const notice = await screen.findByTestId("messages-coverage");
+    expect(notice.textContent).toContain("Queued coverage unavailable");
+    expect(notice.textContent).not.toContain("0 queued records");
+    expect(screen.getByTestId("messages-empty").textContent).toContain("No readable messages");
+  });
+
+  test("queue gaps remain visible on an empty feed with no known user turns", async () => {
+    mockWidgetData({
+      state: "ok",
+      payload: { status: "no-data", coverage: { ...COVERAGE, queuedRecords: 2, queuedMissing: 2 } },
+    });
+    renderPage();
+    await screen.findByTestId("messages-empty");
+    expect(screen.getByTestId("messages-coverage").textContent).toContain("2 of 2 queued records");
+    expect(screen.getByTestId("messages-empty").textContent).toContain("No readable messages");
+    expect(screen.queryByTestId("messages-envelope-gap")).toBeNull();
+  });
+
+  test("the queue, copied records and known user deliveries have separate counts", async () => {
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([receivedEntry()], {
+        ...COVERAGE,
+        peerTurns: 2,
+        envelopesRead: 1,
+        envelopesMissing: 1,
+        queuedRecords: 3,
+        queuedMissing: 1,
+        duplicateReceipts: 1,
+      }),
+    });
+    renderPage();
+    const notice = await screen.findByTestId("messages-coverage");
+    expect(notice.textContent).toContain("1 of 2 known deliveries");
+    expect(notice.textContent).toContain("1 of 3 queued records");
+    expect(notice.textContent).toContain("1 repeat record counted once");
+  });
+
   test("an unpaired send reads as 'no delivery record found' and is not totalled as undelivered", async () => {
     const unmatched = sentEntry({
       correlation: { state: "unmatched" },
@@ -249,8 +360,9 @@ describe("MessagesPage — the feed", () => {
     expect(screen.getByTestId("messages-correlation-unmatched").textContent).toBe(
       "no delivery record found"
     );
+    // The singular now agrees with its count. Missing evidence still is not a failure.
     expect(screen.getByTestId("messages-counts").textContent).toContain(
-      "1 sends with no delivery record"
+      "1 send with no delivery record"
     );
     // The words this page must never use about an unpaired send.
     const page = screen.getByTestId("messages-page").textContent ?? "";
@@ -361,5 +473,197 @@ describe("MessagesPage — the feed", () => {
 
     await waitFor(() => expect(screen.getByTestId("messages-scan-truncated")).toBeDefined());
     expect(screen.getByTestId("messages-scan-truncated").textContent).toContain("newest 500 sends");
+  });
+});
+
+describe("MessagesPage — communication network", () => {
+  test("follows a contact to its supporting receipt and returns to both feed rows", async () => {
+    const sent = sentEntry();
+    const receipt = receivedEntry();
+    mockWidgetData({ state: "ok", payload: okPayload([sent, receipt]) });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+
+    const graph = await screen.findByRole("img", { name: "Communication network" });
+    expect(graph.querySelectorAll("circle[data-conversation]")).toHaveLength(2);
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.queryByTestId("messages-feed")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect minsky-64" }));
+    expect(screen.getByRole("heading", { name: "minsky-64" })).toBeDefined();
+    expect(screen.getByTestId("network-detail").textContent).toContain("1 sent");
+    expect(screen.getByTestId("network-detail").textContent).toContain("0 received");
+    const evidence = screen.getByRole("list", { name: "Matching receipts" });
+    expect(evidence.querySelectorAll("li")).toHaveLength(1);
+    expect(evidence.textContent).toContain(receipt.body!);
+    expect(evidence.textContent).toContain("minsky-64");
+    expect(evidence.querySelector(`a[href*="${sent.agentSessionId}"]`)).not.toBeNull();
+    expect(evidence.querySelector(`a[href*="${receipt.agentSessionId}"]`)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Feed" }));
+    expect(await screen.findByTestId("messages-row-" + sent.key)).toBeDefined();
+    expect(screen.getByTestId("messages-row-" + receipt.key)).toBeDefined();
+  });
+
+  test("qualifies a reported agent with a Desktop-style address without inventing another sender", async () => {
+    const receipt = receivedEntry();
+    const stale = receivedEntry({
+      fromKind: "agent",
+      origin: {
+        ...receipt.origin!,
+        fromKind: "agent",
+        from: `local_${sentEntry().agentSessionId}`,
+      },
+    });
+    mockWidgetData({ state: "ok", payload: okPayload([sentEntry(), stale]) });
+    renderPage("/messages?view=network");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.getByText(/Desktop addresses/).textContent).toContain("1 receipt");
+    expect(screen.getByRole("button", { name: /^Messages with / }).textContent).toContain(
+      "Agent (uncertain)"
+    );
+    expect(screen.getByRole("list", { name: "Matching receipts" }).textContent).toContain(
+      "Agent (uncertain)"
+    );
+  });
+
+  test("moves keyboard focus into the inspector and back to the filtered directory", async () => {
+    mockWidgetData({ state: "ok", payload: okPayload([sentEntry(), receivedEntry()]) });
+    const user = userEvent.setup({ document, advanceTimers: passTime });
+    renderPage("/messages?view=network");
+    const search = await screen.findByRole("searchbox", { name: "Find a conversation" });
+    await user.type(search, "minsk");
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inspect minsky-64" }));
+
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "minsky-64" }));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "All conversations" }));
+
+    await user.keyboard("{Enter}");
+    const restored = screen.getByRole("searchbox", { name: "Find a conversation" });
+    expect(document.activeElement).toBe(restored);
+    expect((restored as HTMLInputElement).value).toBe("minsk");
+  });
+
+  test("breaks down each direction by sender kind and labels individual receipts", async () => {
+    const send = sentEntry();
+    const receive = receivedEntry();
+    const entries = [send, receive];
+    const kinds = ["agent", null] as const;
+    for (const kind of kinds) {
+      const key = `send-${kind}`;
+      const counterpartKey = `receive-${kind}`;
+      const reverse = kind === null;
+      const from = reverse ? receive.agentSessionId : send.agentSessionId;
+      const to = reverse ? send.agentSessionId : receive.agentSessionId;
+      entries.push(
+        sentEntry({
+          key,
+          agentSessionId: from,
+          counterpartSessionId: to,
+          correlation: { state: "paired", counterpartKey },
+        }),
+        receivedEntry({
+          key: counterpartKey,
+          agentSessionId: to,
+          counterpartSessionId: from,
+          fromKind: kind,
+          origin: kind
+            ? { ...receive.origin!, fromKind: kind, from: "worker", name: "worker", peerPid: null }
+            : null,
+          correlation: { state: "paired", counterpartKey: key },
+        })
+      );
+    }
+    mockWidgetData({ state: "ok", payload: okPayload(entries) });
+    renderPage("/messages?view=network");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    const contact = screen.getByRole("button", { name: /^Messages with / });
+    expect(contact.textContent).toContain("Session peer");
+    expect(contact.textContent).toContain("In-session agent");
+    expect(contact.textContent).toContain("Unknown kind");
+    expect(contact.getAttribute("aria-description")).toBe(
+      "Session peer 1 sent, 0 received. In-session agent 1 sent, 0 received. Unknown kind 0 sent, 1 received."
+    );
+    const labels = screen.getByRole("list", { name: "Matching receipts" });
+    expect(
+      [...labels.querySelectorAll("li")]
+        .map((item) => item.textContent?.match(/Session peer|In-session agent|Unknown kind/)?.[0])
+        .sort()
+    ).toEqual(["In-session agent", "Session peer", "Unknown kind"]);
+  });
+
+  test("keeps project scope on a direct network link and exposes read failures", async () => {
+    mockWidgetData({ state: "degraded", reason: "transcripts offline" });
+    renderPage("/messages?view=network&project=blue");
+    expect((await screen.findByRole("alert")).textContent).toContain("transcripts offline");
+    expect(screen.queryByTestId("network-totals")).toBeNull();
+    expect(screen.getByRole("link", { name: "Feed" }).getAttribute("href")).toBe(
+      "/messages?project=blue"
+    );
+  });
+
+  test("distinguishes unmapped evidence from an empty or failed feed", async () => {
+    const entry = sentEntry({
+      correlation: { state: "ambiguous", candidateCount: 2 },
+      counterpartSessionId: null,
+    });
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([entry], { ...COVERAGE, senderScanTruncated: true }),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+
+    expect(await screen.findByText("No matched conversations")).toBeDefined();
+    expect(screen.queryByTestId("messages-empty")).toBeNull();
+    expect(screen.getByTestId("network-coverage").textContent).toContain("1 ambiguous");
+    expect(screen.getByTestId("messages-scan-truncated")).toBeDefined();
+  });
+
+  test("narrows the graph and evidence together when choosing a date or a contact", async () => {
+    const first = receivedEntry();
+    const next = receivedEntry({
+      key: "next-receipt",
+      agentSessionId: "third",
+      at: "2026-09-02T10:00:00.000Z",
+      body: "A later message",
+      correlation: { state: "paired", counterpartKey: "next-send" },
+    });
+    mockWidgetData({
+      state: "ok",
+      payload: okPayload([
+        sentEntry(),
+        first,
+        next,
+        sentEntry({
+          key: "next-send",
+          counterpartSessionId: "third",
+          correlation: { state: "paired", counterpartKey: next.key },
+        }),
+      ]),
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("link", { name: "Network" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect minsky-64" }));
+    fireEvent.click(screen.getByRole("button", { name: "Messages with third" }));
+    expect(screen.getByRole("list", { name: "Matching receipts" }).textContent).toContain(
+      next.body!
+    );
+    expect(screen.queryByText(first.body!)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {
+      target: { value: "2026-09-01" },
+    });
+    expect(screen.getByTestId("network-totals").textContent).toContain("1 matched message");
+    expect(screen.queryByText(next.body!)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Inspect third" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Inspect minsky-64" })).toBeDefined();
   });
 });

@@ -34,5 +34,26 @@
       "the Minsky arm ships .codex/agents, so delegation is possible and only the base prompt forbids it"
     ]
   },
+  "gemini": {
+    "client": "Antigravity CLI (agy -p), signed in with a Google AI plan; API keys refused and AI credits switched off",
+    "shared": {
+      "max_turns": null,
+      "client_timeout_s": 1100,
+      "sandbox": "agy terminal sandbox, no network",
+      "approval_policy": "refused by hook",
+      "web_search": false,
+      "delegation": "unavailable",
+      "instructions_max_bytes": 24000,
+      "base_tools": ["run_command", "read_file", "write_file", "edit_file"]
+    },
+    "differences": {
+      "stock": {"extra_tools": []},
+      "minsky": {"extra_tools": ["mcp:minsky:rules_*"]}
+    },
+    "known_gaps": [
+      "agy exposes no turn cap, so only the wall-clock timeout bounds a Gemini trial",
+      "agy lets a call through when a hook is killed or too slow; unjudged_calls counts such calls, and one the policy would have refused makes the trial invalid"
+    ]
+  },
   "prompt": "Both arms receive the same task text plus one fixed sentence forbidding network, outside files, git history, commits, installations, delegation and external state changes (agent/adapter.py)."
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PlantedFault } from "./planted-faults.list";
 import {
   checkRun,
+  gateSelection,
   confirmedFailures,
   resumeResults,
   needsFull,
@@ -22,6 +23,20 @@ const FAR = "src/order.test.ts";
 const FOLDERS = "tests/architecture/folders.test.ts";
 const HOOK = ".minsky/hooks/guard.test.ts";
 const DEPLOY = "deploy/minikube/address.test.ts";
+
+test("the offline comparison uses the full main list when the push gate cannot build the graph", () => {
+  const result = gateSelection(
+    [NEAR, FAR],
+    [NEAR],
+    {
+      plan: { base: null, reason: "unreadable source" },
+      folderTests: [],
+    },
+    (a, b) => a.localeCompare(b)
+  );
+  expect(result.tests).toEqual([NEAR, FAR]);
+  expect(result.everything).toEqual(["unreadable source"]);
+});
 
 const fault = (id: string): PlantedFault => ({
   id,

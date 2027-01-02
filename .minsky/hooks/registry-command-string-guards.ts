@@ -19,7 +19,7 @@
 //     aimed at a secret-bearing file, a secret-emitting script, or an argv
 //     column), `block-concurrent-bulk-mutation` (a second copy of a script
 //     already running with an execute flag), `block-bulk-process-kill`,
-//     `block-live-cluster-deletion`.
+//     `block-live-cluster-deletion`, `block-codex-app-open`.
 //   - RECORD only — `chained-verification-commands` (a non-zero exit made
 //     unattributable), `truncated-outcome-read` (an outcome field discarded by
 //     position before anyone read it), `cli-mcp-substitution` (the MCP surface
@@ -169,8 +169,8 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     },
   },
   // mt#4096. Never denies; `attentionCost` MEASURED via `renderProbe` (mt#4002):
-  // 508 chars for a long `session pr create` invocation, bounded on the axis
-  // that grows (the echoed command string) with headroom.
+  // on a long `session pr create` invocation; the declared ceiling leaves headroom
+  // on the axis that grows (the echoed command string).
   // Detail: `docs/architecture/hooks/truncated-outcome-read-detector.md`.
   {
     name: "truncated-outcome-read",
@@ -420,6 +420,31 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
       input: {
         tool_name: "Bash",
         tool_input: { command: "minikube delete --all" },
+      },
+      expects: "deny",
+    },
+  },
+  // -------------------------------------------------------------------------
+  // mt#7068 — `open -g codex://…` takes the operator's keyboard although `-g`
+  // asks for the background: the ChatGPT app raises itself.
+  // -------------------------------------------------------------------------
+  {
+    name: "block-codex-app-open",
+    effects: [enforcementEffect()],
+    // Nothing to tune: the command raises the app or it does not.
+    tuningOwnership: "invariant",
+    event: "PreToolUse",
+    matcher: "Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor",
+    module: () => import("./block-codex-app-open").then((m) => ({ run: m.run })),
+    // Pure string decision — no subprocess.
+    timeoutMs: 2000,
+    denyCapable: true,
+    // Measured against buildDenialReason() with a 160-char segment.
+    attentionCost: { denialMessageSizeChars: 700, optionCount: 1 },
+    canary: {
+      input: {
+        tool_name: "Bash",
+        tool_input: { command: "open -g codex://threads/made-up" },
       },
       expects: "deny",
     },

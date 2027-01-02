@@ -9,14 +9,13 @@ import { ValidationError } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../../errors/index";
 import { type GitServiceInterface } from "../types";
+import type { SessionProviderInterface } from "../../session/types";
 
-/**
- * Common dependencies for git operations.
- * Session resolution is NOT done here — callers must resolve session to repo path
- * at the adapter boundary before invoking operations.
- */
+/** Common dependencies for git operations. */
 export interface GitOperationDependencies {
   createGitService: (options?: { baseDir?: string }) => GitServiceInterface;
+  /** Required for direct merge calls that name a workspace instead of a repository. */
+  sessionProvider?: Pick<SessionProviderInterface, "getSessionWorkdir">;
 }
 
 /**

@@ -8,16 +8,23 @@
  */
 import type express from "express";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
+import { ALL_ASK_STATES, TERMINAL_ASK_STATES } from "@minsky/domain/ask/state-machine";
+import { pendingOperatorAsks } from "@minsky/domain/ask/operator-inbox";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import { getServerAskRepository, describeServerPersistenceUnavailability } from "../db-providers";
 import { resolveCockpitProjectScope } from "../project-scope";
 import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
+import {
+  notifyAnsweredAskBestEffort,
+  type AnsweredAskSinks,
+} from "../../adapters/shared/commands/asks-answered-wake";
 
 /** Options accepted by {@link mountAskRoutes}. */
 export interface AskRoutesOptions {
   /** Override the AskRepository used by every endpoint (used in tests). */
   askRepoOverride: AskRepository | null;
+  answerSinks?: AnsweredAskSinks;
   /** Which way an answering request came in. The server knows; the request does not say. */
   answeredVia: (req: express.Request) => AnswerPath;
 }
@@ -309,6 +316,23 @@ function makeDeferOrEscalateHandler(
   };
 }
 
+/** A contextual note needs a separate answer, including an explicit no. */
+function hasAnswer(payload: unknown): boolean {
+  const present = (value: unknown) =>
+    typeof value === "string"
+      ? value.trim().length > 0
+      : typeof value === "boolean" || typeof value === "number";
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return present(payload);
+  const answer = payload as Record<string, unknown>;
+  return (
+    typeof answer.approved === "boolean" ||
+    present(answer.chosen) ||
+    present(answer.option) ||
+    present(answer.value) ||
+    (typeof answer.message === "string" && answer.message.trim().length > 0)
+  );
+}
+
 /** Mount the /api/asks* routes on `app`. */
 export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): void {
   const { askRepoOverride, answeredVia } = opts;
@@ -363,11 +387,6 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         return;
       }
 
-      const { isTerminal, ALL_ASK_STATES, TERMINAL_ASK_STATES } = await import(
-        "@minsky/domain/ask/state-machine"
-      );
-      const { compareAskPriority } = await import("@minsky/domain/ask/pending-asks-for-window");
-
       const filter = parseAskStateFilter(req.query.state, {
         all: ALL_ASK_STATES,
         terminal: TERMINAL_ASK_STATES,
@@ -391,29 +410,8 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
       const projectScope = await resolveCockpitProjectScope(projectParam);
 
       if (filter.states === null) {
-        // Unfiltered = "what is still waiting on the operator", which spans
-        // `routed` as well as `suspended` (mt#4313).
-        //
-        // This list was suspended-only for as long as nothing ever moved an
-        // operator ask INTO `routed` — the docblock above calls `routed` a trap
-        // state precisely because its only entrances were the two inert
-        // defer/escalate buttons. The service-window reaper is now a third
-        // entrance and a legitimate one: it transitions a cohort
-        // `suspended -> routed` when its window opens. Reading only `suspended`
-        // here would make the whole cohort vanish from this page at window-open
-        // — the same disappearance mt#3491 removed the buttons to prevent.
-        //
-        // `pendingAsksForWindow` has always spanned both states, so this brings
-        // the generic page in line with the window surfaces rather than
-        // inventing a rule.
-        const [routed, suspended] = await Promise.all([
-          repo.listByState("routed", projectScope),
-          repo.listByState("suspended", projectScope),
-        ]);
-        const operatorAsks = [...routed, ...suspended].filter(
-          (a) => a.routingTarget === OPERATOR_ROUTING_TARGET && !isTerminal(a.state)
-        );
-        operatorAsks.sort(compareAskPriority);
+        // Keep explicit state searches independent of the actionable inbox.
+        const operatorAsks = await pendingOperatorAsks(repo, projectScope);
         const asks = operatorAsks.map(toAskListRow);
         res.json({ asks, total: asks.length });
         return;
@@ -575,7 +573,7 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
   /**
    * POST /api/asks/:id/resolve — mark an Ask as resolved (mt#1147)
    *
-   * Body: { payload?: unknown }. A `responder` in the body is ignored.
+   * Body: { payload?: unknown, note?: string }. A `responder` in the body is ignored.
    *
    * Routes through the shared `respondAndCloseAsk` domain function (mt#2615)
    * — the same suspended-state precondition check, responder trimming, and
@@ -626,21 +624,35 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         return;
       }
 
-      // Trust-boundary guard: only `payload` is read from the request body.
+      // Only the answer and its optional context come from the request.
       // Who answered and which way it came are decided here (mt#2898), because
       // the merge guard and the ask-permission bridge act on `operator`.
       // `attentionCost` is always the fixed server-computed value below, closing
       // the unvalidated-attentionCost-passthrough finding (mt#2607 audit #3).
-      const body = req.body as { payload?: unknown };
+      const body = (req.body ?? {}) as { payload?: unknown; note?: unknown };
+      if (body.note !== undefined) {
+        if (typeof body.note !== "string") {
+          res.status(400).json({ error: "The note must be plain text." });
+          return;
+        }
+        if (!hasAnswer(body.payload)) {
+          res.status(400).json({ error: "Choose or write an answer to send with the note." });
+          return;
+        }
+      }
 
       const { ask } = await respondAndCloseAsk(repo, {
-        id: askId,
+        id: existing.id,
         responder: "operator",
         answeredVia: answeredVia(req),
         payload: body.payload ?? {},
+        note: body.note,
         attentionCost: { transport: "inbox", resolvedIn: "inbox" },
       });
 
+      // The saved answer determines the HTTP result. Delivery can outlive
+      // this request and reports each failure through its own sink.
+      if (opts.answerSinks) void notifyAnsweredAskBestEffort(ask, opts.answerSinks);
       res.json({ ok: true, id: ask.id, state: ask.state });
     } catch (err) {
       if (await respondIfDatabaseUnavailable(res, err, "asks")) return;

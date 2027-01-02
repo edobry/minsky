@@ -7,7 +7,7 @@ From `evals/`: `python3.13 -B -m unittest agent.comparison.test_pins`
 import contextlib, io, json, sys, unittest
 
 from agent import client
-from agent.comparison import arms, count, pins, run, score, seeded, test_arms
+from agent.comparison import arms, count, pins, run, score, seeded, situations, test_arms
 from agent.comparison.test_arms import LONG, SHORT
 from agent.comparison.test_run import Case, SANDBOX, fake_client, fake_project, stream
 
@@ -38,6 +38,7 @@ class Manifest(Case):
         self.assertEqual(m['runner_sha256'], pins.sha256_file(pins.HERE / 'run.py'))
         self.assertEqual(sorted(m['runner_files']), sorted(pins.RUNNER_FILES))
         self.assertEqual(m['skills'], dict(today=['s'], short=['s']))
+        self.assertEqual(m['opening_note'], situations.OPENING_NOTE)
 
     def test_the_hash_the_records_carry_is_the_one_the_counting_code_computes(self):
         self.assertEqual(self.pins_sha256, count.sha256_file(self.pins))

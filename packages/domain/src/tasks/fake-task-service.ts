@@ -29,23 +29,30 @@ import type {
   CreateTaskOptions,
   DeleteTaskOptions,
   StatusWriteOutcome,
+  TaskStatusSnapshot,
 } from "./types";
+import type { TaskStatus } from "./taskConstants";
+import { DEFAULT_KIND } from "./workflows";
 import type { TaskServiceInterface } from "./taskService";
+import { SessionStatus, type SessionRecord } from "../session/types";
 
 export class FakeTaskService implements TaskServiceInterface {
   private readonly tasks = new Map<string, Task>();
   private readonly workspacePath: string;
   private nextTaskId = 1;
   private readonly idPrefix: string;
+  private readonly workspaceSnapshot?: () => readonly SessionRecord[];
 
   constructor(
     options: {
+      workspaceSnapshot?: () => readonly SessionRecord[];
       initialTasks?: Task[];
       workspacePath?: string;
       /** What created ids start with. Use "mt#" where the ids get normalised. */
       idPrefix?: string;
     } = {}
   ) {
+    this.workspaceSnapshot = options.workspaceSnapshot;
     this.workspacePath = options.workspacePath ?? "/fake/workspace";
     this.idPrefix = options.idPrefix ?? "#fake-";
     for (const task of options.initialTasks ?? []) {
@@ -53,8 +60,14 @@ export class FakeTaskService implements TaskServiceInterface {
     }
   }
 
-  async listTasks(_options?: TaskListOptions): Promise<Task[]> {
-    return Array.from(this.tasks.values());
+  async listTasks(options?: TaskListOptions): Promise<Task[]> {
+    const since = options?.updatedSince;
+    const tasks = Array.from(this.tasks.values()).filter(
+      (task) => !since || !task.updatedAt || !(task.updatedAt < since)
+    );
+    if (!options?.exactTitles) return tasks;
+    const titles = new Set(options.exactTitles.map((title) => title.toLowerCase()));
+    return tasks.filter((task) => titles.has(task.title.toLowerCase()));
   }
 
   async getTask(taskId: string): Promise<Task | null> {
@@ -76,6 +89,49 @@ export class FakeTaskService implements TaskServiceInterface {
       // silently succeeding. A write against a task this fake does not hold
       // affects nothing, and saying so is what lets a test exercise the
       // zero-record path at all.
+      return { recordsAffected: 0 };
+    }
+    this.tasks.set(taskId, { ...task, status });
+    return { recordsAffected: 1 };
+  }
+
+  private sameWorkspace(taskId: string, expected: TaskStatusSnapshot): boolean {
+    const w = expected.planningWorkspace?.observed;
+    if (!w) return true;
+    const rows = this.workspaceSnapshot?.().filter((record) => record.taskId === taskId);
+    const row = rows?.[0];
+    return (
+      rows?.length === 1 &&
+      row !== undefined &&
+      row.sessionId === w.sessionId &&
+      row.createdAt === w.createdAt &&
+      row.repoUrl === w.repoUrl &&
+      (row.projectId ?? null) === expected.projectId &&
+      (row.status === SessionStatus.ACTIVE || row.status === SessionStatus.CREATED) &&
+      row.status === w.status &&
+      row.agentId === w.agentId &&
+      row.lastActivityAt === w.lastActivityAt &&
+      !row.prBranch &&
+      !row.prApproved &&
+      !row.pullRequest &&
+      JSON.stringify(row.prState) === JSON.stringify(w.prState)
+    );
+  }
+
+  /** Keep the comparison and write synchronous, as in the single database statement. */
+  async setTaskStatusIfUnchanged(
+    taskId: string,
+    expected: TaskStatusSnapshot,
+    status: TaskStatus
+  ): Promise<StatusWriteOutcome> {
+    const task = this.tasks.get(taskId);
+    if (
+      !task ||
+      task.status !== expected.status ||
+      (task.kind ?? DEFAULT_KIND) !== expected.kind ||
+      (task.projectId ?? null) !== expected.projectId ||
+      !this.sameWorkspace(taskId, expected)
+    ) {
       return { recordsAffected: 0 };
     }
     this.tasks.set(taskId, { ...task, status });

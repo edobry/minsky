@@ -340,6 +340,30 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Before filing a decision
+
+The owner of the work checks the current task, prior decisions and any open question first.
+When resuming older work, verify that the answer would still change what happens next.
+Keep missing evidence with the owner. The asks supervisor checks a disputed or unowned
+question before bringing it back to the operator. Age alone grants no permission.
+
+First look at what the operator already asked for. If their request includes the step, there
+is nothing to ask: do it and report it. Otherwise quote the request in `whyNotCovered`
+(`--why-not-covered`) and say why it does not include the step. The quotation stands in double
+quotation marks and has at least three words. When there are no such words, name the places you
+searched. A limit that an agent wrote in a task, a brief or a memory is no
+reason. Without this text nothing is filed, and the refusal shows the operator's recorded
+words for the task.
+
+For an ordinary `direction.decide` or `authorization.approve` request, also give `asks_create`
+two distinct reasons. In `whyOperator`, say what only the operator can decide. In `whyNow`,
+name the current work the answer changes. The CLI flags are `--why-operator` and `--why-now`.
+A permission request still needs `downsideIfWrong`. An operator incident can go through
+without these texts. Acknowledging a wording warning cannot replace them.
+
+If the command identifies an existing open decision, read that ask and update its evidence
+as needed. This response gives you neither a new wait nor the authority to use an old answer.
+
 #### Waiting after the turn has ended
 
 Claude Code starts a new turn in a chat when a background command of that chat ends,
@@ -415,10 +439,31 @@ and `waiterId` on every `pending` result. Renewals return the wait object direct
 Each call renews three 15-second polling windows, with progress where supported.
 This bounds the sleep budget even for clients without progress support.
 
+At the end of the last interval, Minsky reads the same Ask again and checks its owner,
+route, question and receipt. An operator answer can now be `ready` even if it arrived
+during the last sleep. On a server restart, a `pending` result with `notFinished` can
+precede this check. Keep the receipt, follow the restart instructions and do not ask again.
+A recovered filing identifies the original Ask. Renew its wait to learn the current outcome.
+
+An ordinary `pending` result can go stale after the last read. An edit can keep the same ID
+open while replacing the question and its receipt. Before presenting anything, check the
+exact ID, wording, choices, owner, route and scope against the original filing. To recheck
+the receipt, renew the wait with the original ID and `waiterId`, without claiming. If
+anything changed, the question was resolved or the match is uncertain, do not prompt
+even in plain text. Check each Ask independently.
+
+Only if the same question still needs an answer on the original receipt and the repeat
+rules allow it, explain it in ordinary prose with its original live link. Never open a
+second response form. Minsky cannot dismiss a native form already shown by the client.
+A late reply cannot reopen a closed Ask. Follow
+[the refusal notice](asks-mutation-command-reference.md) if a typed reply crosses an edit
+or answer. Another edit can still occur between the final lookup and the write.
+
 Polling never consumes a decision, even when a client times out and the server
 keeps polling. On `ready`, immediately repeat the wait with `claim: true` to
 take the decision. Only an `answered` result carries a recorded operator response. Check the exact
-choice against the original scope. The `approved` field recognizes explicit
+choice against the original scope. Read any `response.note` alongside the choice and
+respect its limits. A note cannot turn a refusal into permission. The `approved` field recognizes explicit
 authorization responses and conveys no permission by itself. All existing
 permission checks still apply. Ignore duplicate enrichment for the same id.
 Cancellation, expiry, a changed question, lost ownership or an error grants nothing.
@@ -723,6 +768,17 @@ non-substantive ways:
   log events: `wake.enrichment.delivered` (with count), `wake.enrichment.no_session_id`
   (with tool name), or no event (silent no-op when session resolves but no pending
   wakes). `no_session_id` is the v0-inadequacy signal feeding the `InterfaceBinding` model.
+
+Local and remote Cockpit answers and the `asks.respond` command use the same
+best-effort notification path. An Ask with a recorded filing conversation can deliver
+an `ask.answered` wake through a later eligible MCP tool response. The requester
+payload includes the Ask ID, responder and a bounded preview of the answer. The
+diagnostic wake log records the kind and Ask ID and omits the answer and responder.
+The separate activity event records the Ask ID, responder and channel.
+
+A wake does not launch a conversation, claim a receipt or grant permission. An eligible
+requester must still collect a blocking decision with its original receipt. If delivery
+fails, the saved answer remains authoritative.
 
 The session-resolver in v0 maps `args.session`/`args.sessionId` directly and
 `args.task`/`args.taskId` via the existing `sessionProvider.getSessionByTaskId`

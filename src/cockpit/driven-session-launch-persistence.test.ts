@@ -14,6 +14,8 @@
 
 /* eslint-disable custom/no-real-fs-in-tests -- mt#3397: the boot classifier and resume orchestration probe the REAL filesystem to decide whether a workspace still exists, so a row's cwd fixture has to be a real directory — there is no fs to inject through the code path under test. A per-run mkdtemp dir keeps the "fixed mock path" race the rule guards against from applying. */
 import { describe, test, expect, afterAll } from "bun:test";
+import { captureWorkspaceEvents } from "../utils/test-utils/workspace-events.ts";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { EventEmitter } from "events";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -21,6 +23,7 @@ import { join } from "path";
 import { PassThrough } from "stream";
 
 import {
+  resolveTaskWorkspace,
   createDrivenSessionPersistObserver,
   describeReconciliationOutcome,
   getBootReconciliationDb,
@@ -34,6 +37,66 @@ import {
 import { getContextInspectorDb } from "./db-providers";
 import { DrivenSessionRegistry, startDrivenSession, type ProcessLike } from "./driven-session-host";
 import type { DrivenSessionRow } from "@minsky/domain/storage/schemas/driven-sessions-schema";
+
+function principalLaunch() {
+  const { provider, events } = captureWorkspaceEvents();
+  const sessions = new FakeSessionProvider({ initialSessions: [] });
+  const taskId = "mt#9001";
+  const sessionId = "principal-workspace";
+  const restoreRecord = async () => {
+    await sessions.addSession({
+      sessionId,
+      taskId,
+      repoName: "r",
+      repoUrl: "u",
+      createdAt: "2026-12-20T00:00:00Z",
+    });
+    return { sessionId, taskId };
+  };
+  const resolve = (
+    getDatabaseConnection: () => Promise<unknown> = provider.getDatabaseConnection,
+    requestedId = taskId
+  ) =>
+    resolveTaskWorkspace(requestedId, {
+      getSessionProvider: async () => sessions,
+      getDatabaseConnection,
+      startWorkspace: restoreRecord,
+    });
+  return { events, taskId, sessionId, restoreRecord, resolve };
+}
+
+test("a numeric launch alias records the workspace under its persisted task id", async () => {
+  const { resolve, events, taskId, sessionId } = principalLaunch();
+  await resolve(undefined, "9001");
+  expect(events).toMatchObject([{ relatedTaskId: taskId, payload: { taskId, sessionId } }]);
+});
+
+test("a repaired workspace record is reused without reporting a new start", async () => {
+  const { restoreRecord, resolve, events, sessionId } = principalLaunch();
+  await restoreRecord();
+  expect(await resolve()).toMatchObject({ minskySessionId: sessionId, reused: true });
+  expect(events).toEqual([]);
+});
+
+test("an unavailable event database does not undo a principal launch", async () => {
+  const { resolve, sessionId } = principalLaunch();
+  const workspace = await resolve(async () => {
+    throw new Error("offline");
+  });
+  expect(workspace).toMatchObject({ minskySessionId: sessionId, reused: false });
+});
+
+test("a principal launch records creation without a conversation and stays silent on reuse", async () => {
+  const { resolve, events, taskId, sessionId } = principalLaunch();
+  expect((await resolve()).reused).toBe(false);
+  expect((await resolve()).reused).toBe(true);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    eventType: "session.started",
+    actor: null,
+    payload: { taskId, sessionId },
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Fake process double (mirrors driven-session-host.test.ts's FakeClaudeProcess)

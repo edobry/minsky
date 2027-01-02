@@ -14,10 +14,12 @@ import {
   GITHUB_APP_SETTINGS_URL,
   buildOperatorIncidentQuestion,
   buildOperatorIncidentTitle,
+  circuitBreakerAskText,
   providerBillingUrl,
   type CircuitBreakerAlertContext,
   type OperatorIncidentContext,
 } from "./ask-emitter";
+import { DIFF_TOO_LARGE_ERROR_CLASS } from "./submission-failure-tracker";
 import {
   FakeAskRepository,
   type AskRepository,
@@ -315,5 +317,26 @@ describe("operator-incident ask body (mt#2719)", () => {
     // An unknown provider yields guidance, NOT a wrong vendor's billing page —
     // paging someone at the wrong console is worse than paging with no link.
     expect(providerBillingUrl("kimi")).not.toContain("http");
+  });
+});
+
+describe("circuitBreakerAskText — diff_too_large (mt#4955)", () => {
+  test("uses size-specific wording on first failure and even after 6 mixed failures", () => {
+    for (const consecutiveCount of [1, 6]) {
+      const text = circuitBreakerAskText({
+        ...CTX,
+        errorClass: DIFF_TOO_LARGE_ERROR_CLASS,
+        lastStatus: 406,
+        consecutiveCount,
+      });
+      expect(text.title).toContain("1602");
+      expect(text.title.toLowerCase()).toContain("too large");
+      expect(text.question.toLowerCase()).toContain("split");
+      expect(text.question.toLowerCase()).toContain("locally");
+      expect(text.question).not.toContain("/review");
+      expect(text.question).not.toContain("attempts");
+      expect(text.question).not.toContain("failed 6 times");
+      expect(text.question).not.toContain("keeps failing");
+    }
   });
 });

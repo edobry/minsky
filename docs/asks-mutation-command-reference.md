@@ -111,7 +111,33 @@ This refusal works only when Minsky stored which chat filed the ask. An ask with
 filed in a terminal, is not protected: a plain answer from the filing chat closes it under the
 agent's id.
 
-**With `chat` and `quote`: an answer the operator typed in a chat.** The agent passes `chat` (the id
+**Answers typed in Codex Desktop.** Minsky checks the ingested conversation in Postgres.
+For one Ask with options, send the exact question and its Ask link as the entire final message.
+The link can precede or follow the question. The short number followed by the question also works.
+For example, if the question is “Open the door?”, the complete message can be `ask#42 Open the door?`.
+Supply the conversation ID in `chat`, the entire direct composer reply in `quote`, and its
+`option`. Use a simple yes, no or an unambiguous option label. This question format does not
+show numbered options, so a position alone cannot identify a choice. The usual meaning checks apply. Both the
+question and the reply must postdate the last edit. The original message ID, text, time,
+question and recorder are kept with the decision.
+
+The ingestion step requires the Desktop completion and the retained input to share the same
+native message ID. A client ID, text or timestamp cannot connect two different IDs. Other ID
+layouts are unsupported. This check trusts the local client
+on a single-user machine. A program deliberately imitating that client can produce the same
+fields. A role label, a transcript search hit or an agent’s assertion alone cannot authorize an
+answer. A queued, relayed, mixed, withdrawn or interrupted reply, a continuation, or a conflicting
+capture leaves the decision with the operator. No Codex file is read by the answer command.
+The server must confirm current capture for this request and keep the source stable through
+commit. A stored answer alone could miss a later correction. With capture disconnected, out of date or unable to check, the Ask stays
+open. The automatic Codex collector is not enabled. Use the original Ask in Cockpit when
+current capture is unavailable. The answer command does not import earlier conversations.
+
+If evidence is missing or uncertain, show the operator the link to the original Ask in Cockpit.
+Do not retry without `chat` and `quote`, switch to an agent answer or file a second Ask.
+The original wait still belongs to the filer.
+
+**With `chat` and `quote`: an answer the operator typed in Claude.** The agent passes `chat` (the id
 of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
 options, `option`. Minsky opens that chat's file itself and looks for the words among the messages a
 person sent after the ask was filed and last changed. The quote only finds the message. Whether it
@@ -231,19 +257,28 @@ stored answer is the part.
 Accepted: the answer is stored as `operator` with `answeredVia: "chat"`, and `response.inChat`
 holds the chat, the time, his message, who recorded it and the ask as it stood. A message longer
 than 2,000 characters is kept around the quoted words and marked `messageCut`. The answer opens
-what any answer of his opens, and he need not answer on the ask again. Refused: nothing is recorded
-under any name, the ask stays open, and the result carries `recorded: false`, the `refusal` and a
-`notice` with the reason. For every row below from `ask-changed` on, the next step is to ask him
-once more, in one line.
+what any answer of his opens, and he need not answer on the ask again.
+
+A refusal returns `recorded: false`, a `refusal` and a `notice`. This attempt recorded nothing.
+An answer from another path may already have closed the Ask.
+
+On `ask-changed`, stop. The question, owner or receipt may have changed, an answer may have
+arrived in Cockpit, or the current record could not be verified. Keep the original answer and
+note. Do not prompt again, refile, or act on the late reply. A read by ID can clarify the outcome.
+It grants no authority. For a blocking Ask follow the [original wait and claim](background-polling.md#blocking-an-active-agent).
+
+For the rows below `ask-changed`, follow the notice only after verifying by ID that the same
+question still needs an answer. If clarification is needed and the repeat rules allow it, use one
+line in ordinary prose with the original live link. Never open a second response form.
 
 | Refused, with nothing recorded                               | `refusal`                       |
 | ------------------------------------------------------------ | ------------------------------- |
-| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`                  |
+| No supported chat source (including the phone channel)       | `no-chat-file`                  |
 | The chat's file could not be read                            | `lookup-failed`                 |
 | The words are in no message a person sent                    | `words-not-found`               |
 | The words stand only in text someone else wrote              | `words-by-other-writer`         |
 | He sent them only before the ask or its last change          | `words-too-old`                 |
-| The ask was changed or closed while Minsky looked            | `ask-changed`                   |
+| The Ask changed, closed or could not be verified on reread   | `ask-changed`                   |
 | He sent it while the chat was busy, at a time not known      | `typing-time-not-known`         |
 | The ask was not surely shown to him before he typed          | `question-not-shown-when-typed` |
 | His message asks something                                   | `words-are-a-question`          |
@@ -289,9 +324,6 @@ chat had not named the ask just before his message, the answer is still recorded
 The file is looked at again for up to 40 seconds, because a message typed while a chat is busy
 reaches the file late; each later look reads only what was added. An older message with the same
 words does not end that wait. The ask is read again right before the answer is stored.
-
-Codex chats are refused. Their files do mark who supplied each part of a message
-(`provenance.type: user`), but whether another program can produce that mark has not been checked.
 
 What the name `operator` proves and what it does not:
 [Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).

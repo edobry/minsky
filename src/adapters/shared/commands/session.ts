@@ -50,6 +50,7 @@ import {
 import { createSessionConflictsCommand } from "./session/conflicts-command";
 import { createSessionRepairCommand } from "./session/repair-command";
 import { createSessionEditFileCommand } from "./session/file-commands";
+import { createSessionTailnetKeyCommand } from "./session/tailnet-key-command";
 import { createSessionGeneratePromptCommand } from "./session/prompt-command";
 import { createApplyPostMergeStateSyncCommand } from "./session/apply-post-merge-state-sync-command";
 import { sharedCommandRegistry, type AnyCommandDefinition } from "../command-registry";
@@ -181,10 +182,13 @@ export async function registerSessionCommands(
     createSessionGeneratePromptCommand(getDeps, getTaskGraphService),
 
     // At-merge state sync (webhook + sweeper + repair-pass entry point)
-    createApplyPostMergeStateSyncCommand(getDeps),
+    createApplyPostMergeStateSyncCommand(getDeps, getOptionalPersistenceProvider),
 
     // File
     createSessionEditFileCommand(getDeps),
+
+    // Claude cloud machines
+    createSessionTailnetKeyCommand(),
   ];
 
   for (const cmd of commands) {

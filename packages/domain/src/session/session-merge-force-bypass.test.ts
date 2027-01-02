@@ -13,11 +13,19 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
-import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
+import {
+  mergeSessionPr,
+  type SessionMergeParams,
+  type SessionMergeDependencies,
+} from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { FakeAskRepository } from "../ask/repository";
 import { mergeTurnForTest } from "./merge-turn/testing";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { AuthorshipTier } from "../provenance/types";
+import { LABEL_AGENT_AUTHORED } from "../provenance/authorship-labels";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
 const REFUSED = "would break main";
@@ -353,6 +361,95 @@ describe("session merge — taking turns", () => {
   const approved = { isApproved: true, canMerge: true, approvals: [], requiredApprovals: 1 };
   const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
   const params = { session: botPrSession.sessionId, json: true };
+
+  function appOnlyMerge(hasScopedRecord = true) {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const calls: number[] = [];
+    const service = "fixture-app";
+    const getServiceToken = mock(async (_scope?: string) => {
+      calls.push(mocks.merge.mock.calls.length);
+      return service;
+    });
+    const addLabels = mock(async () => ({}));
+    const createLabelClient = mock((_token: string) => ({
+      rest: { issues: { getLabel: async () => ({}), createLabel: async () => ({}), addLabels } },
+    }));
+    const predicates: unknown[][] = [];
+    const db = {
+      select: () => db,
+      from: () => db,
+      where: (where: SQL) => {
+        predicates.push(new PgDialect().sqlToQuery(where).params);
+        return db;
+      },
+      limit: async () =>
+        hasScopedRecord ? [{ authorshipTier: AuthorshipTier.AGENT_AUTHORED }] : [],
+    };
+    deps.persistenceProvider.getDatabaseConnection = async () => db;
+    deps.tierTokenProvider = {
+      isServiceAccountConfigured: () => true,
+      getServiceIdentity: async () => ({ login: service, type: "app" }),
+      getUserToken: async () => "",
+      getServiceToken,
+    } satisfies SessionMergeDependencies["tierTokenProvider"];
+    deps.createLabelClient = createLabelClient;
+
+    return {
+      deps,
+      mocks,
+      service,
+      getServiceToken,
+      calls,
+      addLabels,
+      createLabelClient,
+      predicates,
+    };
+  }
+
+  it("looks up the merge tier by base repository and PR number", async () => {
+    const { deps, predicates } = appOnlyMerge();
+    await mergeSessionPr(params, deps);
+    expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+  });
+
+  it("never reaches the judging path for a legacy-only PR, even before the flag check", async () => {
+    const { deps, predicates } = appOnlyMerge(false);
+    await mergeSessionPr(params, deps);
+    expect(predicates).toContainEqual(["github.com/test/repo#1447", "pr"]);
+    // A single workspace ID is the conversation-link query that starts judging.
+    expect(predicates).not.toContainEqual([botPrSession.sessionId]);
+  });
+
+  it("keeps the unknown-tier route when the merge target disagrees with the stored PR", async () => {
+    const { deps, mocks, predicates } = appOnlyMerge();
+    await mergeSessionPr({ ...params, repo: "https://github.com/other/repo.git" }, deps);
+    expect(predicates.filter((parameters) => parameters[1] === "pr")).toEqual([]);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({ tokenOverride: expect.any(Function) });
+  });
+
+  it("does not request a label credential when the merge fails", async () => {
+    const { deps, mocks, getServiceToken, createLabelClient } = appOnlyMerge();
+    mocks.merge.mockImplementationOnce(() => Promise.reject(new Error("merge rejected")));
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("merge rejected");
+    expect(getServiceToken).not.toHaveBeenCalled();
+    expect(createLabelClient).not.toHaveBeenCalled();
+  });
+
+  it("uses the tier provider to label an App-only merge after the backend succeeds", async () => {
+    const { deps, service, getServiceToken, calls, addLabels, createLabelClient } = appOnlyMerge();
+    const result = await mergeSessionPr(params, deps);
+
+    expect(result.mergeInfo.commitHash).toBe(successMergeResult.commitHash);
+    expect(calls).toEqual([1]);
+    expect(getServiceToken).toHaveBeenCalledWith(botPrSession.repoName);
+    expect(createLabelClient).toHaveBeenCalledWith(service);
+    expect(addLabels).toHaveBeenCalledWith({
+      owner: "test",
+      repo: "repo",
+      issue_number: botPullRequest.number,
+      labels: [LABEL_AGENT_AUTHORED],
+    });
+  });
 
   it("merges in its turn, and exactly the head that the turn checked", async () => {
     const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });

@@ -48,7 +48,9 @@ stderr and collides with neither.
 ### Where `log.debug` / `log.info` / `log.warn` go
 
 In `STRUCTURED` mode, or with `ENABLE_AGENT_LOGS=true`, all three go to the JSON agent logger on
-stdout. In `HUMAN` mode the destination depends on whether a person is positioned to read them,
+stdout. The one exception is a tool server over stdio (`minsky mcp start`): there stdout carries
+protocol messages only, and everything else the process prints goes to stderr
+(`src/mcp/protocol-stdout.ts`). In `HUMAN` mode the destination depends on whether a person is positioned to read them,
 which is a question about **stderr**:
 
 | stderr         | Destination              | Rationale                                                                                                                                                  |
@@ -87,6 +89,25 @@ command that is silent today.
 error and a warning emitted side by side during the same boot used to behave differently.
 
 `scripts/verify-diagnostic-sink.ts` asserts both rows against real file descriptors.
+
+### Correlating Codex MCP calls
+
+With `LOGLEVEL=debug`, look for `Unverified Codex chat correlation` at the destination
+described above. Keep stdout free for JSON-RPC when using MCP over stdio. For a recognized
+Codex client with a valid thread UUID, the record includes the registered `tool` name
+and `unverifiedCodexThreadSha256`. Calls without a thread UUID get no such record.
+
+To compare a known Desktop chat, take its thread UUID, keep the hyphens, lowercase it and
+hash its UTF-8 bytes with SHA-256, with no trailing newline. Compare the lowercase hex
+result with the field. For example, substitute the UUID in this local command.
+
+```sh
+bun -e 'console.log(new Bun.CryptoHasher("sha256").update(Bun.argv[1].toLowerCase()).digest("hex"))' 01930000-abcd-7000-8000-000000000001
+```
+
+The client supplies the ID. Anyone with that ID can reproduce the digest, and repeated
+digests link calls across connections. Redact this field before sharing logs. A match
+cannot authenticate a chat, prove ownership or authorize a change.
 
 ## Log Types
 

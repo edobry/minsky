@@ -67,7 +67,19 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
 1. Append a \`## Planning Audit (READY)\` section to the spec via \`mcp__minsky__tasks_spec_patch\`,
    with the full premise-audit answers and per-criterion verdicts.
 2. Report in chat: 1-2 sentences on what was checked and why the task is ready, plus the deeplink.
-3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have
+3. After the audit edit, read the final spec in full. On Codex repeat Step 2 in separate
+   exec calls, one literal page at a time from 1 through \`page.total\`, with no output directive.
+   Use the entire call below for page 1, replacing \`mt#N\` with the actual ID.
+
+   \`\`\`js
+   text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#N",page:1})).content[0].text)
+   \`\`\`
+
+   Confirm the same task, conversation, owner and scope. Recheck references, approach and
+   blockers. Immediately before READY fetch the latest page 1 again. Compare its full-spec
+   \`sha256\` with the digest of the assembled text. On a gap or change, restart the read
+   and check the revised plan. Stop on unresolved doubt. Only then call
+   \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have
    no READY: set IN-PROGRESS and stop there, skipping item 4; the work is done in their child tasks.)
 
    **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, skip item 4

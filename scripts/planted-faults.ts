@@ -2,8 +2,8 @@
 /**
  * Plants faults on purpose and records whether the tests that are selected for a change find them.
  *
- * Two checks run only the tests they select: the quick check for a push (`check-push.ts`) and the
- * gate before a push (`run-tests-gated.ts`). For each fault of `planted-faults.list.ts` this puts
+ * Compare the retired quick check's selection with the current pre-push gate
+ * (`run-tests-gated.ts`). For each fault of `planted-faults.list.ts` this puts
  * the fault into a scratch copy of the repository, asks both which tests they would run, and runs
  * those until one fails. When none does, it runs the other tests that name the file. What the
  * results say and what this cannot see: docs/planted-faults.md.
@@ -34,7 +34,7 @@ import { inSecondZone, select } from "./push-check/run";
 import { gitWith, readTree, type Git } from "./push-check/tree";
 import {
   bunReportArgs,
-  folderTestsFor,
+  selectGateTests,
   readBunRunReport,
   selectedNothing,
 } from "./run-tests-gated";
@@ -56,6 +56,22 @@ export interface Selected {
   everything: string[];
 }
 export type Selections = Record<Check, Selected>;
+
+/** Preserve the gate's full-list decision even when Bun selected only a subset. */
+export function gateSelection(
+  main: string[],
+  selected: string[],
+  selection: ReturnType<typeof selectGateTests>,
+  nearest: (a: string, b: string) => number
+): Selected {
+  const full = selection.plan.base === null;
+  const tests = full ? main : [...new Set([...selected, ...selection.folderTests])];
+  return {
+    tests,
+    likely: tests.toSorted(nearest),
+    everything: full ? [selection.plan.reason] : [],
+  };
+}
 
 /** A copy of the repository that a fault can be planted in. */
 export interface Scratch {
@@ -412,10 +428,14 @@ export class ScratchTree implements Scratch {
     const quick = select(this.root, state, cache);
     cache.save();
     const reached = quick.tests.filter((test) => quick.edgeTo(test) !== "none");
-    const selected = await this.selectedByBun();
     const mainList = this.files.filter(inMainList);
-    const folderTests = folderTestsFor(state.changed, mainList, (file) => this.read(file));
-    const gate = [...new Set([...selected, ...folderTests])];
+    const selection = selectGateTests(
+      { base: this.base, reason: "scratch comparison" },
+      state.changed,
+      mainList,
+      { root: this.root }
+    );
+    const selected = selection.plan.base === null ? [] : await this.selectedByBun();
     // Bun does not say how near a test is, and the other selection does.
     const order = new Map(quick.first.map((test, at) => [test, at]));
     const nearest = (a: string, b: string): number =>
@@ -426,7 +446,7 @@ export class ScratchTree implements Scratch {
         likely: [...new Set([...quick.first, ...reached, ...quick.folderTests])],
         everything: quick.everything,
       },
-      gate: { tests: gate, likely: gate.toSorted(nearest), everything: [] },
+      gate: gateSelection(mainList, selected, selection, nearest),
     };
   }
 

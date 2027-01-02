@@ -5,6 +5,7 @@ import tsParser from "@typescript-eslint/parser";
 import importPlugin from "eslint-plugin-import";
 import prettierPlugin from "eslint-plugin-prettier";
 import prettierConfig from "eslint-config-prettier";
+import { freshImportChecks } from "./eslint-rules/lint-cache.js";
 import noNonAsciiIdentifiers from "./eslint-rules/no-non-ascii-identifiers.js";
 import noUnderscorePrefixMismatch from "./eslint-rules/no-underscore-prefix-mismatch.js";
 import noExcessiveAsUnknown from "./eslint-rules/no-excessive-as-unknown.js";
@@ -46,6 +47,7 @@ import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 import noRealTimeVerdict from "./eslint-rules/no-real-time-verdict.js";
 import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
 import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
+import noDrizzleSqlAnyJsArray from "./eslint-rules/no-drizzle-sql-any-jsarray.js";
 
 // === RAW COLOR ENFORCEMENT IN COCKPIT (mt#2916) — declared coverage ===
 // The blessed healthy/warning raw-Tailwind-palette exception from
@@ -229,7 +231,7 @@ const TSX_CUSTOM_PLUGIN = {
   },
 };
 
-export default [
+export default freshImportChecks([
   js.configs.recommended,
   prettierConfig, // Disables ESLint rules that conflict with Prettier
   {
@@ -254,9 +256,18 @@ export default [
       // report.js that `eslint .` would otherwise lint (gitignored, local only).
       "cockpit-android/**/build/**",
       "cockpit-android/.gradle/**",
-      // The Harbor benchmark harness is a Python project; its one Bun report script
-      // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
-      "evals/**",
+      // The Harbor benchmark harness is a Python project; its older Bun scripts are not
+      // part of Minsky's TypeScript build. evals/parity is: it holds the TypeScript that
+      // replaces that Python and the checks of one against the other. The pattern is
+      // `evals/*` and not `evals/**` because a folder ignored as a whole cannot have a
+      // subfolder taken out of the ignore again.
+      "evals/*",
+      "!evals/parity/",
+      // A ported module lies beside the Python it replaces. Of evals/agent only the
+      // TypeScript files directly in it are ported; its subfolders are not yet.
+      "!evals/agent/",
+      "evals/agent/*",
+      "!evals/agent/*.ts",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",
@@ -374,6 +385,7 @@ export default [
           "no-real-time-verdict": noRealTimeVerdict,
           "no-db-call-in-loop": noDbCallInLoop,
           "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
+          "no-drizzle-sql-any-jsarray": noDrizzleSqlAnyJsArray,
           "no-direct-front-matter-import": noDirectFrontMatterImport,
         },
       },
@@ -613,6 +625,9 @@ export default [
       // Closes the ADD side of the same class as mt#1610/mt#1624 (RETIRE side
       // covered by mt#1626 /plan-task gate criterion h).
       "custom/no-unregistered-minsky-env-var": "error",
+
+      // Include service scripts. The same ANY bug reached both migration and repair code.
+      "custom/no-drizzle-sql-any-jsarray": "error",
 
       // mt#3299 — every catch block must rethrow, log, or carry an
       // `// intentional-swallow: <reason>` comment (silent-failure class,
@@ -1480,4 +1495,4 @@ export default [
       "custom/prefer-loggable-error-summary": "off",
     },
   },
-];
+]);

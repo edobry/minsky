@@ -1,3 +1,4 @@
+import { stillBound } from "./standing-goals-owners";
 import { describe, expect, test } from "bun:test";
 import { decideGoal, decideGoals } from "./standing-goals";
 import { messageText, planSpeak } from "./standing-goals-speak";
@@ -10,6 +11,7 @@ import {
   type TaskRow,
 } from "./standing-goals-readers";
 
+const STATUS_CHANGED = "task.status_changed";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const NOW = Date.parse("2026-12-22T16:00:00Z");
@@ -269,7 +271,7 @@ describe("signals that are no movement", () => {
         events: [
           {
             task: STEP,
-            kind: "task.status_changed",
+            kind: STATUS_CHANGED,
             status: "PLANNING",
             earliestMs: at,
             latestMs: at,
@@ -389,7 +391,7 @@ describe("steps", () => {
         events: [
           {
             task: STEP,
-            kind: "task.status_changed",
+            kind: STATUS_CHANGED,
             status: "BLOCKED",
             earliestMs: NOW - 5 * HOUR,
             latestMs: NOW - 2 * HOUR,
@@ -466,6 +468,201 @@ describe("reading", () => {
     rows: async () => rows(),
     explained: async () => new Map(),
     ...overrides,
+  });
+
+  const rules = "Rules supervisor";
+  const holder = "11111111-1111-4111-8111-111111111111";
+  const since = new Date(NOW - 2 * HOUR).toISOString();
+  const active = { holder, since, phase: "active", app: "codex", log: [] };
+  const registered = (overrides: Partial<GoalsSources> = {}) =>
+    sources({
+      marks: async () => [{ taskId: GOAL, chat: rules }],
+      register: async () => JSON.stringify({ rules: active }),
+      ...overrides,
+    });
+
+  test("changing the holder between reading and sending cancels delivery", async () => {
+    const binding = {
+      conversationId: holder,
+      chat: rules,
+      owner: { area: "rules", holder, app: "codex" as const, since },
+    };
+    expect(await stillBound(binding, registered(), NOW)).toBe(true);
+    const changed = registered({
+      register: async () =>
+        JSON.stringify({
+          rules: { ...active, since: new Date(NOW).toISOString() },
+        }),
+    });
+    expect(await stillBound(binding, changed, NOW)).toBe(false);
+    expect(await stillBound(binding, registered({ register: async () => null }), NOW)).toBe(false);
+  });
+
+  test("a registered Codex supervisor is busy from its own Minsky calls, without a Claude chat", async () => {
+    const fire = (ago: number, id = holder, toolName = "mcp__minsky__tasks_get") =>
+      JSON.stringify({
+        sessionId: id,
+        guardName: "two-strikes-record",
+        event: "PostToolUse",
+        toolName,
+        timestamp: new Date(NOW - ago * STRETCH).toISOString(),
+      });
+    const activity = [
+      fire(1),
+      fire(2),
+      fire(3),
+      fire(3),
+      fire(4, CONVERSATION),
+      fire(5, holder, "Bash"),
+      fire(13),
+      fire(-1),
+    ].join("\n");
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        activity: async () => activity,
+        explained: async () => {
+          throw new Error("a Codex owner has no Claude transcript");
+        },
+      })
+    );
+
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [
+        {
+          conversationId: holder,
+          owner: { area: "rules", app: "codex", since },
+          chatRunning: true,
+          busyStretches: 3,
+        },
+      ],
+    });
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toMatchObject([{ conversationId: holder, goalId: GOAL }]);
+  });
+
+  test("a registered Grok supervisor resolves its holder id, uses hook activity, and skips Claude transcripts", async () => {
+    const grokActive = { ...active, app: "grok" };
+    const fire = (ago: number) =>
+      JSON.stringify({
+        sessionId: holder,
+        guardName: "two-strikes-record",
+        event: "PostToolUse",
+        toolName: "mcp__minsky__tasks_get",
+        timestamp: new Date(NOW - ago * STRETCH).toISOString(),
+      });
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => JSON.stringify({ rules: grokActive }),
+        activity: async () => [fire(1), fire(2), fire(3)].join("\n"),
+        explained: async () => {
+          throw new Error("a Grok owner has no Claude transcript");
+        },
+      })
+    );
+
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [
+        {
+          conversationId: holder,
+          owner: { area: "rules", app: "grok", since },
+          chatRunning: true,
+          busyStretches: 3,
+        },
+      ],
+    });
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toMatchObject([{ conversationId: holder, goalId: GOAL }]);
+  });
+
+  test("a matching Claude name cannot take over a registered Grok mark", async () => {
+    const grokActive = { ...active, app: "grok" };
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => JSON.stringify({ rules: grokActive }),
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, ambiguousChat: true }],
+    });
+  });
+
+  test("a missing register does not make the Claude namesake a supervisor", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => null,
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, unreadable: expect.any(String) }],
+    });
+  });
+
+  test("a matching Claude name cannot take over a registered Codex mark", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, ambiguousChat: true }],
+    });
+  });
+
+  test("the register cannot authorize a shared, invalid or changing holder", async () => {
+    for (const entries of [
+      { rules: active, design: active },
+      { rules: { ...active, phase: "preparing", next: { id: CONVERSATION, app: "claude" } } },
+      { rules: { ...active, holder: "shared-process" } },
+      { rules: { ...active, since: new Date(NOW + HOUR).toISOString() } },
+    ]) {
+      const reading = await readGoals(
+        { nowMs: NOW },
+        registered({
+          register: async () => JSON.stringify(entries),
+        })
+      );
+      expect(reading).toMatchObject({
+        ok: true,
+        value: [{ conversationId: null, unreadable: expect.any(String) }],
+      });
+    }
+  });
+
+  test("a failed ownership read reports uncertainty without addressing a chat", async () => {
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => {
+          throw new Error("register offline");
+        },
+      })
+    );
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toEqual([]);
+    expect(plan.lines).toMatchObject([
+      { kind: "could-not-look", text: expect.stringContaining("register offline") },
+    ]);
   });
 
   const first = { name: CHAT, conversationId: CONVERSATION };
@@ -581,4 +778,26 @@ describe("reading", () => {
     const reading = await readGoals({ nowMs: NOW }, sources({ marks: async () => [] }));
     expect(reading).toEqual({ ok: true, value: [] });
   });
+});
+
+test("closed asks and lifted blocks count as answers without appearing as open waits", () => {
+  const at = NOW - MINUTE;
+  const goal = only(
+    rows({
+      asks: [{ task: GOAL, id: "ask#34", createdMs: at, closed: true }],
+      events: [
+        {
+          task: STEP,
+          kind: STATUS_CHANGED,
+          status: "BLOCKED",
+          earliestMs: at,
+          latestMs: at,
+        },
+      ],
+    })
+  );
+  expect(goal.openAsks).toEqual([]);
+  expect(goal.steps[0]?.blockedMs).toBeNull();
+  expect(goal.waits).toContainEqual({ id: GOAL, atMs: at });
+  expect(goal.waits).toContainEqual({ id: STEP, atMs: at });
 });

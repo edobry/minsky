@@ -11,6 +11,39 @@ branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
 answers that there is no pull request; a lookup or a file list that GitHub does not give refuses
 (below). Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
 
+## Catch a missing section before publication
+
+Follow `/prepare-pr` §3 before creation and every replacement. The read-only
+`scripts/check-pr-execution-evidence.ts` calls `checkExecutionEvidence` on the
+proposed title and full body with the actual files. Before merge, use its
+`merge` mode to read the stored body and current file list. Compare the whole
+diff and passing results for every required file and branch. A marker is a
+format check. It cannot certify a run.
+
+On create, integrate the current base and check the published branch. Include
+the returned `preflightLine` as the first input line, followed by a newline and
+the exact checked body. After the last push the GitHub adapter compares both
+live refs, repository, branch names, final title, description and draft flag.
+It rejects drift before sending a creation request and strips the local line
+on a match. The successful create result and the review Ask also carry the
+clean description. Legacy callers without the line retain their existing behavior.
+The check does not lock either remote branch. Reconcile the actual PR after
+creation. Changed inputs confer no exception and a failed lookup proves nothing.
+
+Only a known missing marker on the pre-tool merge denial carries
+`MERGE_EVIDENCE`. Verify the merge had no effect. Correct the evidence alone,
+then read it back on the same PR and head. Confirm actual passing runs.
+An unanswered lookup is a different failure. First verify the live PR, head and
+files once GitHub answers. Neither the presence nor absence of a code grants
+permission.
+
+In either case, retry without asking only after confirming the attempted merge
+wrote nothing and had no other effect. Verify caller, owner, target, revision
+and current inputs. Scope must be unchanged and authority valid and unspent.
+Rerun every original check including review and CI. Reconcile uncertain writes
+before acting. Stop on permission denial or doubt and diagnose repeated errors.
+The title exception requires separate operator permission and the follow-up task.
+
 ## A pull request GitHub did not answer about
 
 The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge

@@ -30,8 +30,10 @@
  * machine can clear the variables, use the local Cockpit or write into a
  * chat's file.
  */
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { withStoredCodexReply, type SynchronizeCodex } from "@minsky/domain/ask/stored-codex-reply";
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
-import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
+import { BLOCKING_WAIT_KEY, EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
 import { OPEN_ASK_STATES } from "@minsky/domain/ask/state-machine";
 import {
@@ -39,6 +41,8 @@ import {
   hasNumberedParts,
   checkTheRequest,
   judgeTypedAnswer,
+  judgeCodexReply,
+  type StoredCodexReply,
   type TypedAnswerRefusal,
   type TypedAnswerRequest,
   type TypedAnswerVerdict,
@@ -54,44 +58,54 @@ import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/ch
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import { log } from "@minsky/shared/logger";
 import { z } from "zod";
+import { entityToMinskyUri } from "../../../cockpit/web/lib/entity-codec";
 
 export const OPERATOR = "operator";
 
+const CODEX_REPLY_LIMIT =
+  "No supported reply was found in a stored Codex conversation or a local Claude chat. ";
+const KEEP_ORIGINAL_ASK =
+  "Do not retry without `chat` and `quote`, answer as the agent or file another Ask.";
+
 /** The part of the `asks.respond` text that says how an answer typed in a chat is recorded. */
 export const TYPED_WORDS_HELP =
-  "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
-  "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
-  "file, among those a person sent after the ask, and reads the whole message. If it " +
-  "clearly answers the ask, the answer is recorded as the operator's, with the question " +
-  "and his message side by side, and he need not answer on the ask again. Otherwise " +
-  "(not found, a question, a no or a condition on an approval, a part of the message that " +
-  "is not known, no option named) nothing is recorded, the ask stays open and the result " +
-  "says why; then ask him once more, in one line. " +
-  'A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ' +
-  "with a call of its own. Only the part whose number is that of the chat's numbered question " +
-  "naming this ask (by a link, its short number or its exact title) is read, alone and by the " +
-  "same rules. If that tie is not certain, or words before the first number or after the last " +
-  "answer may be meant for every part, nothing is recorded. " +
-  "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
-  "never as the operator's, and opens no guard; from the chat that filed the ask for the " +
-  "operator it is refused and nothing is recorded. " +
-  "This refusal works only when Minsky stored which chat filed the ask. An ask without that, " +
-  "as one filed in a terminal, is not protected: a plain answer from the filing chat closes " +
-  "it under the agent's id.";
+  "For Codex Desktop, require current capture of the stored transcript. Show the exact question with its Ask link " +
+  "alone, then quote the whole direct composer reply. Only one simple answer to an unchanged " +
+  "Ask with options can count. Queued, relayed or unverified input leaves the Ask open. " +
+  `Without that evidence, show the original Ask in Cockpit. ${
+    KEEP_ORIGINAL_ASK
+  } For a Claude reply, pass \`chat\` (its id), \`quote\` (some of his exact ` +
+  `words) and, when the ask has options, \`option\`. Minsky finds the message in the chat's ` +
+  `file, among those a person sent after the ask, and reads the whole message. If it ` +
+  `clearly answers the ask, the answer is recorded as the operator's, with the question ` +
+  `and his message side by side, and he need not answer on the ask again. Otherwise ` +
+  `(not found, a question, a no or a condition on an approval, a part of the message that ` +
+  `is not known, no option named) nothing is recorded, the ask stays open and the result ` +
+  `says why. For \`no-chat-file\`, show the operator the Cockpit link in the notice. ` +
+  `A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ` +
+  `with a call of its own. Only the part whose number is that of the chat's numbered question ` +
+  `naming this ask (by a link, its short number or its exact title) is read, alone and by the ` +
+  `same rules. If that tie is not certain, or words before the first number or after the last ` +
+  `answer may be meant for every part, nothing is recorded. ` +
+  `Without \`chat\` and \`quote\`, an agent's answer is recorded under the agent's own id, ` +
+  `never as the operator's, and opens no guard; from the chat that filed the ask for the ` +
+  `operator it is refused and nothing is recorded. ` +
+  `This refusal works only when Minsky stored which chat filed the ask. An ask without that, ` +
+  `as one filed in a terminal, is not protected: a plain answer from the filing chat closes ` +
+  `it under the agent's id.`;
 
 /** The parameters of `asks.respond` that name an answer typed in a chat. */
 export const typedWordsParams = {
   chat: {
     schema: z.string().trim().min(1),
     description:
-      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
-      "Minsky then finds his words in that chat's file and records the answer as his.",
+      "ID of the Claude chat or stored Codex Desktop conversation. Give it with `quote`. Codex requires current capture and a verified direct composer reply.",
     required: false,
   },
   quote: {
     schema: z.string().trim().min(1),
     description:
-      "Some of the operator's exact words from that chat, in whole words. They only find his " +
+      "Give the whole Codex reply or some exact words from Claude, in whole words. They only find his " +
       "message, which must be newer than the ask and its last change. Whether it answers the " +
       "ask is read from the whole message, not from this part.",
     required: false,
@@ -182,7 +196,7 @@ export type RespondToAskResult = {
   ask: Ask;
   /** Set when an agent answered: whose answer was recorded, and what it does not do. */
   notice?: string;
-  /** `false` when nothing was recorded and the ask is still open. Absent otherwise. */
+  /** `false` when this attempt recorded nothing. Another reply may already have closed the Ask. */
   recorded?: false;
   /** Why nothing was recorded. */
   refusal?: TypedAnswerRefusal | "asker-answers-itself";
@@ -311,6 +325,8 @@ export async function respondAsCaller(
 
 /** What the lookup of typed words needs from outside. Injected, so a test reads no real chat. */
 export interface TypedAnswerDeps {
+  /** The transcript store alone can supply Codex evidence. Null means that it declined. */
+  codex?: StoredCodexReply | null;
   /** The lines of each file of a chat, or null when it has none. May throw. */
   readChat(chat: string): readonly (readonly unknown[])[] | null;
   sleep(ms: number): Promise<void>;
@@ -389,6 +405,14 @@ export function refuseStrayTypedParams(params: {
 /** What his answer was judged against. An ask that differs in any of it is another question. */
 const asItStood = (ask: Ask): string =>
   JSON.stringify([
+    ask.id,
+    ask.projectId,
+    ask.parentTaskId,
+    ask.parentSessionId,
+    ask.contextRefs ?? null,
+    ask.filedByAgentId,
+    ask.routingTarget,
+    ask.metadata?.[BLOCKING_WAIT_KEY] ?? null,
     ask.state,
     ask.kind,
     ask.title,
@@ -456,6 +480,101 @@ async function otherAsksMeant(
   }
 }
 
+type RecordedWords = TypedAnswerRequest & { id: string; recordedBy: string };
+
+/** An existing Codex row can never fall back to another source for its answer. */
+export function respondFromStoredCodex(
+  db: PostgresJsDatabase,
+  params: RecordedWords,
+  synchronize?: SynchronizeCodex
+) {
+  return withStoredCodexReply(
+    db,
+    params.chat.trim(),
+    params.id,
+    (repo, codex) =>
+      respondWithTypedWords(repo, params, { codex, readChat: () => null, sleep: async () => {} }),
+    synchronize
+  );
+}
+
+export type ChatLookup = Pick<TypedAnswerDeps, "readChat" | "sleep">;
+
+export async function respondFromTranscript(
+  repo: AskRepository,
+  params: RecordedWords,
+  db: PostgresJsDatabase | null,
+  synchronize?: SynchronizeCodex,
+  lookup?: ChatLookup
+) {
+  const stored = db ? await respondFromStoredCodex(db, params, synchronize) : null;
+  if (stored) return stored;
+  // File readers supply only the transcript and clock. The store owns Codex evidence.
+  const deps = lookup
+    ? { readChat: lookup.readChat, sleep: lookup.sleep }
+    : machineTypedAnswerDeps();
+  return respondWithTypedWords(repo, params, deps);
+}
+
+/**
+ * Re-read the Ask after an awaited lookup so a closed, edited, or unreadable
+ * Ask is never reported as still open or prompted again (mt#6916).
+ */
+async function reconcileAfterLookup(
+  repo: AskRepository,
+  ask: Ask,
+  original: string
+): Promise<RespondToAskResult | null> {
+  let current: Ask | null;
+  try {
+    current = await repo.getById(ask.id);
+  } catch (err) {
+    log.warn("asks.respond: could not re-read Ask after typed lookup", {
+      askId: ask.id,
+      error: getLoggableErrorSummary(err),
+    });
+    return {
+      ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. Current Ask state could not be verified after lookup. " +
+        "Do not treat it as open, prompt again, or act on this reply.",
+    };
+  }
+  if (!current || current.id !== ask.id) {
+    return {
+      ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The original Ask could not be verified after lookup. " +
+        "Do not treat it as open, prompt again, or act on this reply.",
+    };
+  }
+  if (current.state !== "suspended") {
+    return {
+      ask: current,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        `Nothing was recorded. The Ask is already in "${current.state}" state. ` +
+        "Do not prompt again, overwrite the recorded outcome, or act on this late reply.",
+    };
+  }
+  if (asItStood(current) !== original) {
+    return {
+      ask: current,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The Ask changed while Minsky looked up the reply. " +
+        "Do not prompt again or act on these words. Check the original Ask by ID.",
+    };
+  }
+  return null;
+}
+
 /**
  * Record an answer the operator typed in a chat, if Minsky finds his words there.
  *
@@ -465,7 +584,7 @@ async function otherAsksMeant(
  */
 export async function respondWithTypedWords(
   repo: AskRepository,
-  params: TypedAnswerRequest & { id: string; recordedBy: string },
+  params: RecordedWords,
   deps: TypedAnswerDeps
 ): Promise<RespondToAskResult> {
   refuseStrayTypedParams(params);
@@ -476,8 +595,25 @@ export async function respondWithTypedWords(
       `asks.respond: Ask is in "${ask.state}" state — only "suspended" Asks can be responded to.`
     );
   }
+  // Capture the original values before any lookup, even if a repository reuses the object.
+  const original = asItStood(ask);
+  const recheck = () => reconcileAfterLookup(repo, ask, original);
   const request = { ...params, chat: params.chat.trim() };
   const open = (verdict: Refused, others: AskTheWordsMayAnswer[] = []): RespondToAskResult => {
+    if (verdict.refusal === "no-chat-file" || deps.codex !== undefined) {
+      // The missing file does not identify the client. Link only the stored Ask.
+      const link = entityToMinskyUri("ask", ask.id);
+      return {
+        ask,
+        recorded: false,
+        refusal: verdict.refusal,
+        notice: `Nothing was recorded and the ask is still open. ${
+          deps.codex !== undefined ? `${verdict.why} ` : CODEX_REPLY_LIMIT
+        }Please have the operator answer [${ask.shortId ?? "the original Ask"}](${link}) in Cockpit. ${
+          KEEP_ORIGINAL_ASK
+        }`,
+      };
+    }
     const { blocked } = verdict;
     // The refusal stands either way. With another ask in question, only its reason is worded anew.
     const why =
@@ -512,35 +648,38 @@ export async function respondWithTypedWords(
 
   const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
   let waited = 0;
-  let verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
-  while (
-    !verdict.accepted &&
-    MAY_STILL_ARRIVE.includes(verdict.refusal) &&
-    waited < (deps.waitMs ?? LOOK_FOR_MS)
-  ) {
-    await deps.sleep(everyMs);
-    waited += everyMs;
+  let verdict: TypedAnswerVerdict;
+  if (deps.codex !== undefined) {
+    verdict = judgeCodexReply(ask, request, deps.codex, params.recordedBy);
+  } else {
     verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+    const changed = await recheck();
+    if (changed) return changed;
+    while (
+      !verdict.accepted &&
+      MAY_STILL_ARRIVE.includes(verdict.refusal) &&
+      waited < (deps.waitMs ?? LOOK_FOR_MS)
+    ) {
+      await deps.sleep(everyMs);
+      waited += everyMs;
+      verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+      const changedDuringWait = await recheck();
+      if (changedDuringWait) return changedDuringWait;
+    }
   }
   if (!verdict.accepted) {
     const { blocked } = verdict;
-    return open(verdict, blocked ? await otherAsksMeant(repo, ask, request.chat, blocked) : []);
+    const others = blocked ? await otherAsksMeant(repo, ask, request.chat, blocked) : [];
+    if (blocked || deps.codex !== undefined) {
+      const changed = await recheck();
+      if (changed) return changed;
+    }
+    return open(verdict, others);
   }
 
-  // The look can take most of a minute. Read the ask again right before the
-  // write: if it was changed or closed meanwhile, his words were judged against
-  // a question that is no longer the one on the ask.
-  const now = await repo.getById(params.id);
-  if (!now || now.state !== "suspended" || asItStood(now) !== asItStood(ask)) {
-    return {
-      ask: now ?? ask,
-      recorded: false,
-      refusal: "ask-changed",
-      notice:
-        "Nothing was recorded. The ask was changed or closed while Minsky looked for his " +
-        "words, so they were not judged against the ask as it stands now. Read the ask again. " +
-        "If it is still open, he has to answer it as it stands: ask him once more, in one line.",
-    };
+  if (deps.codex !== undefined) {
+    const changed = await recheck();
+    if (changed) return changed;
   }
 
   const { ask: closed } = await respondAndCloseAsk(repo, {

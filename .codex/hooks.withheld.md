@@ -2,7 +2,12 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 92 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 97 hook entries. `.codex/hooks.json` has 40 of them.
+The Codex list has 43 registrations. Some checks use several tool matchers.
+This includes 1 Codex-only registration outside the Claude count.
+- PreToolUse · `block-github-mcp-pr-writes` · `mcp__codex_apps__github__create_pull_request`, `mcp__codex_apps__github__convert_pull_request_to_draft`, `mcp__codex_apps__github__update_pull_request`, `mcp__codex_apps__github__merge_pull_request`, `mcp__codex_apps__github__add_review_to_pr`
+
+Listing is separate from trust. Review new entries in Codex with `/hooks`.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -31,6 +36,9 @@ These were on. They cannot do their job on Codex, so no check is lost.
 - SessionEnd: `transcript-ingest-on-session-end`
   - Why: The worker it starts finds nothing: transcript ingest reads only Claude Code conversations.
   - What it needs: Transcript ingest that reads Codex conversations.
+- PostToolUse: `cloud-key-tool` on `session_tailnet_key`
+  - Why: Only a Claude cloud machine uses the reply. Codex must refuse the call before it runs.
+  - What it needs: A cloud environment with a verified way to keep the key out of the conversation.
 
 ## Never
 
@@ -50,15 +58,10 @@ None.
 
 For each of these: nobody has decided to run this on Codex. An entry added to Claude's list lands here.
 
-The `dispatch-*` entries run every check registered with the guard dispatcher, among them the
-ones against printing secret files and against killing many processes. None of those checks
-runs on Codex.
-
 - PreToolUse: `warn-main-workspace-mutation` on `Bash`
 - PreToolUse: `gate-walk-provenance` on `session_pr_merge`
 - PreToolUse: `dispatch-pretooluse` on `Agent` (whether its matcher fires on Codex is not known)
 - PreToolUse: `gate-walk-provenance` on `Bash`, `session_exec`
-- PreToolUse: `dispatch-pretooluse` on `Bash`, `session_exec`
 - PreToolUse: `block-subagent-bypass-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `gate-walk-provenance` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `require-checks-on-bypass-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
@@ -67,15 +70,12 @@ runs on Codex.
 - PreToolUse: `block-out-of-band-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `ask-permission-bridge` on `Bash`, `session_exec`
 - PreToolUse: `record-connector-call` on `tasks_dispatch`, `tasks_dispatch-recover`, `tasks_dispatch_recover`
-- PreToolUse: `dispatch-pretooluse` on `tasks_create`
 - PreToolUse: `warn-peer-task-activity` on `tasks_spec_patch`
 - PreToolUse: `dispatch-pretooluse` on `tasks_spec_patch`, `tasks_edit`, `tasks_spec_search_replace`
-- PreToolUse: `dispatch-pretooluse` on `Read`, `Grep`, `session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`
 - PreToolUse: `warn-peer-task-activity` on `tasks_status_set`
 - PreToolUse: `warn-stale-forward-reference` on `tasks_status_set`
 - PreToolUse: `dispatch-pretooluse` on `session_commit`, `session_pr_create`, `session_pr_edit`
 - PreToolUse: `coverage-claim-path-detector` on `session_search_replace`, `session_edit_file`, `session_write_file`, `Edit`, `Write`
-- PreToolUse: `dispatch-intent-write-gate` on `session_apply_post_merge_state_sync`, `session_cleanup`, `session_commit`, `session_delete`, `session_edit-file`, `session_migrate`, `session_migrate-backend`, `session_repair`, `session_start`, `session_update`, `session_pr_approve`, `session_pr_check_run_submit`, `session_pr_close`, `session_pr_create`, `session_pr_edit`, `session_pr_review_dismiss`, `session_pr_review_thread_resolve`, `session_write_file`, `session_delete_file`, `session_create_directory`, `session_edit_file`, `session_search_replace`, `session_move_file`, `session_rename_file`
 - PreToolUse: `inject-success-criteria` on `session_pr_create`
 - PreToolUse: `dispatch-pretooluse` on `session_pr_create`
 - PreToolUse: `record-conversation-run-state` on `*`
@@ -98,6 +98,7 @@ runs on Codex.
 - PostToolUse: `drive-ready-to-implementation` on `tasks_status_set`
 - PostToolUse: `unowned-finding-scan` on `tasks_status_set`
 - PostToolUse: `record-conversation-run-state` on `*`
+- PostToolUse: `duplicate-check-result` on `tasks_create`
 - UserPromptSubmit: `dispatch-userpromptsubmit`
 - UserPromptSubmit: `record-conversation-run-state`
 - UserPromptSubmit: `compose-step`
@@ -107,16 +108,23 @@ runs on Codex.
 
 ## Narrower than Claude
 
-These run on Codex, but for fewer tools than on Claude.
+These entries cover fewer tools or checks. The list alone cannot establish enforcement.
+
+- `dispatch-pretooluse` selects seven reviewed checks for Codex. Sharing a matcher with
+  one of them does not turn on any of the other dispatcher checks.
+- The write gate needs a worker identity field, a resolvable workspace and a current
+  declaration. It does not authenticate the worker or constrain arbitrary shell writes.
 
 - PreToolUse: `require-session-for-main-workspace-edits`: Codex has no tool named `NotebookEdit`
-- PreToolUse: `check-generated-file-edit`: not turned on for `session_edit-file`, `session_move_file`, `session_rename_file`, `session_delete_file`
+- PreToolUse: `standing-goal`: not turned on for `Agent`, `Task`
+- PreToolUse: `dispatch-pretooluse`: Codex has no tool named `Read`, `Grep`
 - PostToolUse: `two-strikes-record`: Codex has no tool named `Read`, `Grep`, `Glob`
 
 Not run, so not certain:
 
 - `session_edit_file` and `session_edit-file`: Codex turns `-` into `_`, and when two names
-  become equal it adds a hash to both. The matchers that name `session_edit_file` may miss both.
+  become equal it can add a suffix to both. The generated-file and worker checks accept
+  twelve hexadecimal digits after `session_edit_file_`. Other checks may miss these names.
 - With a model name Codex does not know, file edits go through the shell. Hooks see `Bash`, and
   no edit hook runs.
 - The `mcp__github__` matchers match only where a server named `github` is configured.

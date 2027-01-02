@@ -47,7 +47,7 @@ chat, which is ephemeral and contradictable.
 
 - The batch pass and the consume-before-mint pass are the two passes above.
 - `guessed-session-path-guard.md` — root-tier sibling.
-- `CLAUDE.md §Sequence Dependent Tool Calls` — the rule this enforces ("Never construct an
+- `.minsky/rules/sequence-dependent-tool-calls.mdc` — the rule this enforces ("Never construct an
   identifier").
 
 ## The consume-before-mint pass carries an EXISTENCE discriminator

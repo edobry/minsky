@@ -58,8 +58,13 @@ export class FakeSessionProvider implements SessionProviderInterface {
     }
   }
 
+  /** The fake task writer must read these rows without yielding before its write. */
+  workspaceSnapshot(): readonly SessionRecord[] {
+    return Array.from(this.store.values());
+  }
+
   async listSessions(options?: SessionListOptions): Promise<SessionRecord[]> {
-    let results = Array.from(this.store.values());
+    let results = [...this.workspaceSnapshot()];
 
     if (options?.taskId) {
       let normalizedTaskId: string;

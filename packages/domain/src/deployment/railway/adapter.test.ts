@@ -238,6 +238,67 @@ describe("notBefore bound on deployment waits (mt#3890)", () => {
     return Promise.resolve();
   }
 
+  test.each([true, false])(
+    "chunks a long interval and stops at the shared deadline (acquire first: %s)",
+    async (acquireFirst) => {
+      const adapter = new RailwayDeploymentAdapter({
+        projectId: "p",
+        environmentId: "e",
+        serviceId: "s",
+      });
+      const interval = 2_147_484;
+      const maxDelay = 2_147_483_647;
+      const intervalMs = interval * 1000;
+      let elapsed = 0;
+      const sleeps: number[] = [];
+      const queries: string[] = [];
+      const building = node(MERGE, "fresh", "BUILDING");
+
+      const result = await adapter.waitForLatestDeployment(
+        { notBefore: MERGE, pollIntervalSeconds: interval, timeoutSeconds: interval + 5 },
+        {
+          now: () => elapsed,
+          sleep: async (ms) => {
+            sleeps.push(ms);
+            elapsed += ms;
+          },
+          getValidRailwayToken: async () => "fake",
+          fetchDeployments: async () => {
+            queries.push("latest");
+            return [acquireFirst && elapsed === 0 ? node(STALE) : building];
+          },
+          fetchDeploymentById: async (id) => {
+            queries.push(id);
+            return elapsed > intervalMs ? node(MERGE, id) : building;
+          },
+        }
+      );
+
+      expect(sleeps).toEqual([maxDelay, intervalMs - maxDelay, 5000]);
+      expect(queries).toEqual(["latest", acquireFirst ? "latest" : "fresh", "fresh"]);
+      expect(result.status).toBe("SUCCESS");
+    }
+  );
+
+  test("limits the acquisition sleep to the remaining budget", async () => {
+    let elapsed = 750;
+    const wait = acquireDeploymentAtOrAfter({
+      fetchNewest: async () => node(STALE),
+      notBeforeMs: Date.parse(MERGE),
+      notBefore: MERGE,
+      timeoutSeconds: 1,
+      deadlineMs: 1000,
+      now: () => elapsed,
+      sleep: async (ms) => {
+        elapsed += ms;
+      },
+      pollIntervalMs: 2_147_484_000,
+    });
+
+    await expect(wait).rejects.toThrow(NoDeploymentSinceError);
+    expect(elapsed).toBe(1000);
+  });
+
   describe("parseNotBefore", () => {
     test("returns null when unset, so legacy callers keep the old behavior", () => {
       expect(parseNotBefore(undefined)).toBeNull();

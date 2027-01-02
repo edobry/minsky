@@ -336,8 +336,21 @@ describe("PerTurnEmbeddingPipeline (vector-only backfill)", () => {
         embedding: null,
       },
     ]);
-    const result = await makePipeline(db, makeFakeEmbeddingService(), 2).run();
+    const operations: (string | undefined)[] = [];
+    const embedding = makeFakeEmbeddingService();
+    const result = await makePipeline(
+      db,
+      {
+        ...embedding,
+        generateEmbeddings(contents, operation) {
+          operations.push(operation);
+          return embedding.generateEmbeddings(contents, operation);
+        },
+      },
+      2
+    ).run();
 
+    expect(operations).toEqual(["transcript-turns", "transcript-turns"]);
     expect(result.turnsScanned).toBe(3);
     expect(result.turnsEmbedded).toBe(3);
     // 3 candidates, batchSize 2 → 2 generateEmbeddings calls (batches of 2 + 1).

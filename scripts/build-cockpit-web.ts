@@ -10,17 +10,17 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-import { createStagingFolder, publishBuild } from "./lib/publish-build";
+import { createStagingFolder, PAGE_FOLDER, publishBuild } from "./lib/publish-build";
 import { run } from "./lib/run-build-step";
 
 const ROOT = join(import.meta.dir, "..");
 /** Where a Cockpit that runs from the checkout looks for its page. */
-export const PAGE_FOLDER = "src/cockpit/web/dist";
+export { PAGE_FOLDER };
 
 const vite = (root: string, args: string[]) => run(root, ["bun", "run", "vite", "build", ...args]);
 
-export function buildPage(root: string, outDir: string): void {
-  vite(root, ["--outDir", outDir, "--emptyOutDir"]);
+export function buildPage(root: string, outDir: string, manifest?: string): void {
+  vite(root, ["--outDir", outDir, "--emptyOutDir", ...(manifest ? ["--manifest", manifest] : [])]);
 }
 
 if (import.meta.main) {

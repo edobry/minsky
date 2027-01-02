@@ -20,13 +20,22 @@
 // @see mt#2687 — this migration
 
 import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { ClaudeHookInput } from "./types";
 import type { DispatchContext } from "./registry";
 import { GUARD_REGISTRY, getGuardsForEvent } from "./registry";
 import { hookChildEnv } from "./hook-child-env";
+import { REGISTRATIONS } from "./test-support/registered-hooks";
 
 /** Shared literal — the lifecycle event these fixtures all target. */
 const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit";
@@ -46,6 +55,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       "inject-prod-state",
       // mt#3997 — registered immediately before inject-dispatch-watchdog
       "inject-memory-capture",
+      // mt#7045 — a new injector, kept with its family.
+      "cloud-reconnect",
       "inject-dispatch-watchdog",
       // mt#3564 — registered immediately before memory-search. Not part of the
       // Phase 2a/2b legacy-settings.json migration this test otherwise pins
@@ -162,10 +173,11 @@ async function invokeHookCli(
   // assignable to Record<string, unknown>), and no caller passes extra keys — the
   // body only JSON-stringifies this onto the child's stdin. mt#2900.
   input: ClaudeHookInput,
-  env: Record<string, string> = {}
+  env: Record<string, string> = {},
+  args: string[] = []
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const hookPath = new URL(hookFilename, import.meta.url).pathname;
-  const proc = Bun.spawn(["bun", "run", hookPath], {
+  const hookPath = isAbsolute(hookFilename) ? hookFilename : join(import.meta.dir, hookFilename);
+  const proc = Bun.spawn(["bun", "run", hookPath, ...args], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -185,6 +197,8 @@ async function invokeHookCli(
     new Response(proc.stderr).text(),
   ]);
   const exitCode = await proc.exited;
+  // Every silent case must distinguish a successful invocation from a failed launch.
+  expect(exitCode).toBe(0);
   return { exitCode, stdout, stderr };
 }
 
@@ -223,6 +237,28 @@ function makeTmpDir(prefix: string): string {
   return dir;
 }
 
+// The skill staleness hook closes over a fixed diagnostic path, even for silent inputs.
+// Stage the same source for run() and the CLI, relocating only that constant.
+// Verify the binding before either entry point can write or rotate anything.
+function stageDiagnosticHook(filename: string, originalLog: string) {
+  const home = makeTmpDir("phase2b-hook-");
+  const hooks = join(home, ".minsky", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  for (const dependency of ["node_modules", "packages"]) {
+    symlinkSync(join(import.meta.dir, "../..", dependency), join(home, dependency), "dir");
+  }
+  symlinkSync(join(import.meta.dir, "types.ts"), join(hooks, "types.ts"));
+
+  const path = join(hooks, filename);
+  const log = join(home, "diagnostic.log");
+  const source = readFileSync(join(import.meta.dir, filename), "utf8");
+  const binding = `export const LOG_PATH = ${JSON.stringify(originalLog)};`;
+  const parts = source.split(binding);
+  expect(parts).toHaveLength(2);
+  writeFileSync(path, parts.join(`export const LOG_PATH = ${JSON.stringify(log)};`));
+  return { path, log, home };
+}
+
 /** Shared test title for the override-audit-line parity shape (4 hooks reuse it). */
 const OVERRIDE_PARITY_TITLE =
   "override audit line matches between run() and CLI (timestamp-normalized)";
@@ -240,16 +276,24 @@ afterEach(() => {
 
 describe("Phase 2b parity: auto-session-title", () => {
   test("dispatcher run() and CLI produce the same sessionTitle for the same label file content", async () => {
-    const { run } = await import("./auto-session-title");
+    const { run, sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
 
-    const cliSessionId = "parity-auto-title-cli";
-    const runSessionId = "parity-auto-title-run";
-    const label = { taskId: "mt#9999", title: "Parity fixture" };
-    // The guard titles a conversation at most once (mt#5289); these ids are fixed.
-    rmSync(`/tmp/claude-session-title-applied-${cliSessionId}`, { force: true });
-    rmSync(`/tmp/claude-session-title-applied-${runSessionId}`, { force: true });
-    writeFileSync(`/tmp/claude-session-label-${cliSessionId}.json`, JSON.stringify(label));
-    writeFileSync(`/tmp/claude-session-label-${runSessionId}.json`, JSON.stringify(label));
+    // The hook prefixes the same id differently for labels and at-most-once markers.
+    // A slash in the id puts both kinds of file under private directories (mt#6228).
+    const labelPrefix = dirname(sessionLabelPath("/"));
+    const labelDir = mkdtempSync(`${labelPrefix}phase2b-`);
+    tmpDirs.push(labelDir);
+    const fixtureId = labelDir.slice(labelPrefix.length);
+    const markerDir = titleAppliedMarkerPath(fixtureId);
+    // Only register the marker directory for cleanup if we created it exclusively.
+    mkdirSync(markerDir, { mode: 0o700 });
+    tmpDirs.push(markerDir);
+
+    const cliSessionId = `${fixtureId}/cli`;
+    const runSessionId = `${fixtureId}/run`;
+    const label = JSON.stringify({ taskId: "mt#9999", title: "Parity fixture" });
+    writeFileSync(sessionLabelPath(cliSessionId), label);
+    writeFileSync(sessionLabelPath(runSessionId), label);
 
     const cliResult = await invokeHookCli(
       "auto-session-title.ts",
@@ -397,15 +441,64 @@ describe("Phase 2b parity: inject-dispatch-watchdog", () => {
 // ---------------------------------------------------------------------------
 
 describe("Phase 2b parity: memory-search", () => {
-  test("both silent on a trivial (affirmative) prompt", async () => {
-    const { run } = await import("./memory-search");
-    const input = makeInput({ prompt: "ok" } as Partial<ClaudeHookInput>);
-
-    const cliResult = await invokeHookCli(
-      "memory-search.ts",
-      input as ClaudeHookInput & Record<string, unknown>
+  test("only the tracked argument identifies Claude on the prompt dispatcher", async () => {
+    const home = realpathSync(makeTmpDir("phase2b-client-"));
+    const hooks = join(home, ".claude", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    for (const dir of ["node_modules", "packages"]) {
+      symlinkSync(join(import.meta.dir, "../..", dir), join(home, dir), "dir");
+    }
+    for (const dep of ["types.ts", "cloud-join-message.ts"]) {
+      symlinkSync(join(import.meta.dir, dep), join(hooks, dep));
+    }
+    // Keep the real entry and local writer. Route only a made-up trivial prompt to
+    // this guard instead of invoking the other guards or any telemetry provider.
+    for (const file of ["dispatch-userpromptsubmit.ts", "memory-search.ts"]) {
+      writeFileSync(join(hooks, file), readFileSync(join(import.meta.dir, file)));
+    }
+    writeFileSync(
+      join(hooks, "dispatcher.ts"),
+      `import { run } from "./memory-search";
+       export async function runDispatcher(event, {readInputFn}) {
+         await run(await readInputFn(), ${JSON.stringify(makeCtx())}, {
+           emit: async () => {},
+           spawn: () => { throw new Error("unexpected lookup") }
+         });
+       }`
     );
-    const outcome = await run(input, makeCtx());
+    const registered = REGISTRATIONS.find(
+      (item) =>
+        item.event === USER_PROMPT_SUBMIT_EVENT && item.hook === "dispatch-userpromptsubmit.ts"
+    );
+    if (!registered) throw new Error("Missing prompt dispatcher");
+    const [file, ...args] = registered.command.split(" ");
+    expect(file?.replace("$CLAUDE_PROJECT_DIR", home)).toBe(join(hooks, registered.hook));
+    expect(args).toEqual(["--minsky-claude-entry"]);
+    const input = { ...makeInput({ prompt: "ok" }), client: "antigravity" };
+    const env = { HOME: home, MINSKY_STATE_DIR: home, MINSKY_CLIENT: "claude-code" };
+    for (const flags of [args, [], [...args, "extra"]]) {
+      const result = await invokeHookCli(join(hooks, registered.hook), input, env, flags);
+      expect(result.stdout.trim()).toBe("");
+    }
+    const log = readFileSync(join(home, "memory-search", "diagnostics.jsonl"), "utf8");
+    const labels = log
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).client);
+    expect(labels).toEqual(["claude-code", "unknown", "unknown"]);
+  });
+
+  test("both silent on a trivial (affirmative) prompt", async () => {
+    const { run, memoryLogPath } = await import("./memory-search");
+    // macOS's temp path starts with /var, a symlink. Exercise a trusted physical path.
+    const home = realpathSync(makeTmpDir("phase2b-memory-"));
+    const env = { HOME: home, MINSKY_STATE_DIR: home, BRAINTRUST_API_KEY: "" };
+    // The hook now resolves its log under the per-invocation state directory.
+    const log = join(home, "memory-search", "diagnostics.jsonl");
+    expect(await withEnv(env, () => memoryLogPath())).toBe(log);
+    const input = makeInput({ prompt: "ok" });
+    const cliResult = await invokeHookCli("memory-search.ts", input, env);
+    const outcome = await withEnv(env, () => run(input, makeCtx()));
 
     expect(outcome).toBeNull();
     expect(cliResult.stdout.trim()).toBe("");
@@ -418,13 +511,15 @@ describe("Phase 2b parity: memory-search", () => {
 
 describe("Phase 2b parity: skill-staleness-detector", () => {
   test("both silent when opted out", async () => {
-    const { run, OPT_OUT_ENV } = await import("./skill-staleness-detector");
+    const original = await import("./skill-staleness-detector");
+    const fixture = stageDiagnosticHook("skill-staleness-detector.ts", original.LOG_PATH);
+    const { run, OPT_OUT_ENV, LOG_PATH } = (await import(fixture.path)) as typeof original;
+    expect(LOG_PATH).toBe(fixture.log);
     const input = makeInput();
+    const env = { HOME: fixture.home, [OPT_OUT_ENV]: "1" };
 
-    const cliResult = await invokeHookCli("skill-staleness-detector.ts", input, {
-      [OPT_OUT_ENV]: "1",
-    });
-    const outcome = await withEnv({ [OPT_OUT_ENV]: "1" }, () => run(input, makeCtx()));
+    const cliResult = await invokeHookCli(fixture.path, input, env);
+    const outcome = await withEnv(env, () => run(input, makeCtx()));
 
     expect(outcome).toBeNull();
     expect(cliResult.stdout.trim()).toBe("");

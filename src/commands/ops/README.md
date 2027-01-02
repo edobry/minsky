@@ -98,6 +98,41 @@ does none of this: there a failed attempt waits its interval. One thing did chan
 too: when the adoption sweeper cannot list the tasks, its run now counts as failed
 (`errorCount`, `lastErrorAt`), where it used to count as finished.
 
+## Reading adoption sweeper coverage
+
+A dry run proposes follow-ups without filing them. Check the completion event before
+using the proposal count. A failed positive control stops the sweep before it checks any
+tasks (`adoption_sweeper.run_aborted`).
+
+On a completed sweep, `tasksFound` counts recent DONE tasks. Each falls into one group.
+
+- `specsRead` counts nonblank specs, including ones with no adoption signals.
+- `specsAbsent` counts successful reads with missing, empty or whitespace-only content.
+  These tasks have no signals to check.
+- `specReadFailures` counts failed reads and tasks without a usable ID. Their signals are
+  unknown. `adoption_sweeper.spec_read_failed` reports the totals without task text.
+
+`tasksChecked` equals `specsRead` plus `specsAbsent`. Any failed spec read, unavailable
+source check (`callsiteCheckUnavailableCount`) or failed search for an existing follow-up
+(`followUpLookupUnavailableCount`) produces `adoption_sweeper.run_completed_degraded`.
+The sweep finishes the other checks and Ops records the attempt as failed. Affected
+items are skipped. An unavailable search cannot establish zero consumers, so it never
+justifies a proposal or filing. Check the relevant failure event and the next sweep's
+coverage before treating the results as complete.
+
+The first signal with zero consumers triggers one lookup of existing follow-up titles
+for the sweep. If it fails, `followUpLookupUnavailableCount` counts every affected
+signal. The next sweep checks again. When filing is enabled, Ops reserves each title
+before writing and records the new task ID on success. A lost reply leaves the title
+reserved for the rest of that sweep.
+
+For functions and classes, the search counts imports and identifier references in
+production TypeScript and TSX under `src/` and `packages/*/src/`. It skips declaration
+names, literal text and references inside the matching definition. A separate caller
+in the same file counts. The search cannot distinguish shadowed names or follow
+dynamic lookups. Other signal kinds and the positive control search raw text in all
+`.ts` files under `src/`, including tests.
+
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
@@ -122,14 +157,28 @@ up to three tables in descending order of updates per day, even if none exceeded
 Each entry gives the table name (`table`), `updatesPerDay`, `insertsPerDay` and the
 table's limit (`maxUpdatesPerDay`).
 
-When the job skips the comparison, `too-early` includes only `hours` alongside the mode
-and outcome. `first-reading` and `restarted` carry no comparison figures.
+For table writes, `too-early` includes only `hours` alongside the mode and outcome.
+`first-reading` and `restarted` carry no table comparison figures.
+
+A caller that supplies index readings also gets an `indexes` field on any outcome.
+The scheduled job does not collect these readings. Index figures never trigger task filing.
+`total` and `invalid` describe the supplied snapshot. `compared` counts valid indexes with
+at least five days of comparable history. Of those, `noScans` counts indexes of at least
+40 MiB with zero observed scans. An inactive index may still enforce a constraint.
+
+`largestInvalid`, `largestIdle` and `largestActive` each list up to three indexes, largest
+first. The latter two use the same size and time thresholds. Entries give `table`, `name`,
+`bytes`, `unique`, `constraint`, elapsed `hours` and the change in `scans`. Invalid entries
+have null hours and scans. A conflicting database ID sets `unavailable`. An older snapshot
+sets `stale` and leaves the newer baseline intact. Neither yields a scan comparison.
+Database resets and counter decreases interrupt the window. An individual reset can go
+undetected if the counter catches up between readings.
 
 In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
 becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
 nothing.
 
-It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+The scheduled check covers repeated writes of unchanged rows, whatever the code looks like. It does
 not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
 crash or restore of the database, which resets the counters.
 

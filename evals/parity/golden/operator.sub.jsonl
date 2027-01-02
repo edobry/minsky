@@ -1,0 +1,111 @@
+{"schema":2,"target":{"module":"operator","fn":"sub"},"source":null,"python":"3.13.18","inputs":"10 hand-picked, then 100 generated (fast-check, seed 1769569579)","coverage":null}
+{"args":[{"i":"9007199254740993"},{"i":"1"}],"outcome":{"ok":true,"value":{"i":"9007199254740992"}}}
+{"args":[false,true],"outcome":{"ok":true,"value":{"i":"-1"}}}
+{"args":[{"f":"0.3"},{"f":"0.1"}],"outcome":{"ok":true,"value":{"f":"0.19999999999999998"}}}
+{"args":["ab","b"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"i":"1"}],[{"i":"1"}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'list' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[{"i":"1"},{"i":"2"}]},{"s":[{"f":"1"}]}],"outcome":{"ok":true,"value":{"s":[{"i":"2"}]}}}
+{"args":[{"z":[{"i":"1"},{"i":"2"}]},{"s":[{"i":"2"}]}],"outcome":{"ok":true,"value":{"z":[{"i":"1"}]}}}
+{"args":[{"s":[{"i":"1"}]},{"i":"1"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'set' and 'int'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[null,null],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'NoneType' and 'NoneType'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"1.5"},{"i":"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}],"outcome":{"ok":false,"error":{"type":"OverflowError","message":"int too large to convert to float","mro":["OverflowError","ArithmeticError","Exception","BaseException"]}}}
+{"args":[{"i":"9007199254740991"},true],"outcome":{"ok":true,"value":{"i":"9007199254740990"}}}
+{"args":[true,{"i":"-165"}],"outcome":{"ok":true,"value":{"i":"166"}}}
+{"args":[{"i":"999"},{"i":"218"}],"outcome":{"ok":true,"value":{"i":"781"}}}
+{"args":[false,{"f":"-7e-323"}],"outcome":{"ok":true,"value":{"f":"7e-323"}}}
+{"args":[{"z":["MI6"]},{"s":["",null,{"t":[true,"NmwB"]}]}],"outcome":{"ok":true,"value":{"z":["MI6"]}}}
+{"args":[false,{"i":"996"}],"outcome":{"ok":true,"value":{"i":"-996"}}}
+{"args":[{"f":"0.02207996"},{"f":"-8e-323"}],"outcome":{"ok":true,"value":{"f":"0.02207996"}}}
+{"args":[{"i":"-20"},{"i":"-3"}],"outcome":{"ok":true,"value":{"i":"-17"}}}
+{"args":[{"z":[{"b":"870d72"}]},{"s":[null,true]}],"outcome":{"ok":true,"value":{"z":[{"b":"870d72"}]}}}
+{"args":["0",""],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"488.279296875"},{"i":"924"}],"outcome":{"ok":true,"value":{"f":"-435.720703125"}}}
+{"args":[{"f":"-2.5"},true],"outcome":{"ok":true,"value":{"f":"-3.5"}}}
+{"args":[true,{"i":"9223372036854775811"}],"outcome":{"ok":true,"value":{"i":"-9223372036854775810"}}}
+{"args":[{"f":"6.004215425445486e-274"},false],"outcome":{"ok":true,"value":{"f":"6.004215425445486e-274"}}}
+{"args":[true,{"i":"-544"}],"outcome":{"ok":true,"value":{"i":"545"}}}
+{"args":[{"d":[[{"i":"-547"},[{"t":["\u00a0",null,false]},[{"i":"9223372036854775806"},{"z":[false]},""]]],[{"i":"-979790567397"},true]]},{"t":[[null,{"i":"5976262531287051386967642381787046708231"},false,{"t":[null]}],{"f":"48.07581"}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[false,{"i":"-132"}],"outcome":{"ok":true,"value":{"i":"132"}}}
+{"args":[true,{"i":"9223372036854775809"}],"outcome":{"ok":true,"value":{"i":"-9223372036854775808"}}}
+{"args":[{"d":[[null,"\udbff\udff1\ud909\udc85"],[{"i":"4"},true]]},[{"f":"-0.015"},{"t":[{"b":"fc5b448a84557382"}]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"s":[true]},{"z":[]}],"outcome":{"ok":true,"value":{"s":[true]}}}
+{"args":[{"f":"-887.009765625"},{"i":"-4"}],"outcome":{"ok":true,"value":{"f":"-883.009765625"}}}
+{"args":[true,{"d":[[{"f":"0.008680121"},[{"f":"2.5"}]],[{"t":[null]},{"f":"28737.75"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'bool' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-9999999999999999999999999999999999999990"},true],"outcome":{"ok":true,"value":{"i":"-9999999999999999999999999999999999999991"}}}
+{"args":[{"i":"-305"},{"f":"0.24612687739948189"}],"outcome":{"ok":true,"value":{"f":"-305.2461268773995"}}}
+{"args":[{"i":"9007199254740991"},{"f":"1e+21"}],"outcome":{"ok":true,"value":{"f":"-9.999909928007453e+20"}}}
+{"args":[{"i":"-197795980287"},{"i":"83"}],"outcome":{"ok":true,"value":{"i":"-197795980370"}}}
+{"args":[{"s":[]},{"s":[false,null,{"f":"1.0539142147887356e-123"}]}],"outcome":{"ok":true,"value":{"s":[]}}}
+{"args":[{"d":[[true,{"t":[{"z":[{"b":"8a9adca7a814016e72"},{"t":[""]}]},{"d":[[{"f":"4828.264"},{"z":[null,{"b":"ebe41906ecfd8e42f23c"}]}],[{"b":"ec06645e7e0679"},{"f":"1.3110236119823428e-37"}],["3jP,$U/R",{"i":"-9007199254740995"}],[{"i":"-9007199254740992"},{"f":"514938.5"}]]}]}],[null,{"d":[[null,{"f":"nan"}],[{"f":"0.7661177"},[{"i":"963"},false]]]}],[{"f":"-8.4e-323"},[[{"s":[null,{"f":"-0.8831007"},{"i":"606810052233"}]},"\udb2b\ude0b\uda2a\udf7f\udaa5\udc31\ud83c\ude03",{"f":"-2.2662026166771554e-144"},""],{"s":[]},{"f":"4.706706567255726e+184"}]]]},{"t":[{"d":[]},"[(G{^6+j",{"t":[{"s":["<","Cn",null]},[{"i":"146367943428"},null,"HCv4|",{"z":[{"f":"1590.259765625"}]}],{"d":[["\ud83d",null],["\udb7c\udf09\uda88\udeef","\t\n\r"]]}]},{"d":[]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"6655873"},{"f":"1.7976931348623157e+308"}],"outcome":{"ok":true,"value":{"f":"-1.7976931348623157e+308"}}}
+{"args":[true,{"f":"1.4418696289315315e+258"}],"outcome":{"ok":true,"value":{"f":"-1.4418696289315315e+258"}}}
+{"args":[{"f":"190.2275390625"},{"f":"-1501.8359375"}],"outcome":{"ok":true,"value":{"f":"1692.0634765625"}}}
+{"args":[{"d":[["\u25cc\ud804\udd57\ud801\udc70\ud80c\udd72",{"t":[{"z":[]},{"s":[]},{"b":"0a5ca2"}]}],[{"i":"-7171627093251702710645264467976969016787"},{"t":[{"t":[{"f":"-1123.274"},false,true,{"b":"c4e11ea29dd10295aa"}]},{"b":"c70dc7f35fc58cad7570"},{"d":[[null,true]]}]}]]},false],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'bool'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[[{"t":[]},{"t":[]}],[{"t":[{"d":[["Ixa~E9+",false],[{"i":"-959"},{"d":[]}],[{"i":"-17"},{"s":[{"b":"250574460a7dfd93"}]}],[{"i":"611"},{"t":[]}]]}]},{"d":[]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'list' and 'list'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"325"},{"i":"-999"}],"outcome":{"ok":true,"value":{"i":"1324"}}}
+{"args":[{"d":[[{"b":""},[[{"s":["\udb32\udf51\udb95\uddaf\udb34\udcaf\udb3f\udf49",{"f":"0.00001"}]},null,{"z":[null]},{"b":"f257ba5736c29dc80e5a"}],{"z":["\udb19\udd5e\u7fe2",{"f":"2.5"}]}]],[{"t":[]},{"d":[[true,{"s":[]}],[{"i":"507255338771842889390858253733515952941"},{"f":"-7.4e-323"}],[false,{"i":"391"}]]}],[{"f":"1.5"},{"t":[null]}],[null,null]]},{"s":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"z":[{"f":"1"},{"f":"2.5"}]},{"s":[]}],"outcome":{"ok":true,"value":{"z":[{"f":"1.0"},{"f":"2.5"}]}}}
+{"args":[{"f":"231.3271484375"},{"f":"976.55859375"}],"outcome":{"ok":true,"value":{"f":"-745.2314453125"}}}
+{"args":[true,{"f":"-999981"}],"outcome":{"ok":true,"value":{"f":"999982.0"}}}
+{"args":[{"i":"9007199254740995"},{"i":"9223372036854775810"}],"outcome":{"ok":true,"value":{"i":"-9214364837600034815"}}}
+{"args":[false,{"i":"-9007199254740994"}],"outcome":{"ok":true,"value":{"i":"9007199254740994"}}}
+{"args":[{"t":[{"t":[false]},{"d":[[{"b":"cb"},null],[{"t":[".'AMAJ"]},{"t":[{"s":[""]},false,{"i":"9007199254740990"}]}]]}]},true],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'bool'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-555876801237"},false],"outcome":{"ok":true,"value":{"i":"-555876801237"}}}
+{"args":[{"z":["b"]},{"z":["a","b",null,{"f":"2.5"},{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":{"z":[]}}}
+{"args":[[],{"d":[[{"f":"-6.366618023966798e-285"},{"t":[{"z":[{"b":"a22a0b"},{"i":"-307452359945"},{"t":["\uda3a\udea4\ud9a0\ude82\ud9c7\udd1c\udb84\udf57\udb62\udd27\udacc\udc4b"]}]},{"z":[null,true]},{"b":"37"},"\ud83e\udfa7\u26ff\ud82c\uddbc"]}],[null,{"t":[{"b":"652945f8b9f4d78256e9"},null,{"f":"5965657"},false]}],[{"t":["1.0",true]},{"d":[[{"f":"1.702667095935102e+204"},{"s":[]}]]}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'list' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"z":["a",{"f":"2.5"},{"i":"1"}]},{"z":[true]}],"outcome":{"ok":true,"value":{"z":["a",{"f":"2.5"}]}}}
+{"args":[{"s":["",{"t":[{"i":"9007199254740993"}]}]},{"s":[]}],"outcome":{"ok":true,"value":{"s":["",{"t":[{"i":"9007199254740993"}]}]}}}
+{"args":[{"d":[["\uffff",{"d":[[{"i":"189"},{"t":[{"f":"9.75560066021842e-113"}]}]]}]]},{"d":[[{"i":"-837"},{"t":[{"s":[true,{"b":"34e4c4"},{"t":["\ud83d1.0",{"i":"-924"}]}]}]}],[{"t":["\udbc9\udd2d\ud8f8\udfa4",null]},[{"d":[]},{"t":[]},"e\u0301"]],["a",[true,[{"i":"2792824286365820292080738585137150267691"}]]],[null,{"b":"35e3"}]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'dict' and 'dict'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"t":[{"t":[{"s":[true]},{"s":[{"f":"766.25"}]},[],null]},{"t":[{"f":"255.80078125"},{"d":[[{"b":"4513cb"},{"z":[]}],[{"i":"334"},{"d":[]}],[false,{"b":"01cd5f9c6b39"}]]},[{"d":[[{"t":[{"i":"-683"}]},null],[{"b":""},"\uda41\udf8a"]]}]]},[{"d":[]},{"t":["",""]},null]]},{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"9.4e-323"},true],"outcome":{"ok":true,"value":{"f":"-1.0"}}}
+{"args":["rZCvF","x94=M(sZ"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[false,{"i":"740"}],"outcome":{"ok":true,"value":{"i":"-740"}}}
+{"args":[{"z":[{"f":"1"}]},{"z":[true,{"b":"0e1f95"}]}],"outcome":{"ok":true,"value":{"z":[]}}}
+{"args":[true,{"i":"9007199254740994"}],"outcome":{"ok":true,"value":{"i":"-9007199254740993"}}}
+{"args":[{"f":"-2.2630871882555648e-88"},{"i":"9223372036854775807"}],"outcome":{"ok":true,"value":{"f":"-9.223372036854776e+18"}}}
+{"args":[{"s":["b",null,true]},{"z":[{"f":"3.208382146406521e+102"}]}],"outcome":{"ok":true,"value":{"s":["b",null,true]}}}
+{"args":[{"i":"-997"},{"i":"1000"}],"outcome":{"ok":true,"value":{"i":"-1997"}}}
+{"args":[false,{"i":"38729492891"}],"outcome":{"ok":true,"value":{"i":"-38729492891"}}}
+{"args":[{"f":"-3e-323"},{"i":"998"}],"outcome":{"ok":true,"value":{"f":"-998.0"}}}
+{"args":[true,{"i":"639789962193"}],"outcome":{"ok":true,"value":{"i":"-639789962192"}}}
+{"args":[{"f":"-1e-323"},{"t":[[{"f":"-19.76944"},{"s":[null,{"f":"259294.5"}]},{"d":[[{"t":[{"f":"-5191.812"}]},"k,YJxY"]]}],[false,true,null,true]]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'float' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-9007199254740989"},{"f":"1.836771688455994e-208"}],"outcome":{"ok":true,"value":{"f":"-9007199254740989.0"}}}
+{"args":[{"i":"952"},true],"outcome":{"ok":true,"value":{"i":"951"}}}
+{"args":[{"z":["M",null]},{"s":[{"f":"-8.600508877596002e+85"},{"i":"-702"},{"i":"-9007199254740994"}]}],"outcome":{"ok":true,"value":{"z":["M",null]}}}
+{"args":[{"z":["a",null,{"f":"1"},{"f":"2.5"},{"i":"2"}]},{"z":["\u0130\"\"",{"i":"-948567961569"}]}],"outcome":{"ok":true,"value":{"z":["a",null,{"f":"1.0"},{"f":"2.5"},{"i":"2"}]}}}
+{"args":[{"z":[{"f":"2.5"}]},{"z":["a","b",null,{"f":"2.5"},{"i":"1"},{"i":"2"}]}],"outcome":{"ok":true,"value":{"z":[]}}}
+{"args":[true,{"i":"-907"}],"outcome":{"ok":true,"value":{"i":"908"}}}
+{"args":[{"t":[]},{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[false,{"i":"-1"}],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":["","a%4`x7"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[true,{"f":"nan"}],"outcome":{"ok":true,"value":{"f":"nan"}}}
+{"args":[{"t":[true,"VND/G",{"t":[]}]},{"t":[{"t":[]},{"d":[["\uda4f\udf1b\udbef\uddae\ud82f\udc14\ud8c3\ude26\udabd\udcc3",{"d":[[{"f":"-8.798038308618452e-53"},{"f":"4.8225340418768966e-80"}],[{"f":"-42493.375"},"\u24f3\ud81a\ude7f\ud808\udf7d"]]}]]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"-4"},false],"outcome":{"ok":true,"value":{"i":"-4"}}}
+{"args":[{"t":[]},{"t":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"f":"9.4e-323"},{"f":"2.59966919266739e-288"}],"outcome":{"ok":true,"value":{"f":"-2.59966919266739e-288"}}}
+{"args":[{"s":[true,{"b":"00ab98d4aebf"},{"i":"237492280721"}]},{"t":[{"t":[false,{"z":[true,{"b":"50f9a73538"}]}]}]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'set' and 'tuple'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"z":["a",null,{"f":"2.5"},{"i":"1"},{"i":"2"}]},{"z":[{"f":"-4.726785"},{"i":"-402"}]}],"outcome":{"ok":true,"value":{"z":["a",null,{"f":"2.5"},{"i":"1"},{"i":"2"}]}}}
+{"args":[{"i":"0"},{"i":"9223372036854775811"}],"outcome":{"ok":true,"value":{"i":"-9223372036854775811"}}}
+{"args":["\u0000\ud83d\ude00-1","@)Km`)^"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"b":"43"},{"b":"954d948b714e68df"}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'bytes' and 'bytes'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[{"i":"9223372036854775806"},false],"outcome":{"ok":true,"value":{"i":"9223372036854775806"}}}
+{"args":[{"i":"-794707326923"},{"f":"455.2911"}],"outcome":{"ok":true,"value":{"f":"-794707327378.2911"}}}
+{"args":[{"s":["b",{"f":"1"}]},{"z":[]}],"outcome":{"ok":true,"value":{"s":["b",{"f":"1.0"}]}}}
+{"args":[{"i":"-335"},{"i":"9007199254740992"}],"outcome":{"ok":true,"value":{"i":"-9007199254741327"}}}
+{"args":[{"i":"999"},false],"outcome":{"ok":true,"value":{"i":"999"}}}
+{"args":[{"s":[]},{"z":[{"i":"9223372036854775806"}]}],"outcome":{"ok":true,"value":{"s":[]}}}
+{"args":[{"f":"-0.0"},{"i":"-9007199254740995"}],"outcome":{"ok":true,"value":{"f":"9007199254740996.0"}}}
+{"args":[{"s":["a",null,{"f":"1"}]},{"s":[null]}],"outcome":{"ok":true,"value":{"s":["a",{"f":"1.0"}]}}}
+{"args":[{"i":"1000"},{"f":"4625.171875"}],"outcome":{"ok":true,"value":{"f":"-3625.171875"}}}
+{"args":[true,false],"outcome":{"ok":true,"value":{"i":"1"}}}
+{"args":[false,{"f":"1.0632534406505801e-293"}],"outcome":{"ok":true,"value":{"f":"-1.0632534406505801e-293"}}}
+{"args":[{"i":"-496"},{"i":"-998"}],"outcome":{"ok":true,"value":{"i":"502"}}}
+{"args":[{"f":"-22.43748"},{"i":"-726"}],"outcome":{"ok":true,"value":{"f":"703.56252"}}}
+{"args":[{"i":"9223372036854775808"},{"f":"-10351.78125"}],"outcome":{"ok":true,"value":{"f":"9.223372036854786e+18"}}}
+{"args":[{"f":"0.30000000000000004"},{"i":"9223372036854775807"}],"outcome":{"ok":true,"value":{"f":"-9.223372036854776e+18"}}}
+{"args":[{"s":[null,{"t":[true,{"f":"-884.9658203125"}]}]},{"s":["a",null,true]}],"outcome":{"ok":true,"value":{"s":[{"t":[true,{"f":"-884.9658203125"}]}]}}}
+{"args":[false,{"i":"9007199254740994"}],"outcome":{"ok":true,"value":{"i":"-9007199254740994"}}}
+{"args":[[{"t":[]},{"d":[[false,{"t":[{"z":["Q!=",false,{"t":["<8.\\)q+"]}]},{"z":[{"b":"d785562bf0"},{"i":"-408"}]},null]}],[{"f":"-3.461612858575571e+275"},{"d":[]}],[{"f":"7.833279630955756e+80"},{"b":"7ecae7c2e55c"}]]},{"t":[{"s":[false,{"f":"-2.4621002495981765e+171"},{"t":[]}]},{"b":"2a50c2"},true,{"d":[[null,{"f":"2302.9921875"}],[{"f":"7355372"},false],[true,{"f":"836.584"}]]}]}],{"s":[]}],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'list' and 'set'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":["\u1cf0\u32a2","\ud87d\udd5a\udac2\udc5f\ud940\udd45"],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'str' and 'str'","mro":["TypeError","Exception","BaseException"]}}}
+{"args":[false,{"f":"1.8251939822936587e+59"}],"outcome":{"ok":true,"value":{"f":"-1.8251939822936587e+59"}}}
+{"args":[{"t":[[{"t":[{"i":"4430992960906191275264987347654320306288"},{"z":[{"t":[{"f":"-41.5433"},null]}]},null,true]},{"z":[{"b":"ee839da9eef342"}]},{"f":"0"},{"z":[]}]]},["\uda9a\ude1c\ud87e\ude13\udb8b\udff5",{"t":[{"s":["u9j$vI1>",null,{"i":"-615118160359"}]},{"t":[]},null,{"s":[]}]},{"d":[[{"t":["'1"]},true],["e\u0301",["0",{"b":"d8"},null]]]},{"t":[]}]],"outcome":{"ok":false,"error":{"type":"TypeError","message":"unsupported operand type(s) for -: 'tuple' and 'list'","mro":["TypeError","Exception","BaseException"]}}}

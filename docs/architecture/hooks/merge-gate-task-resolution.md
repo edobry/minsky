@@ -19,7 +19,7 @@ Measured over 316–318 recorded invocations per gate in `~/.local/state/minsky/
 evaluated the PR and an `allow` from a gate that never fetched it were byte-identical in the
 fire log except for `durationMs` (0–10 ms vs the ~2400–3500 ms a real evaluation costs).
 
-This is the second shape of the invocation-path failure class in `CLAUDE.md §Invocation path
+This is the second shape of the invocation-path failure class in `work-completion.mdc §Invocation path
 required for event/poll mechanisms`: _it runs; a dependency inside it is dead, and the failure
 is converted into the same value a legitimately clean result produces._
 

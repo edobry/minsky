@@ -5,6 +5,8 @@
  * A Claude Code chat runs this repository's hooks on this machine before a tool
  * call; a phone or web chat cannot. The hook writes one record per call and the
  * server uses it once. A record holds no argument text, only a digest.
+ * Standalone create warnings use the same lifetime and storage conventions but
+ * a separate directory and an exact one-use lookup, never an identity claim.
  */
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -142,4 +144,53 @@ export function consumeConnectorCallRecord(
     }
   }
   return null;
+}
+
+/** A skip can only add a warning to one matching create. Neither the client
+ * nor its conversation ID is trusted to authorize or attribute anything. */
+export interface DuplicateSkip {
+  client: "claude" | "codex";
+  sessionId: string;
+  callId: string;
+  args: unknown;
+}
+
+function skipLocation(call: DuplicateSkip, store: ConnectorCallStore) {
+  const dir = path.join(store.dir ?? getMinskyStateDirWithOverride(), "duplicate-check-skips");
+  const key = [call.client, call.sessionId, call.callId, argumentsDigest(call.args)];
+  const digest = createHash("sha256").update(JSON.stringify(key)).digest("hex");
+  return { dir, file: path.join(dir, digest), io: store.fs ?? REAL_FS };
+}
+
+/** Only a degraded probe writes here. No subject, call identifier or error is stored. */
+export function recordDuplicateSkip(call: DuplicateSkip, store: ConnectorCallStore = {}): boolean {
+  try {
+    const { dir, file, io } = skipLocation(call, store);
+    const at = store.nowMs ?? Date.now();
+    io.mkdir(dir);
+    // Clean abandoned calls on issue only. A healthy create never lists this directory.
+    prune(dir, io, at);
+    const pending = path.join(dir, randomUUID());
+    io.writeFile(pending, JSON.stringify({ at }));
+    io.rename(pending, file);
+    return true;
+  } catch {
+    // intentional-swallow: the pre-tool reminder and health event remain available.
+    return false;
+  }
+}
+
+/** A successful unlink selects one consumer, including across concurrent processes. */
+export function consumeDuplicateSkip(call: DuplicateSkip, store: ConnectorCallStore = {}): boolean {
+  try {
+    const { file, io } = skipLocation(call, store);
+    const raw = io.readFile(file);
+    io.unlink(file);
+    const { at } = JSON.parse(raw) as { at?: unknown };
+    const now = store.nowMs ?? Date.now();
+    return typeof at === "number" && at <= now && now - at <= CONNECTOR_CALL_TTL_MS;
+  } catch {
+    // intentional-swallow: absent, unreadable, malformed or consumed by the other reader.
+    return false;
+  }
 }

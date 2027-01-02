@@ -49,7 +49,7 @@ import { join } from "node:path";
  * platform where the guess is wrong the directory simply will not exist, and the
  * caller gets the `SKIP` below plus `--project` as the explicit escape.
  */
-function projectTranscriptDir(cwd: string): string {
+export function projectTranscriptDir(cwd: string): string {
   return join(homedir(), ".claude", "projects", cwd.replace(/[/\\]/g, "-"));
 }
 
@@ -207,7 +207,7 @@ function logLogSlope(xs: number[], ys: number[]): number {
   return (n * sxy - sx * sy) / denom;
 }
 
-function percentile(sorted: number[], p: number): number {
+export function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
   return sorted[idx] ?? 0;
@@ -257,38 +257,100 @@ function measureToolResultBytes(filePath: string): {
     return { byTool, byBlockKind };
   }
 
-  // A tool_result names the call it answers by id, and the NAME lives on the
-  // matching tool_use in an earlier assistant line — so the ids are collected
-  // first and resolved as results are met.
   const toolNameByUseId = new Map<string, string>();
-  const lines = raw.split("\n");
+  visitTranscriptTools(raw, {
+    use: ({ id, name }) => toolNameByUseId.set(id, name),
+    result: (id, bytes) => note(byTool, toolNameByUseId.get(id) ?? "<unresolved>", bytes),
+    part: (kind, bytes) => note(byBlockKind, kind, bytes),
+  });
+  return { byTool, byBlockKind };
+}
 
-  for (const line of lines) {
-    if (line.length === 0) continue;
+export interface TranscriptToolUse {
+  id: string;
+  name: string;
+  input: unknown;
+  request: number;
+  compactions: number;
+}
+
+interface ToolVisitor {
+  use: (call: TranscriptToolUse) => void;
+  result: (id: string, bytes: number, content: unknown, isError: boolean) => void;
+  part?: (kind: string, bytes: number) => void;
+}
+
+export type TranscriptSource = string | Iterable<Uint8Array>;
+
+// The CLI streams one file at a time. Keep one unfinished line plus the current
+// chunk, including any partial UTF-8 character at its boundary.
+function* transcriptLines(source: TranscriptSource): Generator<string> {
+  if (typeof source === "string") {
+    for (const [line] of source.matchAll(/[^\n]+/g)) yield line;
+    return;
+  }
+  const decoder = new TextDecoder();
+  const fragments: string[] = [];
+  for (const chunk of source) {
+    const text = decoder.decode(chunk, { stream: true });
+    let start = 0;
+    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+      fragments.push(text.slice(start, end));
+      yield fragments.join("");
+      fragments.length = 0;
+      start = end + 1;
+    }
+    if (start < text.length) fragments.push(text.slice(start));
+  }
+  fragments.push(decoder.decode());
+  yield fragments.join("");
+}
+
+/**
+ * Walk one parent or worker transcript in file order. A request can span many lines,
+ * and a text-only response still advances the distance between two tool calls.
+ * The caller joins results by id. Keep payloads local to the visitor.
+ */
+export function visitTranscriptTools(raw: TranscriptSource, visitor: ToolVisitor): number {
+  const requests = new Map<string, number>();
+  let compactions = 0;
+  for (const line of transcriptLines(raw)) {
+    if (!line) continue;
     let record: unknown;
     try {
       record = JSON.parse(line);
     } catch {
-      continue;
+      continue; // A transcript may end with a partially flushed line.
     }
-    const entry = record as { type?: unknown; message?: unknown };
-    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    if (!record || typeof record !== "object") continue;
+    const entry = record as {
+      type?: unknown;
+      subtype?: unknown;
+      message?: { id?: unknown; content?: unknown };
+    };
+    if (entry.type === "system" && entry.subtype === "compact_boundary") compactions++;
+    const messageId = entry.message?.id;
+    let request = -1;
+    if (entry.type === "assistant" && typeof messageId === "string") {
+      request = requests.get(messageId) ?? requests.size;
+      requests.set(messageId, request);
+    }
+    const content = entry.message?.content;
     if (!Array.isArray(content)) continue;
-
     for (const block of content) {
-      const b = block as { type?: unknown; id?: unknown; name?: unknown; tool_use_id?: unknown };
+      if (!block || typeof block !== "object") continue;
+      const b = block as Record<string, unknown>;
       if (b.type === "tool_use" && typeof b.id === "string" && typeof b.name === "string") {
-        toolNameByUseId.set(b.id, b.name);
+        visitor.use({ id: b.id, name: b.name, input: b.input, request, compactions });
         continue;
       }
       if (b.type !== "tool_result") continue;
       const useId = typeof b.tool_use_id === "string" ? b.tool_use_id : "";
-      const name = toolNameByUseId.get(useId) ?? "<unresolved>";
-      const payload = (b as { content?: unknown }).content;
+      const payload = b.content;
       let bytes = 0;
       if (typeof payload === "string") {
         bytes = Buffer.byteLength(payload);
-        note(byBlockKind, "<string payload>", bytes);
+        visitor.part?.("<string payload>", bytes);
       } else if (Array.isArray(payload)) {
         for (const part of payload) {
           // EVERY block shape counts, not just `text` (PR #3397 R1). The first
@@ -298,9 +360,9 @@ function measureToolResultBytes(filePath: string): {
           // single densest payload class understates its own denominator and
           // every share computed from it.
           const p = part as { type?: unknown; text?: unknown };
-          const kind = typeof p.type === "string" ? p.type : "<untyped block>";
+          const kind = typeof p?.type === "string" ? p.type : "<untyped block>";
           let partBytes: number;
-          if (p.type === "text" && typeof p.text === "string") {
+          if (p?.type === "text" && typeof p.text === "string") {
             partBytes = Buffer.byteLength(p.text);
           } else {
             // Serialized length is the honest proxy for a non-text block: for an
@@ -309,14 +371,13 @@ function measureToolResultBytes(filePath: string): {
             partBytes = Buffer.byteLength(JSON.stringify(part));
           }
           bytes += partBytes;
-          note(byBlockKind, kind, partBytes);
+          visitor.part?.(kind, partBytes);
         }
       }
-      const prev = byTool.get(name) ?? { bytes: 0, count: 0 };
-      byTool.set(name, { bytes: prev.bytes + bytes, count: prev.count + 1 });
+      visitor.result(useId, bytes, payload, b.is_error === true);
     }
   }
-  return { byTool, byBlockKind };
+  return requests.size;
 }
 
 function measureSessions(dir: string): SessionMeasurement[] {
@@ -603,4 +664,4 @@ function main(): void {
   }
 }
 
-main();
+if (import.meta.main) main();

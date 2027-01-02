@@ -192,8 +192,7 @@ describe("a second push of the same branch", () => {
     expect((await second).pushed).toBe(true);
   }, 40_000);
 
-  // Limit of a clock-shifted run: the marker's file lock takes its age from the file's own time,
-  // which the shift does not move, so a contender can break a lock that another one holds.
+  // The contenders share the shifted start time. Lock age still follows the host filesystem.
   test("of several that start at the same instant, exactly one runs", async () => {
     const fixture = await makePushFixture();
     const startAtMs = Date.now() + 2_500;

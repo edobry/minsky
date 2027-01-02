@@ -173,6 +173,14 @@ afterEach(() => {
 const UNAVAILABLE = "Host sleep data unavailable.";
 
 describe("ServicesPage", () => {
+  test("links directly to Reviewer", () => {
+    stubHealthy();
+    renderServices();
+    expect(screen.getByRole("link", { name: "Open Reviewer" }).getAttribute("href")).toBe(
+      "/reviewer"
+    );
+  });
+
   test("shows the local date, time and length of a host sleep", async () => {
     const sleptAtMs = Date.parse(NOW);
     stubHealthy({ state: "recorded", sleptAtMs, wokeAtMs: sleptAtMs + 180_000 });

@@ -1,13 +1,20 @@
 /**
- * `validate.typecheck` and the places for type checks that the whole machine shares.
+ * Validation commands and the places that the whole machine shares.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- a place is a lock of the operating system on a real file. Each test has its own mkdtemp folder, so no fixed path is shared. */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { takeMachineSlot, type SlotClock } from "../../../utils/machine-slots";
-import { runChecksInPlaces, VALIDATE_PLACE_WAIT_MS, type TypecheckError } from "./validate";
+import type { CommandDefinition, CommandParameterMap } from "../command-registry";
+import { POLL_MS, takeMachineSlot, type SlotClock } from "../../../utils/machine-slots";
+import {
+  registerValidateCommands,
+  liveValidateCommandDeps,
+  runChecksInPlaces,
+  VALIDATE_PLACE_WAIT_MS,
+  type TypecheckError,
+} from "./validate";
 
 const folders: string[] = [];
 afterEach(() => {
@@ -117,9 +124,71 @@ describe("runChecksInPlaces", () => {
     }
   });
 
+  test("checks and reports projects when the machine folder is unavailable", async () => {
+    const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {
+      places: { dir: undefined, defaultLimit: 2 },
+      clock: fakeClock(),
+    });
+
+    expect(result).toEqual({ errors: [error("a")], waitedForPlaceMs: 0, ranWithoutPlace: ["a"] });
+  });
+
   test("without places nothing is limited, as on CI", async () => {
     const result = await runChecksInPlaces([{ label: "a", check: async () => [error("a")] }], {});
 
     expect(result).toEqual({ errors: [error("a")], waitedForPlaceMs: 0, ranWithoutPlace: [] });
   });
+});
+
+test("validate.lint waits for a place and returns the runner's findings with the wait", async () => {
+  const places = onePlace();
+  const first = await takeMachineSlot({ ...places, waitUntil: 0 });
+  const calls: string[] = [];
+  const registered = new Map<string, CommandDefinition<CommandParameterMap>>();
+  registerValidateCommands(
+    undefined,
+    {
+      ...liveValidateCommandDeps,
+      cwd: () => places.dir,
+      lintPlaces: () => places,
+      lintClock: fakeClock(() => {
+        expect(calls).toEqual([]);
+        first.release();
+      }),
+      runEslint: async (cwd) => {
+        calls.push(cwd);
+        return {
+          stdout: JSON.stringify([
+            {
+              filePath: "consumer.ts",
+              errorCount: 1,
+              warningCount: 0,
+              messages: [{ ruleId: "no-alert", severity: 2, message: "unexpected alert" }],
+            },
+          ]),
+          stderr: "",
+          exitCode: 1,
+        };
+      },
+    },
+    {
+      registerCommand(command) {
+        registered.set(command.id, command as unknown as CommandDefinition<CommandParameterMap>);
+      },
+    }
+  );
+  try {
+    const command = registered.get("validate.lint");
+    if (!command) throw new Error("missing validate.lint");
+    const result = await command.execute({}, { interface: "test" } as never);
+    expect(calls).toEqual([places.dir]);
+    expect(result).toMatchObject({
+      waitedForPlaceMs: POLL_MS,
+      status: "fail",
+      errorCount: 1,
+      ruleBreakdown: { "no-alert": 1 },
+    });
+  } finally {
+    first.release();
+  }
 });

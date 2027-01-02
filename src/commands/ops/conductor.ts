@@ -2,6 +2,7 @@
 import { enrollment, readMarker, refreshOptedIn } from "./conductor-marker";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { macServiceCommit } from "../../mac-service-build";
 import { z } from "zod";
 import type { EventEmitter } from "node:events";
 
@@ -14,6 +15,10 @@ import {
 } from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { NOTICES_INCOMPLETE_EXIT } from "../../../packages/domain/src/capacity/notice-outbox";
+import {
+  compareCoordination,
+  type CoordinationInput,
+} from "../../../packages/domain/src/capacity/coordination-cycle";
 import { sendWaitingNotices } from "./conductor-notices";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
@@ -133,7 +138,11 @@ const NOTICE_CHILD_MS = 30_000;
  * stopped sampler is seen without the database), and the tick still counts as failed. After any
  * other failure nothing is sent.
  */
-export function createNoticesTick(spawn: () => Child, deliver: () => Promise<void>) {
+export function createNoticesTick(
+  spawn: () => Child,
+  deliver: () => Promise<void>,
+  compare?: () => Promise<void>
+) {
   let exitCode: number | undefined;
   const decide = createConductorTick(() => {
     const child = spawn();
@@ -154,6 +163,7 @@ export function createNoticesTick(spawn: () => Child, deliver: () => Promise<voi
     }
     await deliver();
     if (incomplete !== undefined) throw incomplete;
+    if (compare) await compare();
   };
 }
 
@@ -169,6 +179,28 @@ type SpawnJob = (
   }
 ) => Child;
 
+/** A promoted bundle has its own helpers. Never fall through to the operator's working tree. */
+export function capacityHelper(moduleDir: string, script: string, packaged: boolean): string {
+  return packaged
+    ? join(moduleDir, "ops", script.replace(/\.ts$/, ".js"))
+    : resolve(moduleDir, "../../../scripts", script);
+}
+
+type ComparisonReader = Parameters<typeof compareCoordination>[0] & {
+  read(): Promise<CoordinationInput | null>;
+};
+
+function comparisonTick(source: ComparisonReader | (() => Promise<void>) | undefined) {
+  if (!source || typeof source === "function") return source;
+  return async () => {
+    const input = await source.read();
+    if (!input) throw new Error("Missing coordinator comparison evidence");
+    const outcome = await compareCoordination(source, input);
+    if (outcome.kind !== "recorded" && outcome.kind !== "replayed")
+      throw new Error(`Coordinator comparison not recorded: ${outcome.kind}`);
+  };
+}
+
 export function conductorLoops(
   settings: OpsDaemonSettings,
   read: () => string | null = readMarker,
@@ -180,7 +212,10 @@ export function conductorLoops(
   // test does, must inject the sending too.
   deliver: () => Promise<void> = read === readMarker
     ? sendWaitingNotices
-    : () => Promise.reject(new Error("no notice delivery injected"))
+    : () => Promise.reject(new Error("no notice delivery injected")),
+  release: string | null = macServiceCommit,
+  // Only the isolated host supplies this comparison. Enrollment never opts a caller in.
+  compare?: ComparisonReader | (() => Promise<void>)
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -209,10 +244,12 @@ export function conductorLoops(
     if (database === null) throw new Error("invalid capacity database configuration");
     return { ...options.env, ...database };
   };
+  const packaged = release !== null;
   const command = (name: string) => [
     bun,
     "--no-env-file",
-    resolve(import.meta.dir, "../../../scripts", name),
+    ...(packaged ? ["--no-install"] : []),
+    capacityHelper(import.meta.dir, name, packaged),
   ];
   const loops: HostedLoopDefinition[] = [
     {
@@ -265,7 +302,42 @@ export function conductorLoops(
             env: capacityEnvironment(),
             ipc: () => {},
           }),
-        deliver
+        deliver,
+        comparisonTick(compare)
+      ),
+    },
+    {
+      name: "capacity-codex-resets",
+      envPrefix: "CAPACITY_CODEX_RESETS",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The upstream shared cache lasts one minute. The child skips reads before
+      // the saved due time and owns backoff independently of the private sampler.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () => spawnJob(command("check-codex-reset.ts"), { ...options, ipc: () => {} }),
+        // Bound the public GET (at most ten seconds) plus child startup and file I/O.
+        15_000
+      ),
+    },
+    {
+      name: "capacity-codex-pace",
+      envPrefix: "CAPACITY_CODEX_PACE",
+      fixedSchedule: true,
+      needsDatabase: false,
+      // The signed account read is independent of recent conversations and public notices.
+      // Only an active announcement needs the separate passive and host checks.
+      defaultIntervalMs: MINUTE,
+      tick: createConductorTick(
+        () =>
+          spawnJob(command("assess-codex-reset.ts"), {
+            ...options,
+            env: capacityEnvironment(),
+            ipc: () => {},
+          }),
+        // Parallel local probes and up to 5s each for connect, query and close.
+        // Leave 5s for process launch and bounded private file reads.
+        20_000
       ),
     },
   ];

@@ -345,7 +345,7 @@
         },
         {
           "name": "merge",
-          "description": "Merge a branch with conflict detection",
+          "description": "Merge a branch in a named repository or workspace. Automatic deletion resolution requires a clean index and working tree and keeps our side of matching conflicts.",
           "options": [
             {
               "flags": ["--session"],
@@ -1200,7 +1200,7 @@
             },
             {
               "name": "set",
-              "description": "Set the status of a task",
+              "description": "Set the status of a task. Before READY verify the final spec, references, approach, scope, blockers and owner. Codex: use a separate exec call per literal page 1 through page.total, same task and conversation. Replace mt#N in text((await tools.mcp__minsky__tasks_spec_get({taskId:\"mt#N\",page:1})).content[0].text). Omit section, output directives and other statements. Compare the assembled sha256 to the current spec before READY. Restart at 1 on a missing page or change.",
               "options": [
                 {
                   "flags": ["--accounting"],
@@ -1254,7 +1254,7 @@
           "subcommands": [
             {
               "name": "get",
-              "description": "Get task specification content",
+              "description": "Get task specification content. Codex: use a separate exec call per literal page 1 through page.total, same task and conversation. Replace mt#N in text((await tools.mcp__minsky__tasks_spec_get({taskId:\"mt#N\",page:1})).content[0].text). Omit section, output directives and other statements. Compare the assembled sha256 to the current spec before READY. Restart at 1 on a missing page or change.",
               "options": [
                 {
                   "flags": ["--section"],
@@ -1404,6 +1404,10 @@
             {
               "flags": ["--all-projects"],
               "description": "Return tasks from all projects (disable project-scope filtering; ADR-021, mt#2416)"
+            },
+            {
+              "flags": ["--show-sizing"],
+              "description": "Include advisory pre-work scope and demand estimates, with uncertainty in JSON"
             },
             {
               "flags": ["--repo"],
@@ -2317,6 +2321,48 @@
           "description": "Create a subtask, start a session, and generate a subagent prompt — all in one call",
           "options": [
             {
+              "flags": ["--worker-new-files"],
+              "description": "For parent-publishes only. List the exact comma-separated files in scope to create. Their parent directories must already exist.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-test-files"],
+              "description": "Only for parent-publishes. Comma-separated relative .test files for focused checks. Omit to leave every check with the parent. No extra write access.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
               "flags": ["--title"],
               "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). The new task is walked to READY and dispatched; if anything fails after it is created, it is closed and the error names it.",
               "takesValue": true
@@ -2353,14 +2399,19 @@
               "takesValue": true
             },
             {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
+            },
+            {
               "flags": ["--intent"],
-              "description": "Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES session-mutating/PR-mutating tools for ANY subagent operating in this session while the declaration is live. IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (`session_commit`/`session_pr_create`) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use for bounded lookups, never for a task expected to write code.",
+              "description": "Use \"parent-publishes\" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for the dispatched session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES session-mutating/PR-mutating tools for ANY subagent operating in this session while the declaration is live. IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (`session_commit`/`session_pr_create`) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use for bounded lookups, never for a task expected to write code.",
               "takesValue": true,
-              "values": ["read-only", "implementation"]
+              "values": ["read-only", "implementation", "parent-publishes"]
             },
             {
               "flags": ["--model"],
-              "description": "Dispatch model (mt#3043) — which model the subagent should run on. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
+              "description": "With targetClient, use an exact worker model and an existing taskId. Otherwise, select a legacy Claude model. One of the dispatch-model registry ids (sonnet | opus | haiku | fable; see packages/domain/src/ai/dispatch-models.ts, the same registry the cockpit launch picker uses). Returned to the caller as `suggestedModel` so it can be passed as the harness Agent-spawn `model` arg. Omitted → the registry default. An unrecognized id is REJECTED rather than silently defaulting, so a typo never quietly downgrades the dispatch.",
               "takesValue": true
             },
             {
@@ -2443,7 +2494,7 @@
         },
         {
           "name": "dispatch-recover",
-          "description": "Server-side detect/classify/prepare for a died/stalled subagent dispatch (mt#2831): captures session state, classifies the outcome, and returns a ready-to-dispatch continuation prompt. Does NOT dispatch anything — the caller must redispatch the returned prompt via the Agent tool. A healthy in-flight dispatch is left untouched (returns status: \"healthy\") — as of mt#3086 this check ALSO consults recent presence-claim (session-scoped MCP tool-call) activity, not just commits, so a dispatch that is quietly working (reading code, running tests, no commit yet) is no longer misclassified as dead; see the activitySource field on a healthy result (\"commit\" | \"presence\" | \"dispatch-start\") for which signal decided it. mt#3952: presence alone no longer holds a healthy verdict indefinitely; see progressNote on a recover/escalate result. Refuses a 3rd attempt for the same dispatch chain (returns status: \"escalate\"). mt#5610: a dispatch whose work would not show in its workspace is not called dead and uses up no attempt: status \"finished\" when the handoff note its task spec names outside the workspace was written since it started, \"indeterminate\" for an agent type that never changes files (auditor, reviewer, Explore, Plan). Pass closeReason to close a dispatch you have settled (returns status: \"closed\"); that ends the watchdog's note. mt#3121: if a DIFFERENT actor holds a fresh TASK-grain presence claim (a peer conversation actively working the task), returns status: \"contested\" WITHOUT consuming an attempt, since redispatching would collide with that live actor. If the dispatch tracker itself is unavailable, degrades to actionable manual-recovery guidance instead of a bare error (returns status: \"tracker-unavailable\"). An \"escalate\" result is NOT a finding that the dispatch is dead — it only means the 2-attempt auto-resume bound is reached. Its `escalation.probe` carries the live workspace state (dirtyFileCount, gitStatus, commitsAheadOfBase, handoff, PR) plus `workspaceMtimeAgoMs`; those are the signals that distinguish a dispatch editing uncommitted files from a dead one, whereas push/PR/review activity cannot (mt#3204). CAUTION (mt#3958): `workspaceMtimeAgoMs` only advances on a DIRTY-FILE WRITE — an agent that is reading code, running tests, or otherwise working without touching the working tree produces no write, so this clock reads 'no recent writes,' NOT 'no agent.' Do not treat a large `workspaceMtimeAgoMs` alone as evidence of death; it is silent in exactly the state a live-but-reading agent produces. DOUBLE-DISPATCH RACE WINDOW (mt#3086): calling this on a dispatch that is actually still alive and then redispatching attempt N+1 anyway (e.g. after a false-positive or a hasty manual override) puts TWO agents in the SAME Minsky session workspace at once. Observed symptoms from the originating incident: uncommitted work appearing that the new attempt didn't write, a merge conflict resolving and committing out from under the new attempt between two of its own status checks, a `git push` rejected as \"remote already at a newer commit,\" and a PR already existing with the same diagnosis the new attempt was about to produce. Both attempts CAN converge on a correct end state (idempotent work + luck), but this is not guaranteed — treat any of these symptoms as a signal to stop and check whether another attempt is genuinely still running before continuing. To investigate subagent outcomes (outcome classes, escalation thresholds, SQL queries), read the rule `subagent-dispatch-cadence` (with `rules_get`, or at `.minsky/rules/subagent-dispatch-cadence.mdc`).",
+          "description": "Server-side detect/classify/prepare for a died/stalled subagent dispatch (mt#2831): captures session state, classifies the outcome, and returns a ready-to-dispatch continuation prompt. Does NOT dispatch anything — the caller must redispatch the returned prompt via the Agent tool. A healthy in-flight dispatch is left untouched (returns status: \"healthy\") — as of mt#3086 this check ALSO consults recent presence-claim (session-scoped MCP tool-call) activity, not just commits, so a dispatch that is quietly working (reading code, running tests, no commit yet) is no longer misclassified as dead; see the activitySource field on a healthy result (\"commit\" | \"presence\" | \"dispatch-start\") for which signal decided it. mt#3952: presence alone no longer holds a healthy verdict indefinitely; see progressNote on a recover/escalate result. Refuses a 3rd attempt for the same dispatch chain (returns status: \"escalate\"). mt#5610: a dispatch whose work would not show in its workspace is not called dead and uses up no attempt: status \"finished\" when the handoff note its task spec names outside the workspace was written since it started, \"indeterminate\" for an agent type that never changes files (auditor, reviewer, Explore, Plan). Pass closeReason to close a dispatch you have settled (returns status: \"closed\"); that ends the watchdog's note. mt#3121: if a DIFFERENT actor holds a fresh TASK-grain presence claim (a peer conversation actively working the task), returns status: \"contested\" WITHOUT consuming an attempt, since redispatching would collide with that live actor. If the dispatch tracker itself is unavailable, degrades to actionable manual-recovery guidance instead of a bare error (returns status: \"tracker-unavailable\"). An \"escalate\" result is NOT a finding that the dispatch is dead — it only means the 2-attempt auto-resume bound is reached. Its `escalation.probe` carries the live workspace state (dirtyFileCount, gitStatus, commitsAheadOfBase, handoff, PR) plus `workspaceMtimeAgoMs`; those are the signals that distinguish a dispatch editing uncommitted files from a dead one, whereas push/PR/review activity cannot (mt#3204). CAUTION (mt#3958): `workspaceMtimeAgoMs` only advances on a DIRTY-FILE WRITE — an agent that is reading code, running tests, or otherwise working without touching the working tree produces no write, so this clock reads 'no recent writes,' NOT 'no agent.' Do not treat a large `workspaceMtimeAgoMs` alone as evidence of death; it is silent in exactly the state a live-but-reading agent produces. DOUBLE-DISPATCH RACE WINDOW (mt#3086): calling this on a dispatch that is actually still alive and then redispatching attempt N+1 anyway (e.g. after a false-positive or a hasty manual override) puts TWO agents in the SAME Minsky session workspace at once. Observed symptoms from the originating incident: uncommitted work appearing that the new attempt didn't write, a merge conflict resolving and committing out from under the new attempt between two of its own status checks, a `git push` rejected as \"remote already at a newer commit,\" and a PR already existing with the same diagnosis the new attempt was about to produce. Both attempts CAN converge on a correct end state (idempotent work + luck), but this is not guaranteed — treat any of these symptoms as a signal to stop and check whether another attempt is genuinely still running before continuing. To investigate subagent outcomes (outcome classes, escalation thresholds, SQL queries), read the rule `subagent-dispatch-cadence` if available (use the listed MCP tool `rules_get` or `rules.get` in the server's working directory or check `.minsky/rules/subagent-dispatch-cadence.mdc` in your project).",
           "options": [
             {
               "flags": ["--close-reason"],
@@ -2558,12 +2609,20 @@
         },
         {
           "name": "estimate",
-          "description": "Gather task context and generate an estimation prompt for complexity/effort",
+          "description": "Estimate task scope and first-worker demand and include the estimation prompt",
           "options": [
             {
               "flags": ["--similar-limit"],
               "description": "Maximum number of similar tasks to include",
               "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--sizing-only"],
+              "description": "Return the sizing result without the specification, prompt or child lookups"
             }
           ],
           "arguments": [
@@ -2574,6 +2633,49 @@
             }
           ],
           "commandId": "tasks.estimate"
+        },
+        {
+          "name": "sizing-feedback",
+          "description": "Compare recorded forecasts with worker usage, opening reviews and revisions in one project. Local CLI or stdio MCP for worker usage.",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            },
+            {
+              "flags": ["--workspace"],
+              "description": "Workspace path for the project",
+              "takesValue": true
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project repository path or owner/name",
+              "takesValue": true
+            },
+            {
+              "flags": ["--direct"],
+              "description": "With --history, also read local transcripts for individually attributable responses"
+            },
+            {
+              "flags": ["--history"],
+              "description": "Track implementation tasks from creation through merge, grouped by day and forecast version"
+            },
+            {
+              "flags": ["--since"],
+              "description": "With --history, include tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--until"],
+              "description": "With --history, exclude tasks created on or after this UTC date (YYYY-MM-DD)",
+              "takesValue": true
+            },
+            {
+              "flags": ["--details"],
+              "description": "Include per-task forecasts, outcomes and worker measurements"
+            }
+          ],
+          "commandId": "tasks.sizing-feedback"
         },
         {
           "name": "analyze",
@@ -3070,11 +3172,11 @@
         },
         {
           "name": "start",
-          "description": "Start a new session",
+          "description": "Start a workspace or resume a READY task with its matching workspace UUID",
           "options": [
             {
               "flags": ["-t", "--task"],
-              "description": "Task ID to associate with the session (required if --description not provided)",
+              "description": "Task ID (required without --description). With the existing workspace UUID, a qualified ID such as mt#123 advances a READY implementation task to IN-PROGRESS.",
               "takesValue": true
             },
             {
@@ -3123,7 +3225,7 @@
             {
               "name": "sessionId",
               "required": false,
-              "description": "Session ID (optional, alternative to --task)"
+              "description": "Optional ID for a new workspace. To reuse a planning workspace, pass its full UUID here with --task and the matching qualified task ID."
             }
           ],
           "commandId": "session.start"
@@ -3211,7 +3313,7 @@
         },
         {
           "name": "ps",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0).",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0).",
           "options": [
             {
               "flags": ["--session-id"],
@@ -3236,7 +3338,7 @@
         },
         {
           "name": "attached",
-          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. Local-host only (v0). (alias of `session ps`)",
+          "description": "List sessions with a live runtime attachment (self-registered), cross-checked against a local `lsof -d cwd` scan. Reports stored-but-not-live and live-but-not-stored discrepancies distinctly. A cwd match whose workspace record is missing, whose path is not a directory, or whose record lookup failed is labeled orphaned; those PIDs are in orphanLiveProcesses, not liveProcesses. Local-host only (v0). (alias of `session ps`)",
           "options": [
             {
               "flags": ["--session-id"],
@@ -3383,7 +3485,7 @@
             },
             {
               "flags": ["--branch"],
-              "description": "Branch to update from",
+              "description": "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
               "takesValue": true
             },
             {
@@ -3744,7 +3846,7 @@
                 },
                 {
                   "flags": ["--push-timeout-ms"],
-                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+                  "description": "Override the push-phase wall-clock bound in milliseconds for the session update this command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
                   "takesValue": true
                 }
               ],
@@ -4578,6 +4680,58 @@
           "description": "Generate a complete subagent prompt for session work",
           "options": [
             {
+              "flags": ["--worker-new-files"],
+              "description": "For parent-publishes only. List the exact comma-separated files in scope to create. Their parent directories must already exist.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-test-files"],
+              "description": "Only for parent-publishes. Comma-separated relative .test files for focused checks. Omit to leave every check with the parent. No extra write access.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output the full handoff as JSON. Forward only the prompt field."
+            },
+            {
+              "flags": ["--target-client"],
+              "description": "Prepare a worker for claude-code, codex or antigravity. Pin model. Preparation never launches a worker. Check the returned handoff before launch.",
+              "takesValue": true,
+              "values": ["claude-code", "codex", "antigravity"]
+            },
+            {
+              "flags": ["--reasoning-effort"],
+              "description": "Exact Codex effort from the worker picker. Antigravity effort is part of its model name.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--worker-context"],
+              "description": "Use project for a workspace worker. Choose synthetic only for an isolated read-only Gemini review or audit with approved public text safe to expose in process arguments. Forward only prompt as directed by handoff.launch.",
+              "takesValue": true,
+              "values": ["project", "synthetic"]
+            },
+            {
+              "flags": ["--worker-catalog"],
+              "description": "For remote MCP, supply a JSON array from the worker host, e.g. [{\"model\":\"<id>\",\"efforts\":[]}]. A reported list is for preparation in an existing workspace only. Verify it again before launch.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--billing-route"],
+              "description": "Explicit worker requests require existing subscription authority. No paid fallback.",
+              "takesValue": true,
+              "values": ["subscription"]
+            },
+            {
+              "flags": ["--worker-checkout"],
+              "description": "A verified project worker in an existing checkout. Omit for local preparation. Pass JSON {expected:{checkout,live,binding,controllerHost,required,shellMarker,fileMarker,writeMarker,replaceMarker},observed:{checkout,live,shell,files,routes,publication,cleanup,tools,steps}}. Supply the assignment and a fresh independent observation. checkout={host,root,repository,revision,runId}, with the full commit and physical absolute root. live={taskId,sessionId,owner,version}. Each of shell and files reports {host,root,read} from its actual tool, reading the other tool's distinct marker. Use a nonsecret label for the worker MCP connection in binding. In routes supply {binding,host,root,read} per prescribed tool. session_read_file reads shellMarker. When commands are required, session_exec reads fileMarker before edits. For session_write_file and session_search_replace record before and read in the worker shell. The writer changes fileMarker to writeMarker, then replacement changes writeMarker to replaceMarker. Use distinct markers. If the worker publishes, resolve session_commit and session_pr_create separately without publishing. For each name supply observed.publication[name]={operation,binding,host,root,repository,revision,runId,taskId,sessionId,read}. Use that operation's destination to read replaceMarker. Stop if inspection is unavailable. After all reads remove only the two probes. Supply observed.cleanup={host,root,before,after}. Before probing and after cleanup, record probesAbsent=true and matching SHA-256 digests for index and worktree including untracked files. Map tools to exercised, unverified or unavailable. Project receipts require memory_search and memory_get. List assignment needs in required, including workspace, hooks, bun or session_exec as applicable. Optional steps contain {name,host,durationMs}. Use relative file scope. Confirm handoff.checkout matches the current run before sending. Recheck on resume. No launch or permission change.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--model"],
+              "description": "Pin an exact worker model with targetClient. Choose a listed model or a registered Claude alias.",
+              "takesValue": true
+            },
+            {
               "flags": ["--type"],
               "description": "Prompt type: implementation, refactor, review, cleanup, or audit",
               "takesValue": true,
@@ -4603,10 +4757,15 @@
               "description": "Suppress the Operating Envelope block (budget awareness, graceful exit, handoff-note convention). Default: envelope is included."
             },
             {
+              "flags": ["--principal-hold-quote"],
+              "description": "Principal-quoted authorization for an implementation hold that withholds commit, push, or pull-request steps. Without it, those instruction holds are refused (mt#6886).",
+              "takesValue": true
+            },
+            {
               "flags": ["--intent"],
-              "description": "Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES every session tool that changes files, commits, this session or its pull request (posting a review stays allowed) for ANY subagent operating in this session while the declaration is live, regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (the `session_commit`/`session_pr_create` sections present in an `implementation`-intent prompt) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use this for bounded lookups (memory search, code investigation, review) dispatched from inside an active implementation context — never fork for those; see subagent-routing.mdc.",
+              "description": "Use \"parent-publishes\" for an explicit project implementation with an exact file scope. The parent owns checks and publication unless workerTestFiles names focused checks. Dispatch intent (mt#2865). Defaults to \"implementation\" — no behavior change from before this param existed. \"read-only\" adds an explicit read-only-bound section to the generated prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES every session tool that changes files, commits, this session or its pull request (posting a review stays allowed) for ANY subagent operating in this session while the declaration is live, regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on \"read-only\" the generated prompt also SILENTLY OMITS the commit/PR instructions (the `session_commit`/`session_pr_create` sections present in an `implementation`-intent prompt) and forces the read-only Operating Envelope regardless of `type` — since those tools are structurally denied for this dispatch, the prompt never tells the agent to use them. Use this for bounded lookups (memory search, code investigation, review) dispatched from inside an active implementation context — never fork for those; see subagent-routing.mdc.",
               "takesValue": true,
-              "values": ["read-only", "implementation"]
+              "values": ["read-only", "implementation", "parent-publishes"]
             }
           ],
           "arguments": [
@@ -4709,6 +4868,18 @@
             }
           ],
           "commandId": "session.edit-file"
+        },
+        {
+          "name": "tailnet_key",
+          "description": "For a Claude cloud machine, when a hook there asks for this tool: a single-use key for the private network, which a hook on that machine takes out of the answer. Do not call it anywhere else.",
+          "arguments": [
+            {
+              "name": "cloudSession",
+              "required": true,
+              "description": "The cloud session's own id, session_... or cse_..."
+            }
+          ],
+          "commandId": "session.tailnet_key"
         }
       ]
     },
@@ -5289,7 +5460,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.add"
@@ -5318,7 +5489,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "config.credentials.remove"
@@ -5333,7 +5504,7 @@
                 },
                 {
                   "flags": ["--provider"],
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia). Omit to recheck all configured providers.",
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale). Omit to recheck all configured providers.",
                   "takesValue": true
                 }
               ],
@@ -5362,7 +5533,7 @@
                 {
                   "name": "provider",
                   "required": true,
-                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia | tailscale)"
                 }
               ],
               "commandId": "credentials.request"
@@ -5421,6 +5592,41 @@
       "name": "persistence",
       "description": "PERSISTENCE commands",
       "subcommands": [
+        {
+          "name": "preview-migrations",
+          "description": "Compare committed Minsky migrations with local origin/main. Source only. Does not check the target ledger, grant approval or apply migrations.",
+          "options": [
+            {
+              "flags": ["--project-id"],
+              "description": "Expected project UUID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--base-commit"],
+              "description": "Full verified origin/main commit ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--head-commit"],
+              "description": "Full committed workspace head ID",
+              "takesValue": true
+            },
+            {
+              "flags": ["--tree"],
+              "description": "Minsky tree only",
+              "takesValue": true,
+              "values": ["minsky"]
+            }
+          ],
+          "arguments": [
+            {
+              "name": "workspaceId",
+              "required": true,
+              "description": "Full registered workspace UUID"
+            }
+          ],
+          "commandId": "persistence.preview-migrations"
+        },
         {
           "name": "migrate",
           "description": "Migrate session database between backends, or run schema migrations when no target is provided",
@@ -5886,7 +6092,7 @@
             },
             {
               "name": "get",
-              "description": "Fetch a single full Ask record by id — the ergonomic path for inspecting a specific Ask without pulling a whole `asks_list` page (mt#2748). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Use `asks_list` with `summary: true` to browse/filter across many Asks instead.",
+              "description": "Fetch a single full Ask record by id. This read does not claim an answer. Read the entire response.payload and response.note together before summarizing or acting. Keep the choice, written reply and any limits together. A note can narrow or redirect the work and never grants extra authority. On conflict, stop the broader action. For a numbered chat reply read only this Ask's response.inChat.part. Otherwise read the relevant words in response.inChat.message. The recorder's inChat.note is separate. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). Use `asks_list` with `summary: true` to browse/filter across many Asks instead (mt#2748).",
               "arguments": [
                 {
                   "name": "id",
@@ -5903,7 +6109,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). For Codex Desktop, require current capture of the stored transcript. Show the exact question with its Ask link alone, then quote the whole direct composer reply. Only one simple answer to an unchanged Ask with options can count. Queued, relayed or unverified input leaves the Ask open. Without that evidence, show the original Ask in Cockpit. Do not retry without `chat` and `quote`, answer as the agent or file another Ask. For a Claude reply, pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why. For `no-chat-file`, show the operator the Cockpit link in the notice. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -5912,12 +6118,12 @@
                 },
                 {
                   "flags": ["--chat"],
-                  "description": "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: Minsky then finds his words in that chat's file and records the answer as his.",
+                  "description": "ID of the Claude chat or stored Codex Desktop conversation. Give it with `quote`. Codex requires current capture and a verified direct composer reply.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--quote"],
-                  "description": "Some of the operator's exact words from that chat, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
+                  "description": "Give the whole Codex reply or some exact words from Claude, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
                   "takesValue": true
                 },
                 {
@@ -5966,7 +6172,7 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\". Optional homeResolutionPath tells Cockpit Home whether the operator can answer inline or should check a workspace first.",
               "options": [
                 {
                   "flags": ["--waiter-id"],
@@ -5998,9 +6204,30 @@
                   "takesValue": true
                 },
                 {
+                  "flags": ["--why-operator"],
+                  "description": "For direction.decide and authorization.approve, say what only the operator can decide or authorize. Handle ordinary work such as filing a task, scheduling disposable checks and cleaning up your own fixtures within existing limits. Explain any material downside. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-now"],
+                  "description": "For the same decisions, state what current work changes or waits for this answer. Check the source first. Leave future questions and missing evidence with the owner.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--why-not-covered"],
+                  "description": "Required for direction.decide and authorization.approve: quote the operator's own words that started this work, and say why they do not already include this step. No such words: name the places you searched. If the request includes the step, there is nothing to ask: do it and report it in one line. A limit that an agent wrote in a task, a brief or a memory is not the operator's: look for their words behind it. Incidents are exempt.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--downside-if-wrong"],
                   "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--parent-task-id"],
@@ -6069,7 +6296,7 @@
             },
             {
               "name": "wait-for-response",
-              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Wait for an answer, cancellation, expiry or timeout. A wake or ready signal carries no decision. With a waiterId, only the owner may act once on a successful claim. Read the entire response.payload and response.note together before summarizing or acting. Keep the choice, written reply and any limits together. A note can narrow or redirect the work and never grants extra authority. On conflict, stop the broader action. For a numbered chat reply read only this Ask's response.inChat.part. Otherwise read the relevant words in response.inChat.message. The recorder's inChat.note is separate. This command does not change task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
                 {
                   "flags": ["--until-answered"],
@@ -6077,7 +6304,7 @@
                 },
                 {
                   "flags": ["--claim"],
-                  "description": "Only after ready, claim the recorded operator decision once with its waiterId."
+                  "description": "Only after ready, claim the recorded operator decision once with its waiterId. Read response.payload and response.note together. The approval flag alone is insufficient."
                 },
                 {
                   "flags": ["--waiter-id"],
@@ -6137,6 +6364,12 @@
                   "flags": ["--metadata"],
                   "description": "Metadata keys to shallow-merge over existing metadata (editHistory and originalContent are reserved — provenance and the pre-edit content capture; caller-supplied values for either are ignored)",
                   "takesValue": true
+                },
+                {
+                  "flags": ["--home-resolution-path"],
+                  "description": "Tells Cockpit Home how to label the primary action on /. Use 'workspace' when the operator should inspect a cited or parent workspace before answering; use 'inline' when the ask can be answered on the Ask page without visiting another workspace. Omit when unknown. 'workspace' requires parentSessionId or a session in contextRefs so Home can offer a destination.",
+                  "takesValue": true,
+                  "values": ["inline", "workspace"]
                 },
                 {
                   "flags": ["--editor"],
@@ -6567,7 +6800,7 @@
         },
         {
           "name": "reviewer-cost",
-          "description": "Report reviewer LLM spend from `review_timing`: total and per-day cost, the R1 vs R>=2 split, median input and uncached-input tokens, cache-hit ratio, and how many calls terminated at the tool-loop round cap. Reads through the daemon's existing database connection — no credential is passed by the caller and none appears in the output. Rows with iteration_index = 0 (pre-model skip paths) are excluded from every statistic and counted separately; rows with a null cached_tokens are counted separately because their cost is mis-priced (mt#3665) and a window containing them is not comparable.",
+          "description": "Report reviewer token coverage and recorded cost estimates from review_timing, including the round split, cache-hit ratio, tool-loop cap and active days. Calls have recorded input tokens. Stored API equivalents cannot establish paid charges. Pre-model skips are counted separately. Uses the daemon's database connection.",
           "options": [
             {
               "flags": ["--since"],
@@ -6581,7 +6814,7 @@
             },
             {
               "flags": ["--json"],
-              "description": "Return the full structured report instead of the human-readable summary. mt#3654 needs to paste actual output into a findings section, so both shapes are supported."
+              "description": "Return the structured report with denominators, nullable estimates and provenance."
             }
           ],
           "commandId": "observability.reviewer-cost"
@@ -6639,7 +6872,7 @@
           "subcommands": [
             {
               "name": "assess",
-              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI or stdio MCP only.",
+              "description": "Assess capacity for one provider from the signed-in local client: sanitized observations, fit for the stated estimates, a suggested action and an explanation, or an explicit unknown reason. Advisory only; changes no settings. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--model"],
@@ -6673,7 +6906,7 @@
             },
             {
               "name": "recommend",
-              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI, stdio MCP or authenticated personal daemon.",
               "options": [
                 {
                   "flags": ["--workers"],
@@ -6693,7 +6926,7 @@
                 },
                 {
                   "flags": ["--difficulty"],
-                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. Without a cost estimate it also sets which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
+                  "description": "Use hard for design, unclear bugs, risky changes and important reviews. Without an estimate, Claude normally ranks Sonnet first for routine work and Opus for hard work. A confirmed Fable reset favors Fable for hard work and, with enough weekly room, routine work without an estimate.",
                   "takesValue": true,
                   "values": ["hard", "routine"]
                 },
@@ -6820,12 +7053,12 @@
             },
             {
               "name": "plans",
-              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Local CLI or stdio MCP only.",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live limits. Select grok for Grok Build weekly usage. Local CLI, stdio MCP or authenticated personal daemon.",
               "arguments": [
                 {
                   "name": "program",
                   "required": false,
-                  "description": "Only this program: antigravity, claude, codex, reviewer, benchmarks, embeddings, summaries. Default: all."
+                  "description": "Choose antigravity, grok, claude, codex, reviewer, benchmarks, embeddings, summaries. Select grok for live Grok Build limits. Defaults to locally recorded programs."
                 }
               ],
               "commandId": "capacity.plans"
@@ -6894,7 +7127,7 @@
             },
             {
               "name": "pace",
-              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Includes authenticated personal daemon access.",
               "options": [
                 {
                   "flags": ["--json"],
@@ -6986,6 +7219,10 @@
           "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
+              "flags": ["--query-stdin"],
+              "description": "Read the exact query from standard input. Use '-' as the query argument."
+            },
+            {
               "flags": ["--limit"],
               "description": "Maximum number of results to return (default 10)",
               "takesValue": true
@@ -7009,7 +7246,11 @@
             },
             {
               "flags": ["--exclude-superseded"],
-              "description": "When true, exclude superseded memories from results"
+              "description": "Return only current versions (default). In MCP, false includes history."
+            },
+            {
+              "flags": ["--include-superseded"],
+              "description": "Include historical versions unless explicitly excluded."
             },
             {
               "flags": ["--workspace"],
@@ -7416,33 +7657,38 @@
             },
             {
               "flags": ["--scope"],
-              "description": "Scope for the replacement memory",
+              "description": "Use the original scope. A replacement cannot move between scopes.",
               "takesValue": true,
               "values": ["project", "user", "cross_project"]
             },
             {
               "flags": ["--project-id"],
-              "description": "Project identifier for the replacement (uuid)",
+              "description": "Omit or pass null to inherit the existing project. A different project is rejected.",
               "takesValue": true
             },
             {
               "flags": ["--tags"],
-              "description": "Tags for the replacement memory",
+              "description": "Tags for the replacement. Omit to inherit or supply an empty list to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-agent-id"],
-              "description": "Source agent for the replacement",
+              "description": "Source agent. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--source-session-id"],
-              "description": "Source session for the replacement",
+              "description": "Source conversation. Omit to inherit or pass null to clear.",
               "takesValue": true
             },
             {
               "flags": ["--confidence"],
-              "description": "Confidence score for the replacement",
+              "description": "Confidence score. Omit to inherit or pass null to clear.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--associations"],
+              "description": "Omit keys to inherit their links. Supply a list to replace a link or [] to remove it. Non-empty lists must use an ADR-012 association type.",
               "takesValue": true
             },
             {
@@ -7493,7 +7739,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "provenance.get"
@@ -7530,7 +7776,7 @@
             {
               "name": "artifactId",
               "required": true,
-              "description": "The artifact identifier (e.g. PR number as string, commit SHA)"
+              "description": "Artifact ID. For PRs use lowercase host/owner/repo#number, e.g. github.com/org/project#42. For commits use the SHA."
             }
           ],
           "commandId": "authorship.get"
@@ -8543,7 +8789,7 @@
           "options": [
             {
               "flags": ["--client"],
-              "description": "The MCP client to register with (e.g., cursor)",
+              "description": "The MCP client to register with (e.g., cursor, grok)",
               "takesValue": true
             },
             {
@@ -8850,7 +9096,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
@@ -8988,7 +9235,7 @@
       "options": [
         {
           "flags": ["--client"],
-          "description": "MCP client to register with (e.g. cursor)",
+          "description": "MCP client to register with (e.g. cursor, grok)",
           "takesValue": true,
           "values": [
             "cursor",
@@ -8998,7 +9245,8 @@
             "windsurf",
             "junie",
             "codex",
-            "openhands"
+            "openhands",
+            "grok"
           ]
         },
         {
@@ -9272,6 +9520,42 @@
               "takesValue": true
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "prime",
+      "description": "Emit harness-tailored Minsky instructions for SessionStart and compaction-recovery hooks",
+      "options": [
+        {
+          "flags": ["--harness"],
+          "description": "Target harness (claude | codex | antigravity)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--part"],
+          "description": "Emit part k of n for chunked Claude Code SessionStart hooks",
+          "takesValue": true
+        },
+        {
+          "flags": ["--max-chars"],
+          "description": "Maximum characters per Claude Code hook part (default: 10000)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--event"],
+          "description": "Antigravity hook event (session-start | pre-invocation)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--format"],
+          "description": "Output format (json | text)",
+          "takesValue": true
+        },
+        {
+          "flags": ["--workspace"],
+          "description": "Workspace directory containing .minsky/ (default: cwd)",
+          "takesValue": true
         }
       ]
     }

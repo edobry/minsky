@@ -6,14 +6,18 @@ import {
   argumentsDigest,
   CONNECTOR_CALL_TTL_MS,
   consumeConnectorCallRecord,
+  consumeDuplicateSkip,
+  recordDuplicateSkip,
   writeConnectorCallRecord,
   type ConnectorCallFs,
+  type DuplicateSkip,
 } from "@minsky/shared/connector-call-record";
 import {
   CONNECTOR_CLIENT_NAME,
   CONNECTOR_PROMPT_CALLER_ID,
   CONNECTOR_REFUSAL,
   connectorCaller,
+  injectCaller,
 } from "./connector-caller";
 import { createTestServer } from "./test-support/create-test-server";
 
@@ -21,6 +25,8 @@ const CONVERSATION = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
 const CHAT_ID = `com.anthropic.claude-code:conv:${CONVERSATION}`;
 const UNKNOWN_ID = "unknown:hash:15f8b92a41966965";
 const DIR = "/records";
+const CODEX_CLIENT = "codex-mcp-client";
+const SKIP_FIELD = "duplicateProbeSkip";
 const NOW = 1_700_000_000_000;
 const ARGS = { taskId: "mt#1", instructions: "do the thing", type: "implementation" };
 const UNCHANGED = { callerActorId: UNKNOWN_ID, agentId: UNKNOWN_ID };
@@ -115,7 +121,123 @@ describe("a worker-starting call on the claude.ai connector", () => {
 });
 
 describe("other calls", () => {
-  test.each(["codex-mcp-client", "some-new-client", undefined])(
+  test("a skipped create is bound to its arguments, consumed once and never listed on lookup", () => {
+    const fs = memoryFs();
+    const store = { fs, dir: DIR, nowMs: NOW };
+    const callId = "probe-skipped";
+    const args = { title: "Same", spec: "Synthetic" };
+    const call: DuplicateSkip = { client: "codex", sessionId: CONVERSATION, callId, args };
+    expect(recordDuplicateSkip(call, store)).toBe(true);
+    const listed: string[] = [];
+    fs.readdir = (dir) => {
+      listed.push(dir);
+      return [];
+    };
+    const receive = (title: string, sessionId = CONVERSATION, invocation = callId) => {
+      const input = {
+        clientName: CODEX_CLIENT,
+        tool: "tasks.create",
+        args: { spec: args.spec, title },
+        extras: {
+          mcpReq: {
+            _meta: { sessionId, callId: invocation, itemId: "unrelated", threadId: "another" },
+          },
+        },
+        agentId: UNKNOWN_ID,
+      };
+      expect(injectCaller(input, (skip) => consumeDuplicateSkip(skip, store))).toBe(UNKNOWN_ID);
+      return input.args;
+    };
+    expect(consumeDuplicateSkip({ ...call, client: "claude" }, store)).toBe(false);
+    expect(receive("different")).not.toHaveProperty(SKIP_FIELD);
+    expect(receive(args.title, "other")).not.toHaveProperty(SKIP_FIELD);
+    expect(receive(args.title, CONVERSATION, "healthy")).not.toHaveProperty(SKIP_FIELD);
+    expect(receive(args.title)).toHaveProperty(SKIP_FIELD, "skipped");
+    expect(receive(args.title)).not.toHaveProperty(SKIP_FIELD);
+    expect(listed).toEqual([]);
+  });
+
+  test("expired, unwritable and already claimed receipts never add warnings", () => {
+    const store = { fs: memoryFs(), dir: DIR, nowMs: NOW };
+    const skip: DuplicateSkip = {
+      client: "codex",
+      sessionId: CONVERSATION,
+      callId: "abandoned",
+      args: ARGS,
+    };
+    expect(recordDuplicateSkip(skip, store)).toBe(true);
+    expect(consumeDuplicateSkip(skip, { ...store, nowMs: NOW + CONNECTOR_CALL_TTL_MS + 1 })).toBe(
+      false
+    );
+    expect(recordDuplicateSkip(skip, store)).toBe(true);
+    const unavailable = () => {
+      throw new Error("unavailable");
+    };
+    store.fs.unlink = unavailable;
+    expect(consumeDuplicateSkip(skip, store)).toBe(false);
+    store.fs.writeFile = unavailable;
+    expect(recordDuplicateSkip(skip, store)).toBe(false);
+  });
+
+  test("a skip from one Codex call cannot annotate another client or conversation", () => {
+    const reference = "c".repeat(64);
+    const attempts: string[] = [];
+    const other = "083e358e-46af-461b-b32e-5ec02e10f6d4";
+    for (const clientName of [CONNECTOR_CLIENT_NAME, "some-new-client", undefined, CODEX_CLIENT]) {
+      const args = { title: "Same", duplicateProbeSkip: reference };
+      const input = {
+        clientName,
+        tool: "tasks.create",
+        agentId: UNKNOWN_ID,
+        args,
+        extras: { mcpReq: { _meta: { sessionId: other, callId: "another" } } },
+      };
+      injectCaller(input, (call) => {
+        attempts.push(call.sessionId);
+        return call.sessionId === CONVERSATION;
+      });
+      expect(args).not.toHaveProperty(SKIP_FIELD);
+    }
+    expect(attempts).toEqual([other]);
+  });
+
+  test("only an attested standalone skip reaches task creation, without changing caller identity", () => {
+    const checked: string[] = [];
+    const prepare = (args: Record<string, unknown>, meta: Record<string, string> = {}) => {
+      const actor = injectCaller(
+        {
+          clientName: CODEX_CLIENT,
+          tool: "tasks.create",
+          agentId: CHAT_ID,
+          args,
+          extras: { _meta: meta },
+        },
+        (call) => {
+          checked.push(call.callId);
+          return call.callId === "marked";
+        }
+      );
+      expect(actor).toBe(CHAT_ID);
+      expect(args.callerActorId).toBe(CHAT_ID);
+      return args;
+    };
+    const marked = { callId: "marked", sessionId: CONVERSATION };
+    expect(prepare({})).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ duplicateProbeSkip: "skipped" })).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ duplicateProbeSkip: "a".repeat(64) })).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({ parent: "mt#2" }, marked)).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({}, { threadId: CONVERSATION, callId: marked.callId })).not.toHaveProperty(
+      SKIP_FIELD
+    );
+    expect(prepare({}, { sessionId: CONVERSATION, itemId: marked.callId })).not.toHaveProperty(
+      SKIP_FIELD
+    );
+    expect(checked).toEqual([]);
+    expect(prepare({}, { ...marked, callId: "clean" })).not.toHaveProperty(SKIP_FIELD);
+    expect(prepare({}, marked)).toHaveProperty(SKIP_FIELD, "skipped");
+    expect(checked).toEqual(["clean", "marked"]);
+  });
+  test.each([CODEX_CLIENT, "some-new-client", undefined])(
     "from client %p keep the resolved identity",
     (clientName) => {
       for (const tool of ["tasks.dispatch", "session.generate_prompt"]) {
@@ -196,7 +318,7 @@ describe("the server", () => {
   });
 
   test("runs the tool for another client", async () => {
-    const { callers } = await dispatchAs("codex-mcp-client", { title: crypto.randomUUID() });
+    const { callers } = await dispatchAs(CODEX_CLIENT, { title: crypto.randomUUID() });
 
     expect(callers).toHaveLength(1);
   });

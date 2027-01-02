@@ -291,6 +291,10 @@ const SOMEONE_ELSE = new RegExp(
     `|\\b(?:reading|option|proposal|paraphrase|reworded)\\b|\\(agent\\)`,
   "i"
 );
+/** "Codex:" labels a speaker, while "typed in Codex:" gives a location. */
+const AGENT_LABEL = new RegExp(`\\b(?:${OTHERS})s?\\b[\\s*_]*:[\\s*_>]*$`, "i");
+const LOCATION_OR_RECIPIENT = /\b(?:in|on|to|with|via|using)\s+(?:the\s+)?[\s*_]*$/i;
+
 /** How far a second quote may stand from one that was taken and still be joined to it. */
 const JOINED_MAX_CHARS = 40;
 /** What joins two quotes in one sentence starts small: ", with", ") and on", " or ". */
@@ -345,6 +349,8 @@ function givenToPrincipal(
   /** What stands before the quote in its own sentence. */
   const sentence = lastSentence(before);
   if (SOMEONE_ELSE.test(sentence)) return false;
+  const label = AGENT_LABEL.exec(sentence);
+  if (label && !LOCATION_OR_RECIPIENT.test(sentence.slice(0, label.index))) return false;
   const lead = withoutLead(sentence);
   const afterColon = /:[\s*_>]*$/.test(before);
   const sourced =

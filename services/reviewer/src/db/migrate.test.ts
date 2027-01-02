@@ -44,6 +44,7 @@ describe("mt#1967 self-check exports", () => {
       "review_timing",
       "reviewer_submission_failures",
       "reviewer_findings",
+      "reviewer_pass_evidence",
     ]);
   });
 
@@ -76,6 +77,7 @@ describe("mt#1967 verifyExpectedTables", () => {
       { tablename: "review_timing" },
       { tablename: "reviewer_submission_failures" },
       { tablename: "reviewer_findings" },
+      { tablename: "reviewer_pass_evidence" },
     ]);
     await expect(verifyExpectedTables(db)).rejects.toThrow(/self-check FAILED/);
     await expect(verifyExpectedTables(db)).rejects.toThrow(/1 expected/);
@@ -87,7 +89,8 @@ describe("mt#1967 verifyExpectedTables", () => {
 
   test("throws listing all missing tables when none are present (fresh DB case)", async () => {
     const db = stubDbReturning([]);
-    await expect(verifyExpectedTables(db)).rejects.toThrow(/6 expected/);
+    // The evidence table joins the six existing tables.
+    await expect(verifyExpectedTables(db)).rejects.toThrow(/7 expected/);
     for (const expectedTable of REVIEWER_EXPECTED_TABLES) {
       await expect(verifyExpectedTables(db)).rejects.toThrow(new RegExp(expectedTable));
     }

@@ -122,7 +122,26 @@ here. A second copy in the cluster is refused by a lock.
   refused.
 - `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
   The menu bar app reads that file when it starts.
-- `start reviewer` needs a `sign-in` and the secrets.
+- `start reviewer` needs a `sign-in` and the secrets. The Reviewer does not start on a database that
+  lacks one of its changes, and its log then says "pending". Use the Reviewer Deployment's image
+  for `IMAGE`. Before applying, check for an existing Reviewer migration and wait for any active
+  run to finish. Replace `JOB` with the exact Job name printed by the apply command.
+
+  ```bash
+  K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky \
+    --namespace local-minsky)
+  "${K[@]}" get jobs --selector=minsky.dev/migration=reviewer
+  bun service.ts --service reviewer --image IMAGE --migrate | "${K[@]}" apply -f -
+  "${K[@]}" wait --for=condition=Complete job/JOB --timeout=23m
+  ```
+
+  Start the Reviewer only after the Job completes. The Job has 22 minutes and the wait allows
+  another minute for Kubernetes to report its result. On timeout, check the named Job and its
+  logs. Keep waiting if it is running. If it failed because a migration needs
+  [approval](../../docs/local-migration-workflow.md), obtain that approval first. Confirm the
+  failed Job belongs to this run, remove just that Job with
+  `"${K[@]}" delete job/JOB --cascade=foreground --wait=true`, then repeat the apply and wait.
+
 - `stop reviewer` lets running reviews finish, for up to 35 minutes.
 - `stop ops --record NEW-FILE` writes the latest schedule for the Mac.
 
@@ -172,9 +191,14 @@ with its names, and the plan lists what goes and what stays.
 
 **How an older record is read:** a record written by an older `install` lists names without a mark.
 `remove` counts such a name as made by that installation, as before, unless the name carries a mark:
-then another installation made it anew, and it stays. A name that was made again by hand, or by an
-older `install`, carries no mark and is deleted. A record from before `install` noted whose a name is
-counts all its names as its own, under the same rule.
+then another installation made it anew, and it stays. The oldest records count every listed name
+as their own under the same rule.
+
+Recreating a name by hand or with an older installer adds no new mark. Check the removal
+plan for each installation. A record with a mark deletes the name only if its own mark remains.
+An older record without a mark deletes it only if no marks remain. A record that merely lists
+the name as found leaves it alone. For example, if only the second installation's mark survives,
+the first leaves the name and the second can delete it.
 
 **After a removal with an older checkout:** it can leave the file `images-found` in the private
 folder. The next `install` into that folder deletes it and says so.
@@ -187,8 +211,11 @@ names that the other installation uses:
 docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
 ```
 
-A missing one can be given again with `docker tag IMAGE NAME`, as long as Docker still has the
-image.
+On a repeat run, `install` first looks up its configured source images on the Mac. If a missing
+name is itself an input, restore it before retrying or the lookup will fail. If all inputs resolve
+and all images are already pinned in the node, `install` skips the step that assigns names on
+the Mac. To restore a missing name, verify that Docker still has the image whose ID starts with
+the tag's twelve hexadecimal characters, then run `docker tag IMAGE_ID NAME`.
 
 ## Old images in the cluster
 

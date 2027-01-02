@@ -152,13 +152,18 @@ export const sessionStartCommandParams = {
   sessionId: {
     schema: z.string(),
     description:
-      "Session ID — a custom identifier for the new session (optional; a uuid is " +
-      "generated when omitted). Also accepted for the existing-session-collision check " +
-      "against the same ws#N short id / uuid / hex-prefix / legacy-name forms " +
-      "commonSessionParams.sessionId documents (mt#2967).",
+      "Optional ID for a new workspace. Omit it to generate a UUID. To reuse a planning " +
+      "workspace, supply its full UUID and the matching qualified task ID. Short IDs, UUID " +
+      "prefixes and legacy names can detect collisions but cannot authorize reuse.",
     required: false,
   },
-  task: commonSessionParams.task,
+  task: {
+    ...commonSessionParams.task,
+    description:
+      "Task ID. To advance a READY implementation task to IN-PROGRESS in its planning " +
+      "workspace, supply its qualified ID (such as mt#123) and the full workspace UUID in " +
+      "sessionId. Omit noStatusUpdate, recover and all creation options.",
+  },
   description: {
     schema: z.string(),
     description: "Task description for auto-creation",
@@ -330,7 +335,8 @@ export const sessionUpdateCommandParams = {
   repo: commonSessionParams.repo,
   branch: {
     schema: z.string(),
-    description: "Branch to update from",
+    description:
+      "Base branch. Even preview and --no-push need a standard origin fetch mapping without exclusions unless --force selects the local base. Updates that can push require one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
   noStash: commonSessionParams.noStash,
@@ -607,7 +613,8 @@ export const sessionPrCreateCommandParams = {
     description:
       "Override the push-phase wall-clock bound in milliseconds for the session update this " +
       "command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from " +
-      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
+      "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480). " +
+      "The update requires a standard origin fetch mapping without exclusions, one matching fetch and push URL and no custom push mapping.",
     required: false,
   },
 };
