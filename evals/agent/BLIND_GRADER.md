@@ -227,7 +227,9 @@ in that order per case and waits indefinitely for them. Each case can appear onl
 
 The loader can contact the anonymous public registry on a cache miss. For offline runs verify the complete
 cache first and deny outbound connections. The replay loads one image at a time, removes its own containers
-and tag, and releases newly fetched layers after a successful case. Keep all output private. No model call
+and tag, and if Docker then lists that image with no remaining tag it removes that untagged leftover. It
+refuses to load when the image ID is already present, and it never deletes an image that still has another
+tag. Newly fetched layers are released after a successful case. Keep all output private. No model call
 or paid service is needed.
 
 Exit code 0 requires a clean join for all six tasks and joined coverage of collection-error, missing-test, binary,

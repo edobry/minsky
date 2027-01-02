@@ -687,5 +687,50 @@ class ReplayTaskTests(unittest.TestCase):
         self.assertEqual((ev['join']['problems'], purged), (['hold:defective:deletion'], [False]))
 
 
+class LoaderCleanupTests(unittest.TestCase):
+    """The mt5546 loader's cleanup retires only this command's tag and an untagged leftover of that ID."""
+
+    def cleanup(self, tags):
+        calls = []
+
+        def docker(*args):
+            calls.append(args)
+            if args[:2] == ('image', 'ls'):
+                return 'sha256:abc\n'
+            if args[:2] == ('image', 'inspect'):
+                return json.dumps([dict(RepoTags=tags)])
+            return ''
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'bin').mkdir()
+            (root / 'cache').mkdir()
+            (root / 'bin' / 'trial.py').write_text('def docker(*a):\n    raise RuntimeError("replaced")\n')
+            (root / 'bin' / 'prep.py').write_text('')
+            import sys
+            sys.path.insert(0, str(root / 'bin'))
+            try:
+                import trial
+                trial.docker = docker
+                rp.mt5546(str(root))['cleanup'](dict(id='sha256:abc', tag='mt5653-deadbeef:probe'), False)
+            finally:
+                os.chdir(cwd)
+                sys.path.remove(str(root / 'bin'))
+                sys.modules.pop('trial', None)
+                sys.modules.pop('prep', None)
+        return calls
+
+    def test_an_untagged_leftover_of_our_id_is_removed(self):
+        calls = self.cleanup([])
+        self.assertIn(('image', 'rm', '-f', 'mt5653-deadbeef:probe'), calls)
+        self.assertIn(('image', 'rm', '-f', 'sha256:abc'), calls)
+
+    def test_an_image_that_still_has_another_tag_is_left_alone(self):
+        calls = self.cleanup(['someone-else:keep'])
+        self.assertIn(('image', 'rm', '-f', 'mt5653-deadbeef:probe'), calls)
+        self.assertNotIn(('image', 'rm', '-f', 'sha256:abc'), calls)
+
+
 if __name__ == '__main__':
     unittest.main()

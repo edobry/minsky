@@ -282,9 +282,6 @@ def mt5546(evidence: str) -> dict:
         layers = [l['digest'][7:] for l in manifest['layers']]
         assert layers == meta['layers']
         assert trial.disk() > meta['raw'] + r['bytes'] + 6 * trial.G
-        present = trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines()
-        if image in present:
-            trial.docker('image', 'rm', '-f', image)
         assert image not in trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines()
         tag = 'mt5653-' + trial.uuid.uuid4().hex[:16] + ':probe'
         archive = _j.dumps([dict(Config=image[7:] + '.json', RepoTags=[tag], Layers=[s + '/layer.tar' for s in layers])]).encode()
@@ -308,8 +305,13 @@ def mt5546(evidence: str) -> dict:
 
     def cleanup(image, purge):
         trial.docker('image', 'rm', '-f', image['tag'])
+        # Docker may keep the untagged ID after our unique tag is gone. Remove that leftover only when
+        # no remaining tag names it, so another owner's reference is never deleted.
         if image['id'] in trial.docker('image', 'ls', '-aq', '--no-trunc').splitlines():
-            trial.docker('image', 'rm', '-f', image['id'])
+            tags = [t for t in (_j.loads(trial.docker('image', 'inspect', image['id']))[0].get('RepoTags') or [])
+                    if t and t != '<none>:<none>']
+            if not tags:
+                trial.docker('image', 'rm', '-f', image['id'])
         for f in Path('cache').iterdir() if purge else []:  # release temporary layers once the task succeeded
             if f.name not in keep:
                 f.unlink()
