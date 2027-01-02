@@ -2,9 +2,7 @@
  * Subagent invocations schema shape and enum tests — mt#1735
  *
  * Verifies that the Drizzle table definition has the expected column names,
- * that the outcome enum has exactly the 8 specified values (6 workspace-derived classes, the
- * mt#1770 `pending` placeholder, and the mt#3894 `no-workspace` value), and that the SQL
- * migration file contains the required DDL.
+ * that the outcome enum covers each class and that the migrations contain the required DDL.
  *
  * These are pure unit tests — no live DB required.
  */
@@ -35,13 +33,14 @@ const A_TERMINAL_OUTCOME = "crashed-no-output";
 // ---------------------------------------------------------------------------
 
 describe("SubagentInvocationOutcome enum", () => {
-  test("SUBAGENT_INVOCATION_OUTCOME_VALUES has exactly 8 values", () => {
+  test("SUBAGENT_INVOCATION_OUTCOME_VALUES has exactly 9 values", () => {
     // 6 workspace-derived classes (mt#1005) + the dispatch-time `pending` placeholder (mt#1770)
-    // + `no-workspace` for a subagent that had no workspace to classify (mt#3894).
-    expect(SUBAGENT_INVOCATION_OUTCOME_VALUES).toHaveLength(8);
+    // A provider can also report a stop before we have a workspace classification.
+    // That is distinct from a worker without any workspace.
+    expect(SUBAGENT_INVOCATION_OUTCOME_VALUES).toHaveLength(9);
   });
 
-  test("SUBAGENT_INVOCATION_OUTCOME_VALUES contains exactly the 8 specified outcome values", () => {
+  test("SUBAGENT_INVOCATION_OUTCOME_VALUES contains exactly the 9 specified outcome values", () => {
     const expected = [
       "completed-with-pr",
       "committed-no-pr",
@@ -51,6 +50,7 @@ describe("SubagentInvocationOutcome enum", () => {
       "rate-limited",
       "pending",
       "no-workspace",
+      "stopped-unclassified",
     ] as string[];
     const actual: string[] = [...SUBAGENT_INVOCATION_OUTCOME_VALUES].sort();
     expect(actual).toEqual(expected.sort());
@@ -85,7 +85,7 @@ describe("SubagentInvocationOutcome enum", () => {
 
   test("`no-workspace` is present — the no-workspace-to-classify value (mt#3894)", () => {
     // Guards the specific member rather than only the count, for the same reason the `pending`
-    // test below does: a swap keeps the length at 8 and would otherwise pass silently.
+    // test below does: a swap keeps the length at 9 and would otherwise pass silently.
     expect([...SUBAGENT_INVOCATION_OUTCOME_VALUES]).toContain("no-workspace");
   });
 

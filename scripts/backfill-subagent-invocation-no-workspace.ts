@@ -87,9 +87,15 @@ export const WORKSPACE_DERIVED_OUTCOMES = [
 /**
  * Enum values this sweep must never claim, each for its own reason: `pending` is still-open (the
  * dispatcher's placeholder), `no-workspace` is what the sweep writes (excluding it is what makes
- * a re-run idempotent), and `rate-limited` is a real non-workspace observation — see above.
+ * a re-run idempotent). Neither a rate limit nor an unclassified provider stop describes the
+ * state of the checkout.
  */
-export const NON_WORKSPACE_DERIVED_OUTCOMES = ["pending", "no-workspace", "rate-limited"] as const;
+export const NON_WORKSPACE_DERIVED_OUTCOMES = [
+  "pending",
+  "no-workspace",
+  "rate-limited",
+  "stopped-unclassified",
+] as const;
 
 /** The value these rows are corrected to (added by migration 0092). */
 export const REPLACEMENT_OUTCOME = "no-workspace";

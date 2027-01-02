@@ -143,7 +143,7 @@ const UPSERT_TARGET_COLUMNS = {
  * - `total` — total rows in the table (all-time, not windowed).
  * - `lastDispatch` — ISO-8601 timestamp of the most recent `startedAt`, or
  *   null if the table is empty.
- * - `byOutcome` — count per outcome value (all 8 enum values present,
+ * - `byOutcome` — count per outcome value (all enum values present,
  *   defaulting to 0 for values with no rows). See the field's own JSDoc on
  *   `SubagentDispatchCadence` for which two are not classifications.
  * - `byAgentType` — count per `agentType` string.
@@ -161,12 +161,9 @@ export interface SubagentDispatchCadence {
   /** ISO-8601 timestamp of the most recent startedAt, or null. */
   lastDispatch: string | null;
   /**
-   * Count per outcome class. All 8 values are always present — the 6 workspace-derived classes,
-   * `pending` (mt#1770), and `no-workspace` (mt#3894). The record is built by folding over
-   * `SUBAGENT_INVOCATION_OUTCOME_VALUES`, so it extends automatically with the enum. A reader
-   * summing "failures" must exclude BOTH of the last two: `pending` means "no outcome observed
-   * yet," and `no-workspace` means "the subagent had no workspace to observe an outcome in" —
-   * neither is a bad outcome.
+   * Every value in SUBAGENT_INVOCATION_OUTCOME_VALUES appears, even with zero rows.
+   * Only workspace classifications describe a work result. A prepared invocation,
+   * an agent without a workspace and an unclassified stop are all neutral.
    */
   byOutcome: Record<SubagentInvocationOutcome, number>;
   /** Count per agentType. Only types that appear in the table. */
