@@ -1,21 +1,29 @@
 /**
  * Unit tests for the cli-entry.ts bin entry logic (mt#1740).
  *
- * Tests the `computeBundleDecision` function via FsDeps/ExecDeps injection —
- * no real filesystem operations, no real git/bun shell-outs.
- *
- * What is NOT tested here:
- *  - The actual `await import()` at the entry point (top-level side effect;
- *    not exercisable in unit tests without a real module system)
- *  - Real bundle output correctness (out of scope for unit tests)
+ * Bundle decisions use injected dependencies. The linked launcher tests use
+ * isolated repositories and tiny programs to observe real process replacement.
  */
 
+import { spawnSync } from "child_process";
+import { minskyEnvironment } from "../../src/utils/test-utils/isolated-environment";
 import { afterEach, beforeEach, describe, test, expect } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed source of the file under test (mt#3735's import-ordering check), not test-state faking; same exemption shape as tests/integration/short-id-conflict-inference reading the committed migration journal
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "fs";
+import {
+  copyFileSync,
+  realpathSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- for buildAside, which works on real files
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, dirname } from "path";
+import { ACTIVE, buildId, cacheDirectory, executableStamp } from "../../scripts/lib/cli-aot-cache";
 import {
   buildAside,
   bunBuildArgs,
@@ -615,6 +623,137 @@ describe("buildAside (mt#5975)", () => {
     expect(result).toBe(exitCode);
     expect(bundle()).toBe(expected);
     expect(readdirSync(root)).toEqual(["dist"]);
+  });
+  /* eslint-enable custom/no-real-fs-in-tests */
+});
+
+describe("source-linked and standalone launcher boundaries", () => {
+  /* eslint-disable custom/no-real-fs-in-tests -- exercise execve, checkout provenance and the package layout across process boundaries */
+  let home: string;
+  let root: string;
+  let caller: string;
+  let cli: string;
+  let env: Record<string, string>;
+  const inFixture = (cwd: string, command: string[]) => {
+    const result = Bun.spawnSync(command, { cwd, env, timeout: 5000 });
+    if (!result.success) throw new Error(`Cannot prepare launcher fixture: ${result.stderr}`);
+    return result.stdout.toString().trim();
+  };
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, ["--no-install", cli, ...args], {
+      cwd: caller,
+      env,
+      input: "read me",
+      encoding: "utf8",
+      timeout: 5000,
+    });
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), "minsky-launcher-")));
+    root = join(home, "linked checkout");
+    caller = join(home, "caller");
+    cli = join(home, "minsky");
+    env = minskyEnvironment(
+      home,
+      {},
+      {
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        GIT_CONFIG_NOSYSTEM: "1",
+        PROBE_VALUE: "from caller",
+      }
+    );
+    mkdirSync(caller);
+    for (const folder of ["src", "scripts/lib", "dist", "node_modules/reflect-metadata"]) {
+      mkdirSync(join(root, folder), { recursive: true });
+    }
+    for (const path of [
+      "scripts/cli-entry.ts",
+      "scripts/lib/cli-aot.ts",
+      "scripts/lib/cli-aot-cache.ts",
+    ]) {
+      copyFileSync(join(import.meta.dir, "../..", path), join(root, path));
+    }
+    symlinkSync(join(root, "scripts/cli-entry.ts"), cli);
+    writeFileSync(join(root, ".gitignore"), "dist-native/\ndist/\nnode_modules/\n");
+    writeFileSync(join(root, "src/cli.ts"), 'console.log("source");');
+    writeFileSync(join(root, "dist/minsky.js"), 'console.log("bundle");');
+    writeFileSync(join(root, "dist/mcp-shim.js"), 'console.log("shim");');
+    writeFileSync(join(root, "node_modules/reflect-metadata/index.js"), "export {};");
+    // These repositories contain only the fixture. Nothing uses the developer's Git config.
+    for (const cwd of [caller, root]) inFixture(cwd, ["git", "init", "--quiet"]);
+    inFixture(root, ["git", "add", "."]);
+    inFixture(root, [
+      "git",
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--quiet",
+      "-m",
+      "fixture",
+    ]);
+    const head = inFixture(root, ["git", "rev-parse", "HEAD"]);
+    writeFileSync(join(root, "dist/.build-stamp"), head);
+    const dir = cacheDirectory(root, true);
+    if (!dir) throw new Error("Missing fixture cache");
+    const name = `minsky-${crypto.randomUUID()}`;
+    const file = join(dir, name);
+    writeFileSync(
+      file,
+      [
+        "#!/usr/bin/env bun",
+        "console.log(JSON.stringify([process.argv.slice(2),process.cwd(),process.env.PROBE_VALUE,await Bun.stdin.text()]));",
+        'console.error("native stderr");',
+        'if(process.argv.includes("--all")) process.kill(process.pid,"SIGTERM");',
+        "process.exit(27);",
+      ].join("\n"),
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      join(dir, ACTIVE),
+      JSON.stringify({ key: buildId(head), name, stamp: executableStamp(file) })
+    );
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  test("the real link executes once, preserving streams, failure and caller state", () => {
+    const args = ["rules", "list", "--tag", "two words"];
+    const child = run(...args);
+    expect(child.status).toBe(27);
+    expect(child.stderr.toString().trim()).toBe("native stderr");
+    expect(JSON.parse(child.stdout.toString())).toEqual([args, caller, "from caller", "read me"]);
+    expect(run("tasks", "list", "--all").signal).toBe("SIGTERM");
+  });
+
+  test("only eligible reads can reach a current executable", () => {
+    expect(run("--version").status).toBe(27);
+    for (const args of [
+      ["tasks", "edit"],
+      ["mcp", "start"],
+      ["rules", "compile"],
+      ["tasks", "list", "--unknown"],
+    ]) {
+      expect(
+        run(...args)
+          .stdout.toString()
+          .trim()
+      ).toBe("bundle");
+    }
+    writeFileSync(join(root, "dist-native/disable-cli-aot"), "");
+    expect(run("--version").stdout.toString().trim()).toBe("bundle");
+    rmSync(join(root, "dist-native/disable-cli-aot"));
+    writeFileSync(join(root, "src/cli.ts"), "// changed");
+    expect(run("--version").stdout.toString().trim()).toBe("bundle");
+    inFixture(root, ["git", "add", "src/cli.ts"]);
+    expect(run("--version").stdout.toString().trim()).toBe("bundle");
+  });
+
+  test("shim and package need neither checkout helpers nor the native cache", () => {
+    writeFileSync(join(root, "scripts/lib/cli-aot-cache.ts"), 'throw Error("unexpected import");');
+    expect(run("mcp", "shim").stdout.toString().trim()).toBe("shim");
+    rmSync(join(root, "src/cli.ts"));
+    rmSync(join(root, "scripts/lib"), { recursive: true });
+    expect(run("--version").stdout.toString().trim()).toBe("bundle");
   });
   /* eslint-enable custom/no-real-fs-in-tests */
 });

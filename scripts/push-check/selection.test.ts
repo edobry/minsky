@@ -27,6 +27,8 @@ const LOADER = "packages/domain/src/compile/targets/rule-loader.ts";
 const LOADS = "src/loads-rules.test.ts";
 const READS = "src/reads.test.ts";
 
+const LOADER_SOURCE = "export const load = (path: string) => import(path);";
+
 const FILES: Record<string, string> = {
   "package.json": '{ "workspaces": ["packages/*"] }',
   "packages/domain/package.json":
@@ -61,7 +63,7 @@ const FILES: Record<string, string> = {
   "data/unnamed.yaml": "",
   "src/logo.png": "",
   "src/__snapshots__/unrelated.test.ts.snap": "",
-  [LOADER]: "export const load = (path: string) => import(path);",
+  [LOADER]: LOADER_SOURCE,
   [LOADS]: 'import { load } from "@minsky/domain/compile/targets/rule-loader";\nload;',
   ".minsky/rules/one.ts": "export default {};",
   "src/imports-gone.test.ts": 'import { gone } from "./gone";\ngone;',
@@ -167,7 +169,7 @@ describe("the tests that a change reaches", () => {
 
     test("code with a computed import in it does not make every test run", () => {
       const loader = "rendered/skills/plan/loads.ts";
-      const more = { ...files, [loader]: "export const load = (path: string) => import(path);" };
+      const more = { ...files, [loader]: LOADER_SOURCE };
       expect(select([document], { files: more }).everything).toEqual([]);
     });
 
@@ -407,6 +409,21 @@ describe("the list of computed imports", () => {
   test("the count takes a computed path and leaves a path in quotes", () => {
     const text = 'await import(path); import("./a"); import(`./b`); import( join(a, b) );';
     expect(countComputedImports(text)).toBe(2);
+  });
+
+  test("a change to the optional AOT helper selects the linked launcher's tests", () => {
+    const helper = "scripts/lib/cli-aot-cache.ts";
+    const launcherTest = "tests/scripts/cli-entry.test.ts";
+    const files = {
+      ...FILES,
+      [helper]: "export const ready = true;",
+      "scripts/cli-entry.ts": LOADER_SOURCE,
+      [launcherTest]: 'import { load } from "../../scripts/cli-entry";',
+    };
+    const selection = select([helper], { files });
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toContain(launcherTest);
+    expect(selection.tests).not.toContain(UNRELATED);
   });
 
   test("the command line's entry names the shim that it loads too", () => {

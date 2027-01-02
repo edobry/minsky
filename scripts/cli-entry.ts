@@ -414,6 +414,21 @@ if (import.meta.main) {
     const stampPath = join(packageRoot, "dist", ".build-stamp");
     const sourcePath = join(packageRoot, "src", "cli.ts");
 
+    let prepareNative: (() => void) | undefined;
+    // Only linked source checkouts include this optional helper. The package and
+    // Mac launcher ship on their own, so a static import would break those installs.
+    if (argv[0] !== "mcp" && existsSync(sourcePath)) {
+      const helper = join(packageRoot, "scripts/lib/cli-aot-cache.ts");
+      if (existsSync(helper)) {
+        try {
+          const { tryLinkedCli } = await import(helper);
+          prepareNative = tryLinkedCli(packageRoot, argv);
+        } catch {
+          // intentional-swallow: a checkout mid-update may have incomplete helpers.
+        }
+      }
+    }
+
     const stderrDeps: StderrDeps = {
       write: (msg) => process.stderr.write(msg),
     };
@@ -430,6 +445,9 @@ if (import.meta.main) {
       execDeps,
       stderrDeps
     );
+
+    // A revision change can require both builds. Keep the two compilers serial.
+    prepareNative?.();
 
     // mt#2335: record loaded-source freshness facts into process env BEFORE the
     // import so src/mcp/source-freshness.ts (surfaced in debug.systemInfo) can

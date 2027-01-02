@@ -1,5 +1,75 @@
 # Native CLI distribution
 
+## Linked source installs
+
+On macOS and Linux with Bun 1.5 or later, a linked `minsky` automatically uses
+a verified ahead-of-time (AOT) build for these reads when it is ready.
+
+| Command             | Recognized arguments                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `minsky --version`  | No additional arguments                                                                                         |
+| `minsky tasks list` | `--all`, `--all-projects`, `--json`, `--limit`, `--status`, `--kind`, `--tag`, `--filter`, `--since`, `--until` |
+| `minsky rules list` | `--json`, `--format`, `--tag`, `--since`, `--until`                                                             |
+| `minsky config get` | One positional key path and optional `--json`                                                                   |
+
+Other forms, writes, rule compilation, deployment commands and MCP keep their usual
+Bun paths. The MCP shim still runs before any CLI selection. Published JS packages,
+Mac releases, CI and the optional `minsky-aot` installation are independent.
+
+### First use and updates
+
+The first eligible call uses the usual Bun launcher. It can still rebuild the JS
+bundle. It also requests a background native build without waiting for it.
+The helper stages only the read assets, uses a private home, and sends no build
+output to the command. It checks the embedded migration digest and version at
+the final executable path, warming that path before switching a single file,
+`dist-native/linked-cli/current.json`, to the verified build.
+
+Each eligible call checks the linked CLI checkout, independently of the project
+where you run it. A different commit, OS, architecture or Bun build invalidates
+the selection. Staged edits, working tree changes and untracked files keep Bun
+in use. The only exceptions for untracked files are `.claude/launch.json`,
+`.codex/config.toml`, `.cursor/permissions.json` and
+`evals/pilot/preflight/instance_*.json`. Ignored files stay ignored.
+
+If Git cannot verify the checkout, the executable changed, or a build is busy
+or failed, the command can still run under Bun. Once the native command starts,
+its exit status and signals are final. The launcher never repeats it.
+Concurrent requests share one build. A failed or interrupted request leaves
+`dist-native/linked-cli/attempt.json` with its phase and a retry time in Unix
+milliseconds. A later eligible call can try again after the 12-minute build
+and probe budget. A new revision can start its own build immediately.
+
+### Disk use
+
+The `dist-native/linked-cli` directory keeps the current executable and can also
+hold the previous one. Each measured about 163.5 MiB on macOS arm64 with Bun 1.5.0.
+Size depends on the checkout, platform and Bun version. Preparation also needs
+space for the assets it stages. At the start of a build, the helper removes its
+older unselected executables and leftover asset directories. A checkout that
+never runs an eligible read does not request a build.
+
+### Check or bypass the selection
+
+From the linked CLI checkout, this prints the path a supported read would use
+right now, or `Bun`. The check starts no build.
+
+```sh
+bun --no-env-file -e '
+  import { linkedCli } from "./scripts/lib/cli-aot-cache";
+  const root = process.cwd();
+  const head = linkedCli.enabled(root) && linkedCli.revision(root);
+  console.log((head && linkedCli.active(root, head)) || "Bun");
+'
+```
+
+For a single direct source invocation use `bun run src/cli.ts --version`.
+For all linked calls, create an empty `dist-native/disable-cli-aot` file in
+the CLI checkout. Remove that file to resume automatic selection. A build
+already in progress rechecks the marker before switching.
+
+## Standalone executable
+
 Build the optional native CLI from a source checkout with Bun 1.5.0 or newer.
 For the JavaScript services used by the tray, see [Mac service builds](mac-service-builds.md).
 
