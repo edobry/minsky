@@ -2,10 +2,15 @@ import { expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { buildCalibrationReport } from "../../packages/domain/src/capacity/calibration-job";
+import {
+  buildCalibrationReport,
+  calibrationRange,
+  MAX_ROWS,
+} from "../../packages/domain/src/capacity/calibration-job";
 import {
   publishCalibration,
   publishProjection,
+  type CalibrationBoundary,
 } from "../../packages/domain/src/capacity/calibration-publication";
 import { CODEX_SESSION_LOG_SOURCE } from "../../packages/domain/src/capacity/codex-source";
 import { createPostgresCalibration } from "../../packages/domain/src/capacity/postgres-calibration";
@@ -244,6 +249,31 @@ const conflictingProjection = projectPromotions({
   marks: [],
 });
 
+function pauseCommit(db: CalibrationBoundary) {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const boundary: CalibrationBoundary = {
+    read: db.read.bind(db),
+    async commit(decide) {
+      entered.resolve();
+      await release.promise;
+      return db.commit(decide);
+    },
+  };
+  return { boundary, entered: entered.promise, release: release.resolve };
+}
+
+async function macQuery(sql: postgres.Sql) {
+  const { fromMs } = calibrationRange(cutoff);
+  return sql`select subscription_id as "subscriptionId", provider, subscription_id as "accountRef",
+      native_session_id as "sessionRef", source, limit_id as "limitId", scope,
+      duration_minutes::float8 as "durationMinutes", used_percent as "usedPercent",
+      observed_at_ms::float8 as "observedAt", received_at_ms::float8 as "receivedAt",
+      reset_at_ms::float8 as "resetAt", epoch, share, plan_type as "planType"
+    from public.capacity_quota_history where observed_at_ms between ${fromMs} and ${cutoff}
+    limit ${MAX_ROWS + 1}`;
+}
+
 async function checkPublication(sql: postgres.Sql, port: number) {
   const db = createPostgresCalibration(sql);
   const token = () => db.read(async (view) => view.current);
@@ -270,9 +300,30 @@ async function checkPublication(sql: postgres.Sql, port: number) {
   expect(await token()).toEqual(first);
   const native = connect(port, "minsky", NATIVE_OPS);
   try {
+    const [who] = await native`select current_user as role`;
+    expect(who?.role).toBe(NATIVE_OPS);
     expect(await createPostgresHistoryStore(drizzle(native)).appendQuota([observation])).toBe(0);
+    await expect(
+      native`update public.capacity_calibration set quota_revision = 0`
+    ).rejects.toThrow();
+    await expect(native`select public.capacity_store_calibration('{}'::jsonb)`).rejects.toThrow();
   } finally {
     await native.end({ timeout: 5 });
+  }
+  const reader = connect(port, "minsky", "minsky_mcp");
+  try {
+    await expect(reader`update public.capacity_calibration set cutoff_ms = 1`).rejects.toThrow();
+    await expect(reader`select public.capacity_reserve_promotion(1, 0)`).rejects.toThrow();
+  } finally {
+    await reader.end({ timeout: 5 });
+  }
+  const oldWriter = connect(port, "minsky", "minsky_ops");
+  try {
+    await expect(
+      oldWriter`select public.capacity_store_projection('{}'::jsonb, 'x')`
+    ).rejects.toThrow();
+  } finally {
+    await oldWriter.end({ timeout: 5 });
   }
 
   const second = connect(port, "minsky");
@@ -295,30 +346,147 @@ async function checkPublication(sql: postgres.Sql, port: number) {
     await second.end({ timeout: 5 });
   }
 
+  const planless = { ...observation, usedPercent: 12, planType: null };
+  expect(await quota.appendQuota([planless])).toBe(1);
+  const beforePlan = await token();
+  expect(await quota.appendQuota([{ ...planless, planType: "plus" }])).toBe(0);
+  expect((await token()).quotaRevision).toBe(beforePlan.quotaRevision + 1);
+
+  const equalA = {
+    ...observation,
+    usedPercent: 13,
+    observedAt: cutoff - 1_000,
+    receivedAt: cutoff,
+  };
+  const equalB = {
+    ...observation,
+    usedPercent: 14,
+    observedAt: cutoff - 1_000,
+    receivedAt: cutoff - 100,
+  };
+  const missingReceipt = { ...observation, usedPercent: 15, receivedAt: null };
+  const disputed = { ...observation, usedPercent: 16 };
+  expect(await quota.appendQuota([equalA, equalB, missingReceipt, disputed])).toBe(4);
+
+  const mac = connect(port, "minsky", "minsky_cli");
+  try {
+    const macRows = await macQuery(mac);
+    expect(macRows.length).toBeGreaterThan(1);
+  } finally {
+    await mac.end({ timeout: 5 });
+  }
+
   const updated = { token: await token(), projection };
   expect(await publishProjection(db, updated)).toBe("published");
   const expected = await db.read((view) =>
     buildCalibrationReport(view.batches, cutoff, { readProjection: async () => projection })
   );
-  expect(expected.rows).toBe(1);
+  expect(expected.rows).toBeGreaterThan(1);
   expect(await publishCalibration(db, cutoff)).toBe("published");
   const [stored] =
     await sql`select latest->'report' = ${JSON.stringify(expected)}::text::jsonb as ok
     from public.capacity_calibration`;
   expect(stored?.ok).toBe(true);
 
+  const isolatedReport = await db.read((view) =>
+    buildCalibrationReport(view.batches, cutoff, {
+      readProjection: async () => conflictingProjection,
+    })
+  );
+  expect(isolatedReport.promotional).toEqual({
+    status: "applied",
+    isolated: expect.any(Number),
+  });
+
+  const [owner] = await sql`select subscription_id as id from public.capacity_quota_history
+    where used_percent = 10 limit 1`;
+  await sql`insert into public.capacity_accounts (provider, native_id)
+    values ('openai', '22222222-2222-4222-8222-222222222222')`;
+  const [moved] = await sql`insert into public.capacity_subscriptions (provider, account_id)
+    select 'openai', id from public.capacity_accounts
+    where native_id = '22222222-2222-4222-8222-222222222222'
+    returning id`;
+  const beforeMove = await token();
+  await sql`update public.capacity_quota_history set subscription_id = ${moved?.id}
+    where used_percent = 10`;
+  expect((await token()).quotaRevision).toBe(beforeMove.quotaRevision + 1);
+  expect(owner?.id).toBeDefined();
+  expect(await publishCalibration(db, cutoff)).toBe("unavailable");
+
+  const ready = { token: await token(), projection };
+  expect(await publishProjection(db, ready)).toBe("published");
   const twin = connect(port, "minsky");
   try {
     const other = createPostgresCalibration(twin);
-    expect(await publishProjection(other, { token: updated.token, projection })).toBe("unchanged");
+    const paused = pauseCommit(db);
+    const firstPublish = publishCalibration(paused.boundary, cutoff);
+    await paused.entered;
+    const secondPublish = publishCalibration(other, cutoff);
+    paused.release();
+    const outcomes = await Promise.all([firstPublish, secondPublish]);
+    expect(outcomes.sort()).toEqual(["published", "unchanged"]);
   } finally {
     await twin.end({ timeout: 5 });
   }
 
+  expect(await quota.appendQuota([{ ...observation, usedPercent: 17 }])).toBe(1);
+  const readyAfterRace = { token: await token(), projection };
+  expect(await publishProjection(db, readyAfterRace)).toBe("published");
+  const [kept] = await sql`select latest from public.capacity_calibration where singleton`;
+  const failing: CalibrationBoundary = {
+    read: db.read.bind(db),
+    async commit() {
+      throw new Error("aborted");
+    },
+  };
+  await expect(publishCalibration(failing, cutoff)).rejects.toThrow("aborted");
+  const [afterFail] = await sql`select latest from public.capacity_calibration where singleton`;
+  expect(afterFail?.latest).toEqual(kept?.latest);
+  expect(await publishCalibration(db, cutoff)).toBe("published");
+
+  const beforeRollback = await token();
+  const rollback = connect(port, "minsky");
+  try {
+    await rollback`begin`;
+    await rollback`insert into public.capacity_quota_history (
+      id, provider, account_ref, subscription_id, native_session_id, event_key,
+      session_ref, source, limit_id, scope, duration_minutes, used_percent,
+      observed_at_ms, received_at_ms, reset_at_ms, epoch, share, plan_type
+    ) select 'rollback-row', provider, account_ref, subscription_id, native_session_id,
+      'rollback-row', session_ref, source, limit_id, scope, duration_minutes, 18,
+      observed_at_ms, received_at_ms, reset_at_ms, epoch, share, plan_type
+      from public.capacity_quota_history where used_percent = 10 limit 1`;
+    await rollback`rollback`;
+  } finally {
+    await rollback.end({ timeout: 5 });
+  }
+  expect(await token()).toEqual(beforeRollback);
+  const [rolled] = await sql`select count(*)::int as n from public.capacity_quota_history
+      where id = 'rollback-row'`;
+  expect(rolled?.n).toBe(0);
+
+  const nextCutoff = cutoff + 3_600_000;
+  await sql`select public.capacity_advance_cutoff(${nextCutoff})`;
+  expect(await publishCalibration(db, cutoff)).toBe("unavailable");
+  expect(await publishProjection(db, { token: await token(), projection })).toBe("published");
+  expect(await publishCalibration(db, nextCutoff)).toBe("published");
+  const late = connect(port, "minsky");
+  try {
+    expect(await publishCalibration(createPostgresCalibration(late), cutoff)).toBe("unavailable");
+  } finally {
+    await late.end({ timeout: 5 });
+  }
+  await expect(sql`select public.capacity_advance_cutoff(${cutoff})`).rejects.toThrow();
+
+  const pausedRestore = pauseCommit(db);
+  const delayedRestore = publishCalibration(pausedRestore.boundary, nextCutoff);
+  await pausedRestore.entered;
   await sql`update public.capacity_calibration set reserved_at_boot = '1970-01-01'::timestamptz where singleton`;
+  pausedRestore.release();
+  expect(await delayedRestore).toBe("stale");
   const afterRestore = await db.read(async (view) => view);
   expect(afterRestore.promotion.status).toBe("pending");
-  expect(await publishCalibration(db, cutoff)).toBe("unavailable");
+  expect(await publishCalibration(db, nextCutoff)).toBe("unavailable");
 
   const [promo] =
     await sql`select promotion_revision::int as n from public.capacity_calibration where singleton`;
@@ -350,5 +518,5 @@ async function checkPublication(sql: postgres.Sql, port: number) {
 if (process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1") {
   test("calibration protects fresh and upgraded inputs and only publishes current results", async () => {
     await isolated(checkPublication);
-  }, 120_000);
+  }, 180_000);
 }
