@@ -173,6 +173,8 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
   "stop-at-decision-scan": "retired in fbf4c3e95, retained for historical fire-log records",
+  "temporary-mechanism-check":
+    "warn-only git pre-commit step (not a harness hook) — documented in docs/architecture/hooks/temporary-mechanism-precommit-check.md and .minsky/behaviors/limits-on-a-temporary-mechanism/BEHAVIOR.md (mt#7168)",
   "ensure-compiled":
     "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

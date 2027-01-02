@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { registerMigrationPreview, type PreviewReader } from "./persistence-preview-migrations";
 import { writeFileSync, existsSync, mkdirSync } from "fs";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { dirname, join } from "path";
@@ -119,6 +120,9 @@ export function resolveMigratePreviewMode(params: {
  * production; unused outside tests.
  */
 export interface PersistenceCommandOverrides {
+  readPreviewSource?: PreviewReader;
+  /** The invoking CLI process directory. Never used for shared MCP calls. */
+  previewCliCwd?: () => string;
   runSchemaMigrations?: typeof runSchemaMigrationsForConfiguredBackend;
 }
 
@@ -160,6 +164,12 @@ export function registerPersistenceCommands(
   overrides?: PersistenceCommandOverrides
 ): void {
   const targetRegistry = registry ?? sharedCommandRegistry;
+  registerMigrationPreview(
+    targetRegistry,
+    container,
+    overrides?.readPreviewSource,
+    overrides?.previewCliCwd
+  );
   const runSchemaMigrations =
     overrides?.runSchemaMigrations ?? runSchemaMigrationsForConfiguredBackend;
 

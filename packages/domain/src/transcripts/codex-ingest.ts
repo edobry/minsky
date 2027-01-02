@@ -10,6 +10,7 @@ import { readCodexConversation, type CodexRolloutPart } from "./codex-rollout";
 import { scrubValueDeep } from "./credential-scrubber";
 import { lockChat, referencesForAppend } from "./stored-transcript";
 import { writeCapturedLines } from "./transcript-line-capture";
+import { isLinkWriterPlaceholderStub } from "./agent-transcript-link-stub";
 import { CODEX_HARNESS, ConversationHarnessConflict } from "./transcript-source";
 import { WORKER_CONVERSATION_PREFIX } from "./turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "./turn-writer";
@@ -102,8 +103,12 @@ async function save(db: PostgresJsDatabase, parts: readonly CodexRolloutPart[]) 
       .from(chats)
       .where(chat)
       .for("update");
-    if (prior && prior.harness !== CODEX_HARNESS) throw new ConversationHarnessConflict();
-    const existing = prior ? prior.transcript : [];
+    if (prior && prior.harness !== CODEX_HARNESS) {
+      if (!isLinkWriterPlaceholderStub(prior)) throw new ConversationHarnessConflict();
+      await tx.update(chats).set({ harness: CODEX_HARNESS }).where(chat);
+    }
+    // Link-writer stubs leave transcript NULL; treat like [].
+    const existing = prior?.transcript ?? [];
     if (!Array.isArray(existing) || !Bun.deepEquals(existing, lines.slice(0, existing.length))) {
       throw new Error("Changed Codex transcript prefix");
     }

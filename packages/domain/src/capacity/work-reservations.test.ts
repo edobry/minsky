@@ -439,6 +439,39 @@ describe("a changing clock on the same evidence", () => {
     expect(store.records.at(-1)?.command.state.uses.map((r) => r.useId)).toEqual([offer.useId]);
   });
 
+  test("accept survives a second offer when the pace target is unset", () => {
+    const store = host();
+    const base = resource(48);
+    const windows = base.windows.map((w) => ({
+      ...w,
+      pace: { targetPointsPerHour: null, observedPointsPerHour: 1 },
+      exemptDemand: {
+        asOf: now,
+        until: end,
+        validUntil: end,
+        observedOrdinaryPointsPerHour: 1,
+        uses: [{ useId: "separate", points: 3, reflectedIn: "neither" as const }],
+      },
+    }));
+    const shared = {
+      ...queue({ jobs: [job("a"), job("b", 1)], resources: [{ ...base, windows }] }),
+      requirements: [
+        { jobId: "a", owner: "actor-a", tenure: "first", slots: ["runner-a"] },
+        { jobId: "b", owner: "actor-b", tenure: "first", slots: ["runner-b"] },
+      ],
+    };
+    const first = scheduleWork(store.open(), shared, "offer-a");
+    const second = scheduleWork(store.open(), shared, "offer-b");
+    if (first.kind !== "offered" || second.kind !== "offered")
+      throw new Error("Expected two outstanding offers");
+    expect(
+      updateWork(store.open(), shared, {
+        kind: "accept",
+        ...evidence(first.reservation, now),
+      }).kind
+    ).toBe("recorded");
+  });
+
   test("unchanged demand never rewrites a blocked queue as time passes", () => {
     const held = host();
     expect(scheduleWork(held.open(), paced(now, 12), "before").kind).toBe("held");

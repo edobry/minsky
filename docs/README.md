@@ -8,7 +8,10 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 
 - [**Main README**](../README.md) — project overview, installation, and basic usage
 - [**CONTRIBUTING.md**](../CONTRIBUTING.md) — TypeScript dev setup, testing, and the project record stack
-- [**CLAUDE.md**](../CLAUDE.md) — instructions for AI agents working in this codebase
+- [**AGENTS.md**](../AGENTS.md) — instructions for AI agents working in this codebase
+- [**CLAUDE.md**](../CLAUDE.md) — Claude Code instructions compiled from the same rules
+- [**Grok Build and Cursor setup**](../README.md#setting-up-grok-build-or-cursor) — rules, skills, MCP, memory search, and folder trust
+- [**Local shared MCP daemon**](./local-mcp-daemon.md) — Cursor and Grok Build shim, trust, and desktop approval
 - [**Disk space of `node_modules`**](./bun-optimization-setup.md) — how Bun shares packages between workspaces, and why the defaults stay
 
 ## Core Concepts
@@ -153,9 +156,9 @@ commands print the lists; the project README has the details under "What to comm
 
 - **Main Configuration**: `.minsky/config.yaml`
 - **Task Specs**: stored in the Minsky task DB (browse via `mcp__minsky__tasks_*`)
-- **Rules Directory**: `.cursor/rules/` (Cursor format) or `.minsky/rules/` (generic)
+- **Rules Directory**: `.minsky/rules/` (source). `.cursor/rules/` is generated output.
 - **Session Storage**: `~/.local/state/minsky/sessions/`
-- **AI Agent Memory**: `~/.claude/projects/.../memory/` (per-machine, not committed)
+- **AI Agent Memory**: Minsky DB (`memory_search`); not `~/.claude/projects/.../memory/`
 
 ## Contributing to Documentation
 

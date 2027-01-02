@@ -53,6 +53,17 @@ as a system message, once. It is the lookup Claude Code chats get (`memory-searc
 neither does the same text sent twice in a row. The other notes Claude Code adds to a message are not
 given here.
 
+The local memory lookup log (`memory-search/diagnostics.jsonl` under the Minsky state directory)
+records the configured route as `client`. Count `antigravity` and `claude-code` separately. Count
+`unknown`, unrecognized values and older rows with no field as unknown, even if the backend or
+conversation ID looks familiar. Version 4 describes the lookup behavior and can appear with or
+without this field. Include skipped and failed calls when comparing the routes.
+
+Only the Claude prompt command carries `--minsky-claude-entry`. Compiled commands for other clients
+omit it. Antigravity labels its own lookup and sends no external measurement. The label establishes
+neither caller identity nor what reached the model. Assess whether the memory changed a decision
+using separate observations of receipt and action.
+
 **Rules** (`antigravity-file-rules.ts`). After `read_file`, `write_file` and `edit_file` the rules whose
 `paths` match the file stand below the result. The choice, the limit of 8,000 characters for a rule and
 the switch that turns it off are those of Minsky's own file tools
@@ -126,10 +137,13 @@ To switch the checks off in one checkout, set `"enabled": false` next to `"Sessi
 
 ### Which checks run
 
-The choice is made in `antigravity-hook-policy.ts`, in `packages/domain/src/compile/targets/`. The
-scripts turned on for Codex run here too, others are added for Antigravity, and what does not run
-is listed there with its reason. Every entry for a call (`PreToolUse`) needs a choice: a test fails
-for a new one without. For the other events the compile names what is undecided.
+Antigravity inherits the event and script pairs that Codex selects from Claude's settings.
+Registrations for tools unique to Codex stay in Codex. The same script can still run here through
+a separate entry in Claude's settings.
+
+`packages/domain/src/compile/targets/antigravity-hook-policy.ts` lists Antigravity's additions
+and the reasons for each exclusion. A test checks that every `PreToolUse` entry has an explicit
+decision. For other events the compiler lists entries that still need a decision.
 
 A guard of the dispatcher that reads the chat's own record is skipped when there is none. One that
 crashes inside the dispatcher is skipped too, as in Claude Code: the dispatcher itself ends well and

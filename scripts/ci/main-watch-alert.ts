@@ -7,6 +7,8 @@
  * - An open issue for the workflow: add a comment with this run's SHA and URL.
  * - The issue was closed and the workflow fails again: file a new one.
  *
+ * `main-watch-close.ts` closes the issue when the jobs that failed pass again.
+ *
  * The workflow runs this without `bun install`, so it imports only built-ins.
  */
 
@@ -43,6 +45,7 @@ export type GhRunner = (args: string[]) => string;
 export type AlertOutcome =
   | { action: "ignored"; reason: string }
   | { action: "commented"; issue: number }
+  | { action: "reopened"; issue: number }
   | { action: "created" };
 
 /** Why this run is not reported, or null when it is. */
@@ -102,6 +105,24 @@ export function listOpenIssues(repository: string, gh: GhRunner): OpenIssue[] {
     .map((line) => JSON.parse(line) as OpenIssue);
 }
 
+const FAILING_RUN = "**Failing run:** ";
+
+/** The runs whose failure this issue reports, in its text and in this workflow's comments. */
+export function failingRunIds(issue: OpenIssue, repository: string, gh: GhRunner): string[] {
+  const comments = gh([
+    "api",
+    "--paginate",
+    `repos/${repository}/issues/${issue.number}/comments?per_page=100`,
+    "--jq",
+    '.[] | select(.user.login == "github-actions[bot]") | .body',
+  ]);
+  const ids = `${issue.body ?? ""}\n${comments}`
+    .split("\n")
+    .filter((line) => line.startsWith(FAILING_RUN))
+    .flatMap((line) => /\/actions\/runs\/(\d+)/.exec(line)?.[1] ?? []);
+  return [...new Set(ids)];
+}
+
 /** One failing run: the line that makes the red's span reconstructable. */
 export function occurrence(run: WorkflowRun): string {
   // First line only, without backticks: inside the code span GitHub sends no
@@ -109,7 +130,7 @@ export function occurrence(run: WorkflowRun): string {
   const subject = (run.commitMessage.split("\n", 1)[0] ?? "").replaceAll("`", "'");
   return [
     `**Conclusion:** ${run.conclusion} (\`${run.event}\` run)`,
-    `**Failing run:** ${run.url}`,
+    `${FAILING_RUN}${run.url}`,
     `**HEAD SHA:** \`${run.headSha}\``,
     `**Head commit:** \`${subject}\``,
   ].join("\n");
@@ -125,14 +146,14 @@ export function issueBody(run: WorkflowRun): string {
     occurrence(run),
     "",
     "Later failures of this workflow are added as comments while this issue is open.",
+    "It is closed within about an hour after the jobs that failed have passed on `main` again.",
     "",
     "## What to do",
     "",
     "1. Open the failing run and find the job and step that failed. A run on `main` can cover",
     "   several merges, so the cause can be any commit since the last run that finished.",
     "2. Fix it on a task branch and merge the fix.",
-    "3. Check that the workflow passes on `main`, then close this issue.",
-    "   A passing run does not close it.",
+    "3. Check that the jobs that failed pass on `main`.",
     "",
     "Filed by `.github/workflows/main-watch.yml`.",
   ].join("\n");
@@ -148,8 +169,18 @@ export function alertMainRed(run: WorkflowRun, gh: GhRunner): AlertOutcome {
 
   if (existing) {
     const comment = `Failed again.\n\n${occurrence(run)}`;
-    gh(["issue", "comment", `${existing.number}`, "--repo", run.repository, "--body", comment]);
-    return { action: "commented", issue: existing.number };
+    const target = [`${existing.number}`, "--repo", run.repository];
+    gh(["issue", "comment", ...target, "--body", comment]);
+    // The hourly job may have closed it after the list above was read, for an older pass.
+    const state = gh([
+      "api",
+      `repos/${run.repository}/issues/${existing.number}`,
+      "--jq",
+      ".state",
+    ]).trim();
+    if (state !== "closed") return { action: "commented", issue: existing.number };
+    gh(["issue", "reopen", ...target]);
+    return { action: "reopened", issue: existing.number };
   }
 
   gh([
@@ -187,7 +218,7 @@ export function readWorkflowRun(env: Record<string, string | undefined>): Workfl
   };
 }
 
-const runGh: GhRunner = (args) => {
+export const runGh: GhRunner = (args) => {
   const result = Bun.spawnSync(["gh", ...args], {
     stdout: "pipe",
     stderr: "pipe",

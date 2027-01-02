@@ -46,9 +46,13 @@ export class UnavailableDiffError extends Error {
   static readonly advice =
     "too large to review — split the PR or review it locally; retrying will not help.";
 
-  constructor(detail: string) {
+  /** Authoritative PR head SHA examined when the size refusal was confirmed. */
+  readonly headSha?: string;
+
+  constructor(detail: string, headSha?: string) {
     super(`${UnavailableDiffError.advice} ${detail}`);
     this.name = "UnavailableDiffError";
+    this.headSha = headSha;
   }
 }
 

@@ -84,7 +84,7 @@ export abstract class McpServersJsonRegistrar implements ClientRegistrar {
  * full MCP server in every chat.
  */
 export class CursorRegistrar extends McpServersJsonRegistrar {
-  readonly name = "cursor";
+  readonly name: string = "cursor";
 
   configPath(projectRoot: string): string {
     return path.join(projectRoot, ".cursor", "mcp.json");
@@ -104,6 +104,17 @@ export class CursorRegistrar extends McpServersJsonRegistrar {
       2
     );
   }
+}
+
+/**
+ * Registrar for Grok Build.
+ *
+ * Agents Window project MCP config is `.cursor/mcp.json`
+ * (https://docs.grok.com/build/agents-window/mcp). The Terminal UI also reads
+ * that file. The entry uses the same local-daemon shim as Cursor after mt#6884.
+ */
+export class GrokRegistrar extends CursorRegistrar {
+  override readonly name = "grok";
 }
 
 /**
@@ -393,9 +404,11 @@ export function getRegistrar(client: string): ClientRegistrar {
       return new CodexRegistrar();
     case "openhands":
       return new OpenHandsRegistrar();
+    case "grok":
+      return new GrokRegistrar();
     default:
       throw new Error(
-        `MCP client "${client}" is not yet supported. Supported clients: cursor, claude-desktop, claude-code, vscode, windsurf, junie, codex, openhands`
+        `MCP client "${client}" is not yet supported. Supported clients: cursor, claude-desktop, claude-code, vscode, windsurf, junie, codex, openhands, grok`
       );
   }
 }

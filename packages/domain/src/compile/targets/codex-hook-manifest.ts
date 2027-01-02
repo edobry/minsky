@@ -24,7 +24,10 @@ import {
 } from "./codex-hook-contract";
 import {
   CODEX_LEFT_OUT,
-  CODEX_TURNED_ON,
+  CODEX_REGISTRATIONS,
+  fromClaude,
+  type CodexRegistration,
+  type CodexToolEntry,
   type ClaudeEntryKey,
   type LeftOutEntry,
   type TurnedOnEntry,
@@ -93,6 +96,20 @@ export function codexHookCommand(script: string): string {
   return `"$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.codex/hooks/${script}.ts"`;
 }
 
+const PROMPT_DISPATCHER = "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts";
+
+/** The prompt marker belongs to the Claude command alone. Never strip arbitrary arguments. */
+export function claudeHookScript(event: string, command: string): string {
+  return event === "UserPromptSubmit" && command === `${PROMPT_DISPATCHER} --minsky-claude-entry`
+    ? PROMPT_DISPATCHER
+    : command;
+}
+
+export function claudeHookFile(event: string, command: string): string {
+  const script = claudeHookScript(event, command);
+  return script.slice(script.lastIndexOf("/") + 1);
+}
+
 /** Claude's list, one item per command, in file order. */
 export function claudeHookEntries(hooks: ClaudeHooksBlock): ClaudeHookEntry[] {
   return Object.entries(hooks).flatMap(([event, groups]) =>
@@ -101,7 +118,7 @@ export function claudeHookEntries(hooks: ClaudeHooksBlock): ClaudeHookEntry[] {
         event,
         claudeMatcher: group.matcher,
         // Only the file name: a command may hold a path on somebody's machine.
-        script: (hook.command ?? "(no command)").replace(/^.*\//, "").replace(/\.ts$/, ""),
+        script: claudeHookFile(event, hook.command ?? "(no command)").replace(/\.ts$/, ""),
         timeout: hook.timeout,
         statusMessage: hook.statusMessage,
       }))
@@ -213,8 +230,31 @@ interface CodexGroup {
   hooks: { type: "command"; command: string; timeout?: number; statusMessage?: string }[];
 }
 
+/** A bare list matches exact names. Empty matchers and expressions could select unrelated tools. */
+function literalMatcher(entry: CodexToolEntry, seen: Set<string>): string {
+  const tools = entry.codexTools;
+  if (
+    (entry.event !== "PreToolUse" && entry.event !== "PostToolUse") ||
+    "claudeMatcher" in entry ||
+    "leaveOut" in entry ||
+    !/^[a-z0-9-]+$/.test(entry.script) ||
+    !Array.isArray(tools) ||
+    tools.length === 0
+  ) {
+    throw new Error(`Invalid Codex-only registration for ${entry.script}`);
+  }
+  for (const tool of tools) {
+    const key = `${entry.event} ${entry.script} ${tool}`;
+    if (typeof tool !== "string" || !/^[A-Za-z0-9_]+$/.test(tool) || seen.has(key)) {
+      throw new Error(`Invalid or repeated Codex-only tool for ${entry.script}`);
+    }
+    seen.add(key);
+  }
+  return tools.join("|");
+}
+
 /** One group with one handler per entry, so that a new entry adds one trust key and moves none. */
-function codexGroup(entry: TurnedOnEntry): CodexGroup {
+function codexGroup(entry: CodexRegistration, seen: Set<string>): CodexGroup {
   if (classifyCodexEvent(entry.event)?.status !== "measured") {
     throw new Error(
       `${describeKey(entry)} is turned on, but Codex has not been seen to fire ${entry.event}`
@@ -229,7 +269,9 @@ function codexGroup(entry: TurnedOnEntry): CodexGroup {
     }
     timeout = Math.min(timeout ?? CODEX_SESSION_END_MAX_SECONDS, CODEX_SESSION_END_MAX_SECONDS);
   }
-  const { matcher } = toCodexMatcher(entry.claudeMatcher, entry.leaveOut);
+  const matcher = fromClaude(entry)
+    ? toCodexMatcher(entry.claudeMatcher, entry.leaveOut).matcher
+    : literalMatcher(entry, seen);
   return {
     ...(matcher === undefined ? {} : { matcher }),
     hooks: [
@@ -249,9 +291,10 @@ export const CODEX_HOOK_LIST_DESCRIPTION =
   "packages/domain/src/compile/targets/codex-hook-policy.ts; what is left out, and why: " +
   ".codex/hooks.withheld.md";
 
-function renderJson(turnedOn: readonly TurnedOnEntry[]): string {
+function renderJson(turnedOn: readonly CodexRegistration[]): string {
+  const seen = new Set<string>();
   const hooks: Record<string, CodexGroup[]> = {};
-  for (const entry of turnedOn) (hooks[entry.event] ??= []).push(codexGroup(entry));
+  for (const entry of turnedOn) (hooks[entry.event] ??= []).push(codexGroup(entry, seen));
   return `${JSON.stringify({ description: CODEX_HOOK_LIST_DESCRIPTION, hooks }, null, 2)}\n`;
 }
 
@@ -324,7 +367,8 @@ function renderWithheld(
   entries: readonly ClassifiedEntry[],
   turnedOn: readonly TurnedOnEntry[],
   counts: Record<CodexEntryClass, number>,
-  diagnostics: readonly ManifestDiagnostic[]
+  diagnostics: readonly ManifestDiagnostic[],
+  native: readonly CodexToolEntry[]
 ): string {
   const of = (c: CodexEntryClass) => entries.filter((e) => e.class === c);
   const list = (lines: string[]) => (lines.length > 0 ? lines : ["None."]);
@@ -336,7 +380,16 @@ function renderWithheld(
     "# Claude hook entries that Codex does not run",
     "",
     `\`.claude/settings.json\` has ${entries.length} hook entries. \`.codex/hooks.json\` has ${counts.emitted} of them.`,
-    `These map to ${turnedOn.length} registrations. Some checks use several tool matchers.`,
+    `The Codex list has ${turnedOn.length + native.length} registrations. Some checks use several tool matchers.`,
+    ...(native.length
+      ? [
+          `This includes ${native.length} Codex-only registration${native.length === 1 ? "" : "s"} outside the Claude count.`,
+          ...native.map(
+            (e) => `- ${e.event} · \`${e.script}\` · ${e.codexTools.map(toolLabel).join(", ")}`
+          ),
+          "",
+        ]
+      : []),
     "Listing is separate from trust. Review new entries in Codex with `/hooks`.",
     "The rest are below. Codex does not read this file.",
     "",
@@ -444,12 +497,13 @@ function namesWithCounts(entries: readonly ClassifiedEntry[]): string {
  */
 export function buildCodexHookManifest(
   hooks: ClaudeHooksBlock,
-  lists: { turnedOn: readonly TurnedOnEntry[]; leftOut: readonly LeftOutEntry[] } = {
-    turnedOn: CODEX_TURNED_ON,
+  lists: { turnedOn: readonly CodexRegistration[]; leftOut: readonly LeftOutEntry[] } = {
+    turnedOn: CODEX_REGISTRATIONS,
     leftOut: CODEX_LEFT_OUT,
   }
 ): CodexHookManifest | { kind: "none"; reason: string } {
-  const { turnedOn, leftOut } = lists;
+  const { turnedOn: registrations, leftOut } = lists;
+  const turnedOn = registrations.filter(fromClaude);
   const claude = claudeHookEntries(hooks);
   if (!assertTurnedOnEntriesFound(claude, turnedOn)) {
     return {
@@ -458,7 +512,8 @@ export function buildCodexHookManifest(
     };
   }
 
-  const json = renderJson(turnedOn);
+  const json = renderJson(registrations);
+  const native = registrations.filter((e): e is CodexToolEntry => !fromClaude(e));
   const entries = claude.map(
     (entry): ClassifiedEntry =>
       turnedOn.some((key) => sameEntry(key, entry))
@@ -480,12 +535,12 @@ export function buildCodexHookManifest(
     `${counts["left-out"]} left out, ${counts.never} on events Codex rejects, ` +
     `${counts["cannot-run"]} on tools Codex lacks, ${counts["not-turned-on"]} not turned on` +
     `${counts["not-turned-on"] > 0 ? `: ${namesWithCounts(entries.filter((e) => e.class === "not-turned-on"))}` : ""}. ` +
-    `Reasons: .codex/hooks.withheld.md`;
+    `${native.length ? `${native.length} Codex-only. ` : ""}Reasons: .codex/hooks.withheld.md`;
 
   return {
     kind: "manifest",
     json,
-    withheld: renderWithheld(entries, turnedOn, counts, diagnostics),
+    withheld: renderWithheld(entries, turnedOn, counts, diagnostics, native),
     summary,
     counts,
     entries,

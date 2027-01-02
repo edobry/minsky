@@ -10,6 +10,10 @@ import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-libra
 import { BrowserRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  ASK_HOME_RESOLUTION_PATH_KEY,
+  readAskHomeResolutionPath,
+} from "@minsky/shared/ask-home-resolution";
+import {
   TriageBand,
   displayTier,
   rankAsks,
@@ -58,6 +62,16 @@ const HIGH_NEW = ask({
 // ---------------------------------------------------------------------------
 // Pure functions
 // ---------------------------------------------------------------------------
+
+describe("readAskHomeResolutionPath", () => {
+  test("reads inline versus workspace disposition from ask metadata only", () => {
+    expect(readAskHomeResolutionPath({ [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" })).toBe("inline");
+    expect(readAskHomeResolutionPath({ [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" })).toBe(
+      "workspace"
+    );
+    expect(readAskHomeResolutionPath({})).toBe("unknown");
+  });
+});
 
 describe("displayTier", () => {
   test("collapses the 7-band kind priority into 3 display tiers", () => {
@@ -142,10 +156,244 @@ describe("TriageBand component", () => {
     expect(links[1]).toBe("/ask/low-new");
   });
 
+  test("keeps distinct decisions for one task and identifies the action for each", async () => {
+    stubAsks([
+      { ...HIGH_OLD, parentTaskId: "mt#42", shortId: "ask#1" },
+      {
+        ...MEDIUM,
+        parentTaskId: "mt#42",
+        shortId: "ask#2",
+        options: [
+          { label: "Blue", value: "blue" },
+          { label: "Green", value: "green" },
+        ],
+      },
+      { ...LOW_NEW, shortId: "ask#3" },
+    ]);
+    renderBand();
+    const first = await screen.findByText("Ask high-old");
+    expect(first.closest("a")?.textContent).toContain("Approve or deny");
+    const next = screen.getByText("Ask medium").closest("a");
+    expect(next?.getAttribute("href")).toBe("/ask/medium");
+    expect(next?.textContent).toContain("Choose an option");
+    expect(next?.textContent).toContain("ask#2");
+    expect(screen.getByText("Ask low-new").closest("a")?.textContent).toContain("Write a reply");
+    expect(screen.getAllByText("mt#42")).toHaveLength(2);
+  });
+
+  test("renders an Ask question as Markdown instead of literal syntax", async () => {
+    stubAsks([
+      ask({
+        id: "md",
+        kind: "direction.decide",
+        createdAt: "2026-07-01T00:00:00Z",
+        title: "Pick a label order",
+        question: "Use **season** order, not `size`.",
+      }),
+    ]);
+    renderBand();
+    const strong = await screen.findByText("season");
+    expect(strong.tagName).toBe("STRONG");
+    expect(screen.queryByText("Use **season** order, not `size`.")).toBeNull();
+    expect(screen.getByText("size").tagName).toBe("CODE");
+  });
+
+  test("shows the actual workspace instructions separately from the response control and evidence", async () => {
+    const common = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+      parentSessionId: "labels",
+      contextRefs: [{ kind: "session" as const, ref: "labels", description: "Label run" }],
+    };
+    const required = "Compare the labels in this workspace before replying.";
+    const inline = "Reply here with your choice. No workspace visit is needed.";
+    stubAsks([
+      ask({
+        ...common,
+        id: "compare",
+        question: required,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "choose",
+        question: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
+      ask({ ...common, id: "unspecified", question: "" }),
+    ]);
+    renderBand();
+    await screen.findByText(required);
+    expect(screen.getByText(inline)).toBeDefined();
+    expect(screen.getByText("Workspace requirement unknown")).toBeDefined();
+    const compare = document.querySelector('a[href="/ask/compare"]');
+    const choose = document.querySelector('a[href="/ask/choose"]');
+    expect(compare?.getAttribute("href")).toBe("/ask/compare");
+    expect(choose?.getAttribute("href")).toBe("/ask/choose");
+    expect(document.querySelector('a[href="/ask/unspecified"]')).not.toBeNull();
+    expect(compare?.textContent).toContain("Check workspace first");
+    expect(compare?.textContent).not.toContain("Write a reply");
+    expect(choose?.textContent).toContain("Write a reply");
+    expect(choose?.textContent).not.toContain("Check workspace first");
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(2);
+  });
+
+  test("shows instructions even without a parent workspace or evidence link", async () => {
+    const common = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+    };
+    const required = "Open the workspace and inspect the logs before replying.";
+    const inline = "Reply here to choose a color.";
+    stubAsks([
+      ask({
+        ...common,
+        id: "logs",
+        question: required,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "color",
+        question: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
+      ask({ ...common, id: "long", question: "A long conditional request. ".repeat(10) }),
+    ]);
+    renderBand();
+    await screen.findByText(required);
+    const logs = document.querySelector('a[href="/ask/logs"]');
+    expect(logs?.getAttribute("href")).toBe("/ask/logs");
+    expect(logs?.textContent).toContain("Workspace visit required");
+    expect(logs?.textContent).not.toContain("Write a reply");
+    expect(logs?.textContent).not.toContain("Check workspace first");
+    expect(document.querySelector('a[href="/ask/color"]')?.getAttribute("href")).toBe("/ask/color");
+    // Long instructions remain readable without leaving Home, even without a workspace ID.
+    const long = screen.getByText("A long conditional request. ".repeat(10).trim());
+    expect(
+      long.closest("details")?.parentElement?.querySelector('a[href="/ask/long"]')
+    ).not.toBeNull();
+    expect(screen.queryByRole("link", { name: /Inspect workspace/ })).toBeNull();
+  });
+
+  test("keeps the full condition on Home and opens a parent without calling it required", async () => {
+    const common = { kind: "direction.decide" as const, createdAt: "2026-07-01T00:00:00Z" };
+    const required =
+      "Use the current packing list. ".repeat(8) + "Inspect the workspace before replying.";
+    const inline = "Answer here without opening anything else.";
+    stubAsks([
+      ask({
+        ...common,
+        id: "packing",
+        question: required,
+        parentSessionId: "packing-12",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+      }),
+      ask({
+        ...common,
+        id: "inline",
+        question: inline,
+        title: inline,
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
+    ]);
+    renderBand();
+    const target = await screen.findByRole("link", { name: "Open parent workspace" });
+    expect(target.getAttribute("href")).toBe("/agents/packing-12");
+    expect(target.parentElement?.querySelector('a[href="/ask/packing"]')).not.toBeNull();
+    const details = screen.getByText(required).closest("details");
+    expect(details?.closest("a")).toBeNull();
+    expect(details?.querySelector("summary")?.textContent).toBe("Read full instructions");
+    expect(document.querySelector('a[href="/ask/inline"]')?.getAttribute("href")).toBe(
+      "/ask/inline"
+    );
+    expect(screen.queryByText("Workspace requirement unknown")).toBeNull();
+    expect(document.querySelector('a[href="/ask/inline"]')?.textContent).toContain("Write a reply");
+    expect(
+      screen.getByText("Ask packing", { selector: "a *" }).closest("a")?.textContent
+    ).toContain("Check workspace first");
+  });
+
+  test("offers workspace inspection only when the record calls for it", async () => {
+    const base = {
+      kind: "direction.decide" as const,
+      createdAt: "2026-07-01T00:00:00Z",
+      parentSessionId: "parent-only",
+    };
+    stubAsks([
+      ask({
+        ...base,
+        id: "here",
+        question: "Reply here with your choice. No workspace visit is needed.",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "inline" },
+      }),
+      ask({
+        ...base,
+        id: "inspect",
+        question: "Compare the labels in this workspace before replying.",
+        metadata: { [ASK_HOME_RESOLUTION_PATH_KEY]: "workspace" },
+        contextRefs: [
+          { kind: "session", ref: "check-12", description: "Compare the two logs" },
+          { kind: "session", ref: "check-12" },
+        ],
+      }),
+    ]);
+    renderBand();
+    const target = await screen.findByRole("link", { name: /Inspect workspace/ });
+    expect(target.getAttribute("href")).toBe("/agents/check-12");
+    expect(target.parentElement?.querySelector('a[href="/ask/inspect"]')).not.toBeNull();
+    expect(target.parentElement?.querySelector('a[href="/ask/here"]')).toBeNull();
+    expect(screen.getByText(/Reply here with your choice/)).toBeDefined();
+    expect(document.querySelector('a[href="/ask/here"]')?.textContent).toContain("Write a reply");
+    expect(screen.getByText(/Compare the labels/)).toBeDefined();
+    expect(document.querySelector('a[href="/ask/inspect"]')?.textContent).toContain(
+      "Check workspace first"
+    );
+    expect(screen.getAllByRole("link", { name: /Inspect workspace/ })).toHaveLength(1);
+  });
+
+  test("shows both the age and the remaining time or missed deadline", async () => {
+    const time = Date.now();
+    stubAsks([
+      {
+        ...HIGH_OLD,
+        deadline: new Date(time - 60000).toISOString(),
+        createdAt: new Date(time - 90 * 60000).toISOString(),
+      },
+      {
+        ...MEDIUM,
+        deadline: new Date(time + 600000).toISOString(),
+        createdAt: new Date(time - 120000).toISOString(),
+      },
+    ]);
+    renderBand();
+    const past = (await screen.findByText("Ask high-old")).closest("a");
+    expect(past?.textContent).toContain("overdue");
+    expect(past?.textContent).toContain("1h ago");
+    const next = screen.getByText("Ask medium").closest("a");
+    expect(next?.textContent).toMatch(/\dm left|10m left/);
+    expect(next?.textContent).toContain("2m ago");
+  });
+
+  test("a grouped queue keeps overdue decisions visible", async () => {
+    const items = Array.from({ length: FLOOD_THRESHOLD + 1 }, (_, i) => ({
+      ...MEDIUM,
+      id: "decision-" + i,
+      deadline: new Date(Date.now() + (i === 0 ? -60000 : 600000)).toISOString(),
+    }));
+    stubAsks(items);
+    renderBand();
+    const label = await screen.findByText("11 × direction.decide");
+    expect(label.closest("a")?.textContent).toContain("1 overdue");
+    expect(label.closest("a")?.getAttribute("href")).toContain("direction.decide");
+  });
+
   test("renders the honest empty state when nothing is pending", async () => {
     stubAsks([]);
     renderBand();
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    // The Ask queue cannot speak for fleet or service alarms elsewhere on Home.
+    await screen.findByText("No pending Asks");
+    expect(screen.queryByText("Nothing needs you")).toBeNull();
   });
 
   test("collapses to per-kind flood rows above the threshold", async () => {
