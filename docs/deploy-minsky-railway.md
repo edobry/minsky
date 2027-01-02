@@ -536,6 +536,12 @@ every 10 minutes via a scheduled GitHub Action:
   matches the service being probed. Catches the wrong-application-deployed class,
   which a status-code check structurally cannot see.
 
+- **Pending image digest** — if a valid image reference has no digest yet while
+  Railway reports `QUEUED`, `INITIALIZING`, `BUILDING` or `DEPLOYING`, the monitor
+  reports `IN-PROGRESS` and checks again on the next scheduled run. This leaves
+  any lag tracker and existing digest or check failure open. Independent failures
+  such as HTTP 500 still trigger alerts and make the service `DEGRADED`.
+
 ### A bare-200 healthcheck is insufficient in this monorepo
 
 Every deployed Minsky service is built from the **same repository**, so a
@@ -660,9 +666,9 @@ runner's own loopback; only a check run on the operator's machine can reach it.
      stamps a `P0_RECOVERY_FIRST_OBSERVED_AT` marker in the issue body; once that
      recovery has held for 8 minutes (mirroring the escalation side's sustained
      threshold, so an issue cannot flap open/closed across a rolling deploy) it
-     comments with the run that observed the recovery and closes the issue. A
-     check that could not RUN is not a recovery: an unrunnable check leaves the
-     P0 open, exactly as it raises one.
+     comments with the run that observed the recovery and closes the issue.
+     A failed check raises an alert. A pending digest raises none. Neither
+     supplies evidence of recovery.
 
    - To mute during a planned redeploy: close the issue manually. A manually
      closed issue is not reopened; the monitor opens a NEW issue if the

@@ -35,8 +35,10 @@ name: Post-Deploy Health Monitor
 # All three checks are independent: deploy-status alone misses (b) and (c);
 # /health alone misses build failures and a frozen-but-healthy deploy.
 #
-# A CHECK THAT COULD NOT RUN IS NOT A CHECK THAT PASSED (mt#3921). Any of the
-# three failing to complete raises a `check-failed` alert and makes the
+# A valid image awaiting its digest during QUEUED, INITIALIZING, BUILDING or
+# DEPLOYING is IN-PROGRESS. The next scheduled run checks again. A pending
+# digest neither alerts nor proves recovery. Independent failures still alert.
+# A check that fails to run (mt#3921) raises a `check-failed` alert and makes the
 # service's verdict DEGRADED, because the monitor has observed nothing about
 # it. That is separate from "not applicable" — a repo-source service has no
 # configured image, so (c) genuinely does not apply to it and is silent.
