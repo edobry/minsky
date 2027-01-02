@@ -27,6 +27,7 @@ import type { Application } from "express";
 import { privateFleet, type FleetReading } from "./conductor-fleet-source";
 import type { PaceReadResult } from "@minsky/domain/capacity/pace-read-types";
 import { assemblePace, livePaceSource } from "../adapters/shared/commands/capacity-pace";
+import { prepareConductorFleet, type FleetHost } from "../adapters/shared/commands/conductor-fleet";
 import { log } from "../utils/logger";
 import {
   CONDUCTOR_PACE_PATH,
@@ -45,7 +46,22 @@ export interface ConductorPaceDeps extends ConductorAccessContext {
   readonly now: () => number;
   readonly read: (now: number) => Promise<PaceReadResult>;
   /** Independently bound service evidence. No current workload means no combined estimate. */
+  readonly fleetHost?: FleetHost;
   readonly readFleet?: (now: number) => Promise<FleetReading | null>;
+}
+
+/** A measured interval is a complete account census. Dropping the Claude
+ * source alone would leave its accepted work in the historical total. */
+function independentHistory(reading: FleetReading | null) {
+  if (!reading) return null;
+  function removeDependentRate<
+    T extends { sources: readonly { route: string }[]; measured: unknown },
+  >(row: T) {
+    return row.sources.some((s) => s.route === "claude") ? { ...row, measured: null } : row;
+  }
+  return "mix" in reading
+    ? { ...reading, history: reading.history.map(removeDependentRate) }
+    : { ...reading, history: reading.history.map(removeDependentRate) };
 }
 
 async function includeFleet(
@@ -62,12 +78,30 @@ async function includeFleet(
   )
     return result;
   try {
-    const fleetPace = privateFleet(result, await readFleet(now));
+    const reading = await readFleet(now);
+    const fleetPace = privateFleet(
+      result,
+      result.kind === "unknown" ? independentHistory(reading) : reading
+    );
     return fleetPace ? { ...result, fleetPace } : result;
   } catch {
     // intentional-swallow: the optional comparison can fail independently.
     // Keep the native response and never publish private error text.
     return result;
+  }
+}
+
+async function prepareReader(deps: ConductorPaceDeps) {
+  if (deps.readFleet || !deps.fleetHost) return deps.readFleet;
+  try {
+    const read = await prepareConductorFleet(deps.fleetHost);
+    return async (asOf: number): Promise<FleetReading | null> => {
+      const { fleet, codex } = await read(asOf);
+      return fleet ? { ...fleet, codex } : null;
+    };
+  } catch {
+    // intentional-swallow: failure to prepare a private reading cannot suppress native evidence.
+    return undefined;
   }
 }
 
@@ -79,6 +113,7 @@ export function createConductorPaceHandler(deps: ConductorPaceDeps) {
       res.json({ status: "denied" });
       return;
     }
+    const readFleet = await prepareReader(deps);
     const now = deps.now();
     let result: PaceReadResult;
     try {
@@ -93,7 +128,7 @@ export function createConductorPaceHandler(deps: ConductorPaceDeps) {
         assembledAt: now,
       };
     }
-    const body = await includeFleet(result, now, deps.readFleet);
+    const body = await includeFleet(result, now, readFleet);
     res.status(result.kind === "pace" ? 200 : 503);
     res.json(body);
   };
@@ -101,11 +136,12 @@ export function createConductorPaceHandler(deps: ConductorPaceDeps) {
 
 export function mountConductorPaceRoute(
   app: Pick<Application, "post">,
-  deps: ConductorAccessContext & Partial<Pick<ConductorPaceDeps, "now" | "read" | "readFleet">>
+  deps: ConductorAccessContext &
+    Partial<Pick<ConductorPaceDeps, "now" | "read" | "readFleet" | "fleetHost">>
 ): void {
   const handler = createConductorPaceHandler({
     ...deps,
-    now: deps.now ?? (() => Date.now()),
+    now: deps.now ?? deps.fleetHost?.now ?? (() => Date.now()),
     read: deps.read ?? ((now) => assemblePace(livePaceSource(), now)),
   });
   app.post(CONDUCTOR_PACE_PATH, (req, res) => {
