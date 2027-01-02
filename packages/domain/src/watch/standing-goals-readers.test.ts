@@ -542,6 +542,60 @@ describe("reading", () => {
     expect(plan.messages).toMatchObject([{ conversationId: holder, goalId: GOAL }]);
   });
 
+  test("a registered Grok supervisor resolves its holder id, uses hook activity, and skips Claude transcripts", async () => {
+    const grokActive = { ...active, app: "grok" };
+    const fire = (ago: number) =>
+      JSON.stringify({
+        sessionId: holder,
+        guardName: "two-strikes-record",
+        event: "PostToolUse",
+        toolName: "mcp__minsky__tasks_get",
+        timestamp: new Date(NOW - ago * STRETCH).toISOString(),
+      });
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => JSON.stringify({ rules: grokActive }),
+        activity: async () => [fire(1), fire(2), fire(3)].join("\n"),
+        explained: async () => {
+          throw new Error("a Grok owner has no Claude transcript");
+        },
+      })
+    );
+
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [
+        {
+          conversationId: holder,
+          owner: { area: "rules", app: "grok", since },
+          chatRunning: true,
+          busyStretches: 3,
+        },
+      ],
+    });
+    const plan = planSpeak(decideGoals(reading, NOW), new Map(), NOW, { state: "on" });
+    expect(plan.messages).toMatchObject([{ conversationId: holder, goalId: GOAL }]);
+  });
+
+  test("a matching Claude name cannot take over a registered Grok mark", async () => {
+    const grokActive = { ...active, app: "grok" };
+    const reading = await readGoals(
+      { nowMs: NOW },
+      registered({
+        register: async () => JSON.stringify({ rules: grokActive }),
+        conversations: async () => ({
+          ok: true,
+          conversations: [{ name: rules, conversationId: CONVERSATION }],
+        }),
+      })
+    );
+    expect(reading).toMatchObject({
+      ok: true,
+      value: [{ conversationId: null, ambiguousChat: true }],
+    });
+  });
+
   test("a missing register does not make the Claude namesake a supervisor", async () => {
     const reading = await readGoals(
       { nowMs: NOW },

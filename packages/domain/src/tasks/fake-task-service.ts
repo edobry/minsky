@@ -42,6 +42,7 @@ import { resolveTaskConversation } from "./task-conversation-identity";
 import type { TaskOwnershipConfig, VerifiedTaskConversation } from "./task-conversation-identity";
 import { taskOwnerView } from "./task-owner-view";
 import { planTaskOwnershipWrite } from "./task-ownership-write";
+import { SessionStatus, type SessionRecord } from "../session/types";
 
 export class FakeTaskService implements TaskServiceInterface {
   readonly conversationOwnershipEnabled: boolean;
@@ -55,9 +56,11 @@ export class FakeTaskService implements TaskServiceInterface {
   private readonly workspacePath: string;
   private nextTaskId = 1;
   private readonly idPrefix: string;
+  private readonly workspaceSnapshot?: () => readonly SessionRecord[];
 
   constructor(
     options: {
+      workspaceSnapshot?: () => readonly SessionRecord[];
       initialTasks?: Task[];
       workspacePath?: string;
       /** What created ids start with. Use "mt#" where the ids get normalised. */
@@ -66,6 +69,7 @@ export class FakeTaskService implements TaskServiceInterface {
       ownership?: TaskOwnershipConfig;
     } = {}
   ) {
+    this.workspaceSnapshot = options.workspaceSnapshot;
     this.workspacePath = options.workspacePath ?? "/fake/workspace";
     this.idPrefix = options.idPrefix ?? "#fake-";
     this.ownershipConfig = options.ownership;
@@ -125,6 +129,29 @@ export class FakeTaskService implements TaskServiceInterface {
     return { recordsAffected: 1 };
   }
 
+  private sameWorkspace(taskId: string, expected: TaskStatusSnapshot): boolean {
+    const w = expected.planningWorkspace?.observed;
+    if (!w) return true;
+    const rows = this.workspaceSnapshot?.().filter((record) => record.taskId === taskId);
+    const row = rows?.[0];
+    return (
+      rows?.length === 1 &&
+      row !== undefined &&
+      row.sessionId === w.sessionId &&
+      row.createdAt === w.createdAt &&
+      row.repoUrl === w.repoUrl &&
+      (row.projectId ?? null) === expected.projectId &&
+      (row.status === SessionStatus.ACTIVE || row.status === SessionStatus.CREATED) &&
+      row.status === w.status &&
+      row.agentId === w.agentId &&
+      row.lastActivityAt === w.lastActivityAt &&
+      !row.prBranch &&
+      !row.prApproved &&
+      !row.pullRequest &&
+      JSON.stringify(row.prState) === JSON.stringify(w.prState)
+    );
+  }
+
   /** Keep the comparison and write synchronous, as in the single database statement. */
   async setTaskStatusIfUnchanged(
     taskId: string,
@@ -139,7 +166,8 @@ export class FakeTaskService implements TaskServiceInterface {
       !task ||
       task.status !== expected.status ||
       (task.kind ?? DEFAULT_KIND) !== expected.kind ||
-      (task.projectId ?? null) !== expected.projectId
+      (task.projectId ?? null) !== expected.projectId ||
+      !this.sameWorkspace(taskId, expected)
     ) {
       return { recordsAffected: 0 };
     }
@@ -201,6 +229,7 @@ export class FakeTaskService implements TaskServiceInterface {
     // Nothing below may await: another start could then claim the task between check and write.
     const task = this.tasks.get(taskId);
     if (!task) return { recordsAffected: 0 };
+    if (expected && !this.sameWorkspace(taskId, expected)) return { recordsAffected: 0 };
 
     const ownerConversationId = this.conversationBindings.get(taskId)?.conversationId ?? null;
     const plan = planTaskOwnershipWrite({

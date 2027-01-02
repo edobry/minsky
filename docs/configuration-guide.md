@@ -118,6 +118,8 @@ compile:
   targets:
     - claude.md
     - claude-rules
+    - agents.md
+    - cursor-rules-ts
 ```
 
 - The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
@@ -980,6 +982,13 @@ cockpit:
 - Read once at startup, like the rest of this section. Restart the daemon after changing it.
 
 Building, signing and installing the app: `cockpit-android/README.md`.
+
+## Saving other apps' chats (`transcriptCapture`)
+
+The Cockpit always saves Claude Code's chats. `transcriptCapture.antigravity: true` lets it save those
+of Google's Antigravity as well, the desktop app's and the `agy` command's. Default: `false`, because
+the first pass also stores every chat that is already there. Read when the Cockpit starts. Details:
+[Antigravity, stored chats](architecture/antigravity.md#stored-chats).
 
 ## Deployment Configuration
 

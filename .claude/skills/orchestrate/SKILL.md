@@ -299,6 +299,8 @@ response — no more duplicating the ~4-5KB generated prompt across a separate
 - The dispatch premise gate (`premiseClaim`/`premiseFalsifier`/`premiseEvidence`, mt#2488)
   applies to both modes unchanged.
 
+**A returned dirty implementation workspace is unfinished work.** If a dispatched worker returns with uncommitted changes and no pull request, commit, push, and open the pull request unless the principal asked to hold. Do not wrap `session_generate_prompt` with a parent hold that withholds those steps.
+
 **When existing-task mode returns a failure instead of a session:** the task's current status is
 outside TODO/PLANNING/READY (e.g. BLOCKED). Resolve the status manually (`tasks_status_set`)
 before retrying — one-call dispatch only auto-walks the pre-implementation portion of the status

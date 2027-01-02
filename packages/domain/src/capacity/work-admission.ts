@@ -23,6 +23,14 @@ import {
   type MeasuredOutcome,
 } from "./demand-estimate";
 import { HOUR_MS } from "./pace-measure";
+import {
+  resolveDelegation,
+  type Delegation,
+  type DelegationPolicy,
+  type ProviderDirection,
+  type ProviderChoice,
+  type ProviderHold,
+} from "./provider-policy";
 import type { AllowanceRef } from "./provider-assessment";
 import type { PaceCheck } from "./service-pace";
 import type { AccountBinding } from "./types";
@@ -130,6 +138,8 @@ export interface MeasuredJobCost {
 }
 
 export interface AdmissionJob {
+  /** Bound by the host to a specific assignment attempt and the actual routes it may use. */
+  readonly delegation?: Delegation | null;
   readonly workload?: Pick<DemandQuery, "kind" | "size">;
   /** Supplied by the host for this assignment, never inferred from a chat title. */
   readonly work?: WorkOffer;
@@ -166,6 +176,8 @@ export interface AdmissionHold extends ActivePeriod {
 }
 
 export interface AdmissionInput {
+  /** Absent on older hosts. Enrolled hosts must pass null when the current direction is unavailable. */
+  readonly delegationPolicy?: DelegationPolicy | null;
   readonly priorities?: { readonly policy: PriorityPolicy; readonly facts: PriorityEvidence };
   /** The latest effective direction from the operator, independent of metering. */
   readonly openAiCredits?: {
@@ -176,12 +188,15 @@ export interface AdmissionInput {
     readonly validUntil: number | null;
   };
   readonly assessedAt: number;
+  /** Final host clock. A proposal must still be valid after reading the snapshot. */
+  readonly checkedAt?: number;
   readonly jobs: readonly AdmissionJob[];
   readonly resources: readonly AdmissionResource[];
   readonly holds: readonly AdmissionHold[];
 }
 
 export type ResourceHoldReason =
+  | ProviderHold
   | "resource-identity-invalid"
   | "resource-identity-ambiguous"
   | "resource-policy-invalid"
@@ -212,6 +227,7 @@ export type ResourceHoldReason =
   | "cost-exceeds-headroom";
 
 export interface HeldResource {
+  readonly direction?: ProviderDirection;
   readonly allocation?: PaceAllocation;
   readonly resourceId: string;
   readonly modelId: string | null;
@@ -249,6 +265,7 @@ export interface ProposedWindowUse {
 }
 
 export interface AdmissionProposal {
+  readonly direction?: ProviderDirection;
   readonly demandRevision?: string;
   readonly planEpoch?: string;
   readonly program?: PaceCheck["program"];
@@ -457,7 +474,7 @@ function ordinaryPace(
 ): AdmissionPace | null {
   const { targetPointsPerHour: target, observedPointsPerHour: observed } = window.pace;
   const demand = window.exemptDemand;
-  if (target === null || target <= 0 || demand === undefined) {
+  if ((target !== null && target <= 0) || demand === undefined) {
     return { target, observed, validUntil: end };
   }
   if (
@@ -493,16 +510,72 @@ function ordinaryPace(
   // The evidence fixes the budget and its horizon together. A later acceptance rechecks
   // expiry against the live clock without pricing the same allocation a second time.
   const hours = (demand.until - demand.asOf) / HOUR_MS;
-  const available = Math.min(target * hours - committed, headroom) - prospective;
+  // An unset rate removes the time budget only. Exempt commitments are already
+  // in headroom. Additional exempt demand still needs physical protection.
+  const budget = target === null ? headroom : Math.min(target * hours - committed, headroom);
+  const available = budget - prospective;
   const ordinaryPoints = Math.max(0, available);
   const rate = ordinaryPoints / hours;
   if (!Number.isFinite(available) || !Number.isFinite(rate)) return null;
   return {
-    target: rate,
-    observed: demand.observedOrdinaryPointsPerHour,
+    target: target === null ? null : rate,
+    observed: target === null ? observed : demand.observedOrdinaryPointsPerHour,
     allocation: { ordinaryPoints, shortfallPoints: Math.max(0, -available) },
     validUntil: Math.min(demand.validUntil, demand.until),
   };
+}
+
+/** A continuing direction still needs one current fact for this exact allowance.
+ * The caller has already checked the policy, project and assessment clock. */
+export function exemptionValidUntil(
+  policy: PriorityPolicy,
+  facts: PriorityEvidence,
+  work: WorkOffer,
+  expected: Period
+): number | null {
+  const { pool, plan, period, revision } = expected;
+  if ([pool, plan, period, revision].some(isBlank)) return null;
+  const periods = facts.periods.filter((p) => p.pool === pool);
+  const [current] = periods;
+  if (
+    periods.length !== 1 ||
+    !current ||
+    current.usable !== true ||
+    current.plan !== plan ||
+    current.period !== period ||
+    current.revision !== revision ||
+    !Number.isSafeInteger(current.observedAt) ||
+    !Number.isSafeInteger(current.validUntil) ||
+    current.observedAt < 0 ||
+    current.observedAt > facts.now ||
+    current.validUntil <= facts.now
+  )
+    return null;
+  const verified = assessWork(policy, { ...facts, periods }, work);
+  if (verified.pacing !== "exempt" || verified.eligibility !== "eligible") return null;
+  const rule = policy.chats.find((c) => c.conversation === work.conversation)?.exemption;
+  if (!rule) return null;
+  const until =
+    rule.review.kind === "period"
+      ? Math.min(rule.review.expiresAt, current.validUntil)
+      : current.validUntil;
+  if (work.binding.kind !== "direct") return until;
+  const assignments = facts.direct.filter(
+    (d) =>
+      d.projectId === work.projectId &&
+      d.conversation === work.conversation &&
+      d.verifiedAt <= facts.now &&
+      facts.now < d.validUntil
+  );
+  const [assignment] = assignments;
+  if (
+    assignments.length !== 1 ||
+    !assignment ||
+    !Number.isSafeInteger(assignment.validUntil) ||
+    !Number.isSafeInteger(assignment.verifiedAt)
+  )
+    return null;
+  return Math.min(until, assignment.validUntil);
 }
 
 function pacingFor(
@@ -523,23 +596,18 @@ function pacingFor(
       facts.now < d.validUntil
   );
   const validUntil = work.binding.kind === "direct" ? (active?.validUntil ?? 0) : Infinity;
-  const period = window.period;
-  const periods = facts.periods.filter((p) => p.pool === period?.pool);
-  const [current] = periods;
-  const matched =
-    periods.length === 1 &&
-    current &&
-    period &&
-    period.plan === resource.planId &&
-    period.plan === current.plan &&
-    period.period === current.period &&
-    period.revision === current.revision;
-  const { pacing } = assessWork(policy, { ...facts, periods: matched ? periods : [] }, work);
-  const review = policy.chats.find((c) => c.conversation === work.conversation)?.exemption?.review;
-  if (pacing === "exempt" && review?.kind === "period" && current) {
-    return { pacing, validUntil: Math.min(validUntil, current.validUntil, review.expiresAt) };
+  // An assignment can remain eligible on another program without carrying its pacing exemption.
+  if (resource.demand && work.app !== resource.demand.program) {
+    return { pacing: "paced" as const, validUntil };
   }
-  return { pacing, validUntil };
+  const period = window.period;
+  const until =
+    period && period.plan === resource.planId
+      ? exemptionValidUntil(policy, facts, work, period)
+      : null;
+  return until === null
+    ? { pacing: "paced" as const, validUntil }
+    : { pacing: "exempt" as const, validUntil: Math.min(until, validUntil) };
 }
 
 function findPaceHold(pace: AdmissionPace, exempt: boolean): ResourceHoldReason | null {
@@ -555,7 +623,8 @@ function assessWindow(
   resource: AdmissionResource,
   costPoints: number | null,
   job: AdmissionJob,
-  input: AdmissionInput
+  input: AdmissionInput,
+  providerFloor: number
 ): WindowResult {
   const now = input.assessedAt;
   const held = (reason: ResourceHoldReason): WindowResult => ({ ok: false, reason });
@@ -580,7 +649,12 @@ function assessWindow(
   if (reserves.some(({ points }) => !isKnown(points) || points < 0)) {
     return held("reserve-invalid");
   }
-  const reservedPoints = reserves.reduce((total, reserve) => total + reserve.points, 0);
+  // The floor constrains the balance after work. Existing reserves already protect
+  // part or all of that balance, while commitments consume points independently.
+  const reservedPoints = Math.max(
+    providerFloor,
+    reserves.reduce((total, reserve) => total + reserve.points, 0)
+  );
   if (!Number.isFinite(reservedPoints)) return held("reserve-invalid");
   const headroomPoints = remainingPoints - reservedPoints - committedPoints;
   const { pacing, validUntil } = pacingFor(input, job, resource, window);
@@ -648,7 +722,8 @@ function assessResource(
   resource: AdmissionResource,
   modelId: string | null,
   input: AdmissionInput,
-  repeatedResources: ReadonlySet<string>
+  repeatedResources: ReadonlySet<string>,
+  choice: ProviderChoice
 ): ResourceResult {
   const { assessedAt: now } = input;
   const { resourceId, provider, accountRef, subscriptionId, planId } = resource;
@@ -658,6 +733,7 @@ function assessResource(
   ): ResourceResult => ({
     ok: false,
     held: {
+      ...("direction" in choice && choice.direction && { direction: choice.direction }),
       resourceId,
       modelId,
       reason,
@@ -695,6 +771,8 @@ function assessResource(
   const malformedHold = holds.find(isMalformedPeriod);
   if (malformedHold) return held("hold-period-invalid", { holdId: malformedHold.holdId });
 
+  if (choice.kind === "hold") return held(choice.reason);
+  const direction = choice.kind === "allowed" ? choice.direction : undefined;
   if (resource.windowCoverage !== "complete") return held("window-coverage-incomplete");
   const repeatedWindow = [...repeatedIds(resource.windows.map(({ windowId }) => windowId))].sort(
     compare
@@ -712,8 +790,12 @@ function assessResource(
   if (unidentified) return held("window-identity-invalid", { windowId: unidentified.windowId });
   if (windows.length === 0) return held("no-applicable-window");
 
+  const floors = choice.kind === "allowed" ? choice.floors : [];
+  const missing = floors.find((f) => !windows.some((w) => w.windowId === f.windowId));
+  if (missing) return held("provider-allowance-unverified", { windowId: missing.windowId });
   const uses: ProposedWindowUse[] = [];
   let validUntil = Math.min(
+    direction?.validUntil ?? Infinity,
     credits?.validUntil ?? Infinity,
     resource.demand?.validUntil ?? Infinity,
     ...upcomingStarts(holds, now)
@@ -721,7 +803,8 @@ function assessResource(
   for (const window of windows) {
     const { windowId } = window;
     const costPoints = findCost(job, resource, modelId, window, now);
-    const result = assessWindow(window, resource, costPoints, job, input);
+    const floor = floors.find((f) => f.windowId === windowId)?.points ?? 0;
+    const result = assessWindow(window, resource, costPoints, job, input, floor);
     if (!result.ok)
       return held(result.reason, {
         windowId,
@@ -731,9 +814,19 @@ function assessResource(
     validUntil = Math.min(validUntil, result.validUntil);
   }
 
+  // Apply the return clock per candidate so another valid route can still be selected.
+  const { checkedAt } = input;
+  if (
+    checkedAt !== undefined &&
+    (!isTimestamp(checkedAt) || checkedAt < now || !(checkedAt < validUntil))
+  ) {
+    return held("evidence-expired");
+  }
+
   return {
     ok: true,
     proposal: {
+      ...(direction && { direction }),
       ...(resource.demand &&
         job.workload && {
           demandRevision: resource.demand.revision,
@@ -821,12 +914,10 @@ function findJobHold(
   return !job.ready || job.waitingSince > now ? "job-not-ready" : null;
 }
 
-/** Pairs in the job's model order, then resource policy order. A `null` model has no match. */
-function listCandidates(
-  job: AdmissionJob,
-  resources: readonly AdmissionResource[]
-): Array<{ resource: AdmissionResource; modelId: string | null }> {
-  const ordered = [...resources].sort(
+/** Stable order within each eligible provider tier preserves model and resource preference. */
+function listCandidates(job: AdmissionJob, input: AdmissionInput) {
+  const resolve = resolveDelegation(input, job);
+  const ordered = [...input.resources].sort(
     (left, right) =>
       compare(left.policyRank, right.policyRank) || compare(left.resourceId, right.resourceId)
   );
@@ -839,7 +930,70 @@ function listCandidates(
   const incompatible = ordered
     .filter(({ models }) => !models.some((modelId) => acceptable.includes(modelId)))
     .map((resource) => ({ resource, modelId: null }));
-  return [...compatible, ...incompatible];
+  return [...compatible, ...incompatible]
+    .map(({ resource, modelId }) => {
+      const choice: ProviderChoice =
+        modelId === null ? { kind: "independent" } : resolve(resource, modelId);
+      const rank = choice.kind === "allowed" ? choice.rank : Number.MAX_SAFE_INTEGER;
+      return { resource, modelId, choice, rank };
+    })
+    .sort((a, b) => compare(a.rank, b.rank));
+}
+
+// A known limit or policy can rule out a placement. A missing measurement
+// or invalid binding instead leaves the achievable rate unknown.
+const definitePlacementHolds = new Set<ResourceHoldReason>([
+  "model-incompatible",
+  "plan-incompatible",
+  "subscription-incompatible",
+  "not-included-capacity",
+  "independent-hold",
+  "provider-stopped",
+  "provider-not-allowed",
+  "pace-target-reached",
+  "window-exhausted",
+  "cost-exceeds-headroom",
+]);
+
+/** Assess each forecast edge against the original queue, including the full
+ * priority census. Unlike selection this does not stop at the first match. */
+export function placementEligibility(input: AdmissionInput) {
+  const { jobs, resources, assessedAt: now } = input;
+  const repeatedJobs = repeatedIds(jobs.map(({ jobId }) => jobId));
+  const repeatedResources = repeatedIds(resources.map(({ resourceId }) => resourceId));
+  const { blocked } = checkWork(input);
+  const byId = new Map(jobs.map((job) => [job.jobId, job]));
+  return (jobId: string, resourceId: string, modelId: string) => {
+    const job = byId.get(jobId);
+    if (!job || repeatedJobs.has(jobId) || !isTimestamp(now)) return null;
+    const candidate = listCandidates(job, input).find(
+      (c) => c.resource.resourceId === resourceId && c.modelId === modelId
+    );
+    if (!candidate || repeatedResources.has(resourceId)) return null;
+    const { resource, choice } = candidate;
+    let validUntil = Infinity;
+    for (const hold of input.holds) {
+      if (!holdApplies(hold.scope, job, resource, modelId)) continue;
+      if (isMalformedPeriod(hold)) return null;
+      if (hold.startsAt !== null && hold.startsAt > now)
+        validUntil = Math.min(validUntil, hold.startsAt);
+      if (hold.endsAt !== null && hold.endsAt > now) validUntil = Math.min(validUntil, hold.endsAt);
+    }
+    if (job.ready && isTimestamp(job.waitingSince) && job.waitingSince > now) {
+      validUntil = Math.min(validUntil, job.waitingSince);
+    }
+    if (findJobHold(job, repeatedJobs, now) || blocked.has(job)) {
+      return { eligible: false, validUntil };
+    }
+    const result = assessResource(job, resource, modelId, input, repeatedResources, choice);
+    return result.ok
+      ? {
+          eligible: true,
+          windows: result.proposal.windows,
+          validUntil: Math.min(validUntil, result.proposal.validUntil),
+        }
+      : { eligible: definitePlacementHolds.has(result.held.reason) ? false : null, validUntil };
+  };
 }
 
 /**
@@ -875,8 +1029,8 @@ export function selectWorkAdmission(input: AdmissionInput): AdmissionDecision {
 
   for (const job of waiting) {
     const heldResources: HeldResource[] = [];
-    for (const { resource, modelId } of listCandidates(job, resources)) {
-      const result = assessResource(job, resource, modelId, input, repeatedResources);
+    for (const { resource, modelId, choice } of listCandidates(job, input)) {
+      const result = assessResource(job, resource, modelId, input, repeatedResources, choice);
       if (result.ok) {
         return {
           kind: "propose",

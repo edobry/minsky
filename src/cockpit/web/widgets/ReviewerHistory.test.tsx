@@ -143,6 +143,7 @@ test("timing-only evidence names the matched post as outside the period", async 
   expect(record.textContent).toContain("OutcomeTiming only");
   expect(record.textContent).toContain("Verdict from post outside this periodApproved");
   expect(record.textContent).toContain("JoinMatched");
+  expect(record.textContent).toContain("Estimated USD at API list prices$0.00");
 });
 
 test("repository validation stops a malformed search and allows an owner and repo", async () => {

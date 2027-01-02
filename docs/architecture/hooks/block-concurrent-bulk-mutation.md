@@ -17,7 +17,9 @@ Two steps, in order:
    quote-aware (shared with `chained-verification-commands` via `command-shape`), so a separator or
    a flag inside quotes can neither manufacture nor suppress a match.
 2. **Probe (impure).** `pgrep -f <script basename>`, then `ps` on the returned pids for elapsed
-   time and command line. Any live process other than this one denies.
+   time. Any live process other than this one denies. The notice includes the process ID and
+   elapsed time. The guard never requests the other process’s arguments from `ps` because
+   they can contain credentials.
 
 Matching on the **basename** is deliberate: two runs of one script may spell the path differently
 (one relative, one absolute), and the basename is what makes them the same script.

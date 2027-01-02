@@ -1,4 +1,4 @@
-import { eq, type SQL } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { tasksTable } from "../storage/schemas/task-embeddings";
 import { taskConversationOwnersTable as owners } from "../storage/schemas/task-conversation-owners";
 import type { MinskyBackendDb } from "./minskyTaskBackend";
@@ -94,11 +94,13 @@ export async function writeTaskStatusWithOwner(
       throw new TaskOwnershipError(taskId, "invalid-transition");
     }
     const now = at ?? config.now?.() ?? new Date();
+    const workspace = expected?.planningWorkspace?.predicate(taskId, current.projectId);
     const updated: { id: string }[] = await tx
       .update(tasksTable)
       .set({ status, updatedAt: now })
-      .where(eq(tasksTable.id, taskId))
+      .where(and(eq(tasksTable.id, taskId), workspace))
       .returning({ id: tasksTable.id });
+    if (updated.length === 0 && workspace) return { recordsAffected: 0 };
     if (updated.length !== 1) throw new Error(`Status write failed for locked task ${taskId}`);
     if (plan.binding === null) {
       if (locked.binding) await clearTaskOwner(tx, taskId);

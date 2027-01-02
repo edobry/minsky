@@ -14,7 +14,7 @@ export function createRegisterCommand(): Command {
   const registerCmd = new Command("register");
   registerCmd.description("Register Minsky as an MCP server with a supported client");
 
-  registerCmd.option("--client <client>", "The MCP client to register with (e.g., cursor)");
+  registerCmd.option("--client <client>", "The MCP client to register with (e.g., cursor, grok)");
   registerCmd.option("--repo <path>", "Repository path");
   registerCmd.option("--workspace-path <path>", "Workspace path");
   registerCmd.option(

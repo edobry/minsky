@@ -291,6 +291,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
       [
         "ask-routing-deferral-detector",
         "block-bulk-process-kill",
+        "block-codex-app-open",
         "block-live-cluster-deletion",
         "block-secret-file-read",
         // mt#4002: the five calibration-first guards now produce measurable text
@@ -304,6 +305,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "truncated-outcome-read",
         "check-guessed-session-path",
         "cli-mcp-substitution",
+        "cloud-reconnect",
         "code-mechanism-assertion-detector",
         "constructed-identifier-batch-detector",
         "context-fill-gauge",
@@ -427,7 +429,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // Fixed body plus at most six PIDs (`pids.slice(0, 6)` then `…`) — the cap is
   // in `buildDenialReason`, so the message cannot grow with the kill's size.
   "block-bulk-process-kill": "capped",
-  // Fixed body around one command segment cut at 160 characters.
+  // Fixed body around one command segment cut at 160 characters, for both.
+  "block-codex-app-open": "capped",
   "block-live-cluster-deletion": "capped",
   "block-secret-file-read": "fixed",
   // The five calibration-first guards, newly visible to this receipt (mt#4002).
@@ -492,6 +495,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "criterion-reconciliation-scan": "capped",
   "guard-health-escalation-detector": WORST_CASE_CANARY, // two capped sections + a truncated interpolation
   "inject-ask-responses": "capped", // MAX_ENUMERATED_ASKS x (MAX_TITLE_CHARS + MAX_CHOSEN_RENDER_CHARS) (mt#3564)
+  "cloud-reconnect": "fixed", // one text; only the session's id varies (mt#7045)
   "inject-current-time": "fixed",
   "inject-dispatch-watchdog": "capped", // MAX_ENUMERATED_FLAGS (mt#3485)
   "inject-git-state": "fixed",

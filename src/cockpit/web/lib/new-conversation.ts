@@ -9,7 +9,7 @@
  * the operator's intent.
  *
  * Naming: "conversation" is the ADR-022 sense — a harness chat. An untasked
- * driven session spawns a claude process in the daemon's repo directory and
+ * drive starts the chosen harness in the daemon's repo directory and
  * creates no Minsky workspace clone, so it is a conversation, not a
  * workspace; bare "session" is reserved for the MCP-transport sense.
  *
@@ -28,6 +28,8 @@
  */
 
 import { isTextEntryTarget } from "./keyboard";
+
+export const CODEX_SUBSCRIPTION = { harnessKind: "codex", authMode: "subscription" } as const;
 
 /** Operator-facing label. Used verbatim on every surface. */
 export const NEW_CONVERSATION_LABEL = "New conversation";

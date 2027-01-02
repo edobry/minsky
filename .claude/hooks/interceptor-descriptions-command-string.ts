@@ -19,6 +19,17 @@ import { HOOK_FILES_RULE, hook } from "./interceptor-provenance-paths";
  */
 export const COMMAND_STRING_DESCRIPTIONS: readonly (readonly [string, InterceptorDescription])[] = [
   [
+    "block-codex-app-open",
+    {
+      description:
+        "Denies a command that brings the ChatGPT app to the front and takes the operator's keyboard: `open` with a `codex:` address or the app's name, id or path, and `osascript` that activates or opens it.",
+      // The message goes through the app's window instead of the send script.
+      failureClasses: ["wrong-workspace"],
+      provenance: [hook("block-codex-app-open"), HOOK_FILES_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
     "block-live-cluster-deletion",
     {
       description:

@@ -347,11 +347,19 @@ When resuming older work, verify that the answer would still change what happens
 Keep missing evidence with the owner. The asks supervisor checks a disputed or unowned
 question before bringing it back to the operator. Age alone grants no permission.
 
-For an ordinary `direction.decide` or `authorization.approve` request, give `asks_create`
+First look at what the operator already asked for. If their request includes the step, there
+is nothing to ask: do it and report it. Otherwise quote the request in `whyNotCovered`
+(`--why-not-covered`) and say why it does not include the step. The quotation stands in double
+quotation marks and has at least three words. When there are no such words, name the places you
+searched. A limit that an agent wrote in a task, a brief or a memory is no
+reason. Without this text nothing is filed, and the refusal shows the operator's recorded
+words for the task.
+
+For an ordinary `direction.decide` or `authorization.approve` request, also give `asks_create`
 two distinct reasons. In `whyOperator`, say what only the operator can decide. In `whyNow`,
 name the current work the answer changes. The CLI flags are `--why-operator` and `--why-now`.
 A permission request still needs `downsideIfWrong`. An operator incident can go through
-without the two reasons. Acknowledging a wording warning cannot replace them.
+without these texts. Acknowledging a wording warning cannot replace them.
 
 If the command identifies an existing open decision, read that ask and update its evidence
 as needed. This response gives you neither a new wait nor the authority to use an old answer.
@@ -430,6 +438,26 @@ open and calls `asks_wait_for_response` (Codex spelling) with the returned `id`
 and `waiterId` on every `pending` result. Renewals return the wait object directly.
 Each call renews three 15-second polling windows, with progress where supported.
 This bounds the sleep budget even for clients without progress support.
+
+At the end of the last interval, Minsky reads the same Ask again and checks its owner,
+route, question and receipt. An operator answer can now be `ready` even if it arrived
+during the last sleep. On a server restart, a `pending` result with `notFinished` can
+precede this check. Keep the receipt, follow the restart instructions and do not ask again.
+A recovered filing identifies the original Ask. Renew its wait to learn the current outcome.
+
+An ordinary `pending` result can go stale after the last read. An edit can keep the same ID
+open while replacing the question and its receipt. Before presenting anything, check the
+exact ID, wording, choices, owner, route and scope against the original filing. To recheck
+the receipt, renew the wait with the original ID and `waiterId`, without claiming. If
+anything changed, the question was resolved or the match is uncertain, do not prompt
+even in plain text. Check each Ask independently.
+
+Only if the same question still needs an answer on the original receipt and the repeat
+rules allow it, explain it in ordinary prose with its original live link. Never open a
+second response form. Minsky cannot dismiss a native form already shown by the client.
+A late reply cannot reopen a closed Ask. Follow
+[the refusal notice](asks-mutation-command-reference.md) if a typed reply crosses an edit
+or answer. Another edit can still occur between the final lookup and the write.
 
 Polling never consumes a decision, even when a client times out and the server
 keeps polling. On `ready`, immediately repeat the wait with `claim: true` to

@@ -15,6 +15,7 @@ const NO_DOWNSIDE = "names no downside";
 const CONNECTOR_REASONS = {
   whyOperator: "Only the account owner can authorize replacing this shared key.",
   whyNow: "The connector cannot resume until the replacement is authorized.",
+  whyNotCovered: 'The request was "get the connector running again" and does not mention the key.',
 };
 const YES_NO = [
   { label: "Yes", value: "approve" },
