@@ -416,6 +416,7 @@ const PROJECT_STORAGE_KEY = "cockpit.project.v1";
  */
 const PEEZOMBIE_SLUG = PEEZOMBIE_PROJECT.slug;
 
+// No pending Asks describes this one queue. It does not dismiss an unrelated alarm.
 describe("HomePage (triage radiator)", () => {
   beforeEach(() => {
     try {
@@ -713,7 +714,7 @@ describe("HomePage (triage radiator)", () => {
       expect(line.textContent).toContain("cockpit");
       expect(line.textContent).toContain("embeddings");
     });
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    await waitFor(() => expect(screen.getByText("No pending Asks")).toBeDefined());
     // Receipts stay off the radiator (they live on /settings now).
     expect(screen.queryByText(/Uptime/i)).toBeNull();
     expect(screen.queryByText(/Credentials/)).toBeNull();
@@ -810,12 +811,12 @@ describe("HomePage (triage radiator)", () => {
   // Rail.attention-elsewhere.test.tsx, on the home "Needs you" region.
   // -------------------------------------------------------------------------
 
-  test("project filter active, scoped=0/unscoped=40: 'Nothing needs you' plus a muted elsewhere line", async () => {
+  test("project filter active, scoped=0/unscoped=40: 'No pending Asks' plus a muted elsewhere line", async () => {
     localStorage.setItem(PROJECT_STORAGE_KEY, PEEZOMBIE_SLUG);
     stubHome({ scopedPending: 0, unscopedPending: 40 });
     renderHome();
 
-    await waitFor(() => expect(screen.getByText("Nothing needs you")).toBeDefined());
+    await waitFor(() => expect(screen.getByText("No pending Asks")).toBeDefined());
     const elsewhere = await screen.findByTestId("needs-you-elsewhere");
     expect(elsewhere.textContent).toBe("clear here — 40 pending in other projects →");
     expect(elsewhere.getAttribute("href")).toBe("/asks");
@@ -829,7 +830,7 @@ describe("HomePage (triage radiator)", () => {
     // Wait for the page's fetches to settle (the substrate calm line is the
     // slowest of the bunch) before asserting absence — otherwise a false
     // negative could just mean the queries haven't resolved yet. TriageBand's
-    // own "Nothing needs you" is unaffected either way here: this stub's
+    // own "No pending Asks" is unaffected either way here: this stub's
     // `/api/asks` route always returns an empty list, independent of the
     // attention-widget `scopedPending`/`unscopedPending` fixture values.
     await waitFor(() => expect(screen.getByTestId("substrate-calm-line")).toBeDefined());

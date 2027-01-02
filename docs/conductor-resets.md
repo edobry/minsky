@@ -44,6 +44,28 @@ Pacific. It also disappears when a reset reaches your account, when the tracker 
 more than five minutes old. While a day is current the service reads the tracker about
 every four minutes instead of every five.
 
+### What a supervisor sees about the day
+
+The local `capacity.recommend` result carries the same news in `resetDay`, even when there is
+no timed offer and no advice for the account. It gives the source link, the publication time,
+the time the service first saw the post, the Pacific date and, once it is out, the hour.
+Its `deadline` is always empty. Check the account before you plan around the day.
+
+The service keeps the last 16 changes to the announced day beside the notice: a new day, a
+moved day, a stated hour, or the loss of the day. Each has an `eventId` that stays the same on
+every read. `withdrawn` means that the tracker stopped listing the day. `superseded` means that
+it filed a later post or a result instead, or that the same post now carries a time. A lost day stays in
+`resetDay` for 24 hours, even when its own date has passed. Two different answers for one
+tracker generation are a dispute: they record no change, and the day is not shown until the
+next coherent reading.
+
+Each minute the Ops notice job also saves the newest change in the private notice outbox with
+one reference, so a restart does not lose it. Nothing sends that reference yet. The sender
+needs a service identity that this Mac does not have, and `resetDay.coordinator` reports
+`pending` until it does. It will report the delivery, the acknowledgment and the decision
+separately, because none of them proves the next. Reading the recommendation never sends a
+message or starts work.
+
 ## When a reset reaches your account
 
 For a day after a refill the row shows “Reset 5 min ago” with its age, and the bar fills

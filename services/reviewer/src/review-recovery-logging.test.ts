@@ -19,6 +19,8 @@ function baseRecoveryResult(
     downgrades: [],
     originalBlockingCount: 0,
     postRecoveryBlockingCount: 1,
+    findingCorrectionBindings: [],
+    unboundFindingCorrections: [],
     synthesizedBlockingCount: 1,
     reconcileApplied: false,
     convergenceDowngrades: [],
