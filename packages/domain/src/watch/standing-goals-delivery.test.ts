@@ -30,7 +30,12 @@ test("only a unique signal from a fresh, successful look reaches the exact main 
   const caller = { app: APP, conversationId: ID } as const;
   expect(selectSignal(memory, caller, NOW)).toEqual(signal);
   expect(selectSignal(memory, { ...caller, app: "claude" }, NOW)).toBeNull();
+  expect(selectSignal(memory, { ...caller, app: "grok" }, NOW)).toBeNull();
   expect(selectSignal(memory, { ...caller, conversationId: "other" }, NOW)).toBeNull();
+  const grokSignal: GoalSignal = { ...signal, app: "grok" };
+  const grokMemory = { ...memory, signals: [grokSignal] };
+  expect(selectSignal(grokMemory, { app: "grok", conversationId: ID }, NOW)).toEqual(grokSignal);
+  expect(selectSignal(grokMemory, { app: "codex", conversationId: ID }, NOW)).toBeNull();
   for (const bad of [
     { ...memory, lastLookMs: NOW + 1 },
     { ...memory, validUntilMs: NOW - 1 },
