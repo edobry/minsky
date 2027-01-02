@@ -5,7 +5,10 @@
  * turn when that command ends. Every other caller keeps its turn open, as before.
  */
 import { describe, expect, test } from "bun:test";
+import { editAskContent } from "@minsky/domain/ask/edit";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
+import { waitForBlockingAsk, waitUntilAnswered } from "@minsky/domain/ask/blocking-wait";
+import { askWaitForResponse } from "@minsky/domain/ask/wait-for-response";
 import { createAskWithFormLint } from "./asks";
 
 const CLAUDE_CHAT = "com.anthropic.claude-code:conv:0b6f6c55-4d59-4a0e-9a53-5e1f7ad0c001";
@@ -32,10 +35,13 @@ const question = {
   ],
 };
 
-async function file(params: Partial<Parameters<typeof createAskWithFormLint>[1]>) {
+async function file(
+  params: Partial<Parameters<typeof createAskWithFormLint>[1]>,
+  repo = new FakeAskRepository()
+) {
   let time = 0;
   return createAskWithFormLint(
-    new FakeAskRepository(),
+    repo,
     { ...question, ...params },
     { workspaceRoot: "/__nonexistent_test_dir_for_asks_create__" },
     {
@@ -46,6 +52,213 @@ async function file(params: Partial<Parameters<typeof createAskWithFormLint>[1]>
     }
   );
 }
+
+describe("conversation waiting evidence", () => {
+  test("only a foreground wait by the filing conversation adopts a later wait", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file(
+      {
+        callerActorId: CLAUDE_CHAT,
+        waiterId: RECEIPT,
+        metadata: { example: "kept" },
+      },
+      repo
+    );
+    let time = 0;
+    const deps = {
+      repo,
+      callerActorId: CLAUDE_CHAT,
+      now: () => time,
+      sleep: async (ms: number) => {
+        time += ms;
+      },
+    };
+    const stored = async () => (await repo.getById(ask.id))?.metadata;
+    expect((await stored())?.conversationWaitAdopted).toBeUndefined();
+
+    await askWaitForResponse({ id: ask.id, intervalSeconds: 1, timeoutSeconds: 1 }, deps);
+    await waitForBlockingAsk(ask.id, RECEIPT, { ...deps, claim: true });
+    await waitForBlockingAsk(ask.id, RECEIPT, { ...deps, callerActorId: `${CLAUDE_CHAT}x` });
+    await waitForBlockingAsk(ask.id, "other-receipt", deps);
+    expect((await stored())?.conversationWaitAdopted).toBeUndefined();
+
+    const wait = await waitForBlockingAsk(ask.id, RECEIPT, deps);
+    expect(wait.status).toBe("pending");
+    expect(await stored()).toMatchObject({
+      conversationWaitAtCreate: false,
+      conversationWaitAdopted: true,
+      example: "kept",
+      blockingWaitDigest: ask.metadata.blockingWaitDigest,
+    });
+    expect((await waitForBlockingAsk(ask.id, RECEIPT, deps)).status).toBe("pending");
+    expect(await repo.mergeMetadataKey(ask.id, "conversationWaitAdopted", false)).toBe(false);
+    expect((await stored())?.conversationWaitAdopted).toBe(true);
+  });
+
+  test("a background wait does not turn a filed Ask into a blocker", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file({ callerActorId: CLAUDE_CHAT, waiterId: RECEIPT }, repo);
+    const result = await waitUntilAnswered(ask.id, RECEIPT, {
+      repo,
+      sleep: async () => {
+        await repo.transition(ask.id, "cancelled");
+      },
+    });
+    expect(result.status).toBe("cancelled");
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
+  });
+
+  test("stale, mismatched and ended receipts cannot attach wait evidence", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file({ callerActorId: CLAUDE_CHAT, waiterId: RECEIPT }, repo);
+    const digest = String(ask.metadata.blockingWaitDigest);
+    await repo.recordConversationWait(ask, "stale");
+    await repo.recordConversationWait({ ...ask, filedByAgentId: "a different filer" }, digest);
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
+    await repo.transition(ask.id, "cancelled");
+    await repo.recordConversationWait(ask, digest);
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
+  });
+
+  test("a stale metadata edit keeps the verified wait and a replacement receipt ends it", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file({ callerActorId: CLAUDE_CHAT, waiterId: RECEIPT }, repo);
+    const digest = String(ask.metadata.blockingWaitDigest);
+    await repo.recordConversationWait(ask, digest);
+    await repo.updateContent(ask.id, { metadata: { example: "kept" } });
+    const changed = await repo.getById(ask.id);
+    expect(changed?.metadata.conversationWaitAdopted).toBe(true);
+    const replacement = await repo.updateContentAndReceipt(
+      ask.id,
+      {
+        title: "A different question",
+        metadata: {
+          conversationWaitAdopted: true,
+          conversationWaitAtCreate: true,
+          example: "kept",
+        },
+      },
+      { expected: digest, next: "replacement", scope: ask }
+    );
+    expect(replacement?.metadata.conversationWaitAdopted).toBeUndefined();
+    // A new receipt describes a different question. The original choice cannot speak for it.
+    expect(replacement?.metadata.conversationWaitAtCreate).toBeUndefined();
+    expect(replacement?.metadata.example).toBe("kept");
+    await repo.recordConversationWait(ask, digest);
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
+  });
+
+  test.each(["edit", "parent", "routing", "receipt"])(
+    "a blocking create cannot survive a changed %s",
+    async (change) => {
+      const repo = new FakeAskRepository();
+      const { ask } = await file(
+        { blocking: true, callerActorId: CLAUDE_CHAT, waiterId: RECEIPT },
+        repo
+      );
+      const digest = String(ask.metadata.blockingWaitDigest);
+      const same = await repo.updateContent(ask.id, { question: ask.question });
+      expect(same.metadata.conversationWaitAtCreate).toBe(true);
+      if (change === "edit") await repo.updateContent(ask.id, { title: "Different decision" });
+      if (change === "parent") await repo.repairGraphFields(ask.id, { parentTaskId: "mt#427" });
+      if (change === "routing") await repo.repairGraphFields(ask.id, { routingTarget: "reviewer" });
+      if (change === "receipt") {
+        await repo.updateContentAndReceipt(
+          ask.id,
+          { question: "Choose again?" },
+          { expected: digest, next: "next", scope: ask }
+        );
+      }
+      const updated = await repo.getById(ask.id);
+      expect(updated?.metadata.conversationWaitAtCreate).toBeUndefined();
+      expect(updated?.metadata.conversationWaitAdopted).toBeUndefined();
+      expect(updated?.metadata.blockingWaitDigest).toBe(change === "receipt" ? "next" : digest);
+    }
+  );
+
+  test("an edit by another conversation invalidates a wait on the previous wording", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file({ callerActorId: CLAUDE_CHAT, waiterId: RECEIPT }, repo);
+    const digest = String(ask.metadata.blockingWaitDigest);
+    await repo.recordConversationWait(ask, digest);
+    const edited = await editAskContent(repo, {
+      id: ask.id,
+      callerActorId: "other",
+      question: "A replacement question?",
+    });
+    expect(edited.receipt?.renewed).toBe(false);
+    expect(edited.ask.metadata.conversationWaitAdopted).toBeUndefined();
+    await repo.recordConversationWait(ask, digest);
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAdopted).toBeUndefined();
+  });
+
+  test("a wait still runs when recording the link fails", async () => {
+    class OfflineEvidence extends FakeAskRepository {
+      override async recordConversationWait(): Promise<void> {
+        throw new Error("fixture write failure");
+      }
+    }
+    const repo = new OfflineEvidence();
+    const { ask } = await file({ callerActorId: CLAUDE_CHAT, waiterId: RECEIPT }, repo);
+    let time = 0;
+    const result = await waitForBlockingAsk(ask.id, RECEIPT, {
+      repo,
+      callerActorId: CLAUDE_CHAT,
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+    });
+    expect(result.status).toBe("pending");
+    expect((await repo.getById(ask.id))?.metadata.blockingWaitDigest).toBe(
+      ask.metadata.blockingWaitDigest
+    );
+  });
+
+  test("metadata cannot assert a later verified wait", async () => {
+    const repo = new FakeAskRepository();
+    const { ask } = await file(
+      { callerActorId: CLAUDE_CHAT, metadata: { conversationWaitAdopted: true } },
+      repo
+    );
+    expect(ask.metadata.conversationWaitAdopted).toBeUndefined();
+    expect(await repo.mergeMetadataKey(ask.id, "conversationWaitAdopted", true)).toBe(false);
+  });
+
+  test("a blocking create overrides conflicting metadata", async () => {
+    const { ask } = await file({
+      blocking: true,
+      callerActorId: CLAUDE_CHAT,
+      waiterId: RECEIPT,
+      metadata: { conversationWaitAtCreate: false, example: "kept" },
+    });
+    expect(ask.metadata.conversationWaitAtCreate).toBe(true);
+    expect(ask.metadata.example).toBe("kept");
+    expect(ask.filedByAgentId).toBe(CLAUDE_CHAT);
+  });
+
+  test("a receipt without a blocking create is not evidence of waiting", async () => {
+    const { ask, waiterId } = await file({
+      callerActorId: CLAUDE_CHAT,
+      metadata: { conversationWaitAtCreate: true },
+    });
+    expect(waiterId).toBeDefined();
+    expect(ask.metadata.conversationWaitAtCreate).toBe(false);
+  });
+
+  test("an ordinary metadata write cannot add a wait or replace the initial decision", async () => {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create({
+      ...question,
+      classifierVersion: "v1",
+      requestor: CLAUDE_CHAT,
+      metadata: { conversationWaitAtCreate: true },
+    });
+    expect(ask.metadata.conversationWaitAtCreate).toBeUndefined();
+    expect(await repo.mergeMetadataKey(ask.id, "conversationWaitAtCreate", true)).toBe(false);
+    expect((await repo.getById(ask.id))?.metadata.conversationWaitAtCreate).toBeUndefined();
+  });
+});
 
 describe("filing an ask without waiting", () => {
   test.each([

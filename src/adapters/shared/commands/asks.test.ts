@@ -335,7 +335,6 @@ describe("createAsk", () => {
 
   test("forwards metadata through to the persisted Ask", async () => {
     const repo = new FakeAskRepository();
-
     await createAsk(
       repo,
       {
@@ -346,13 +345,14 @@ describe("createAsk", () => {
       },
       { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }
     );
-
     const persisted = repo.all[0];
     expect(persisted).toBeDefined();
     if (!persisted) return;
+    // A normal creation records that the filer did not choose a blocking wait.
     expect(persisted.metadata).toEqual({
       model: "opus",
       agentType: "general-purpose",
+      conversationWaitAtCreate: false,
     });
   });
 

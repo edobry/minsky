@@ -28,13 +28,14 @@
 import { useCallback, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Breadcrumb } from "../components/Breadcrumb";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { onlineManager, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AskDetail,
   fetchAskById,
   resolveAsk,
   AskNotFoundError,
   AskActionFailure,
+  AskActionStatus,
   isReplyLost,
   mayHaveBeenRecorded,
   type AskItem,
@@ -74,13 +75,44 @@ interface AskPageProps {
  */
 export function AskPage({ rereadMs = LOST_REPLY_REREAD_MS }: AskPageProps) {
   const { id } = useParams<{ id: string }>();
-  return <AskPageForId key={id} askId={id ?? ""} rereadMs={rereadMs} />;
-}
-
-function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { closeTab } = useTabs();
+  return (
+    <AskResponse
+      key={id}
+      askId={id ?? ""}
+      rereadMs={rereadMs}
+      onClose={() => navigate("/asks")}
+      onAnswered={() => closeTab(pathname, { navigateTo: "/asks" })}
+    />
+  );
+}
+
+function awaitingOperator(ask: AskItem) {
+  return (
+    ask.routingTarget === "operator" &&
+    (ask.state === "suspended" || ask.state === "routed") &&
+    !ask.response &&
+    !ask.respondedAt
+  );
+}
+
+/** One response surface. A conversation supplies its own navigation and discussion. */
+export function AskResponse({
+  askId,
+  rereadMs = LOST_REPLY_REREAD_MS,
+  onClose,
+  onAnswered,
+  embedded = false,
+  lastKnown,
+}: AskPageProps & {
+  askId: string;
+  onClose?: () => void;
+  onAnswered: () => void;
+  embedded?: boolean;
+  lastKnown?: Pick<AskItem, "title" | "question">;
+}) {
   const queryClient = useQueryClient();
 
   // Set when an answer fails and the server may have recorded it all the same,
@@ -93,6 +125,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
     queryKey: ["asks", askId],
     queryFn: () => fetchAskById(askId),
     enabled: askId !== "",
+    refetchOnMount: embedded ? "always" : true,
     initialData: () =>
       queryClient.getQueryData<AsksListResponse>(["asks"])?.asks.find((a) => a.id === askId),
     initialDataUpdatedAt: () => queryClient.getQueryState(["asks"])?.dataUpdatedAt,
@@ -118,7 +151,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
    */
   function settle() {
     refreshAskViews(queryClient);
-    closeTab(pathname, { navigateTo: "/asks" });
+    onAnswered();
   }
 
   const suggestionOptionLabel = useCallback(
@@ -144,13 +177,15 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
   /** The one way an answer leaves this page: Send and Confirm both come through
    * here, so a tap on either blocks the other (mt#6017). */
   function sendOnce(send: () => void): void {
-    if (sendingRef.current) return;
+    if (sendingRef.current || lastKnown || (embedded && !onlineManager.isOnline())) return;
     sendingRef.current = true;
     setUnsettled(null);
     send();
   }
 
   const resolveMutation = useMutation({
+    // Never queue a disconnected send for automatic replay on reconnect.
+    ...(embedded ? { networkMode: "always" as const, retry: false } : {}),
     mutationFn: async ({
       target,
       optionLetter,
@@ -170,6 +205,22 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
        * not: it records every answer from the Cockpit as "inbox" on purpose. */
       resolvedIn?: string;
     }) => {
+      if (embedded) {
+        // The decision may have changed since selection. Check it again before
+        // sending. The server remains authoritative over concurrent responses.
+        const latest = await fetchAskById(target.id);
+        if (
+          latest.id !== target.id ||
+          !awaitingOperator(latest) ||
+          latest.title !== target.title ||
+          latest.question !== target.question ||
+          JSON.stringify(latest.options) !== JSON.stringify(target.options)
+        ) {
+          void queryClient.invalidateQueries({ queryKey: ["asks"] });
+          throw new Error("This Ask changed. Check it again before answering.");
+        }
+        if (!onlineManager.isOnline()) throw new Error("Offline. Your answer was not sent.");
+      }
       // Shared payload composition (mt#2882 R3) — one contract definition in
       // AskDetail serves both the inline inbox actions and this detail page.
       await resolveAsk(
@@ -233,17 +284,30 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
 
   const actionError = resolveMutation.error;
 
+  // Keep observing a submitted answer even when the conversation list goes stale.
+  // Only the last confirmed question and delivery status are safe to show then.
+  if (lastKnown) {
+    return (
+      <div className="space-y-3">
+        <h3 className="font-medium">{lastKnown.title}</h3>
+        <p className="whitespace-pre-wrap">{lastKnown.question}</p>
+        <AskActionStatus acting={acting} error={actionError} />
+      </div>
+    );
+  }
+
   return (
-    <div className="p-4 max-w-3xl mx-auto w-full">
-      {/* Breadcrumb */}
-      <Breadcrumb to="/asks" label="Asks">
-        {/* displayId=ask.shortId (mt#2965): the breadcrumb renders before the
+    <div className={embedded ? "min-w-0" : "p-4 max-w-3xl mx-auto w-full"}>
+      {!embedded && (
+        <Breadcrumb to="/asks" label="Asks">
+          {/* displayId=ask.shortId (mt#2965): the breadcrumb renders before the
         per-id fetch settles, so this falls back to the raw uuid from the
         URL param (askId) while loading or for a legacy pre-backfill ask. */}
-        <CopyId type="ask" id={askId} displayId={ask?.shortId} />
-      </Breadcrumb>
+          <CopyId type="ask" id={askId} displayId={ask?.shortId} />
+        </Breadcrumb>
+      )}
 
-      {query.isPending ? (
+      {query.isPending || (embedded && !query.isFetchedAfterMount && !query.isError) ? (
         <LoadingState message="Loading ask…" />
       ) : notFound ? (
         <div className="flex flex-col gap-1 py-8 text-center">
@@ -276,8 +340,12 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
         // TerminalAskNotice, which owns the closure phrasing.
         <div className="space-y-4">
           <TerminalAskNotice ask={ask} />
-          <AskDetail ask={ask} readOnly onClose={() => navigate("/asks")} />
+          <AskDetail ask={ask} readOnly onClose={onClose} />
         </div>
+      ) : embedded && ask && (query.isError || ask.id !== askId || !awaitingOperator(ask)) ? (
+        <p role="status">
+          {query.isError ? "Ask status unavailable" : "This Ask no longer needs your answer."}
+        </p>
       ) : ask ? (
         <AskDetail
           ask={ask}
@@ -285,7 +353,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
           onAnswerInWords={sendWords}
           acting={acting}
           actionError={actionError}
-          onClose={() => navigate("/asks")}
+          onClose={onClose}
         />
       ) : (
         <LoadingState message="Loading ask…" />
@@ -303,7 +371,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
       {/* mt#3365 — the discussion thread renders for BOTH open and terminal
           asks: "what was this asking me?" is a question the principal is at
           least as likely to have about one already closed. */}
-      {ask ? (
+      {!embedded && ask ? (
         <EntityThreadPanel
           entityType="ask"
           entityId={ask.id}

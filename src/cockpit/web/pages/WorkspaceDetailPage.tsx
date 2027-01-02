@@ -15,7 +15,12 @@
 import { useParams, Link } from "react-router-dom";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery } from "@tanstack/react-query";
-import { RunDetail, fetchWorkspaceDetail, type WorkspaceDetailPayload } from "../widgets/RunDetail";
+import {
+  RunDetail,
+  runDetailWidth,
+  fetchWorkspaceDetail,
+  type WorkspaceDetailPayload,
+} from "../widgets/RunDetail";
 import { CopyId } from "../components/CopyId";
 import {
   ConversationPresenceChip,
@@ -47,7 +52,7 @@ export function WorkspaceDetailPage() {
   const title = detailQuery.data?.session.taskTitle ?? null;
 
   return (
-    <div className="p-4 w-full max-w-4xl flex flex-col gap-6">
+    <div className={`p-4 w-full flex flex-col gap-6 ${runDetailWidth}`}>
       {sessionId ? (
         <RunDetail
           key={sessionId}

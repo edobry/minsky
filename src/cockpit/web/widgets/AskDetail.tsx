@@ -597,7 +597,13 @@ export type AskDetailProps = AskDetailActionableProps | AskDetailReadOnlyProps;
  * a surface clears its error when it starts a new action, so `acting` winning
  * the branch cannot leave a stale failure on screen underneath a live spinner.
  */
-function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; error?: unknown }) {
+export function AskActionStatus({
+  acting,
+  error,
+}: {
+  acting: AskActionInFlight | null;
+  error?: unknown;
+}) {
   if (acting !== null) {
     // The spinner carries WHICH answer; this line carries WHAT is happening, and
     // it is what a screen reader announces: `PendingButton`'s spinner is

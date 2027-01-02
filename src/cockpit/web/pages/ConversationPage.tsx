@@ -75,6 +75,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Share2 } from "lucide-react";
 import {
   RunDetail,
+  runDetailWidth,
   basePathFor,
   fetchConversationOverview,
   tabFromPathname,
@@ -216,7 +217,7 @@ export function ConversationPage() {
 
   const wrapperClass = cn(
     "mx-auto flex w-full flex-col gap-3 p-4",
-    isFilmTab ? "min-h-full max-w-none" : "max-w-4xl"
+    isFilmTab ? "min-h-full max-w-none" : runDetailWidth
   );
 
   if (isDriverStarting(address)) {

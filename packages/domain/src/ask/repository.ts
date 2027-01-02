@@ -23,13 +23,22 @@ import { injectable } from "tsyringe";
 // Value import, and safe from a cycle: `edit.ts`'s only import from this module
 // is `import type`, which is erased at runtime (PR #3162 R1).
 import {
-  stripReservedProvenanceKeys,
-  sanitizeMetadata,
+  initialAskMetadata,
+  PROTECTED_WAIT_METADATA_KEYS as RECEIPT_METADATA_KEYS,
+  ADOPTED_WAIT_METADATA_KEY,
   BLOCKING_WAIT_KEY,
   CANCELLATION_METADATA_KEY,
-  REPLACED_RECEIPTS_METADATA_KEY,
 } from "./edit";
 import { sameReceiptScope, type ReceiptScope } from "./receipt-digest";
+import {
+  endStaleWait,
+  withoutWaitMarkers,
+  metadataAfterEdit,
+  keepReceiptMetadata,
+  replaceEditableMetadata,
+  matchesReceiptScope,
+  recordConversationWait,
+} from "./wait-metadata";
 import {
   and,
   count,
@@ -236,36 +245,6 @@ export function toInsert(input: CreateAskInput): AskInsert {
 // Input / option types
 // ---------------------------------------------------------------------------
 
-/** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
-// The blocking receipt is owned by the conditional claim. A stale metadata
-// snapshot from before that claim must never put the receipt back. The same holds
-// for the list of receipts that an edit replaced: only the write of a receipt changes it.
-const RECEIPT_METADATA_KEYS = [BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY] as const;
-function replaceEditableMetadata(metadata: Record<string, unknown>) {
-  const editable = { ...metadata };
-  for (const key of RECEIPT_METADATA_KEYS) delete editable[key];
-  const keptFromRow = RECEIPT_METADATA_KEYS.map(
-    (key) => sql`CASE
-    WHEN ${asksTable.metadata} ? ${key}::text
-    THEN jsonb_build_object(${key}::text, ${asksTable.metadata} -> ${key}::text)
-    ELSE '{}'::jsonb END`
-  );
-  return sql`${JSON.stringify(editable)}::jsonb || ${sql.join(keptFromRow, sql` || `)}`;
-}
-
-/** The in-memory form of {@link replaceEditableMetadata}. */
-function keepReceiptMetadata(
-  metadata: Record<string, unknown>,
-  row: Record<string, unknown>
-): Record<string, unknown> {
-  const kept = { ...metadata };
-  for (const key of RECEIPT_METADATA_KEYS) {
-    delete kept[key];
-    if (key in row) kept[key] = row[key];
-  }
-  return kept;
-}
-
 /** A receipt for a new wording, and what the Ask has to be for it to be written. */
 export interface NewReceipt {
   /** The receipt the Ask holds now, as it is stored. */
@@ -279,13 +258,10 @@ export interface NewReceipt {
 /** An Ask in one of these states can no longer be given a receipt for a new wording. */
 const ANSWERED_OR_ENDED_ASK_STATES: AskState[] = [...TERMINAL_ASK_STATES, "responded"];
 
-function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
-  const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
-  if (input.blockingWaitDigest) metadata[BLOCKING_WAIT_KEY] = input.blockingWaitDigest;
-  return metadata;
-}
-
+/** Input for creating a new Ask. `id` and `createdAt` are auto-assigned. All Asks start in "detected". */
 export interface CreateAskInput {
+  /** Explicit blocking choice at creation, independent of the receipt. */
+  conversationWaitAtCreate?: boolean;
   /** Set by the agent workflow, never from caller-supplied metadata. */
   blockingWaitDigest?: string;
   kind: AskKind;
@@ -410,6 +386,8 @@ export interface AskRepository {
   /** Fetch an Ask by primary key. Returns `null` if not found. */
   getById(id: string): Promise<Ask | null>;
 
+  /** Note a verified foreground wait without consuming the receipt. */
+  recordConversationWait(ask: Ask, digest: string): Promise<void>;
   /** Consume the original wait receipt once, returning the decision at claim time. */
   consumeBlockingWait(id: string, digest: string): Promise<Ask | null>;
   /** At most two rows suffice to detect ambiguous recovery. */
@@ -1375,6 +1353,10 @@ export class DrizzleAskRepository implements AskRepository {
     return rows.map(toAsk);
   }
 
+  recordConversationWait(ask: Ask, digest: string): Promise<void> {
+    return recordConversationWait(this.db, ask, digest);
+  }
+
   async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
     const [row] = await this.db
       .update(asksTable)
@@ -1623,7 +1605,8 @@ export class DrizzleAskRepository implements AskRepository {
     if (fields.contextRefs !== undefined) {
       updates.contextRefs = fields.contextRefs as AskInsert["contextRefs"];
     }
-    if (fields.metadata !== undefined) updates.metadata = replaceEditableMetadata(fields.metadata);
+    const metadata = metadataAfterEdit(fields);
+    if (metadata !== undefined) updates.metadata = metadata;
     if (Object.keys(updates).length === 0) {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
     }
@@ -1660,19 +1643,6 @@ export class DrizzleAskRepository implements AskRepository {
     fields: EditAskFields,
     receipt: NewReceipt
   ): Promise<Ask | null> {
-    const { scope } = receipt;
-    // One jsonb comparison for the fields a receipt is bound to and an edit or a repair can
-    // change. jsonb equality ignores key order, and a missing value is null on both sides.
-    const asRead = JSON.stringify([
-      scope.title,
-      scope.question,
-      scope.parentTaskId ?? null,
-      scope.parentSessionId ?? null,
-      scope.options ?? null,
-      scope.contextRefs ?? null,
-    ]);
-    const editable = { ...fields.metadata };
-    delete editable[BLOCKING_WAIT_KEY];
     const [row] = await this.db
       .update(asksTable)
       .set({
@@ -1684,11 +1654,10 @@ export class DrizzleAskRepository implements AskRepository {
         ...(fields.contextRefs !== undefined
           ? { contextRefs: fields.contextRefs as AskInsert["contextRefs"] }
           : {}),
-        // Without `fields.metadata` the row keeps its own, and only the receipt changes.
         metadata: sql`${
           fields.metadata === undefined
-            ? sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`
-            : sql`${JSON.stringify(editable)}::jsonb`
+            ? withoutWaitMarkers(sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`)
+            : replaceEditableMetadata(fields.metadata, true)
         } || jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${receipt.next}::text)`,
       })
       .where(
@@ -1696,7 +1665,7 @@ export class DrizzleAskRepository implements AskRepository {
           eq(asksTable.id, id),
           notInArray(asksTable.state, ANSWERED_OR_ENDED_ASK_STATES),
           sql`${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY}::text = ${receipt.expected}`,
-          sql`jsonb_build_array(${asksTable.title}, ${asksTable.question}, ${asksTable.parentTaskId}, ${asksTable.parentSessionId}, ${asksTable.options}, ${asksTable.contextRefs}) = ${asRead}::jsonb`
+          matchesReceiptScope(receipt.scope)
         )
       )
       .returning();
@@ -1709,7 +1678,8 @@ export class DrizzleAskRepository implements AskRepository {
     } = {};
     if (fields.parentTaskId !== undefined) updates.parentTaskId = fields.parentTaskId;
     if (fields.routingTarget !== undefined) updates.routingTarget = fields.routingTarget;
-    if (fields.metadata !== undefined) updates.metadata = replaceEditableMetadata(fields.metadata);
+    const metadata = metadataAfterEdit(fields);
+    if (metadata !== undefined) updates.metadata = metadata;
     if (Object.keys(updates).length === 0) {
       throw new Error(`Ask repairGraphFields: no fields to update for ${id}`);
     }
@@ -2096,6 +2066,24 @@ export class FakeAskRepository implements AskRepository {
       .slice(0, 2);
   }
 
+  async recordConversationWait(ask: Ask, digest: string): Promise<void> {
+    const current = this.store.get(ask.id);
+    if (
+      !current ||
+      !ask.filedByAgentId ||
+      current.filedByAgentId !== ask.filedByAgentId ||
+      current.routingTarget !== "operator" ||
+      ANSWERED_OR_ENDED_ASK_STATES.includes(current.state) ||
+      current.metadata[BLOCKING_WAIT_KEY] !== digest ||
+      !sameReceiptScope(current, ask)
+    )
+      return;
+    this.store.set(ask.id, {
+      ...current,
+      metadata: { ...current.metadata, [ADOPTED_WAIT_METADATA_KEY]: true },
+    });
+  }
+
   async consumeBlockingWait(id: string, digest: string): Promise<Ask | null> {
     const ask = this.store.get(id);
     if (
@@ -2280,6 +2268,7 @@ export class FakeAskRepository implements AskRepository {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
     }
 
+    endStaleWait(existing, updated);
     this.store.set(id, updated);
     return { ...updated };
   }
@@ -2303,7 +2292,10 @@ export class FakeAskRepository implements AskRepository {
       ...(fields.question !== undefined ? { question: fields.question } : {}),
       ...(fields.options !== undefined ? { options: fields.options } : {}),
       ...(fields.contextRefs !== undefined ? { contextRefs: fields.contextRefs } : {}),
-      metadata: { ...(fields.metadata ?? existing.metadata), [BLOCKING_WAIT_KEY]: receipt.next },
+      metadata: {
+        ...keepReceiptMetadata(fields.metadata ?? existing.metadata, existing.metadata, true),
+        [BLOCKING_WAIT_KEY]: receipt.next,
+      },
     };
     this.store.set(id, updated);
     return { ...updated };
@@ -2341,6 +2333,7 @@ export class FakeAskRepository implements AskRepository {
       throw new Error(`Ask repairGraphFields: no fields to update for ${id}`);
     }
 
+    endStaleWait(existing, updated);
     this.store.set(id, updated);
     return { ...updated };
   }

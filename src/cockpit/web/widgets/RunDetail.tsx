@@ -34,7 +34,7 @@
  * without measuring. Remounting on `id` change (`<RunDetail key={id} .../>`)
  * resets internal state. Workspace conversation selection follows the URL.
  */
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
@@ -42,6 +42,7 @@ import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
 import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
+import { ConversationWaitingAsks } from "./ConversationWaitingAsks";
 import { cn } from "../lib/utils";
 import { ConversationContextHeader } from "./ConversationContextHeader";
 import { ConversationView } from "./ConversationView";
@@ -492,6 +493,11 @@ export function OverviewTab({
 // Main component
 // ---------------------------------------------------------------------------
 
+// Only reserve room for the 28rem inspector while it is open. Smaller
+// viewports get a bottom sheet, leaving the width of the reader unchanged.
+export const runDetailWidth =
+  "max-w-4xl xl:has-[[data-inspecting-asks]]:max-w-[84rem] xl:has-[[data-inspecting-asks]]:pr-[29rem]";
+
 export interface RunDetailProps {
   /** WorkspaceId (keySpace="workspace") or ConversationId (keySpace="conversation"). */
   id: string;
@@ -553,6 +559,7 @@ export function RunDetail({
   const navigate = useNavigate();
   const base = basePathFor(keySpace, id);
   const tab = tabFromPathname(pathname, base, keySpace);
+  const conversationTab = useRef<HTMLButtonElement>(null);
   /**
    * A turn the URL asked to land on (mt#3791), resolved here because this is the
    * router-aware component — `ConversationView` is rendered by several callers
@@ -661,8 +668,7 @@ export function RunDetail({
     );
   }
 
-  // mt#5808 — asks are bound to a WORKSPACE session, so a conversation-keyed
-  // arrival has a waiting question only once it resolves to a workspace.
+  // Workspace questions may belong to a different conversation.
   const workspaceSessionId: string | null =
     keySpace === "workspace"
       ? id
@@ -762,12 +768,21 @@ export function RunDetail({
               </Select>
             </div>
           )}
+        {tab === "conversation" && activeConversationId ? (
+          <ConversationWaitingAsks
+            key={activeConversationId}
+            conversationId={activeConversationId}
+            workspaceId={workspaceSessionId}
+            conversationTab={conversationTab}
+            task={workspace?.session}
+          />
+        ) : (
+          <WaitingQuestionNotice sessionId={workspaceSessionId} />
+        )}
         {/* mt#3554 — conversation-keyed chrome (the presence value). Gated on a
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}
         {activeConversationId && renderActiveConversationChrome?.(activeConversationId)}
-        {/* mt#5808 — above the tabs, so it is on every tab. */}
-        <WaitingQuestionNotice sessionId={workspaceSessionId} />
         {tab === "conversation" && activeConversationId && !contextQuery.isPending && (
           <ConversationContextHeader
             reader={{
@@ -792,6 +807,7 @@ export function RunDetail({
             {runTabsFor(keySpace).map((t) => (
               <TabsTrigger
                 key={t}
+                ref={t === "conversation" ? conversationTab : undefined}
                 value={t}
                 className="h-8 px-3 text-xs rounded-none border-b-2 border-transparent capitalize
                   data-[state=active]:border-primary data-[state=active]:bg-transparent

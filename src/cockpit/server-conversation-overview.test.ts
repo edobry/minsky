@@ -37,6 +37,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { createCockpitServer } from "./server";
 import type { ConversationTaskOwner } from "./session-detail";
 import { buildWorkspaceOverview } from "./workspace-overview";
+import { drizzle } from "drizzle-orm/pg-proxy";
 
 const TEST_TOKEN = "test-conversation-overview-token";
 
@@ -58,7 +59,7 @@ async function startTestServer(
   return { url, close };
 }
 
-describe("GET /api/conversation/:agentSessionId/overview", () => {
+describe("GET /api/conversation/:agentSessionId", () => {
   const closeList: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
@@ -182,6 +183,97 @@ describe("GET /api/conversation/:agentSessionId/overview", () => {
     expect(recovered).toMatchObject({ agentSessionId: id, workspace: null });
     expect(recovered).not.toHaveProperty("workspaceUnavailable");
     expect(attempts).toBe(2);
+  });
+
+  describe("waiting-asks", () => {
+    const id = "a29f3b63-4ac3-4232-ae0d-bfacd4c97201";
+    const project = "3ac3d147-2b6f-4cf9-a52a-2b6e32d3c5fe";
+    const path = `/api/conversation/${id}/waiting-asks`;
+
+    test("reports an unavailable read separately from a verified zero", async () => {
+      const url = await server();
+      const res = await fetch(url + path, { signal: AbortSignal.timeout(5000) });
+      expect(res.status).toBe(503);
+      // A missing database must explain why the read failed, as the overview does.
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toMatch(/^Ask status unavailable — \S/);
+    });
+
+    test("requires an existing transcript before it looks for a question", async () => {
+      const reads: string[] = [];
+      const db = drizzle(async (sql) => {
+        reads.push(sql);
+        return { rows: [] };
+      }) as unknown as PostgresJsDatabase;
+      const url = await server({ overrideConversationLiveTail: { getDb: async () => db } });
+      const res = await fetch(url + path, { signal: AbortSignal.timeout(5000) });
+      expect(res.status).toBe(404);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toContain("agent_transcripts");
+    });
+
+    test.each([
+      ["at filing", "true", null],
+      ["on a later foreground wait", "false", "true"],
+    ])(
+      "uses the transcript identity %s and refreshes an answer without caching the overview",
+      async (_case, atCreate, later) => {
+        const filer = `com.anthropic.claude-code:conv:${id}`;
+        const reads: unknown[][] = [];
+        let answered = false;
+        const db = drizzle(async (sql, params) => {
+          if (sql.includes("agent_transcripts")) {
+            expect(params).toContain(id);
+            return { rows: [["claude_code", project]] };
+          }
+          reads.push(params);
+          return {
+            rows: answered
+              ? []
+              : [
+                  [
+                    "a1",
+                    "ask#1",
+                    "Tax",
+                    "Per order?",
+                    "operator",
+                    filer,
+                    project,
+                    "direction.decide",
+                    "suspended",
+                    atCreate,
+                    later,
+                  ],
+                ],
+          };
+        }) as unknown as PostgresJsDatabase;
+        const url = await server({ overrideConversationLiveTail: { getDb: async () => db } });
+        const read = () =>
+          fetch(`${url}${path}?projectId=foreign&harness=codex`, {
+            signal: AbortSignal.timeout(5000),
+          });
+        const res = await read();
+        expect(res.status).toBe(200);
+        expect(res.headers.get("cache-control")).toContain("no-store");
+        expect(await res.json()).toEqual({
+          asks: [
+            {
+              id: "a1",
+              shortId: "ask#1",
+              title: "Tax",
+              question: "Per order?",
+              routingTarget: "operator",
+            },
+          ],
+          incomplete: false,
+        });
+        answered = true;
+        expect(await (await read()).json()).toEqual({ asks: [], incomplete: false });
+        expect(reads).toHaveLength(2);
+        for (const params of reads)
+          expect(params).toEqual(expect.arrayContaining([filer, project]));
+      }
+    );
   });
 
   test("returns a JSON 503 when the DB is unavailable (injected getDb: null)", async () => {

@@ -1378,11 +1378,11 @@ export async function createAsk(
 
   const input: CreateAskInput = {
     blockingWaitDigest: params.blockingWaitDigest,
+    conversationWaitAtCreate: params.blocking === true && params.kind !== "coordination.notify",
     kind: params.kind,
     classifierVersion: params.classifierVersion ?? "v1.0.0",
     requestor: params.requestor ?? "minsky.agent:unknown",
-    // mt#4476: server-injected, never caller-supplied. Trimmed-empty is treated as
-    // absent so a blank injection cannot become a key nothing can match.
+    // Preserve only the server-injected caller, treating whitespace as absent.
     filedByAgentId: params.callerActorId?.trim() ? params.callerActorId.trim() : undefined,
     title: params.title,
     question: params.question,

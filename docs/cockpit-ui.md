@@ -437,6 +437,22 @@ note. A failed send leaves the draft available to retry. To read the result, ope
 the ask or expand its row in **Resolved**. The saved note appears with the recorded
 answer. It can explain the limits of permission and cannot grant permission itself.
 
+### Find the Asks holding up a conversation
+
+Under the conversation title, select the question to open it. Select
+**Waiting on** and the count for the full list. It opens on the right on
+wide screens and from the bottom on phones. Two conversations on the
+same task can have different lists.
+
+**Needs you** has the Asks you can answer. **Waiting on others** names
+the expected responder when known. Use the controls in the Ask to
+answer. Sending a chat message leaves the Ask open. Close the panel
+to continue reading where you left off.
+
+If Cockpit loses its connection, it labels the last known list and
+withholds the answer controls. A refresh can remove a question that
+someone else answered. Reconnecting never submits an answer.
+
 ## Messages (`/messages`)
 
 Open **Messages** from the navigation rail to see sends and receipts in the
