@@ -88,9 +88,27 @@ export interface NoticeOutbox {
   /** Files one check. Repeating it changes nothing. */
   record(decision: NoticeDecision, now: number): void;
   /** Takes the next message to send, or null when none may be sent now. */
-  claim(now: number): StoredNotice | null;
-  /** What became of a claimed message. `retry` = it certainly did not arrive. */
-  settle(key: string, result: "sent" | "unconfirmed" | "retry"): void;
+  claim(
+    now: number,
+    deferredCodex?: readonly string[],
+    skippedCodex?: string[],
+    retire?: string[]
+  ): StoredNotice | null;
+  /** Verify and start one transport while the claim is current. Never wait on the network here. */
+  startCodex<T>(
+    notice: StoredNotice,
+    confirm: () => boolean,
+    start: () => Promise<T>
+  ): Promise<T> | undefined;
+  /** Settle a pending scheduled notice only after checking the original delivery evidence. */
+  suppress(key: string, now: () => number, confirm: () => boolean): void;
+  /** Scheduled Codex results must carry the object returned by claim.
+   * A retry never arrived. A deferred check never attempted transport. */
+  settle(
+    key: string,
+    result: "sent" | "unconfirmed" | "retry" | "deferred",
+    claim?: StoredNotice
+  ): void;
   /** Every notice decided since then, oldest first. */
   since(at: number): readonly StoredNotice[];
   /** Keeps the levels of the newest reading for readers without a database. */
@@ -115,6 +133,14 @@ CREATE TABLE IF NOT EXISTS notice (
   sent_at INTEGER,
   outcome TEXT
 ) STRICT;
+-- SQLite appends rowid to each index key, so ties can seek by insertion order.
+CREATE INDEX IF NOT EXISTS notice_pending_pick
+  ON notice ((kind = 'codex-change'), ring DESC, decided_at) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS notice_pending_time
+  ON notice (outcome, triggered_at) WHERE outcome IS NULL OR outcome = 'sending';
+CREATE INDEX IF NOT EXISTS notice_pending_expiry
+  ON notice (true_until) WHERE outcome IS NULL AND true_until IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notice_sent_window ON notice (sent_at) WHERE sent_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS judged_kind (
   kind TEXT PRIMARY KEY,
   since INTEGER NOT NULL
@@ -122,7 +148,15 @@ CREATE TABLE IF NOT EXISTS judged_kind (
 CREATE TABLE IF NOT EXISTS kept (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL
-) STRICT`;
+) STRICT;
+-- A retry or deferral can return a sending row to the queue. Only a terminal
+-- transition retires its lookup key. The original proof and request survive.
+CREATE TEMP TRIGGER IF NOT EXISTS retire_pending_change
+AFTER UPDATE OF outcome ON main.notice
+WHEN NEW.kind = 'codex-change' AND NEW.outcome IS NOT NULL AND NEW.outcome <> 'sending'
+BEGIN
+  DELETE FROM kept WHERE name = 'codex-pending:' || NEW.key;
+END`;
 
 const LEVELS = "levels";
 const DATABASE_READ = "database-read";
@@ -158,6 +192,139 @@ interface Row {
 }
 const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
 
+type Candidate = Row & { ordinal: number };
+type Scope = "none" | "raw" | "scheduled";
+const CODEX = "(kind = 'codex-change')";
+// A raw reader can still claim its own legacy rows in a mixed outbox. It
+// cannot claim, expire or suppress a row filed with scheduled evidence.
+const RAW_ROW = `NOT EXISTS (
+  SELECT 1 FROM kept WHERE name IN ('codex-proof:' || notice.key, 'codex-pending:' || notice.key)
+)`;
+const HAS_PROOF = `CASE WHEN json_valid(value) THEN json_type(value) = 'array' AND json_array_length(value) > 0 ELSE 0 END`;
+
+// Only these already bounded keys can cause a proof lookup. A missing record
+// stays pending for its original reader and uses one search slot this tick.
+function backedKeys(db: Database, page: Candidate[]) {
+  const rows = db
+    .query<{ key: string }, [string]>(
+      `SELECT item.value AS key FROM json_each(?) AS item WHERE EXISTS (
+         SELECT 1 FROM kept WHERE name = 'codex-proof:' || item.value AND ${HAS_PROOF}
+       )`
+    )
+    .all(JSON.stringify(page.map((row) => row.key)));
+  return new Set(rows.map((row) => row.key));
+}
+
+// At the cap, visit at most the rest of this tick's budget. Continue after
+// a missing archive on the next tick, including after a restart. Neither the
+// lookup key nor the retained proof is permission to settle a notice.
+function capPage(db: Database, excluded: readonly string[]) {
+  const remaining = MAX_MESSAGES_PER_DAY - excluded.length;
+  if (remaining <= 0) return [];
+  const start = "codex-pending:";
+  const end = "codex-pending;";
+  const cursor = kept(db, "codex-cap-page") ?? start;
+  const seek = db.query<
+    { name: string; key: string; backed: string | null },
+    [string, string, string, number]
+  >(
+    `SELECT pending.name, n.key, proof.name AS backed
+     FROM kept pending CROSS JOIN notice n
+     LEFT JOIN kept proof ON proof.name = 'codex-proof:' || n.key
+     WHERE pending.name > ? AND pending.name <= ?
+       AND n.key = pending.value AND pending.name = 'codex-pending:' || n.key
+       AND n.kind = 'codex-change' AND n.outcome IS NULL
+       AND n.key NOT IN (SELECT value FROM json_each(?))
+     ORDER BY pending.name LIMIT ?`
+  );
+  const skip = JSON.stringify(excluded);
+  const page = seek.all(cursor, end, skip, remaining);
+  if (cursor !== start && page.length < remaining)
+    page.push(...seek.all(start, cursor, skip, remaining - page.length));
+  return page;
+}
+
+/** Seek through a bounded page before asking for evidence. Both a deferred
+ * send and an unresolved page resume after the last miss on the next tick. */
+function nextPending(
+  db: Database,
+  scope: Scope,
+  deferred: readonly string[],
+  skipped: string[],
+  dayAgo: number,
+  retire?: string[]
+): Row | null {
+  const ordinary = db
+    .query<Candidate, []>(
+      `SELECT ${COLUMNS}, rowid AS ordinal FROM notice
+       WHERE outcome IS NULL AND ${CODEX} = 0
+       ORDER BY ring DESC, decided_at, rowid LIMIT 1`
+    )
+    .get();
+  if (scope === "none") return ordinary;
+
+  const cursor =
+    scope === "scheduled" &&
+    db
+      .query<{ decided_at: number; ordinal: number }, []>(
+        `SELECT n.decided_at, n.rowid AS ordinal FROM notice n
+         JOIN kept k ON k.name = 'codex-deferred' AND k.value = n.key
+         WHERE n.outcome IS NULL`
+      )
+      .get();
+  const first = (ring: number, wrap: boolean) => {
+    const remaining = MAX_MESSAGES_PER_DAY - deferred.length - skipped.length;
+    if (remaining <= 0) return null;
+    const bound = cursor ? `AND (decided_at, rowid) ${wrap ? "<=" : ">"} (?4, ?5)` : "";
+    const query = db.query<Candidate, [number, string, number, ...number[]]>(
+      `SELECT ${COLUMNS}, rowid AS ordinal FROM notice
+       WHERE outcome IS NULL AND ${CODEX} = 1 AND ring = ?1 ${bound} ${scope === "raw" ? `AND ${RAW_ROW}` : ""}
+         AND key NOT IN (SELECT value FROM json_each(?2))
+       ORDER BY decided_at, rowid LIMIT ?3`
+    );
+    const exclude = JSON.stringify([...deferred, ...skipped]);
+    const page = cursor
+      ? query.all(ring, exclude, remaining, cursor.decided_at, cursor.ordinal)
+      : query.all(ring, exclude, remaining);
+    if (scope === "raw" || !page.length) return page[0] ?? null;
+    const backed = backedKeys(db, page);
+    const expired = page.filter((row) => backed.has(row.key) && row.triggered_at < dayAgo);
+    for (const row of expired) retire?.push(row.key);
+    const next = page.find((row) => backed.has(row.key) && row.triggered_at >= dayAgo);
+    const prefix = next ? page.slice(0, page.indexOf(next)) : page;
+    // Also charge misses after the first valid row. A later claim in the same
+    // run must not spend the budget inspecting those same keys again.
+    skipped.push(
+      ...page
+        .filter((row) => !backed.has(row.key) || row.triggered_at < dayAgo)
+        .map((row) => row.key)
+    );
+    // Expired rows can also stay pending when their archive is unavailable.
+    // Resume after the entire skipped prefix so it cannot hide newer work.
+    const last = prefix.at(-1);
+    if (last)
+      db.run(
+        `INSERT INTO kept (name, value) VALUES ('codex-deferred', ?)
+         ON CONFLICT(name) DO UPDATE SET value = excluded.value WHERE value <> excluded.value`,
+        [last.key]
+      );
+    return next ?? null;
+  };
+
+  const choose = (ring: number) => {
+    const next = first(ring, false);
+    if (
+      ordinary?.ring === ring &&
+      (!next ||
+        ordinary.decided_at < next.decided_at ||
+        (ordinary.decided_at === next.decided_at && ordinary.ordinal < next.ordinal))
+    )
+      return ordinary;
+    return next ?? (cursor ? first(ring, true) : null);
+  };
+  return choose(1) ?? choose(0);
+}
+
 const toNotice = (row: Row): StoredNotice => ({
   key: row.key,
   kind: row.kind,
@@ -173,7 +340,7 @@ const toNotice = (row: Row): StoredNotice => ({
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
-  const { current, ...codex } = codexProgress(db, readOutcome);
+  const { current: _current, deliveryScope, ...codex } = codexProgress(db, readOutcome);
 
   const keep = (name: string, value: string) => {
     db.query(
@@ -181,6 +348,19 @@ export function noticeOutbox(db: Database): NoticeOutbox {
        ON CONFLICT (name) DO UPDATE SET value = excluded.value`
     ).run(name, value);
   };
+
+  // Each claim retires every previous sending row. Keep the returned object as
+  // the identity of this attempt, even if the same key is retried at the same time.
+  let owned: StoredNotice | null = null;
+  let legacyRaw = false;
+  let started = false;
+  const state = db.query<{ kind: string; outcome: string | null }, [string]>(
+    "SELECT kind, outcome FROM notice WHERE key = ?"
+  );
+  const owns = (key: string, claim?: StoredNotice) =>
+    owned?.kind === "codex-change" &&
+    owned.key === key &&
+    (claim === owned || (claim === undefined && legacyRaw));
 
   return {
     codex,
@@ -230,19 +410,29 @@ export function noticeOutbox(db: Database): NoticeOutbox {
       }).immediate();
     },
 
-    claim(now) {
+    claim(now, deferredCodex = [], skippedCodex = [], retire) {
       let claimed: StoredNotice | null = null;
+      let raw = false;
       db.transaction(() => {
         const dayAgo = now - DAY_MS;
         // Left behind by a process that ended while sending.
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
-        db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
-        // Only a sender with current evidence may settle a Codex notice, even by suppression.
-        const eligible = Number(current(now));
+        // Otherwise SQLite can walk all pending rows for each of these cleanups.
         db.run(
-          `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?
-           AND (kind <> 'codex-change' OR ?)`,
-          [dayAgo, eligible]
+          "DELETE FROM notice INDEXED BY notice_pending_expiry WHERE outcome IS NULL AND true_until <= ?",
+          [now]
+        );
+        // Only a sender with current evidence may settle a Codex notice, even by suppression.
+        // Failed checks consume no delivery slots. Stop considering Codex for
+        // this tick once as many checks failed as could have sent in a day.
+        const scope = deferredCodex.length >= MAX_MESSAGES_PER_DAY ? "none" : deliveryScope(now);
+        // Age scheduled changes only inside the bounded page. A global update
+        // would recheck the same legacy rows even when there is no proof.
+        const index = scope === "raw" ? "" : "INDEXED BY notice_pending_pick";
+        const ordinary = scope === "raw" ? `AND (${CODEX} = 0 OR ${RAW_ROW})` : `AND ${CODEX} = 0`;
+        db.run(
+          `UPDATE notice ${index} SET outcome = 'too-old' WHERE outcome IS NULL ${ordinary} AND triggered_at < ?`,
+          [dayAgo]
         );
         const delivered = db
           .query<
@@ -252,38 +442,95 @@ export function noticeOutbox(db: Database): NoticeOutbox {
           .all(dayAgo, NEVER_HELD_BACK);
         const full = delivered.length >= MAX_MESSAGES_PER_DAY;
         const saidStopped = delivered.some((d) => d.kind === "stopped");
-        db.run(
-          `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))
-             AND (kind <> 'codex-change' OR ?4)`,
-          [Number(full), Number(saidStopped), NEVER_HELD_BACK, eligible]
+        if (full || saidStopped) {
+          db.run(
+            `UPDATE notice ${index} SET outcome = 'over-cap'
+             WHERE outcome IS NULL ${ordinary} AND kind <> ? AND (? OR kind = 'stopped')`,
+            [NEVER_HELD_BACK, Number(full)]
+          );
+        }
+        const next = nextPending(
+          db,
+          full ? "none" : scope,
+          deferredCodex,
+          skippedCodex,
+          dayAgo,
+          retire
         );
-        const next = db
-          .query<Row, [number]>(
-            `SELECT ${COLUMNS} FROM notice WHERE outcome IS NULL AND (kind <> 'codex-change' OR ?)
-             ORDER BY ring DESC, decided_at, rowid LIMIT 1`
-          )
-          .get(eligible);
+        if (next === null && full && scope === "scheduled" && retire) {
+          const page = capPage(db, [...deferredCodex, ...skippedCodex]);
+          const last = page.at(-1);
+          if (last) keep("codex-cap-page", last.name);
+          for (const row of page) if (row.backed) retire.push(row.key);
+        }
         if (next === null) return;
         db.run("UPDATE notice SET outcome = 'sending', sent_at = ? WHERE key = ?", [now, next.key]);
         claimed = toNotice({ ...next, outcome: "sending", sent_at: now });
+        // Only the legacy reader excludes all scheduled proof and pending rows.
+        raw = scope === "raw";
       }).immediate();
+      owned = claimed;
+      legacyRaw = raw;
+      started = false;
       return claimed;
     },
 
-    settle(key, result) {
+    startCodex<T>(notice: StoredNotice, confirm: () => boolean, start: () => Promise<T>) {
+      let request: Promise<T> | undefined;
       db.transaction(() => {
-        if (result === "retry") {
-          db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
-          return;
-        }
-        db.run("UPDATE notice SET outcome = ? WHERE key = ?", [result, key]);
+        // Recovery on a second connection must not fit between the final
+        // ownership check and the synchronous start of transport.
+        if (!confirm() || started || !owns(notice.key, notice)) return;
+        if (state.get(notice.key)?.outcome !== "sending") return;
+        started = true;
+        request = start();
+      }).immediate();
+      return request;
+    },
+
+    suppress(key, now, confirm) {
+      db.transaction(() => {
+        const at = now();
+        if (deliveryScope(at) !== "scheduled" || !confirm()) return;
+        // The day can turn while the destination and archive are being read.
+        // Never settle a claimed, superseded or no-longer-capped notice.
         db.run(
-          `UPDATE notice SET outcome = 'covered'
-           WHERE outcome IS NULL AND key = (SELECT covers FROM notice WHERE key = ?)`,
-          [key]
+          `UPDATE notice
+           SET outcome = CASE WHEN triggered_at < ?1 THEN 'too-old' ELSE 'over-cap' END
+           WHERE key = ?2 AND kind = 'codex-change' AND outcome IS NULL
+             AND (triggered_at < ?1 OR (
+               SELECT COUNT(*) FROM notice WHERE sent_at > ?1 AND kind <> ?3
+             ) >= ?4)`,
+          [at - DAY_MS, key, NEVER_HELD_BACK, MAX_MESSAGES_PER_DAY]
         );
       }).immediate();
+    },
+
+    settle(key, result, claim) {
+      let settled = false;
+      db.transaction(() => {
+        const row = state.get(key);
+        if (!row) return;
+        if (row.kind === "codex-change" && (row.outcome !== "sending" || !owns(key, claim))) return;
+        if (result === "retry" || result === "deferred") {
+          if (result === "deferred") keep("codex-deferred", key);
+          db.run("UPDATE notice SET outcome = NULL, sent_at = NULL WHERE key = ?", [key]);
+        } else {
+          db.run("UPDATE notice SET outcome = ? WHERE key = ?", [result, key]);
+          db.run(
+            `UPDATE notice SET outcome = 'covered'
+             WHERE outcome IS NULL AND key = (SELECT covers FROM notice WHERE key = ?)`,
+            [key]
+          );
+        }
+        settled = row.kind === "codex-change";
+      }).immediate();
+      // After release another connection can own the same key at the same time.
+      // A rejected settlement must leave the current attempt intact.
+      if (settled) {
+        owned = null;
+        legacyRaw = false;
+      }
     },
 
     since(at) {

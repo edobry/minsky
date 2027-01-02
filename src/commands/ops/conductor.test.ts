@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { getLoggableErrorSummary } from "../../../packages/domain/src/schemas/error";
 import { coordinationJournal } from "../../../packages/domain/src/capacity/coordination-journal";
 import {
   emptyCoordination,
@@ -264,6 +265,65 @@ describe("the notices tick", () => {
     };
     expect(await run(unspawned)).toEqual({ deliveries: 0, failure: childFailed });
   });
+
+  test("a failed job still captures local evidence without delivery or a scheduling comparison", async () => {
+    const failedSpawn = () => {
+      throw new Error(sensitive);
+    };
+    for (const spawn of [() => exiting(1), failedSpawn]) {
+      const work: string[] = [];
+      const tick = createNoticesTick(
+        spawn,
+        async () => {
+          work.push("send");
+        },
+        async () => {
+          work.push("compare");
+        },
+        async () => {
+          work.push("record");
+        }
+      );
+      await expect(tick()).rejects.toThrow(/^Conductor child failed$/);
+      expect(work).toEqual(["record"]);
+    }
+  });
+
+  test.each([1, NOTICES_INCOMPLETE_EXIT])(
+    "a secondary failure preserves the original child error for exit %i",
+    async (code) => {
+      const secondary = async () => {
+        throw new Error(sensitive);
+      };
+      const events: string[] = [];
+      const tick = createNoticesTick(
+        () => exiting(code),
+        async () => {
+          events.push("deliver");
+          await secondary();
+        },
+        async () => {
+          events.push("compare");
+        },
+        async () => {
+          events.push("record");
+          await secondary();
+        }
+      );
+      const failure: unknown = await tick().catch((error: unknown) => error);
+      const stage = code === 1 ? "record" : "deliver";
+      expect(failure).toMatchObject({
+        message: childFailed,
+        secondaryFailure: { stage, reason: "failed" },
+      });
+      const summary = getLoggableErrorSummary(failure);
+      expect(summary).toContain(childFailed);
+      expect(summary).toContain(`Conductor notice ${stage} failed`);
+      expect(summary).not.toContain(sensitive);
+      expect(JSON.stringify(failure)).not.toContain(sensitive);
+      expect(events).toEqual([stage]);
+    }
+  );
 
   test("an undelivered message fails the tick", async () => {
     const failure = "Conductor notice retry: not-configured";

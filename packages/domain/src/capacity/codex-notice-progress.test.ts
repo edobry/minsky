@@ -1,5 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- Verify a private outbox upgrade and its separate
    read-only wait client after an actual close and reopen. */
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,6 +69,19 @@ function history() {
       if (!page) throw new Error("missing page");
       await store.write(page, page.index);
     },
+    async unavailable(
+      at: number,
+      reason: "stale" | "account" | "changed" | "conflict" | "invalid",
+      binding: string | null = reason === "account" || reason === "changed" ? null : owner
+    ) {
+      now = at;
+      await recordCodexObservation(store, await store.read(), {
+        kind: "unavailable",
+        reason,
+        checkedAt: at,
+        binding,
+      });
+    },
   };
 }
 
@@ -76,6 +90,8 @@ function writes(db: Database) {
   if (!row) throw new Error("no change count");
   return row.n;
 }
+
+const keptValue = "SELECT value FROM kept WHERE name = ?1";
 
 const at = start + minute;
 const later = start + 2 * minute;
@@ -514,6 +530,557 @@ describe("private Codex notice progress", () => {
       expect(readNoticesForWait(dir)).toEqual(before);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([false, true])(
+    "a restored cursor cannot replace a settled week (confirmed %s)",
+    async (confirmed) => {
+      using db = new Database(":memory:");
+      const h = history();
+      const source = { ...h.source, scheduled: {} };
+      const box = noticeOutbox(db);
+      await h.sample(start);
+      expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+      const changed = history();
+      if (confirmed) {
+        await h.sample(at, replacement);
+        await h.sample(later, replacement);
+        expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+        await changed.sample(start);
+        await changed.sample(at, replacement);
+      }
+      const saved = box.codex.since(0);
+      const last = confirmed ? later : start;
+      const end = confirmed ? replacement : week;
+      await changed.sample(last, end + 120 * minute);
+      await changed.sample(last + minute, end);
+      await changed.sample(last + 2 * minute, end);
+      using reopened = Database.deserialize(db.serialize());
+      const next = noticeOutbox(reopened);
+      expect(
+        await next.codex.record({ ...changed.source, scheduled: {}, requestId: source.requestId })
+      ).toEqual({
+        state: "unavailable",
+        reason: "gap",
+      });
+      expect(next.codex.since(0)).toEqual(saved);
+      await h.sample(last + minute, end);
+      await h.sample(last + 2 * minute, end);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      expect(next.codex.since(0)).toEqual(saved);
+      const before = writes(reopened);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      expect(writes(reopened)).toBe(before);
+    }
+  );
+
+  test("a changed candidate at the saved offset cannot confirm a different week", async () => {
+    using db = new Database(":memory:");
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const box = noticeOutbox(db);
+    await h.sample(start);
+    await box.codex.record(source);
+    await h.seal();
+    await h.sample(at, replacement);
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+
+    // Same owner, settled week, clock, positions and page boundaries.
+    // Only the candidate in the already-consumed part was replaced.
+    const changed = history();
+    await changed.sample(start);
+    await changed.seal();
+    await changed.sample(at, replacement + minute);
+    await changed.seal();
+    await changed.sample(later, replacement + minute);
+    using reopened = Database.deserialize(db.serialize());
+    const next = noticeOutbox(reopened);
+    expect(await next.codex.record({ ...changed.source, scheduled: {} })).toEqual({
+      state: "unavailable",
+      reason: "gap",
+    });
+    expect(next.codex.since(0)).toEqual([]);
+
+    await h.seal();
+    await h.sample(later, replacement);
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(next.codex.since(0)).toMatchObject([
+      {
+        change: {
+          from: start,
+          to: later,
+          periods: [{ previousResetAt: week, resetAt: replacement }],
+        },
+      },
+    ]);
+  });
+
+  test.each(["continuous", "restart", "late"])(
+    "a settled week stays fixed through incremental expiry drift (%s)",
+    async (mode) => {
+      using db = new Database(":memory:");
+      const h = history();
+      const source = { ...h.source, scheduled: {} };
+      const box = noticeOutbox(db);
+      await h.sample(start);
+      expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+      for (let i = 1; i <= 3; i++) {
+        if (i !== 2) await h.seal();
+        await h.sample(start + i * minute, week + i * minute);
+        if (mode !== "late")
+          expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+      }
+      using copy = Database.deserialize(db.serialize());
+      const next = mode === "restart" ? noticeOutbox(copy) : box;
+      const at = start + 4 * minute;
+      await h.sample(at, week + 3 * minute);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+      expect(next.codex.since(0)).toMatchObject([
+        {
+          change: {
+            from: start,
+            to: at,
+            periods: [{ previousResetAt: week, resetAt: week + 3 * minute }],
+          },
+        },
+      ]);
+      expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    }
+  );
+
+  test("a raw confirmation keeps the original pages and groups sparse facts through rollback", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: { allowsPersonal: () => true } };
+    await h.sample(start);
+    await box.codex.record(scheduled);
+    await h.seal();
+    await h.sample(at, replacement, { availableResetCredits: null });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+    await h.seal();
+    await h.sample(later, replacement, { availableResetCredits: 15 });
+    // The credit and weekly facts share both endpoints and one immutable key.
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(box.claim(later)).toBeNull();
+    const before = writes(db);
+    expect(await box.codex.record(h.source)).toEqual({ state: "current", recorded: 0 });
+    expect(writes(db)).toBe(before);
+    for (const mode of ["missing", "different"] as const) {
+      const requests: number[] = [];
+      const read = async (index?: number) => {
+        if (index !== undefined) requests.push(index);
+        const page = await h.source.read(index);
+        if (index !== 0 || !page) return page;
+        if (mode === "missing") return null;
+        return {
+          ...page,
+          records: page.records.map((row) =>
+            row.kind === "observed" ? { ...row, availableResetCredits: 8 } : row
+          ),
+        };
+      };
+      expect(await box.codex.record({ ...scheduled, read })).toEqual({
+        state: "current",
+        recorded: 0,
+        pendingEvidence: true,
+      });
+      expect(requests).toContain(0);
+      expect(requests.length).toBeLessThanOrEqual(scheduled.maxPages + 1);
+      expect(box.codex.since(0)).toEqual([]);
+      expect(box.claim(later)).toBeNull();
+    }
+    await h.seal();
+    await h.sample(expires, replacement, { availableResetCredits: 15 });
+    expect(await box.codex.record({ ...scheduled, requestId: () => "invalid" })).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(box.codex.since(0)).toEqual([]);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 1 });
+    const key = `codex:${start}:${later}`;
+    expect(box.codex.since(0)).toMatchObject([
+      {
+        change: {
+          key,
+          resetCountChanged: true,
+          periods: [{ previousResetAt: week, resetAt: replacement }],
+        },
+      },
+    ]);
+    const check = box.codex.deliveryCheck(key)();
+    expect(check.indices).toContain(0);
+    const head = await h.source.read();
+    if (!head) throw new Error("Expected the current page");
+    const pages = await Promise.all(check.indices.map((index) => h.source.read(index)));
+    expect(check.current(owner, head, pages, h.source.now)).toBe(true);
+    expect(
+      check.current(
+        owner,
+        head,
+        pages.map((p) => (p?.index === 0 ? null : p)),
+        h.source.now
+      )
+    ).toBe(false);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 0 });
+  });
+
+  test("a moving week cannot consume the page budget for newly arriving notices", async () => {
+    using db = new Database(":memory:");
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const box = noticeOutbox(db);
+    await h.sample(start);
+    expect(await box.codex.record(source)).toEqual({ state: "baseline", recorded: 0 });
+    const settled = replacement + 4 * minute;
+    for (let i = 1; i <= 4; i++) {
+      await h.seal();
+      await h.sample(start + i * minute, replacement + i * minute, {
+        availableResetCredits: i === 4 ? 15 : 16,
+      });
+      expect(await box.codex.record(source)).toEqual({
+        state: "current",
+        recorded: i === 4 ? 1 : 0,
+      });
+    }
+    using reopened = Database.deserialize(db.serialize());
+    const next = noticeOutbox(reopened);
+    await h.seal();
+    const confirmedAt = start + 5 * minute;
+    await h.sample(confirmedAt, settled, { availableResetCredits: 15 });
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(next.codex.since(0)).toMatchObject([
+      { change: { resetCountChanged: true, periods: [] } },
+      {
+        change: {
+          from: start,
+          to: confirmedAt,
+          periods: [{ durationMinutes: WEEK_MINUTES, previousResetAt: week, resetAt: settled }],
+        },
+      },
+    ]);
+    const before = writes(reopened);
+    expect(await next.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    expect(writes(reopened)).toBe(before);
+  });
+
+  test("an unresolved week survives disk restart, page rotation and interrupted storage beside a credit change", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-pending-"));
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const once = async (requestId = source.requestId) => {
+      const box = await openNoticeOutbox(dir);
+      try {
+        const result = await box.codex.record({ ...source, requestId });
+        return { result, records: box.codex.since(0) };
+      } finally {
+        box.close();
+      }
+    };
+    try {
+      await h.sample(start);
+      expect((await once()).result).toMatchObject({ state: "baseline" });
+      await h.seal();
+      await h.sample(at, replacement, { availableResetCredits: 15 });
+      const first = await once();
+      expect(first.records).toMatchObject([
+        {
+          requestId: id(1),
+          personal: null,
+          lookupOnly: false,
+          change: { resetCountChanged: true, periods: [] },
+        },
+      ]);
+      await h.seal();
+      await h.sample(later, replacement, { availableResetCredits: 15 });
+      const collision = await once(() => id(1));
+      expect(collision.result).toEqual({ state: "unavailable", reason: "storage" });
+      expect(collision.records).toEqual(first.records);
+      const next = await once();
+      expect(next.result).toEqual({ state: "current", recorded: 1 });
+      expect(next.records).toMatchObject([
+        first.records[0],
+        {
+          requestId: id(2),
+          personal: null,
+          lookupOnly: false,
+          change: {
+            from: start,
+            to: later,
+            resetCountChanged: false,
+            periods: [
+              {
+                durationMinutes: WEEK_MINUTES,
+                previousResetAt: week,
+                resetAt: replacement,
+              },
+            ],
+          },
+        },
+      ]);
+      expect((await once()).records).toEqual(next.records);
+      expect(readNoticesForWait(dir)?.notices).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each(["record", "claim"] as const)(
+    "a shorter window expiring at %s stops both recipients",
+    async (where) => {
+      using db = new Database(":memory:");
+      const box = noticeOutbox(db);
+      const h = history();
+      const scheduled = { allowsPersonal: () => true };
+      await h.sample(start);
+      expect(await box.codex.record({ ...h.source, scheduled })).toMatchObject({
+        state: "baseline",
+      });
+      const cutoff = at + 1000;
+      await h.sample(at, week, {
+        availableResetCredits: 12,
+        windows: [
+          { durationMinutes: WEEK_MINUTES, usedPercent: 65, resetAt: week },
+          { durationMinutes: 300, usedPercent: 4, resetAt: cutoff },
+        ],
+      });
+      let reads = 0;
+      const now = () => (where === "record" && reads++ > 0 ? cutoff : cutoff - 1);
+      const result = await box.codex.record({ ...h.source, now, scheduled });
+      if (where === "record") {
+        expect(result).toEqual({ state: "unavailable", reason: "stale" });
+        expect(box.codex.since(0)).toEqual([]);
+        return;
+      }
+      expect(result).toEqual({ state: "current", recorded: 1 });
+      expect(box.codex.reserve(id(1), cutoff, expires)).toEqual({ action: "waiting" });
+      expect(box.claim(cutoff)).toBeNull();
+      expect(box.codex.since(0)).toMatchObject([
+        { requestId: id(1), lookupOnly: false, personal: null },
+      ]);
+    }
+  );
+
+  test("the weekly confirmation clock cannot delay or repeat plan and short-window changes", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const source = { ...h.source, scheduled: {} };
+    const periods = (resetAt: number, short: number) => [
+      { durationMinutes: WEEK_MINUTES, usedPercent: 91, resetAt },
+      { durationMinutes: 300, usedPercent: 7, resetAt: short },
+    ];
+    const first = start + 60 * minute;
+    const second = first + 30 * minute;
+    await h.sample(start, week, { windows: periods(week, first) });
+    await box.codex.record(source);
+    await h.sample(at, replacement, { plan: "pro", windows: periods(replacement, second) });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    const initial = box.codex.since(0);
+    expect(initial).toMatchObject([
+      {
+        change: {
+          from: start,
+          to: at,
+          planChanged: true,
+          periods: [
+            {
+              durationMinutes: 300,
+              previousResetAt: first,
+              resetAt: second,
+            },
+          ],
+        },
+      },
+    ]);
+    // At the exact freshness boundary the earlier reading is too old to corroborate.
+    await h.sample(at + 2 * minute, replacement, {
+      plan: "pro",
+      windows: periods(replacement, second),
+    });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+    await h.sample(at + 3 * minute, replacement, {
+      plan: "pro",
+      windows: periods(replacement, second),
+    });
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 1 });
+    expect(box.codex.since(0)).toMatchObject([
+      initial[0],
+      {
+        change: {
+          from: start,
+          to: at + 3 * minute,
+          planChanged: false,
+          periods: [
+            {
+              durationMinutes: WEEK_MINUTES,
+              previousResetAt: week,
+              resetAt: replacement,
+            },
+          ],
+        },
+      },
+    ]);
+    expect(await box.codex.record(source)).toEqual({ state: "current", recorded: 0 });
+  });
+
+  test("a historical stale row re-baselines and later records a real change", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: {} };
+    await h.sample(start);
+    expect(await box.codex.record(scheduled)).toEqual({ state: "baseline", recorded: 0 });
+    await h.unavailable(at, "stale");
+    expect(await box.codex.record(scheduled)).toEqual({ state: "unavailable", reason: "stale" });
+    await h.sample(later, week, { plan: "pro" });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "baseline", recorded: 0 });
+    expect(box.codex.since(0)).toEqual([]);
+    await h.sample(later + minute, week, { plan: "pro", availableResetCredits: 12 });
+    expect(await box.codex.record(scheduled)).toEqual({ state: "current", recorded: 1 });
+    expect(box.codex.since(0)).toMatchObject([
+      { change: { from: later, to: later + minute, resetCountChanged: true } },
+    ]);
+  });
+
+  test("an inline deferred checkpoint is not re-sealed for the current owner", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    await h.sample(start);
+    await box.codex.record(h.source);
+    const storedRow = db.query<{ value: string }, [string]>(keptValue).get("codex-position");
+    if (!storedRow) throw new Error("Expected a saved Codex position");
+    const stored = JSON.parse(storedRow.value);
+    db.run("UPDATE kept SET value = ? WHERE name = ?", [
+      JSON.stringify({
+        ...stored,
+        deferred: [
+          {
+            changes: [
+              {
+                key: `codex:${start}:${at}`,
+                from: start,
+                to: at,
+                planChanged: true,
+                resetCountChanged: false,
+                periods: [],
+              },
+            ],
+            pages: [{ index: 0, offset: 1, prefix: "a".repeat(64), sealed: true }],
+          },
+        ],
+      }),
+      "codex-position",
+    ]);
+    const before = db.query<{ value: string }, [string]>(keptValue).get("codex-position");
+    if (!before) throw new Error("Expected a rewritten Codex position");
+    expect(await box.codex.record(h.source)).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(await box.codex.record({ ...h.source, owner: async () => "b".repeat(64) })).toEqual({
+      state: "unavailable",
+      reason: "storage",
+    });
+    expect(db.query<{ value: string }, [string]>(keptValue).get("codex-position")?.value).toBe(
+      before.value
+    );
+    expect(
+      db.query("SELECT name FROM kept WHERE name LIKE 'codex-deferred-batch:%'").all()
+    ).toEqual([]);
+  });
+
+  test("rotating one deferred batch leaves sibling batch rows intact", async () => {
+    using db = new Database(":memory:");
+    const box = noticeOutbox(db);
+    const h = history();
+    const scheduled = { ...h.source, scheduled: { allowsPersonal: () => true } };
+    const batchJson = (n: number) =>
+      JSON.stringify({
+        changes: [
+          {
+            key: `codex:${start}:${at + n * minute}`,
+            from: start,
+            to: at + n * minute,
+            planChanged: false,
+            resetCountChanged: true,
+            periods: [],
+          },
+        ],
+        pages: [{ index: 0, offset: 1, prefix: "a".repeat(64), sealed: true }],
+      });
+    await h.sample(start);
+    await box.codex.record(scheduled);
+    db.run(`INSERT INTO kept (name, value) VALUES ('codex-deferred-queue', ?)`, [
+      JSON.stringify({ head: 0, tail: 3 }),
+    ]);
+    for (let i = 0; i < 3; i++) {
+      db.run(`INSERT INTO kept (name, value) VALUES (?, ?)`, [
+        `codex-deferred-batch:${i}`,
+        batchJson(i),
+      ]);
+    }
+    const stored = JSON.parse(
+      db.query<{ value: string }, [string]>(keptValue).get("codex-position")?.value ?? "{}"
+    );
+    const held = db.query<{ value: string }, [string]>(keptValue).get("codex-weekly-position");
+    const weekly = held ? JSON.parse(held.value) : null;
+    const extra = weekly ? `:${weekly.page}:${weekly.offset}:${weekly.observedAt}` : "";
+    const week = weekly?.end === undefined ? "" : `:${weekly.end}`;
+    const weekPrefix = weekly?.prefix ? `:${weekly.prefix}` : "";
+    const cursorTag = stored.prefix ? `:cursor:${stored.prefix}` : "";
+    const seal = createHash("sha256")
+      .update(
+        `notice:${stored.position.page}:${stored.position.offset}:${stored.position.observedAt}:${owner}${extra}${week}${weekPrefix}${cursorTag}:deferred:0:3`
+      )
+      .digest("hex");
+    db.run(`UPDATE kept SET value = ? WHERE name = ?`, [
+      JSON.stringify({ ...stored, seal }),
+      "codex-position",
+    ]);
+    const siblings = [1, 2].map(
+      (i) =>
+        db.query<{ value: string }, [string]>(keptValue).get(`codex-deferred-batch:${i}`)?.value
+    );
+    const touched = new Set<string>();
+    const measured = new Proxy(db, {
+      get(target, key) {
+        const method = Reflect.get(target, key, target);
+        if (typeof method !== "function") return method;
+        return (...args: unknown[]) => {
+          if (
+            key === "run" &&
+            typeof args[0] === "string" &&
+            args[0].includes("codex-deferred-batch")
+          ) {
+            const params = args[1];
+            const name = Array.isArray(params) ? params[0] : params;
+            if (typeof name === "string") touched.add(name);
+          }
+          return Reflect.apply(method, target, args);
+        };
+      },
+    });
+    const proxyBox = noticeOutbox(measured);
+    expect(
+      await proxyBox.codex.record({
+        ...scheduled,
+        async read(index) {
+          if (index === 0) return null;
+          return h.source.read(index);
+        },
+      })
+    ).toMatchObject({ state: "current", recorded: 0, pendingEvidence: true });
+    expect(touched.has("codex-deferred-batch:1")).toBe(false);
+    expect(touched.has("codex-deferred-batch:2")).toBe(false);
+    for (const [offset, expected] of siblings.entries()) {
+      if (!expected) throw new Error("Expected a sibling deferred batch fixture");
+      expect(
+        db.query<{ value: string }, [string]>(keptValue).get(`codex-deferred-batch:${offset + 1}`)
+          ?.value
+      ).toBe(expected);
     }
   });
 

@@ -94,6 +94,7 @@ describe("Codex notice evidence", () => {
     expect(view.changes.map(({ from, to }) => [from, to])).toEqual([[start, changed]]);
     expect(view).toEqual({
       state: "current",
+      validUntil: now + CODEX_FRESH_MS,
       position: { page: 1, offset: 1, observedAt: now },
       changes: [
         {
@@ -131,6 +132,7 @@ describe("Codex notice evidence", () => {
     const base = await h.read(at, null);
     expect(base).toEqual({
       state: "baseline",
+      validUntil: at + CODEX_FRESH_MS,
       position: { page: 0, offset: 2, observedAt: at },
       changes: [],
     });
@@ -146,6 +148,7 @@ describe("Codex notice evidence", () => {
     const quiet = await h.read(now, base.position);
     expect(quiet).toEqual({
       state: "current",
+      validUntil: now + CODEX_FRESH_MS,
       position: { page: 0, offset: 3, observedAt: now },
       changes: [],
     });
@@ -239,7 +242,10 @@ describe("Codex notice evidence", () => {
     await h.append(sample(start + minute, due, { binding: other }));
     await h.seal();
     await h.append(sample(start + 2 * minute, later));
-    expect(await h.read(start + 2 * minute, after)).toEqual(denied("changed"));
+    // Updating test expectation: a healthy same-owner head after an intervening
+    // account change is a recoverable history gap, not a permanent `changed` stop.
+    // Old: denied("changed"). New: denied("history").
+    expect(await h.read(start + 2 * minute, after)).toEqual(denied("history"));
   });
 
   test("requires the same current owner before and after loading evidence", async () => {
@@ -271,7 +277,9 @@ describe("Codex notice evidence", () => {
     await h.append(sample(start, later));
     expect(await h.read(start, after)).toEqual(denied("conflict"));
     await h.append(sample(start + minute, later));
-    expect(await h.read(start + minute, after)).toEqual(denied("conflict"));
+    // Updating test expectation: a later healthy head reports the unread conflict
+    // as a recoverable history gap. Old: denied("conflict"). New: denied("history").
+    expect(await h.read(start + minute, after)).toEqual(denied("history"));
   });
 
   test("never advances through a truncated, altered or missing archive", async () => {
@@ -342,8 +350,23 @@ describe("Codex notice evidence", () => {
         if (rotate) await h.seal();
         const recovered = gap + minute;
         await h.append(sample(recovered, later));
-        expect(await h.read(recovered, after)).toEqual(denied(reason));
+        // Updating test expectation: once the head is healthy again, the unread
+        // sign-in gap is recoverable. Old: denied(reason). New: denied("history").
+        expect(await h.read(recovered, after)).toEqual(denied("history"));
       }
+    }
+  });
+
+  test("a historical stale, conflict or invalid row behind a healthy head is a history gap", async () => {
+    for (const reason of ["stale", "conflict", "invalid"] as const) {
+      const h = history();
+      const after = await h.baseline();
+      const gap = start + minute;
+      await h.append({ kind: "unavailable", reason, checkedAt: gap, binding: owner });
+      expect(await h.read(gap, after)).toEqual(denied(reason));
+      const recovered = gap + minute;
+      await h.append(sample(recovered, later));
+      expect(await h.read(recovered, after)).toEqual(denied("history"));
     }
   });
 
@@ -367,4 +390,198 @@ describe("Codex notice evidence", () => {
     await h.store.write({ ...head, references: [{ field: "plan", at: start, value: "promax" }] });
     expect(await h.read(now, after)).toEqual(denied("gap"));
   });
+});
+
+test("the scheduled position alone protects the baseline across a page rotation", async () => {
+  const original = history();
+  await original.append(sample(start));
+  const options = { owner: async () => owner, maxPages: 2, weeklyAfter: null };
+  const initial = await readCodexNoticeEvidence({
+    ...options,
+    read: original.store.read,
+    after: null,
+    now: () => start,
+  });
+  if (initial.state !== "baseline") throw new Error("Expected a scheduled baseline");
+  const restored = history();
+  await restored.append(sample(start, later));
+  const resume = async (h: ReturnType<typeof history>) => {
+    await h.seal();
+    await h.append(sample(start + minute));
+    await h.append(sample(start + 2 * minute));
+    return readCodexNoticeEvidence({
+      ...options,
+      read: h.store.read,
+      after: initial.position,
+      now: () => start + 2 * minute,
+    });
+  };
+  expect(await resume(restored)).toEqual(denied("gap"));
+  expect(await resume(original)).toMatchObject({ state: "current", changes: [] });
+});
+
+test("a saved weekly end must still exist in the same owner's history after reopening", async () => {
+  for (const rotate of [false, true]) {
+    const h = history();
+    const rebuilt = history();
+    const baseline = await h.baseline();
+    await rebuilt.append(sample(start, later));
+    const input = { owner: async () => owner, maxPages: 2 };
+    let position = baseline;
+    let weeklyAfter: CodexNoticePosition | null = null;
+    for (let i = 1; i <= 4; i++) {
+      const at = start + i * minute;
+      const end = i < 3 ? later + i * minute : later;
+      for (const source of [h, rebuilt]) {
+        if (rotate) await source.seal();
+        await source.append(sample(at, source === h ? end : later));
+      }
+      const resume = { ...input, now: () => at, after: position, weeklyAfter };
+      const reads: (number | undefined)[] = [];
+      const scan = await readCodexNoticeEvidence({
+        ...resume,
+        read: (index) => {
+          reads.push(index);
+          return h.store.read(index);
+        },
+      });
+      if (scan.state !== "current") throw new Error("Lost the original history");
+      if (i === 4) {
+        expect(scan.changes).toMatchObject([{ from: start, to: at }]);
+        expect(reads.length).toBeLessThanOrEqual(rotate ? 3 : 1);
+        expect(await readCodexNoticeEvidence({ ...resume, read: rebuilt.store.read })).toEqual(
+          denied("gap")
+        );
+      }
+      position = scan.position;
+      weeklyAfter = scan.weeklyAfter ?? null;
+    }
+  }
+});
+
+test("a saved weekly basis needs only the consumed row and genuinely unread pages", async () => {
+  const h = history();
+  const baseline = await h.baseline();
+  const input = { owner: async () => owner, read: h.store.read, maxPages: 2 };
+  await h.seal();
+  await h.append(sample(start + minute, later));
+  const first = await readCodexNoticeEvidence({
+    ...input,
+    now: () => start + minute,
+    after: baseline,
+    weeklyAfter: null,
+  });
+  if (first.state !== "current" || !first.weeklyAfter) throw new Error("Missing settled week");
+  await h.seal();
+  await h.append(sample(start + 2 * minute, later));
+  const resume = {
+    ...input,
+    after: first.position,
+    weeklyAfter: first.weeklyAfter,
+    now: () => start + 2 * minute,
+  };
+  // The old position-only format still needs the old page, so it must honor the limit.
+  expect(await readCodexNoticeEvidence({ ...resume, weeklyAfter: baseline })).toEqual(
+    denied("budget")
+  );
+  const current = await readCodexNoticeEvidence(resume);
+  expect(current).toMatchObject({
+    state: "current",
+    changes: [{ from: start, to: start + 2 * minute, periods: [{ previousResetAt: due }] }],
+  });
+  await h.seal();
+  await h.append(sample(start + 3 * minute, later));
+  expect(await readCodexNoticeEvidence({ ...resume, now: () => start + 3 * minute })).toEqual(
+    denied("budget")
+  );
+});
+
+test("the first weekly sample must still be fresh at the confirming check on delayed and incremental scans", async () => {
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 10_000]) {
+      const h = history();
+      const initial = await h.baseline();
+      const t = start + minute;
+      const read = (
+        now: number,
+        after: CodexNoticePosition,
+        weeklyAfter: CodexNoticePosition | null
+      ) =>
+        readCodexNoticeEvidence({
+          owner: async () => owner,
+          now: () => now,
+          read: h.store.read,
+          after,
+          weeklyAfter,
+          maxPages: 4,
+        });
+      await h.append(sample(t, later));
+      const one = incremental ? await read(t, initial, null) : null;
+      if (one && one.state !== "current") throw new Error("missing first observation");
+      const checkedAt = t + CODEX_FRESH_MS + offset;
+      await h.append(sample(t + minute, later, { checkedAt }));
+      const second = await read(checkedAt, one?.position ?? initial, one?.weeklyAfter ?? null);
+      if (second.state !== "current") throw new Error("missing second observation");
+      expect(second.changes).toHaveLength(offset < 0 ? 1 : 0);
+      if (offset >= 0) {
+        const next = checkedAt + 1;
+        await h.append(sample(next, later));
+        const final = await read(next, second.position, second.weeklyAfter ?? null);
+        expect(final.changes).toHaveLength(1);
+      }
+    }
+  }
+});
+
+async function readWeeklyPair(first: Sample, second: Sample, incremental: boolean) {
+  const h = history();
+  const initial = await h.baseline();
+  const read = (now: number, after: CodexNoticePosition, weeklyAfter: CodexNoticePosition | null) =>
+    readCodexNoticeEvidence({
+      owner: async () => owner,
+      now: () => now,
+      read: h.store.read,
+      after,
+      weeklyAfter,
+      maxPages: 4,
+    });
+  await h.append(first);
+  const one = incremental ? await read(first.checkedAt, initial, null) : null;
+  if (one && one.state !== "current") throw new Error("missing first observation");
+  await h.append(second);
+  const view = await read(second.checkedAt, one?.position ?? initial, one?.weeklyAfter ?? null);
+  if (view.state !== "current") throw new Error("missing second observation");
+  return view.changes.flatMap(({ to, periods }) =>
+    periods.filter((p) => p.durationMinutes === WEEK_MINUTES).map((p) => ({ to, timing: p.timing }))
+  );
+}
+
+test("a weekly candidate expires at its earliest window boundary on both scan paths", async () => {
+  const t = start + minute;
+  const short = { durationMinutes: 300, resetAt: t + minute, usedPercent: 87 };
+  const first = sample(t, later, { windows: [short, ...sample(t, later).windows] });
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 1]) {
+      const at = short.resetAt + offset;
+      const current = offset < 0 ? short : { ...short, resetAt: short.resetAt + 300 * minute };
+      const second = sample(at, later, { windows: [current, ...sample(at, later).windows] });
+      expect(await readWeeklyPair(first, second, incremental)).toEqual(
+        offset < 0 ? [{ to: at, timing: "before-end" }] : []
+      );
+    }
+  }
+});
+
+test("a corroborated week uses its first observation for timing and its second for the cursor", async () => {
+  const to = due + minute;
+  for (const incremental of [false, true]) {
+    for (const offset of [-1, 0, 1]) {
+      const weekly = await readWeeklyPair(
+        sample(due + offset, later),
+        sample(to, later),
+        incremental
+      );
+      expect(weekly).toEqual([{ to, timing: offset < 0 ? "before-end" : "at-or-after-end" }]);
+    }
+  }
 });

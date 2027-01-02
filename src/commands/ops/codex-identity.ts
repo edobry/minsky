@@ -140,8 +140,12 @@ export function readLocalSignIn(root: string, email?: string): LocalSignIn {
   }
 }
 
+export function localCodexHome() {
+  return process.env.CODEX_HOME ?? join(homedir(), ".codex");
+}
+
 // Only the native account key leaves this function. Never log parser errors or file contents.
-export async function localAccount(): Promise<string | null> {
-  const signIn = readLocalSignIn(process.env.CODEX_HOME ?? join(homedir(), ".codex"));
+export async function localAccount(root = localCodexHome()): Promise<string | null> {
+  const signIn = readLocalSignIn(root);
   return typeof signIn === "object" && "account" in signIn ? signIn.account : null;
 }

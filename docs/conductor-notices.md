@@ -45,13 +45,57 @@ asks no provider anything.
 1. A child process (`scripts/notice-capacity.ts`) reads the stored weekly readings, the sampler's
    outcomes and the [recorded resets](conductor-promotions.md), works out what is true now and files
    it in a private local file, `plan-notices.sqlite` in the Conductor state folder.
-2. Ops then sends what is waiting to the owner's own Telegram chat, the channel `principal.notify`
+2. Ops checks for Codex changes as described below, then sends eligible messages to the owner's
+   own Telegram chat, the channel `principal.notify`
    uses. The child never has the settings of that channel.
 
 The rules for using a reset are those of [`capacity recommend`](conductor-recommend.md#hard-work-and-a-recorded-fable-reset).
 A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not named again. To see
 that, the child asks the database only for the steps in which a week fell, and only while a week is
 at 95%, so a reset that stays recorded for months does not make the check larger.
+
+### Recording Codex changes
+
+The same minute job reads the signed-in owner's stored Codex observations. Its first good
+reading sets a starting point quietly. After that, changes to the plan, reset count and short
+window can be recorded immediately. Two consecutive observations must agree on a new weekly
+end. The producer must check the second observation before the first one's earliest window
+ends and before the first observation is two minutes old. Equality at either deadline is too
+late. A current stale, missing-account, conflict, invalid or changed head still waits for a
+healthy reading. If such a row sits behind a later healthy same-owner head, Ops quietly
+re-baselines at that head and does not compare across the gap. A later change after that
+new starting point can still be recorded. A zero reading alone cannot establish a refill.
+Small changes are compared with the last settled end so a series of one-minute shifts
+cannot silently move that reference.
+
+Ops saves the change, the pending personal message and one coordinator request ID with its
+place in the history. Restarting preserves the original ID. The check runs on the same database
+connection that claims messages. It expires at the first window end or two minutes after the
+observation, whichever comes first. A failed Claude check still allows recording and prevents
+new sends. An incomplete check can deliver eligible messages already waiting.
+
+Claude phone enrollment alone leaves a Codex message pending. Sending one requires a separate
+grant for the signed-in owner and a specific Telegram chat. Ops checks the outgoing chat ID
+against that grant. After the final account and page reads, the host must confirm the owner
+and the signed page together immediately before sending. The private outbox keeps a digest
+of each archived page used for the comparison and of the part of the current page already
+read. The sender rechecks them against the original request even after a restart. Missing
+or changed evidence leaves the notice pending, as does a different destination. The
+installed reader supplies no such grant or confirmation. Older notices without this proof
+stay pending. The scheduled sender looks at up to six Codex candidates at a time.
+Each missing record, expired candidate or failed delivery check reduces the search
+budget for the rest of the run. After six such cases, Ops continues with Claude notices.
+A later run resumes after the last unresolved change and circles back to earlier rows,
+even after a restart. Older records can therefore delay another Codex notice.
+
+If evidence disappears before sending, Ops defers the message for this run. A failed
+check uses no delivery slot. If another sender recovers an outstanding claim during setup,
+the original sender cannot start delivery. Recovery leaves the outcome unconfirmed because
+the message may already have gone out. Ops never repeats it. A channel failure still stops
+the run.
+
+The coordinator also needs a separate protected delivery route and its own receipt. A saved
+ID proves neither delivery nor permission to resume work.
 
 ### Checking the pace without issuing an instruction
 
@@ -203,8 +247,9 @@ of other providers; a reset after which an allowance is still at 95% or more.
 ## What it does not cover
 
 - Ops not running, or the Mac off or asleep. The loop stops with it.
-- A sampler that has not had a single Claude reading in the last day or so, and ChatGPT readings,
-  which come only with activity.
+- A Claude sampler without a reading in the last day or so. Codex recording requires a current
+  local observation for the signed-in account. A historical gap behind that observation is
+  re-baselined rather than compared.
 - Which reset was used. A fall is told without a name; the number left of a recorded reset still
   has to be recorded by hand.
 - Why readings stopped. See [sampling health](conductor-history.md#inspect-sampling-health).
