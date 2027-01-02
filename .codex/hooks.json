@@ -309,6 +309,17 @@
             "statusMessage": "Checking GitHub connector pull request writes..."
           }
         ]
+      },
+      {
+        "matcher": "request_user_input_async|send_message_to_user_async|request_user_input",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/handed-back-work-check.ts\"",
+            "timeout": 15,
+            "statusMessage": "Checking for work handed back..."
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -474,6 +485,16 @@
             "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/typecheck-on-stop.ts\"",
             "timeout": 60,
             "statusMessage": "Final type check..."
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/handed-back-work-check.ts\"",
+            "timeout": 15,
+            "statusMessage": "Checking for work handed back..."
           }
         ]
       }

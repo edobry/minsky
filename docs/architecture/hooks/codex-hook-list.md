@@ -52,6 +52,13 @@ script, timeout, status message and a nonempty list of exact tool names. Use onl
 digits and underscores. The compiler rejects a wildcard, a repeated name or a mix of
 `codexTools` and `claudeMatcher`. Test the generated command with the fields Codex supplies.
 
+### Adding a Stop entry that only Codex has
+
+Stop has no tool matcher. Add a `codexOnly: true` entry with `event: "Stop"` at the end of
+that event. It has no counterpart in `.claude/settings.json`, so it stays out of
+`CODEX_TURNED_ON` and out of the list Antigravity inherits. The compile writes it after the
+existing Stop groups and leaves every earlier entry in place.
+
 `CODEX_TURNED_ON` selects the entries backed by Claude settings. Only those contribute to
 the Claude entry count and to the list that Antigravity inherits. The compiler still requires
 an exact match for each one. A Codex-only registration cannot enable this project's hook list

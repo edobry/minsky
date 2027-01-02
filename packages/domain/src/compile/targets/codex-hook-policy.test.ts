@@ -29,6 +29,7 @@ const label = (e: ClaudeEntryKey) => `${e.event} ${e.claudeMatcher ?? "-"} ${e.s
 const WRITE_GATE = "dispatch-intent-write-gate";
 const GENERATED_EDIT = "check-generated-file-edit";
 const SPEC_READ = "check-task-spec-read";
+const HANDED_BACK = "handed-back-work-check";
 
 describe("the entries turned on for Codex, against Claude's real list", () => {
   test("each is found exactly once", () => {
@@ -214,5 +215,20 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
       (e) => classifyClaudeMatcher(e.claudeMatcher) !== "fires"
     );
     expect(silent.map(label)).toEqual([]);
+  });
+
+  test("appends the handed-back-work message tools and a Stop-only entry", () => {
+    const lastPre = [...CODEX_REGISTRATIONS].reverse().find((e) => e.event === "PreToolUse");
+    expect(lastPre).toMatchObject({
+      script: HANDED_BACK,
+      codexTools: ["request_user_input_async", "send_message_to_user_async", "request_user_input"],
+    });
+    const lastStop = [...CODEX_REGISTRATIONS].reverse().find((e) => e.event === "Stop");
+    expect(lastStop).toMatchObject({
+      script: HANDED_BACK,
+      event: "Stop",
+      codexOnly: true,
+    });
+    expect(CODEX_TURNED_ON.some((e) => e.script === HANDED_BACK)).toBe(false);
   });
 });

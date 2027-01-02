@@ -153,30 +153,44 @@ function toolCalls(line: TranscriptLine): ToolCall[] {
 }
 
 const SHELL_TOOL_PATTERN = /^(?:Bash|mcp__.+__session_exec)$/;
+/** Codex records the shell as `exec_command`; hooks may still see `Bash`. */
+const CODEX_SHELL_TOOL_PATTERN = /^(?:exec_command|shell|local_shell)$/;
 const SEARCH_TOOL_PATTERN =
-  /^(?:WebSearch|WebFetch|mcp__(?:Claude_Browser|claude-in-chrome|chrome-devtools|Control_Chrome)__.+|mcp__.+__(?:knowledge_search|knowledge_fetch|search_docs|get_doc|docs|notion-search|notion-fetch))$/;
+  /^(?:WebSearch|WebFetch|web_search|mcp__(?:Claude_Browser|claude-in-chrome|chrome-devtools|Control_Chrome)__.+|mcp__.+__(?:knowledge_search|knowledge_fetch|search_docs|get_doc|docs|notion-search|notion-fetch))$/;
 const SEARCH_AGENT_TYPES: ReadonlySet<string> = new Set([
   "web-fetch",
   "claude-code-guide",
   "general-purpose",
+]);
+const CODEX_READ_TOOLS: ReadonlySet<string> = new Set([
+  "read_file",
+  "grep_files",
+  "list_dir",
+  "grep",
 ]);
 const READ_NAME_PATTERN =
   /(?:^|[_-])(?:get|list|search|read|status|query|find|fetch|show|log|diff|blame|checks?|grep|similar|doctor|exists|sql|snapshot|screenshot|wait|inspect|freshness|lineage)(?:$|[_-])/i;
 const WRITE_NAME_PATTERN =
   /(?:^|[_-])(?:set|create|update|patch|write|send|delete|add|remove|edit|replace|commit|merge|cancel)(?:$|[_-])/i;
 
+function shellCommand(input: Record<string, unknown>): string {
+  return String(input["command"] ?? input["cmd"] ?? "");
+}
+
 /** Whether this call could have answered a claim of this kind. */
 export function couldHaveLookedUp(call: ToolCall, kind: ClaimKind): boolean {
   const { name, input } = call;
-  if (SHELL_TOOL_PATTERN.test(name)) {
-    return kind === "unknown" || /\b(?:curl|wget)\b/.test(String(input["command"] ?? ""));
+  if (SHELL_TOOL_PATTERN.test(name) || CODEX_SHELL_TOOL_PATTERN.test(name)) {
+    return kind === "unknown" || /\b(?:curl|wget)\b/.test(shellCommand(input));
   }
   if (name === "Agent") {
     return kind === "unknown" || SEARCH_AGENT_TYPES.has(String(input["subagent_type"] ?? ""));
   }
   if (SEARCH_TOOL_PATTERN.test(name)) return true;
   if (kind === "lookup") return false;
-  if (name === "Read" || name === "Grep" || name === "Glob") return true;
+  if (name === "Read" || name === "Grep" || name === "Glob" || CODEX_READ_TOOLS.has(name)) {
+    return true;
+  }
   if (!name.startsWith("mcp__")) return false;
   const tool = name.slice(name.lastIndexOf("__") + 2);
   return READ_NAME_PATTERN.test(tool) && !WRITE_NAME_PATTERN.test(tool);

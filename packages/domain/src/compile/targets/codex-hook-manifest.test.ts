@@ -25,6 +25,7 @@ import {
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 const PRE = "PreToolUse";
 const EDIT_MATCHER = "Edit|Write";
+const HANDED_BACK = "handed-back-work-check";
 
 describe("the local prompt lookup route", () => {
   const bare = "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts";
@@ -143,7 +144,10 @@ describe("over Claude's real list", () => {
     expect(extra?.hooks[0]?.command).toBe(codexHookCommand("block-github-mcp-pr-writes"));
     expect(extra?.matcher).toContain("mcp__codex_apps__github__convert_pull_request_to_draft");
     expect(real.counts).toEqual(prior.counts);
-    expect(real.withheld).toContain("1 Codex-only registration");
+    // Updating: two more Codex-only registrations follow the connector (mt#7011).
+    expect(real.withheld).toContain("3 Codex-only registrations");
+    expect(now[PRE]?.[28]?.hooks[0]?.command).toBe(codexHookCommand(HANDED_BACK));
+    expect(now.Stop?.at(-1)?.hooks[0]?.command).toBe(codexHookCommand(HANDED_BACK));
   });
 
   test("the generated notes distinguish selected denials from the rest of the dispatcher", () => {
@@ -268,6 +272,41 @@ describe("tools that only Codex has", () => {
     const mixed = { ...entry, claudeMatcher: "Bash" } as unknown as CodexRegistration;
     expect(() => build(input, [GUARD, mixed])).toThrow(/Codex-only/);
     expect(() => build(input, [GUARD, entry, entry])).toThrow(/Codex-only/);
+  });
+
+  test("writes a Stop-only Codex registration after the existing Stop group", () => {
+    const stop = {
+      event: "Stop" as const,
+      script: HANDED_BACK,
+      timeout: 15,
+      statusMessage: "Checking for work handed back...",
+      codexOnly: true as const,
+    };
+    const stopGroup = {
+      hooks: [{ command: "$CLAUDE_PROJECT_DIR/.claude/hooks/typecheck-on-stop.ts", timeout: 60 }],
+    };
+    const before = build({ Stop: [stopGroup] }, [
+      { event: "Stop", script: "typecheck-on-stop", timeout: 60 },
+    ]);
+    const after = build({ Stop: [stopGroup] }, [
+      { event: "Stop", script: "typecheck-on-stop", timeout: 60 },
+      stop,
+    ]);
+    expect(parse(after.json).hooks.Stop).toEqual([
+      ...(parse(before.json).hooks.Stop ?? []),
+      {
+        hooks: [
+          {
+            type: "command",
+            command: codexHookCommand(stop.script),
+            timeout: stop.timeout,
+            statusMessage: stop.statusMessage,
+          },
+        ],
+      },
+    ]);
+    expect(after.withheld).toContain(HANDED_BACK);
+    expect(after.counts).toEqual(before.counts);
   });
 });
 

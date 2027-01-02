@@ -1,8 +1,8 @@
 # handed-back-work-check
 
-**Event:** `Stop` · **Posture:** live (`HOLD_ENABLED` is `true`) · **Override:**
+**Event:** `Stop` (Claude); Codex also `PreToolUse` on its message tools · **Posture:** live (`HOLD_ENABLED` is `true`) · **Override:**
 `MINSKY_HOOK_OVERRIDE=handed-back-work-check` · **Modules:**
-`.minsky/hooks/handed-back-work-check.ts`, `handed-over-step.ts`, `open-answer.ts`
+`.minsky/hooks/handed-back-work-check.ts`, `handed-over-step.ts`, `open-answer.ts`, `codex-chat.ts`
 
 ## What it catches
 
@@ -72,6 +72,8 @@ it. A look that ran and found nothing is one.
 | `person-only`    | a passkey, a CAPTCHA, a one-time code, something on a phone |
 | `money-or-usage` | a purchase, a plan, a usage reset                           |
 | `asked-for`      | the person typed "how do I …" or "give me the steps"        |
+
+A request to type a password is held on purpose. It is not one of the steps only the person can do.
 
 Each act of a sentence needs a reason of its own: "approve the card and restart the service" is
 held for the restart. The way to an act is no act: "open the app and tap Allow" passes. Words
@@ -180,9 +182,17 @@ The shipped code over recorded chats, run on 2026-12-30:
 
 ## Does not cover
 
-- **Codex.** Not handled yet. There a step often goes out through a message tool, before the turn
-  ends. `judgeMessage` and `decide` take plain values so that a reader for Codex chats can use
-  them.
+## Codex
+
+The same judgement runs in Codex at two places: before `request_user_input_async`,
+`send_message_to_user_async` or `request_user_input` shows anything, and at `Stop`. Question
+tools are judged on their titles, not their options. A refusal of a message tool can be sent
+again unchanged. The same step at `Stop` then passes. One hold covers both places between two
+messages the person typed. A reply to a question card starts a new stretch. Codex does not get
+Claude's second recheck hold. A `Stop` hold is `{"decision":"block","reason":…}` with exit 0.
+A chat file that cannot be read holds nothing, and the log says so. Listing the entries is not
+trust: the person reviews them in Codex with `/hooks`.
+
 - **Steps inside a filed ask or in the composing tool's input.** Not handled yet. They were rare:
   14 of 3,063 asks in two weeks.
 - **The app's question tool.** Its option labels say what the agent will do, so the recogniser
