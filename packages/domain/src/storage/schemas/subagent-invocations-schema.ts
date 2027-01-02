@@ -291,8 +291,7 @@ export const subagentInvocationsTable = pgTable(
      * `tasks.dispatch-recover` command's auto-resume path. Null for an
      * original dispatch (attempt 1). No FK constraint (self-reference on a
      * table with no unique constraint on the natural retry-chain key) —
-     * treated as an informational pointer, same posture as
-     * `subagentSessionId`'s non-unique index.
+     * treated as an informational pointer for retry-chain lookups.
      *
      * @see mt#2831 — dispatch auto-recovery (this column's origin)
      */
@@ -330,6 +329,14 @@ export const subagentInvocationsTable = pgTable(
 
     // Chronological queries and time-range scans
     index("idx_subagent_invocations_started_at").on(table.startedAt),
+
+    // mt#6291: the stop-hook overlap check looks up other rows in the same
+    // workspace. Leading with subagent_session_id keeps a no-competitor stop
+    // from scanning unrelated invocation history.
+    index("idx_subagent_invocations_workspace_started_at").on(
+      table.subagentSessionId,
+      table.startedAt
+    ),
 
     // Outcome-class aggregation and filtering
     index("idx_subagent_invocations_outcome").on(table.outcome),

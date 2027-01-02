@@ -14,6 +14,7 @@
 import { describe, test, expect } from "bun:test";
 import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
+import { getTableConfig } from "drizzle-orm/pg-core";
 import {
   subagentInvocationsTable,
   subagentInvocationOutcomeEnum,
@@ -438,6 +439,36 @@ describe("0033_subagent_invocations.sql migration sanity", () => {
   test("migration includes handoff_written boolean column", () => {
     const sql = readFileSync(migrationPath).toString();
     expect(sql).toContain('"handoff_written"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Workspace-leading overlap index (mt#6291)
+// ---------------------------------------------------------------------------
+
+describe("subagentInvocationsTable workspace overlap index", () => {
+  test("declares a workspace-leading index on subagent_session_id and started_at", () => {
+    const indexes = getTableConfig(subagentInvocationsTable).indexes.map((entry) => ({
+      name: entry.config.name,
+      columns: entry.config.columns.map((column) =>
+        "name" in column && typeof column.name === "string" ? column.name : ""
+      ),
+    }));
+    expect(indexes).toContainEqual({
+      name: "idx_subagent_invocations_workspace_started_at",
+      columns: ["subagent_session_id", "started_at"],
+    });
+  });
+
+  test("a migration creates the workspace-leading overlap index", () => {
+    const sql = readdirSync(MIGRATIONS_DIR)
+      .filter((file) => file.endsWith(".sql"))
+      .map((file) => readFileSync(join(MIGRATIONS_DIR, file)).toString())
+      .join("\n");
+    expect(sql).toContain('"idx_subagent_invocations_workspace_started_at"');
+    expect(sql).toMatch(
+      /CREATE INDEX(?: IF NOT EXISTS)? "idx_subagent_invocations_workspace_started_at" ON "subagent_invocations"[^;]*"subagent_session_id"[^;]*"started_at"/
+    );
   });
 });
 

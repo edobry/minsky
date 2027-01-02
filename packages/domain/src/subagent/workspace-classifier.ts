@@ -21,7 +21,7 @@
  * @see mt#1737 — This file
  */
 
-import { existsSync, readdirSync } from "fs";
+import { existsSync, lstatSync } from "fs";
 import { join } from "path";
 import type { TerminalSubagentInvocationOutcome } from "../storage/schemas/subagent-invocations-schema";
 import { log } from "@minsky/shared/logger";
@@ -43,7 +43,7 @@ export interface WorkspaceClassification {
   prUrl?: string;
   /** SHA of the last commit in the workspace, if any. */
   lastCommitHash?: string;
-  /** Whether a handoff.md file exists in the workspace. */
+  /** Whether a note was written during this worker's launch window. */
   handoffWritten: boolean;
 }
 
@@ -63,10 +63,14 @@ export interface SubprocessResult {
  * in tests. DI is the correct seam.
  */
 export interface ClassifierOptions {
+  remainingMs?: () => number;
+  launch?: { workspaceId: string; startedAtMs: number; stoppedAtMs: number };
+  isDirectory?: (path: string) => boolean;
+  noteModifiedAt?: (path: string) => number | undefined;
   /** Override the `gh` command runner (for tests). */
-  ghRunner?: (args: string[]) => SubprocessResult;
+  ghRunner?: WorkspaceRunner;
   /** Override the `git` command runner (for tests). */
-  gitRunner?: (args: string[], cwd: string) => SubprocessResult;
+  gitRunner?: WorkspaceRunner;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,11 +109,11 @@ export interface ClassifierOptions {
  */
 export function safeSpawnSync(
   cmd: string[],
-  options: { cwd?: string }
+  options: { cwd?: string; timeout?: number }
 ): { exitCode: number; stdout: string; stderr: string } {
   try {
     const result = Bun.spawnSync(cmd, {
-      cwd: options.cwd,
+      ...options,
       stdout: "pipe",
       stderr: "pipe",
       env: {
@@ -139,16 +143,13 @@ export function safeSpawnSync(
   }
 }
 
-function defaultRunGit(
-  args: string[],
-  cwd: string
-): { exitCode: number; stdout: string; stderr: string } {
-  return safeSpawnSync(["git", ...args], { cwd });
-}
+type WorkspaceRunner = (args: string[], cwd: string, timeout?: number) => SubprocessResult;
 
-function defaultRunGh(args: string[]): { exitCode: number; stdout: string; stderr: string } {
-  return safeSpawnSync(["gh", ...args], {});
-}
+const defaultRunGit: WorkspaceRunner = (args, cwd, timeout) =>
+  safeSpawnSync(["git", ...args], { cwd, timeout });
+
+const defaultRunGh: WorkspaceRunner = (args, cwd, timeout) =>
+  safeSpawnSync(["gh", ...args], { cwd, timeout });
 
 // ---------------------------------------------------------------------------
 // Handoff note lookup
@@ -156,31 +157,38 @@ function defaultRunGh(args: string[]): { exitCode: number; stdout: string; stder
 
 const HANDOFF_FILENAME = "handoff.md";
 
-/**
- * Whether any id folder under the workspace's own `.minsky/sessions/` holds a
- * handoff note.
- *
- * Workers are told to write `.minsky/sessions/<sessionId>/handoff.md` (see
- * `session/prompt-generation.ts`), while this classifier is handed a TASK id,
- * so it cannot name that folder. `.minsky/sessions/` is gitignored: whatever
- * is in it was written in this workspace, so a note under any id counts.
- */
-function sessionFolderHasHandoff(workspace: string): boolean {
-  const sessionsDir = join(workspace, ".minsky", "sessions");
-  let entries: string[];
-  try {
-    entries = readdirSync(sessionsDir);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    // A missing folder is the ordinary "no note written" case. Anything else
-    // (permissions, I/O) still classifies as "no note", since nothing was
-    // found, but is logged so the two can be told apart afterwards.
-    if (code !== "ENOENT" && code !== "ENOTDIR") {
-      log.warn("workspace-classifier: could not read the sessions folder", { sessionsDir, code });
+function isRealDirectory(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+function noteModifiedAt(path: string): number | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return stat?.isFile() ? stat.mtimeMs : undefined;
+}
+
+function hasWorkerNote(workspace: string, options: ClassifierOptions): boolean {
+  const { launch, noteModifiedAt: modifiedAt = noteModifiedAt } = options;
+  if (!launch) return false;
+  const { workspaceId, startedAtMs, stoppedAtMs } = launch;
+  const isDirectory = options.isDirectory ?? isRealDirectory;
+  if (!/^[\w-][\w.#-]*$/.test(workspaceId)) return false;
+  return [[".minsky", "sessions", workspaceId], []].some((parts) => {
+    let path = workspace;
+    try {
+      for (const part of parts) {
+        path = join(path, part);
+        if (!isDirectory(path)) return false;
+      }
+      const time = modifiedAt(join(path, HANDOFF_FILENAME));
+      return time !== undefined && time >= startedAtMs && time <= stoppedAtMs;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        log.warn("workspace-classifier: could not inspect handoff", { path, code });
+      }
+      return false;
     }
-    return false;
-  }
-  return entries.some((entry) => existsSync(join(sessionsDir, entry, HANDOFF_FILENAME)));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +204,7 @@ function sessionFolderHasHandoff(workspace: string): boolean {
  *  3. No commits in workspace → `crashed-no-output`
  *  4. GitHub PR open/merged for `task/<id>` branch → `completed-with-pr`
  *  5. Clean workspace (no uncommitted changes) + commits → `committed-no-pr`
- *  6. Uncommitted residue + handoff.md exists → `partial-committed-handoff-written`
+ *  6. Uncommitted residue + current handoff.md → `partial-committed-handoff-written`
  *  7. Uncommitted residue + no handoff.md → `partial-uncommitted-no-handoff`
  *
  * @param workspace  Absolute path to the subagent's session workspace.
@@ -208,8 +216,16 @@ export async function classifyWorkspaceOutcome(
   taskId: string,
   options: ClassifierOptions = {}
 ): Promise<WorkspaceClassification> {
-  const runGit = options.gitRunner ?? defaultRunGit;
-  const runGh = options.ghRunner ?? defaultRunGh;
+  // A synchronous child blocks the hook's deadline timer. Bound each call separately.
+  const run = (runner: WorkspaceRunner, args: string[]): SubprocessResult => {
+    const timeout = options.remainingMs?.();
+    if (timeout !== undefined && timeout <= 0) {
+      return { exitCode: 1, stdout: "", stderr: "stop deadline reached" };
+    }
+    return runner(args, workspace, timeout);
+  };
+  const runGit = (args: string[]) => run(options.gitRunner ?? defaultRunGit, args);
+  const runGh = (args: string[]) => run(options.ghRunner ?? defaultRunGh, args);
 
   // 1. Workspace exists?
   if (!existsSync(workspace)) {
@@ -217,14 +233,14 @@ export async function classifyWorkspaceOutcome(
   }
 
   // 2. Is it a git repo with commits?
-  const gitStatusResult = runGit(["status", "--porcelain"], workspace);
+  const gitStatusResult = runGit(["status", "--porcelain"]);
   if (gitStatusResult.exitCode !== 0) {
     // Not a git repo or git error — treat as crashed
     return { outcome: "crashed-no-output", handoffWritten: false };
   }
 
   // 3. Get last commit hash (empty if no commits)
-  const logResult = runGit(["log", "-1", "--format=%H"], workspace);
+  const logResult = runGit(["log", "-1", "--format=%H"]);
   const lastCommitHash =
     logResult.exitCode === 0 && logResult.stdout ? logResult.stdout : undefined;
 
@@ -233,10 +249,8 @@ export async function classifyWorkspaceOutcome(
     return { outcome: "crashed-no-output", handoffWritten: false };
   }
 
-  // 4. Check for handoff.md: at the workspace root, or in any id folder under
-  //    the workspace's own `.minsky/sessions/`.
-  const handoffWritten =
-    existsSync(join(workspace, HANDOFF_FILENAME)) || sessionFolderHasHandoff(workspace);
+  // 4. A previous worker's note is not evidence for this exit.
+  const handoffWritten = hasWorkerNote(workspace, options);
 
   // 5. Detect uncommitted changes
   const hasUncommittedChanges = gitStatusResult.stdout.trim().length > 0;
