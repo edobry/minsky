@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { currentResetDay, type ResetNoticeState } from "@minsky/domain/capacity/codex-reset-notice";
+import {
+  currentResetDay,
+  resetDayEvents,
+  resetNoticeStateSchema,
+  type ResetNoticeState,
+} from "@minsky/domain/capacity/codex-reset-notice";
 import { resetHourFixture as fixture } from "@minsky/domain/capacity/reset-hour-fixtures";
 import { runResetCheck, type ResetCheckIo } from "./check-codex-reset";
 
@@ -170,4 +175,46 @@ test("a failed check waits as long as the tracker asks, even while a day is show
   });
   expect(currentResetDay(state, due)?.date).toBe("2026-12-31");
   expect(state.nextCheckAt).toBe(retryAt);
+});
+
+test("the saved record lists the day, its hour and its withdrawal across restarts", async () => {
+  const saved: string[] = [];
+  let now = fetched;
+  let items = fixture.evidence.items.filter((item) => item.sourceId !== CLOCK_POST);
+  let status: object = fixture.status.data;
+  const reopen = () => {
+    const last = saved.at(-1);
+    return last ? resetNoticeStateSchema.parse(JSON.parse(last)) : null;
+  };
+  const io: ResetCheckIo = {
+    ...recorded(),
+    now: () => now,
+    read: async () => reopen(),
+    write: async (state) => {
+      saved.push(JSON.stringify(state));
+    },
+    fetch: async () => {
+      const meta = { api_version: "v1", generated_at: new Date(now - 1000).toISOString() };
+      return { kind: "ok", payload: { meta, data: status } };
+    },
+    evidence: async () => ({ kind: "ok", payload: { items } }),
+  };
+  const check = async () => {
+    now = reopen()?.nextCheckAt ?? fetched;
+    await runResetCheck(io);
+    return now;
+  };
+  const announcedAt = await check();
+  items = fixture.evidence.items;
+  const hourAt = await check();
+  await check();
+  status = { scheduled_reset: null, latest_reset: null };
+  const goneAt = await check();
+  const events = resetDayEvents(reopen(), now);
+  expect(events.map((e) => [e.status, e.changedAt, e.at, e.eligible])).toEqual([
+    ["announced", announcedAt, undefined, false],
+    ["announced", hourAt, HOUR, false],
+    ["withdrawn", goneAt, HOUR, true],
+  ]);
+  expect(new Set(events.map((e) => e.eventId)).size).toBe(3);
 });
