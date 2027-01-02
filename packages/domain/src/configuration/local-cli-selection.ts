@@ -104,6 +104,11 @@ export interface LocalCliSelectionDeps {
   readFile: (path: string) => string;
   /** True when process configuration was initialized before this call. */
   configurationInitialized: boolean;
+  /**
+   * When false, validate routing and env without writing the process-local password map.
+   * Installers use this before publication commits.
+   */
+  registerPassword?: boolean;
 }
 
 export type LocalCliSelectionResult =
@@ -576,7 +581,9 @@ function applySelection(deps: LocalCliSelectionDeps): LocalCliSelectionResult {
   deps.env.MINSKY_PERSISTENCE_BACKEND = "postgres";
   deps.env[POSTGRES_TLS_DIR_ENV] = tlsDir;
   deps.env.MINSKY_AUTO_MIGRATE = "false";
-  registerSelectedPassword(passwordlessUrl, password);
+  if (deps.registerPassword !== false) {
+    registerSelectedPassword(passwordlessUrl, password);
+  }
   routes.set(deps.env, passwordlessUrl);
   return { status: "applied" };
 }
