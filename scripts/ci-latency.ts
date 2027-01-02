@@ -400,19 +400,19 @@ export function requiredChanges(actual: string[], expected: string[]) {
 
 // Daily p95 + interquartile range from docs/ci-latency.md. Regenerate with the documented range.
 const LIMITS: Limits = {
-  "build (legacy)": { waiting: 2521, setup: 101, running: 579, total: 2866 },
-  "Prevent Placeholder Tests": { waiting: 1306, setup: 53, running: 8, total: 1336 },
-  "cold-start-migrate (legacy)": { waiting: 791, setup: 52, running: 43, total: 844 },
-  push: { waiting: 2687, setup: 80, running: 628, total: 2831 },
-  "push (all outcomes)": { waiting: 2617, setup: 77, running: 880, total: 2884 },
+  "build (legacy)": { waiting: 149, setup: 68, running: 540, total: 625 },
+  "Prevent Placeholder Tests": { waiting: 615, setup: 52, running: 13, total: 643 },
+  "cold-start-migrate (legacy)": { waiting: 307, setup: 51, running: 43, total: 362 },
+  push: { waiting: 1910, setup: 69, running: 495, total: 1962 },
+  "push (all outcomes)": { waiting: 1849, setup: 67, running: 494, total: 1905 },
   "test-unit": { waiting: 606, setup: 61, running: 206, total: 721 },
-  "test-suites": { waiting: 1219, setup: 64, running: 106, total: 1274 },
-  "static-checks": { waiting: 1202, setup: 49, running: 203, total: 1278 },
-  lint: { waiting: 1168, setup: 35, running: 86, total: 1221 },
-  build: { waiting: 571, setup: 1, running: 9, total: 578 },
-  "test-unit-part": { waiting: 2147, setup: 40, running: 253, total: 2219 },
-  "bundle-boot-smoke": { waiting: 1165, setup: 48, running: 168, total: 1166 },
-  "cold-start-migrate": { waiting: 960, setup: 1, running: 7, total: 967 },
+  "test-suites": { waiting: 1170, setup: 63, running: 116, total: 1233 },
+  "static-checks": { waiting: 1175, setup: 50, running: 233, total: 1253 },
+  lint: { waiting: 1093, setup: 35, running: 108, total: 1170 },
+  build: { waiting: 573, setup: 1, running: 9, total: 579 },
+  "test-unit-part": { waiting: 1312, setup: 43, running: 200, total: 1450 },
+  "bundle-boot-smoke": { waiting: 682, setup: 55, running: 156, total: 740 },
+  "cold-start-migrate": { waiting: 564, setup: 1, running: 9, total: 565 },
 };
 const DAY = 86400000;
 const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
