@@ -108,3 +108,18 @@ test("malformed input cannot hide a match or leak record details", () => {
     });
   }
 });
+
+test("does not mutate its input object", () => {
+  const cases: WorkspaceStartRequest[] = [
+    request("cloud", []),
+    request("local", [local, local]),
+    request("cloud", [{ ...cloud, workspaceId: "ws-pending" }]),
+    request("local", [local, cloud], true),
+    { intent: "cloud", recover: false, lookup: { status: "unavailable" } },
+  ];
+  for (const input of cases) {
+    const before = structuredClone(input);
+    selectWorkspaceStartRoute(input);
+    expect(input).toEqual(before);
+  }
+});
