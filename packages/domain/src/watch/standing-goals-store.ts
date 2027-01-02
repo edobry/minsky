@@ -24,6 +24,7 @@ import { KNOWN_KINDS } from "../agent-identity/kinds";
 import { isValidAgentId } from "../agent-identity/format";
 import { stillBound } from "./standing-goals-owners";
 import { noticeRecipient } from "./standing-goals-notice";
+import { GOAL_OWNER_APPS, isGoalOwnerApp, type GoalOwnerApp } from "./supervisor-register";
 import type { GoalCallDeps } from "./standing-goals-call";
 import type { GoalSignal } from "./standing-goals-delivery";
 import type { GoalNotice } from "./standing-goals";
@@ -67,16 +68,17 @@ export function wakePayload(message: GoalMessage, agentId: string): WakeSignalPa
   };
 }
 
-function conversationAddress(id: string, codex: boolean): string | null {
+function conversationAddress(id: string, app: GoalOwnerApp = "claude"): string | null {
   const claude = toConversationAgentId(id);
-  if (!claude || !codex) return claude;
-  const address = `${KNOWN_KINDS.CODEX}:conv:${id.toLowerCase()}`;
+  if (!claude || app === "claude") return claude;
+  const kind = app === "codex" ? KNOWN_KINDS.CODEX : KNOWN_KINDS.GROK;
+  const address = `${kind}:conv:${id.toLowerCase()}`;
   return isValidAgentId(address) ? address : null;
 }
 
 function noticeAddress(id: string, notice?: GoalNotice): string | null {
   if (notice?.owner && notice.owner.holder !== id) return null;
-  return conversationAddress(id, notice?.owner?.app === "codex");
+  return conversationAddress(id, notice?.owner?.app ?? "claude");
 }
 
 const noticeSchema = z.object({
@@ -85,7 +87,7 @@ const noticeSchema = z.object({
   owner: z
     .object({
       area: z.string().min(1),
-      app: z.enum(["claude", "codex"]),
+      app: z.enum(GOAL_OWNER_APPS),
       holder: z.string().uuid(),
       since: z.string().refine((stamp) => Number.isFinite(Date.parse(stamp))),
     })
@@ -147,7 +149,8 @@ function hookNotices(key: string) {
   const parts = parseStandstillKey(key);
   if (!parts) return null;
   const [id, app] = parts.conversationId.split(":");
-  const agent = id && conversationAddress(id, app === "codex");
+  if (app !== undefined && !isGoalOwnerApp(app)) return null;
+  const agent = id && conversationAddress(id, app ?? "claude");
   if (!agent) return null;
   const prefix = `${STANDSTILL_KEY_PREFIX}${parts.goalId}:`;
   const match = sql`starts_with(ask_id, ${prefix})
