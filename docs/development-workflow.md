@@ -579,10 +579,13 @@ own places. To set the number of lint jobs, use the same limit-file convention
 at `~/.local/state/minsky/machine-slots/lint/limit` (zero disables the limit).
 A local merge that needs to lint the whole repository shares this limit. Once
 the merge is waiting, it gets the next free place ahead of ordinary waiters.
-Running checks finish normally. The merge gives up priority when it gets a
-place, so other places remain usable. An unavailable priority file causes a
-warning and leaves the ordinary limit in force. The merge still checks a fresh
-tree with its own ESLint command. Its log records the wait separately.
+Running checks finish normally. A waiting merge holds a shared read lock. If
+an ordinary job is checking that lock, the merge tries the next priority file
+before it sleeps. Ordinary jobs check the priority files after reserving a
+place and give it back if a merge is waiting. The merge releases priority as
+soon as it gets a place, so other places remain usable. An unavailable priority
+file causes a warning and leaves the ordinary limit in force. The merge still
+checks a fresh tree with its own ESLint command and logs the wait separately.
 
 Scoped merge checks, checks against the base branch alone, the separate push
 checker, CI, staged-file hooks and direct ESLint invocations are outside this pool.

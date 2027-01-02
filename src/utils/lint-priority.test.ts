@@ -1,5 +1,6 @@
 /* eslint-disable custom/no-real-fs-in-tests -- exercise real OS locks in a fresh private directory */
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +128,30 @@ test("a broken priority file still respects the machine limit", async () => {
   };
   const run = await runInLintPlace(places, async () => 11, clock, undefined, "merge");
   expect(run).toEqual({ result: 11, waitedForPlaceMs: POLL_MS, priorityUnavailable: true });
+});
+
+test("a collision cannot extend the deadline to search for another announcement file", () => {
+  const db = new Database(join(places.dir, "merge-priority.db"), { create: true });
+  let now = 0;
+  try {
+    db.run("BEGIN EXCLUSIVE");
+    // The first probe consumed the only millisecond available for waiting.
+    const result = takeMachineSlotSync({
+      ...places,
+      lint: "merge",
+      clock: {
+        now: () => now++,
+        sleep: () => {
+          throw new Error("the deadline has already passed");
+        },
+      },
+      waitUntil: 1,
+    });
+    result.release();
+    expect(result.without).toBe("wait-limit");
+  } finally {
+    db.close();
+  }
 });
 
 test("a merge past the deadline runs once, reports it and leaves no priority behind", async () => {

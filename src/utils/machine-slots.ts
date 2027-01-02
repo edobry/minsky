@@ -245,28 +245,42 @@ function* slotPolls(
   }
 
   const turn = request.lint
-    ? lintTurn(request.dir, request.lint, request.onPriorityUnavailable)
+    ? lintTurn(
+        request.dir,
+        request.lint,
+        () => now() >= request.waitUntil,
+        request.onPriorityUnavailable
+      )
     : undefined;
   let held: Database | undefined;
   try {
+    if (turn?.timedOut) return without("wait-limit");
     for (let told = false; ; ) {
-      if (!turn || turn.enter()) {
-        let broken = 0;
-        for (const db of places) {
-          const state = tryLock(db);
-          if (state === "broken") broken++;
-          if (state !== "held") continue;
-          held = db;
-          return {
-            held: true,
-            waitedMs: now() - started,
-            limit,
-            release: () => closeQuietly(db),
-          };
+      let broken = 0;
+      for (const db of places) {
+        const state = tryLock(db);
+        if (state === "broken") broken++;
+        if (state !== "held") continue;
+        // Check after reserving a place. An earlier probe could go stale while a
+        // running job finishes and a merge announces itself.
+        if (turn?.mustYield()) {
+          try {
+            db.run("ROLLBACK");
+          } catch {
+            // intentional-swallow: drop the broken connection and use the remaining places.
+            closeQuietly(db);
+          }
+          break;
         }
-        if (broken === places.length) return without("no-folder");
-        turn?.leave();
+        held = db;
+        return {
+          held: true,
+          waitedMs: now() - started,
+          limit,
+          release: () => closeQuietly(db),
+        };
       }
+      if (broken === places.length) return without("no-folder");
       const remaining = request.waitUntil - now();
       if (remaining <= 0) return without("wait-limit");
       if (!told) request.onWait?.();
