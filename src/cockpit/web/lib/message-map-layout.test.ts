@@ -126,6 +126,14 @@ describe("labelling dense history", () => {
         }
       }
       const labels = [...map.values()].flatMap((p) => (p.label ? [p.label] : []));
+      for (const point of map.values()) {
+        const label = point.label;
+        if (!label) continue;
+        const dx = point.radius + label.width / 2 + 5;
+        const dy = point.radius + 20 / 2 + 5;
+        const displaced = Math.abs(label.x - point.x) > dx || Math.abs(label.y - point.y) > dy;
+        if (displaced) expect(label.leader).toBe(true);
+      }
       for (const [i, label] of labels.entries()) {
         expect(label.x - label.width / 2).toBeGreaterThanOrEqual(0);
         expect(label.x + label.width / 2).toBeLessThanOrEqual(width);

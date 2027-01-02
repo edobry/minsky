@@ -105,7 +105,15 @@ function placeLabel(
       const vertical = Math.max(0, Math.abs(y - other.y) - LABEL_HEIGHT / 2);
       return Math.hypot(horizontal, vertical) < other.radius + 2;
     });
-    if (!occupied) return { x, y, width, text, countInLabel, leader: Math.abs(oy) > dy };
+    if (!occupied)
+      return {
+        x,
+        y,
+        width,
+        text,
+        countInLabel,
+        leader: Math.abs(x - point.x) > dx || Math.abs(y - point.y) > dy,
+      };
   }
   return undefined;
 }

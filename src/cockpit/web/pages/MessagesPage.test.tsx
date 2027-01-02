@@ -21,6 +21,7 @@ import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-cloc
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import { ProjectProvider } from "../lib/project-context";
 import { MessagesPage } from "./MessagesPage";
 import type { MessagesPayload } from "../../widgets/messages";
 import type { PeerMessageFeedEntry } from "@minsky/domain/transcripts/peer-message-correlation";
@@ -88,7 +89,9 @@ function renderPage(entry = "/messages") {
   return render(
     <MemoryRouter initialEntries={[entry]}>
       <QueryClientProvider client={client}>
-        <MessagesPage />
+        <ProjectProvider>
+          <MessagesPage />
+        </ProjectProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -631,6 +634,18 @@ describe("MessagesPage — communication network", () => {
     ).toEqual(["In-session agent", "Session peer", "Unknown kind"]);
   });
 
+  test("sends the selected project on the Network request", async () => {
+    localStorage.setItem("cockpit.project.v1", "minsky");
+    mockWidgetData({
+      state: "ok",
+      payload: { ...okPayload([sentEntry()]), network: audit() },
+    });
+    renderPage("/messages?view=network");
+    expect(await screen.findByTestId("network-totals")).toBeDefined();
+    expect(requests.find((url) => url.includes("view=network"))).toContain("project=minsky");
+    localStorage.removeItem("cockpit.project.v1");
+  });
+
   test("keeps project scope on a direct network link and exposes read failures", async () => {
     mockWidgetData({ state: "degraded", reason: "transcripts offline" });
     renderPage("/messages?view=network&project=blue");
@@ -835,6 +850,7 @@ describe("MessagesPage with stored receipts", () => {
     fireEvent.click(screen.getByRole("link", { name: "Network" }));
     expect((await screen.findByTestId("network-totals")).textContent).toContain("3 receipts");
     expect(requests.filter((url) => url.includes("view=network"))).toHaveLength(1);
+    expect(requests.find((url) => url.includes("view=network"))).toContain("project=all");
     expect(screen.getByTestId("network-coverage").textContent).toContain("Partial history");
     fireEvent.click(screen.getByRole("button", { name: "Claude pairs 1" }));
     fireEvent.change(screen.getByLabelText("Receipt date (UTC)"), {

@@ -22,7 +22,7 @@
  * staleTime: 30s, refetchInterval: 60s (matches the widget's own polling
  * cadence — a shorter frontend interval would just re-fetch identical data).
  */
-import { useOptionalProject } from "../lib/project-context";
+import { useProject } from "../lib/project-context";
 import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetPayload } from "../lib/widget-client";
 import type { MessagesPayload } from "../../widgets/messages";
@@ -30,7 +30,7 @@ import type { MessagesPayload } from "../../widgets/messages";
 export type { MessagesPayload, MessagesCoverage } from "../../widgets/messages";
 
 export function useMessages(network = false) {
-  const project = useOptionalProject()?.selectedSlug ?? "all";
+  const project = useProject().selectedSlug ?? "all";
   return useQuery({
     queryKey: ["messages", network ? "network" : "feed", project],
     queryFn: () =>
